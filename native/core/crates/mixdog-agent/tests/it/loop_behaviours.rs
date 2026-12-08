@@ -2086,8 +2086,9 @@ const V1_5_0_ROWS: &str = r#"[
 const V1_5_0_MESSAGES: &str = r#"[{"role":"user","content":"<mixdog-runtime kind=\"context-attachment\">\nReference files: notes.md\n</mixdog-runtime>"},{"role":"user","content":"look at the build"},{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"grep","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"grep done\n\nand the tests"}]},{"role":"assistant","content":"Both pass."},{"role":"user","content":"ship it"},{"role":"user","content":"after lunch"},{"role":"assistant","content":[{"type":"tool_use","id":"call_2","name":"shell","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_2","content":"built"},{"type":"text","text":"?"},{"type":"text","text":"wait"}]},{"role":"assistant","content":[{"type":"text","text":"Okay.","cache_control":{"type":"ephemeral"}}]}]"#;
 
 /// Regression (#417 review): a history v1.5.0 stored goes to Anthropic byte for byte as v1.5.0 sent it when a message a
-/// person typed follows it, so the cache that request wrote is read: only the breakpoint moves to the new message, the one
-/// it leaves going as the text it holds. The typed message is a turn of its own.
+/// person typed follows it, so the cache that request wrote is read: with the two-slot message tail both the previous
+/// tail message and the new typed message carry breakpoints, so the previous tail stays byte for byte identical.
+/// The typed message is a turn of its own.
 #[test]
 fn a_v1_5_0_history_is_sent_as_v1_5_0_sent_it_before_a_typed_message() {
     use mixdog_ai::providers::anthropic::{AnthropicCodec, AnthropicConfig, Flavor};
@@ -2125,7 +2126,7 @@ fn a_v1_5_0_history_is_sent_as_v1_5_0_sent_it_before_a_typed_message() {
     for (index, (was, now)) in before.iter().zip(now).enumerate() {
         assert_eq!(bytes(now), bytes(was), "message {index}");
     }
-    assert_eq!(bytes(&now[before.len()]), unmarked(marked));
+    assert_eq!(bytes(&now[before.len()]), bytes(marked));
     assert_eq!(unmarked(&now[was.len()]), bytes(&json!({ "role": "user", "content": TYPED })));
 }
 

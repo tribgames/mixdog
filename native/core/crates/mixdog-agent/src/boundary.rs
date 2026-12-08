@@ -3,11 +3,229 @@
 //! what adopting its result resets; the [`Compactor`](crate::env::Compactor)
 //! owns what the new transcript contains.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
+
 use mixdog_core_api::domain::cache_tail::Resolution;
 use mixdog_core_api::domain::cache_tail::RewriteLease;
+use mixdog_core_api::domain::provider::BinarySource;
+use mixdog_core_api::domain::provider::Content;
+use mixdog_core_api::domain::provider::ContentPart;
+use mixdog_core_api::domain::provider::DocumentSource;
+use mixdog_core_api::domain::provider::ImageSource;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_core_api::domain::provider::Usage;
+
+fn hash_json_ordered(value: &serde_json::Value, h: &mut impl Hasher) {
+    match value {
+        serde_json::Value::Null => 0u8.hash(h),
+        serde_json::Value::Bool(b) => {
+            1u8.hash(h);
+            b.hash(h);
+        }
+        serde_json::Value::Number(n) => {
+            2u8.hash(h);
+            n.hash(h);
+        }
+        serde_json::Value::String(s) => {
+            3u8.hash(h);
+            s.hash(h);
+        }
+        serde_json::Value::Array(items) => {
+            4u8.hash(h);
+            items.len().hash(h);
+            for item in items {
+                hash_json_ordered(item, h);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            5u8.hash(h);
+            hash_json_map_ordered(map, h);
+        }
+    }
+}
+
+fn hash_json_map_ordered(map: &serde_json::Map<String, serde_json::Value>, h: &mut impl Hasher) {
+    map.len().hash(h);
+    for (k, v) in map {
+        k.hash(h);
+        hash_json_ordered(v, h);
+    }
+}
+
+/// Fingerprint of a `(Compactor, transcript)` pair used to avoid redundant
+/// `Compactor::prepare` calls on unchanged messages within a request.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct PreparedTranscriptKey {
+    compactor_ptr: usize,
+    len: usize,
+    digest: u64,
+}
+
+impl PreparedTranscriptKey {
+    pub(crate) fn of(compactor: &dyn Compactor, messages: &[AgentMessage]) -> Self {
+        let mut h = DefaultHasher::new();
+        messages.len().hash(&mut h);
+        for m in messages {
+            std::mem::discriminant(&m.role()).hash(&mut h);
+            m.source.as_ref().map(std::mem::discriminant).hash(&mut h);
+            m.tool_kind.as_ref().map(std::mem::discriminant).hash(&mut h);
+            m.message_id.as_deref().hash(&mut h);
+            m.tool_call_id().hash(&mut h);
+            m.message.is_error.hash(&mut h);
+            m.message.stored_parts.hash(&mut h);
+            m.tool_calls().len().hash(&mut h);
+            for call in m.tool_calls() {
+                call.id.hash(&mut h);
+                call.name.hash(&mut h);
+                call.native_type.as_deref().hash(&mut h);
+                hash_json_ordered(&call.arguments, &mut h);
+            }
+            for opt in [&m.message.thinking_blocks, &m.message.assistant_blocks, &m.message.native_tool_search, &m.message.gemini_metadata] {
+                match opt {
+                    None => 0u8.hash(&mut h),
+                    Some(v) => {
+                        1u8.hash(&mut h);
+                        hash_json_ordered(v, &mut h);
+                    }
+                }
+            }
+            let replays = m.message.provider_replay();
+            replays.len().hash(&mut h);
+            for replay in replays {
+                replay.owner.as_str().hash(&mut h);
+                hash_json_ordered(&replay.items, &mut h);
+            }
+            match &m.message.content {
+                Content::Text(text) => {
+                    0u8.hash(&mut h);
+                    text.as_str().hash(&mut h);
+                }
+                Content::Parts(parts) => {
+                    1u8.hash(&mut h);
+                    parts.len().hash(&mut h);
+                    for part in parts {
+                        std::mem::discriminant(part).hash(&mut h);
+                        match part {
+                            ContentPart::Text(s, meta) => {
+                                s.hash(&mut h);
+                                match meta {
+                                    None => 0u8.hash(&mut h),
+                                    Some(map) => {
+                                        1u8.hash(&mut h);
+                                        hash_json_map_ordered(map, &mut h);
+                                    }
+                                }
+                            }
+                            ContentPart::Image(src) => {
+                                std::mem::discriminant(src).hash(&mut h);
+                                match src {
+                                    ImageSource::Base64 { data, mime_type, width, height } => {
+                                        mime_type.hash(&mut h);
+                                        width.hash(&mut h);
+                                        height.hash(&mut h);
+                                        data.hash(&mut h);
+                                    }
+                                    ImageSource::Url(u) => u.hash(&mut h),
+                                    ImageSource::FileId(id) => id.hash(&mut h),
+                                }
+                            }
+                            ContentPart::File { source, mime_type, filename, text } => {
+                                std::mem::discriminant(source).hash(&mut h);
+                                match source {
+                                    BinarySource::Base64(data) => data.hash(&mut h),
+                                    BinarySource::AttachmentRef(reference) => reference.hash(&mut h),
+                                }
+                                mime_type.hash(&mut h);
+                                filename.hash(&mut h);
+                                text.as_ref().map(|t| t.kind.as_deref()).hash(&mut h);
+                            }
+                            ContentPart::Document { source, title } => {
+                                std::mem::discriminant(source).hash(&mut h);
+                                match source {
+                                    DocumentSource::Base64 { media_type, data } => {
+                                        media_type.hash(&mut h);
+                                        data.hash(&mut h);
+                                    }
+                                    DocumentSource::Text { media_type, data } => {
+                                        media_type.hash(&mut h);
+                                        data.hash(&mut h);
+                                    }
+                                    DocumentSource::Content(v) => hash_json_ordered(v, &mut h),
+                                }
+                                title.hash(&mut h);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            compactor_ptr: (compactor as *const dyn Compactor as *const ()).addr(),
+            len: messages.len(),
+            digest: h.finish(),
+        }
+    }
+}
+
+/// Memo key for a negative (`false`) `Compactor::reduces` dry-run on the current transcript.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct IrreducibleCompactKey {
+    transcript: PreparedTranscriptKey,
+    budget_tokens: u64,
+    trigger: CompactTrigger,
+    reference_latest_attachments: bool,
+    active_turn: bool,
+}
+
+async fn eval_reduces_memo(
+    memo: &mut Option<IrreducibleCompactKey>,
+    prepared: &mut Option<PreparedTranscriptKey>,
+    compactor: &dyn Compactor,
+    messages: &[AgentMessage],
+    budget_tokens: u64,
+    trigger: CompactTrigger,
+    require_reduction: bool,
+) -> bool {
+    let key = compactor.can_memoize_irreducible().then(|| IrreducibleCompactKey {
+        transcript: PreparedTranscriptKey::of(compactor, messages),
+        budget_tokens,
+        trigger: trigger.clone(),
+        reference_latest_attachments: false,
+        active_turn: true,
+    });
+    if let Some(key) = &key
+        && memo.as_ref() == Some(key)
+    {
+        return false;
+    }
+    let request = CompactRequest {
+        messages,
+        budget_tokens,
+        trigger,
+        require_reduction,
+        reference_latest_attachments: false,
+        active_turn: true,
+        latest_user_prefix: "",
+    };
+    match compactor.reduces_checked(&request).await {
+        Ok(true) => {
+            *memo = None;
+            true
+        }
+        Ok(false) => {
+            *memo = key;
+            false
+        }
+        Err(()) => {
+            *memo = None;
+            *prepared = None;
+            false
+        }
+    }
+}
 
 /// How a decided compaction stage ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -436,6 +654,34 @@ impl Run {
         Ok(())
     }
 
+    pub(crate) async fn prepare_compactor(&mut self, compactor: &dyn Compactor) {
+        let key = PreparedTranscriptKey::of(compactor, &self.messages);
+        if self.prepared_transcript.as_ref() == Some(&key) {
+            return;
+        }
+        compactor.prepare(&self.messages).await;
+        self.prepared_transcript = Some(key);
+    }
+
+    async fn compactor_reduces(
+        &mut self,
+        compactor: &dyn Compactor,
+        budget_tokens: u64,
+        trigger: CompactTrigger,
+        require_reduction: bool,
+    ) -> bool {
+        eval_reduces_memo(
+            &mut self.irreducible_compact,
+            &mut self.prepared_transcript,
+            compactor,
+            &self.messages,
+            budget_tokens,
+            trigger,
+            require_reduction,
+        )
+        .await
+    }
+
     /// Repairs the transcript, then runs the compaction pass until the
     /// transcript stops changing (a changed transcript ends the request
     /// attempt: repair the new history and take one fresh snapshot).
@@ -448,21 +694,28 @@ impl Run {
             if repair_before_send(&mut self.messages) {
                 // Provider readings belong to the old transcript.
                 self.baseline = None;
+                self.prepared_transcript = None;
+                self.irreducible_compact = None;
                 self.rewrote_transcript();
                 self.calls_leave();
                 self.env.sink.replace(&self.messages, &Rewrite::default());
             }
-            if let Some(compactor) = self.env.compactor.clone()
-                && let Some(preflight) = compactor.preflight_attachments(&self.messages).await
-            {
-                self.messages = preflight.messages;
-                self.baseline = None;
-                // The continuation was built on the inline prefix: a kept anchor would skip the rewritten
-                // messages and leave the server holding the full attachment.
-                self.provider_state = None;
-                self.provider_state_changed = true;
-                self.rewrote_transcript();
-                self.env.sink.replace(&self.messages, &Rewrite::default());
+            if let Some(compactor) = self.env.compactor.clone() {
+                let pre_key = PreparedTranscriptKey::of(compactor.as_ref(), &self.messages);
+                if let Some(preflight) = compactor.preflight_attachments(&self.messages).await {
+                    self.messages = preflight.messages;
+                    self.baseline = None;
+                    self.prepared_transcript = None;
+                    self.irreducible_compact = None;
+                    // The continuation was built on the inline prefix: a kept anchor would skip the rewritten
+                    // messages and leave the server holding the full attachment.
+                    self.provider_state = None;
+                    self.provider_state_changed = true;
+                    self.rewrote_transcript();
+                    self.env.sink.replace(&self.messages, &Rewrite::default());
+                } else {
+                    self.prepared_transcript = Some(pre_key);
+                }
             }
             let changed = self.pre_send_compact_pass(compact_attempted).await?;
             compact_attempted |= changed;
@@ -492,7 +745,7 @@ impl Run {
             return Ok(false);
         };
         let reactive = self.reactive_overflow_retry_pending;
-        compactor.prepare(&self.messages).await;
+        self.prepare_compactor(compactor.as_ref()).await;
         let tools = self.request_tools();
         let session = self.session_pressure_for(compactor.as_ref(), &tools).await;
         let pressure = self.pressure_tokens(&policy, compactor.as_ref(), reactive, session.tokens);
@@ -509,16 +762,7 @@ impl Run {
         // or larger one; media pressure compacts to drop bytes, not tokens.
         let require_reduction = !reactive && !media_pressure;
         if should && require_reduction {
-            let request = CompactRequest {
-                messages: &self.messages,
-                budget_tokens: budget,
-                trigger: trigger_kind.clone(),
-                require_reduction,
-                reference_latest_attachments: false,
-                active_turn: true,
-                latest_user_prefix: "",
-            };
-            should = compactor.reduces(&request).await;
+            should = self.compactor_reduces(compactor.as_ref(), budget, trigger_kind.clone(), require_reduction).await;
         }
         let checked: std::sync::Arc<[AgentMessage]> = if should { std::sync::Arc::from(Vec::new()) } else { std::sync::Arc::from(self.messages.as_slice()) };
         self.checked_transcript = (!should).then(|| checked.clone());
@@ -535,7 +779,17 @@ impl Run {
         if !should {
             return Ok(false);
         }
-        Ok(self.run_compaction(compactor, &policy, trigger_kind, pressure, budget, reactive, require_reduction).await? == Ran::Changed)
+        let ran = self.run_compaction(compactor.clone(), &policy, trigger_kind.clone(), pressure, budget, reactive, require_reduction).await?;
+        if ran == Ran::Unchanged && require_reduction && compactor.can_memoize_irreducible() {
+            self.irreducible_compact = Some(IrreducibleCompactKey {
+                transcript: PreparedTranscriptKey::of(compactor.as_ref(), &self.messages),
+                budget_tokens: budget,
+                trigger: trigger_kind,
+                reference_latest_attachments: false,
+                active_turn: true,
+            });
+        }
+        Ok(ran == Ran::Changed)
     }
 
     /// The loop's answer to the cache owner's cold decision for the attempt it refused: a delegated agent session
@@ -562,7 +816,7 @@ impl Run {
         let Some((compactor, policy)) = sized else {
             return Ok(Resolution::NoSizing);
         };
-        compactor.prepare(&self.messages).await;
+        self.prepare_compactor(compactor.as_ref()).await;
         let tools = self.request_tools();
         let session = self.session_pressure_for(compactor.as_ref(), &tools).await;
         let estimated = policy.estimate_with_reserve(compactor.estimate_tokens(&self.messages));
@@ -573,16 +827,7 @@ impl Run {
             return Ok(Resolution::Irreducible);
         }
         let budget = policy.target_budget();
-        let request = CompactRequest {
-            messages: &self.messages,
-            budget_tokens: budget,
-            trigger: CompactTrigger::CacheExpired,
-            require_reduction: true,
-            reference_latest_attachments: false,
-            active_turn: true,
-            latest_user_prefix: "",
-        };
-        if !compactor.reduces(&request).await {
+        if !self.compactor_reduces(compactor.as_ref(), budget, CompactTrigger::CacheExpired, true).await {
             return Ok(Resolution::Irreducible);
         }
         match self.run_compaction(compactor, &policy, CompactTrigger::CacheExpired, pressure, budget, false, true).await? {
@@ -686,7 +931,7 @@ impl Run {
         }
         // The gauge's scale: the compacted transcript's estimate plus the request reserve (the provider
         // baseline died with the old transcript).
-        compactor.prepare(&self.messages).await;
+        self.prepare_compactor(compactor.as_ref()).await;
         let after_tokens = policy.estimate_with_reserve(compactor.estimate_tokens(&self.messages));
         let status = if changed { CompactStatus::Compacted } else { CompactStatus::NoChange };
         // Omit `after` when nothing changed (`pass_change` only reads `after` when `changed` is true).
@@ -764,6 +1009,8 @@ impl Run {
         self.env.sink.replace(&self.messages, rewrite);
         // Provider readings and the request in flight described the old shape.
         self.baseline = None;
+        self.prepared_transcript = None;
+        self.irreducible_compact = None;
         // The actor clears the saved continuation with the rewrite; the loop
         // must also stop replaying anchors into the replaced transcript.
         self.provider_state = None;
@@ -802,6 +1049,8 @@ impl Run {
             self.env.sink.replace(&self.messages, &Rewrite::default());
         }
         self.baseline = None;
+        self.prepared_transcript = None;
+        self.irreducible_compact = None;
         self.provider_state = None;
         self.provider_state_changed = true;
         self.context.stale_after_compact = true;
@@ -844,5 +1093,139 @@ impl Run {
                 AgentError::CompactFailed(Box::new(CompactFailure { stage: "pre_send", provider: route.provider, model: route.model, cause }))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod memo_tests {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
+    use async_trait::async_trait;
+    use mixdog_core_api::domain::provider::ToolCall;
+    use serde_json::Map;
+    use serde_json::Value;
+    use serde_json::json;
+
+    use super::*;
+    use crate::env::CompactOutput;
+
+    struct DummyCompactor {
+        memoizable: bool,
+        calls: AtomicUsize,
+        outcomes: Mutex<VecDeque<Result<bool, ()>>>,
+    }
+
+    impl DummyCompactor {
+        fn new(memoizable: bool, outcomes: Vec<Result<bool, ()>>) -> Self {
+            Self { memoizable, calls: AtomicUsize::new(0), outcomes: Mutex::new(outcomes.into()) }
+        }
+    }
+
+    #[async_trait]
+    impl Compactor for DummyCompactor {
+        fn estimate_tokens(&self, _messages: &[AgentMessage]) -> u64 {
+            100
+        }
+
+        fn can_memoize_irreducible(&self) -> bool {
+            self.memoizable
+        }
+
+        async fn reduces(&self, request: &CompactRequest<'_>) -> bool {
+            self.reduces_checked(request).await.unwrap_or(false)
+        }
+
+        async fn reduces_checked(&self, _request: &CompactRequest<'_>) -> Result<bool, ()> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.outcomes.lock().unwrap().pop_front().unwrap_or(Ok(false))
+        }
+
+        async fn compact(&self, _request: CompactRequest<'_>) -> Result<CompactOutput, CompactError> {
+            Err(CompactError::Failed("unused".into()))
+        }
+    }
+
+    #[test]
+    fn prepared_transcript_key_detects_tool_arg_and_media_identity_changes() {
+        let compactor = DummyCompactor::new(true, Vec::new());
+
+        let mut ab = Map::new();
+        ab.insert("a".into(), json!(1));
+        ab.insert("b".into(), json!(2));
+        let mut ba = Map::new();
+        ba.insert("b".into(), json!(2));
+        ba.insert("a".into(), json!(1));
+
+        let m_ab = vec![AgentMessage::assistant(
+            "run",
+            vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: Value::Object(ab), native_type: None }],
+        )];
+        let m_ba = vec![AgentMessage::assistant(
+            "run",
+            vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: Value::Object(ba), native_type: None }],
+        )];
+        let m_arg2 = vec![AgentMessage::assistant(
+            "run",
+            vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: json!({"a": 1, "b": 3}), native_type: None }],
+        )];
+        assert_ne!(PreparedTranscriptKey::of(&compactor, &m_ab), PreparedTranscriptKey::of(&compactor, &m_ba));
+        assert_ne!(PreparedTranscriptKey::of(&compactor, &m_ab), PreparedTranscriptKey::of(&compactor, &m_arg2));
+
+        let img1 = vec![AgentMessage::user_content(Content::Parts(vec![ContentPart::Image(ImageSource::Url("https://a.test/1.png".into()))]))];
+        let img2 = vec![AgentMessage::user_content(Content::Parts(vec![ContentPart::Image(ImageSource::Url("https://a.test/2.png".into()))]))];
+        assert_ne!(PreparedTranscriptKey::of(&compactor, &img1), PreparedTranscriptKey::of(&compactor, &img2));
+
+        let file1 = vec![AgentMessage::user_content(Content::Parts(vec![ContentPart::File {
+            source: BinarySource::AttachmentRef("att-1".into()),
+            mime_type: "application/pdf".into(),
+            filename: Some("doc.pdf".into()),
+            text: None,
+        }]))];
+        let file2 = vec![AgentMessage::user_content(Content::Parts(vec![ContentPart::File {
+            source: BinarySource::AttachmentRef("att-2".into()),
+            mime_type: "application/pdf".into(),
+            filename: Some("doc.pdf".into()),
+            text: None,
+        }]))];
+        assert_ne!(PreparedTranscriptKey::of(&compactor, &file1), PreparedTranscriptKey::of(&compactor, &file2));
+    }
+
+    #[tokio::test]
+    async fn eval_reduces_memo_respects_opt_in_and_never_caches_transient_errors() {
+        let msgs = vec![AgentMessage::user("hello")];
+
+        // Non-memoizable compactor (e.g. wrapper with external goal state) is never cached.
+        let unmemoizable = DummyCompactor::new(false, vec![Ok(false), Ok(true)]);
+        let (mut memo, mut prepared) = (None, None);
+        assert!(!eval_reduces_memo(&mut memo, &mut prepared, &unmemoizable, &msgs, 1_000, CompactTrigger::Auto, true).await);
+        assert!(memo.is_none());
+        assert!(eval_reduces_memo(&mut memo, &mut prepared, &unmemoizable, &msgs, 1_000, CompactTrigger::Auto, true).await);
+        assert_eq!(unmemoizable.calls.load(Ordering::SeqCst), 2);
+
+        // Memoizable compactor: transient Err(()) is NOT cached and clears prepared_transcript;
+        // subsequent Ok(false) IS cached until messages change.
+        let memoizable = DummyCompactor::new(true, vec![Err(()), Ok(false), Ok(true)]);
+        let (mut memo, mut prepared) = (None, Some(PreparedTranscriptKey::of(&memoizable, &msgs)));
+        assert!(!eval_reduces_memo(&mut memo, &mut prepared, &memoizable, &msgs, 1_000, CompactTrigger::Auto, true).await);
+        assert!(memo.is_none(), "transient reduces error must not be cached");
+        assert!(prepared.is_none(), "transient reduces error clears prepared key");
+        assert_eq!(memoizable.calls.load(Ordering::SeqCst), 1);
+
+        assert!(!eval_reduces_memo(&mut memo, &mut prepared, &memoizable, &msgs, 1_000, CompactTrigger::Auto, true).await);
+        assert!(memo.is_some(), "clean Ok(false) is memoized");
+        assert_eq!(memoizable.calls.load(Ordering::SeqCst), 2);
+
+        // Repeat on unchanged transcript hits memo without calling reduces_checked again.
+        assert!(!eval_reduces_memo(&mut memo, &mut prepared, &memoizable, &msgs, 1_000, CompactTrigger::Auto, true).await);
+        assert_eq!(memoizable.calls.load(Ordering::SeqCst), 2);
+
+        // Changing the transcript invalidates the memo.
+        let mut msgs2 = msgs.clone();
+        msgs2.push(AgentMessage::user("more"));
+        assert!(eval_reduces_memo(&mut memo, &mut prepared, &memoizable, &msgs2, 1_000, CompactTrigger::Auto, true).await);
+        assert_eq!(memoizable.calls.load(Ordering::SeqCst), 3);
     }
 }

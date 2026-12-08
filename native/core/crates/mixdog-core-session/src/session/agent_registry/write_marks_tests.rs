@@ -56,6 +56,9 @@ struct GatedHeaders {
     asked: AtomicUsize,
     /// How many releases were handed to the journal to be written (not the questions about one).
     submitted: AtomicUsize,
+    /// Concurrent `patch_header` calls currently inside the fake, and the peak observed.
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
 }
 
 impl GatedHeaders {
@@ -92,6 +95,15 @@ impl ThreadState for GatedHeaders {
         })
     }
     async fn patch_header(&self, thread: &ThreadId, set: Map<String, Value>, _: Vec<String>) -> Result<(), PortError> {
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+        struct Active<'a>(&'a AtomicUsize);
+        impl Drop for Active<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let _active = Active(&self.in_flight);
         let gate = {
             let mut gates = self.gates.lock().unwrap();
             gates.iter().position(|(s, _, _)| s == thread.as_str()).map(|at| gates.remove(at))
@@ -948,4 +960,70 @@ async fn a_kept_rows_release_is_bound_to_that_row_and_to_the_map_it_was_decided_
     assert!(matches!(&outcome, ReleaseOutcome::Superseded(why) if why.contains("not the one")), "{outcome:?}");
     let kept = within("the kept maps", WorkerStore::worker_maps(&workers)).await.expect("the maps");
     assert_eq!(kept, [("k".to_owned(), row("kept"))], "nothing of the first row's release was written to the second");
+}
+
+/// Regression: a burst of terminal-reap header writes across many sessions must never exceed
+/// `MAX_CONCURRENT_HEADER_WRITES` concurrent puts, and `headers_closed` must cancel tasks still
+/// waiting on permits cleanly so shutdown never stalls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn header_writes_are_capped_at_max_concurrency_and_cutoff_unblocks_waiting_sessions() {
+    use super::store_workers::MAX_CONCURRENT_HEADER_WRITES;
+    use crate::session::RowWrites;
+
+    let cap = MAX_CONCURRENT_HEADER_WRITES;
+    let total = cap * 3;
+    let headers = Arc::new(GatedHeaders::default());
+    let (_dir, workers) = workers(headers.clone()).await;
+
+    let mut arrivals = Vec::with_capacity(total);
+    let mut releases = Vec::with_capacity(total);
+    for i in 0..total {
+        let session = format!("s{i}");
+        let (arrived, go) = headers.hold(&session);
+        arrivals.push(arrived);
+        releases.push(go);
+    }
+    for i in 0..total {
+        workers.write(&format!("s{i}"), Some(row(&format!("p{i}"))));
+    }
+
+    // Wait until `cap` distinct sessions have entered `patch_header` simultaneously.
+    let deadline = tokio::time::Instant::now() + DEADLINE;
+    while headers.in_flight.load(Ordering::SeqCst) < cap {
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {cap} concurrent writes");
+        tokio::task::yield_now().await;
+    }
+    // Give any excess task a chance to erroneously slip through if the cap were absent.
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    assert_eq!(headers.in_flight.load(Ordering::SeqCst), cap, "only {cap} header writes may run concurrently");
+    assert_eq!(headers.max_in_flight.load(Ordering::SeqCst), cap, "peak concurrency must never exceed {cap}");
+
+    for go in releases {
+        go.notify_one();
+    }
+    assert_eq!(within("all burst writes settled", workers.settled()).await, Ok(()));
+    assert_eq!(headers.applied().len(), total);
+    assert_eq!(headers.max_in_flight.load(Ordering::SeqCst), cap);
+
+    // Now fill every permit and queue extra sessions behind them, then trigger `headers_closed`:
+    // waiting tasks must unwind immediately without waiting for permits.
+    let mut held_go = Vec::new();
+    for i in 0..cap {
+        let session = format!("cut-held-{i}");
+        let (arrived, go) = headers.hold(&session);
+        workers.write(&session, Some(row("held")));
+        within("held write enters", arrived.notified()).await;
+        held_go.push(go);
+    }
+    let waiting_extra: Vec<_> = (0..4).map(|i| release(&workers, &format!("cut-wait-{i}"), &format!("w{i}"))).collect();
+
+    RowWrites::headers_closed(&workers);
+    for extra in waiting_extra {
+        let outcome = within("cutoff settles waiting release", extra.outcome()).await;
+        assert!(matches!(outcome, ReleaseOutcome::Refused(_)), "waiting release should be refused at cutoff: {outcome:?}");
+    }
+    for go in held_go {
+        go.notify_one();
+    }
+    let _ = within("workers shutdown after cutoff", workers.shutdown()).await;
 }

@@ -1,0 +1,445 @@
+import { ceilRowHeight } from './transcript-list-geometry';
+import type { TranscriptRowModel } from './transcript-rows';
+import {
+  TRANSCRIPT_BOTTOM_SPACER,
+  TRANSCRIPT_MIN_ROW_PX,
+  TRANSCRIPT_ROW_ESTIMATE,
+  TRANSCRIPT_VIRTUAL_OVERSCAN,
+  type TranscriptVirtualMeasurement,
+} from './transcript-virtual-cache';
+
+export interface FlowWindow {
+  /** Inclusive start index of the contiguous normal-flow slice (-1 when empty). */
+  readonly start: number;
+  /** Inclusive end index of the contiguous normal-flow slice (-1 when empty). */
+  readonly end: number;
+  /** Inclusive start index of the visible viewport range (-1 when empty). */
+  readonly visibleStart: number;
+  /** Inclusive end index of the visible viewport range (-1 when empty). */
+  readonly visibleEnd: number;
+  /** Active/waiting rows kept mounted outside `[start, end]` via absolute out-of-flow slots. */
+  readonly pinnedOutside: readonly number[];
+}
+
+export const EMPTY_FLOW_WINDOW: FlowWindow = {
+  start: -1,
+  end: -1,
+  visibleStart: -1,
+  visibleEnd: -1,
+  pinnedOutside: [],
+};
+
+export function flowMountedWindowsEqual(a: FlowWindow, b: FlowWindow): boolean {
+  if (
+    a.start !== b.start ||
+    a.end !== b.end ||
+    a.pinnedOutside.length !== b.pinnedOutside.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.pinnedOutside.length; i += 1) {
+    if (a.pinnedOutside[i] !== b.pinnedOutside[i]) return false;
+  }
+  return true;
+}
+
+export function flowWindowsEqual(a: FlowWindow, b: FlowWindow): boolean {
+  return flowMountedWindowsEqual(a, b) && a.visibleStart === b.visibleStart && a.visibleEnd === b.visibleEnd;
+}
+
+/**
+ * Pure geometry model for normal-flow spacer virtualization.
+ *
+ * Mounted rows `[window.start .. window.end]` flow natively in CSS so streaming,
+ * markdown parse, disclosure toggles, and pane resizes lay out in one browser
+ * pass without clipping or per-row `top` writes. Unmounted rows above and below
+ * are represented by two spacer divs whose heights come from `offsets`.
+ */
+export class TranscriptFlowModel {
+  private rows: readonly TranscriptRowModel[] = [];
+  private estimateRow: (index: number) => number = () => TRANSCRIPT_ROW_ESTIMATE;
+  private measured = new Map<unknown, number>();
+  private offsets = new Float64Array(1);
+  private offsetsDirty = true;
+  private cachedMeasurements: TranscriptVirtualMeasurement[] | null = null;
+  private indexByKey = new Map<unknown, number>();
+  private keyIndexDirty = true;
+
+  get count(): number {
+    return this.rows.length;
+  }
+
+  getRows(): readonly TranscriptRowModel[] {
+    return this.rows;
+  }
+
+  setRows(rows: readonly TranscriptRowModel[], estimateRow: (index: number) => number): void {
+    const changed = rows !== this.rows;
+    this.rows = rows;
+    this.estimateRow = estimateRow;
+    if (changed) {
+      this.offsetsDirty = true;
+      this.keyIndexDirty = true;
+      this.cachedMeasurements = null;
+      if (this.measured.size > rows.length) {
+        const liveKeys = new Set<unknown>(rows.map((row) => row.key));
+        for (const key of [...this.measured.keys()]) {
+          if (!liveKeys.has(key)) this.measured.delete(key);
+        }
+      }
+    }
+  }
+
+  seedMeasurements(measurements: readonly TranscriptVirtualMeasurement[] | undefined): void {
+    if (!measurements || measurements.length === 0) return;
+    for (const item of measurements) {
+      if (Number.isFinite(item.size) && item.size >= 0) {
+        this.measured.set(item.key, item.size);
+      }
+    }
+    this.offsetsDirty = true;
+    this.cachedMeasurements = null;
+  }
+
+  invalidateEstimates(): void {
+    this.offsetsDirty = true;
+    this.cachedMeasurements = null;
+  }
+
+  /** Clears cached measurements for rows not in `keepKeys` when pane width changes. */
+  clearMeasuredExcept(keepKeys?: ReadonlySet<unknown>): void {
+    if (!keepKeys || keepKeys.size === 0) {
+      if (this.measured.size > 0) {
+        this.measured.clear();
+        this.offsetsDirty = true;
+        this.cachedMeasurements = null;
+      }
+      return;
+    }
+    let removed = false;
+    for (const key of [...this.measured.keys()]) {
+      if (!keepKeys.has(key)) {
+        this.measured.delete(key);
+        removed = true;
+      }
+    }
+    if (removed) {
+      this.offsetsDirty = true;
+      this.cachedMeasurements = null;
+    }
+  }
+
+  hasMeasured(key: unknown): boolean {
+    return this.measured.has(key);
+  }
+
+  measuredSize(key: unknown): number | undefined {
+    return this.measured.get(key);
+  }
+
+  setMeasuredSize(key: unknown, rawSize: number): boolean {
+    const next = ceilRowHeight(rawSize);
+    const prev = this.measured.get(key);
+    if (prev !== undefined && Math.abs(prev - next) < 0.01) return false;
+    this.measured.set(key, next);
+    this.offsetsDirty = true;
+    this.cachedMeasurements = null;
+    return true;
+  }
+
+  indexOfKey(key: unknown, hint = -1): number {
+    if (hint >= 0 && hint < this.rows.length && Object.is(this.rows[hint]?.key, key)) {
+      return hint;
+    }
+    if (this.keyIndexDirty) {
+      this.indexByKey.clear();
+      for (let i = 0; i < this.rows.length; i += 1) {
+        this.indexByKey.set(this.rows[i]!.key, i);
+      }
+      this.keyIndexDirty = false;
+    }
+    return this.indexByKey.get(key) ?? -1;
+  }
+
+  sizeAt(index: number): number {
+    const row = this.rows[index];
+    if (!row) return 0;
+    const known = this.measured.get(row.key);
+    if (known !== undefined) return known;
+    const est = this.estimateRow(index);
+    return Number.isFinite(est) && est >= 0 ? est : TRANSCRIPT_ROW_ESTIMATE;
+  }
+
+  ensureOffsets(): Float64Array {
+    if (!this.offsetsDirty && this.offsets.length === this.rows.length + 1) {
+      return this.offsets;
+    }
+    const n = this.rows.length;
+    if (this.offsets.length !== n + 1) {
+      this.offsets = new Float64Array(n + 1);
+    }
+    let acc = 0;
+    this.offsets[0] = 0;
+    for (let i = 0; i < n; i += 1) {
+      acc += this.sizeAt(i);
+      this.offsets[i + 1] = acc;
+    }
+    this.offsetsDirty = false;
+    this.cachedMeasurements = null;
+    return this.offsets;
+  }
+
+  rowStart(index: number): number {
+    const offsets = this.ensureOffsets();
+    const clamped = Math.max(0, Math.min(index, this.rows.length));
+    return offsets[clamped] ?? 0;
+  }
+
+  rowEnd(index: number): number {
+    const offsets = this.ensureOffsets();
+    const clamped = Math.max(0, Math.min(index + 1, this.rows.length));
+    return offsets[clamped] ?? 0;
+  }
+
+  totalRowsHeight(): number {
+    const offsets = this.ensureOffsets();
+    return offsets[this.rows.length] ?? 0;
+  }
+
+  totalExtent(bottomInset: number): number {
+    return this.totalRowsHeight() + TRANSCRIPT_BOTTOM_SPACER + Math.max(0, bottomInset);
+  }
+
+  topSpacerHeight(mountStart: number): number {
+    if (this.rows.length === 0 || mountStart <= 0) return 0;
+    const offsets = this.ensureOffsets();
+    return offsets[Math.min(mountStart, this.rows.length)] ?? 0;
+  }
+
+  bottomSpacerHeight(mountEnd: number, bottomInset: number): number {
+    const tailPad = TRANSCRIPT_BOTTOM_SPACER + Math.max(0, bottomInset);
+    const n = this.rows.length;
+    if (n === 0) return tailPad;
+    const offsets = this.ensureOffsets();
+    if (mountEnd < 0) return (offsets[n] ?? 0) + tailPad;
+    const after = Math.min(mountEnd + 1, n);
+    return Math.max(0, (offsets[n] ?? 0) - (offsets[after] ?? 0)) + tailPad;
+  }
+
+  /** First row index `0 .. n-1` whose bottom edge exceeds `y`. */
+  findRowEndingAfter(y: number): number {
+    const n = this.rows.length;
+    if (n === 0) return -1;
+    const offsets = this.ensureOffsets();
+    let low = 0;
+    let high = n - 1;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if ((offsets[mid + 1] ?? 0) <= y) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+
+  /** Last row index `0 .. n-1` whose top edge is strictly below `y`. */
+  findRowStartingBefore(y: number, fromIndex = 0): number {
+    const n = this.rows.length;
+    if (n === 0) return -1;
+    const offsets = this.ensureOffsets();
+    let low = Math.max(0, Math.min(fromIndex, n - 1));
+    let high = n - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if ((offsets[mid] ?? 0) < y) low = mid;
+      else high = mid - 1;
+    }
+    return low;
+  }
+
+  getMeasurements(): TranscriptVirtualMeasurement[] {
+    if (!this.offsetsDirty && this.cachedMeasurements) {
+      return this.cachedMeasurements;
+    }
+    const offsets = this.ensureOffsets();
+    const n = this.rows.length;
+    const items: TranscriptVirtualMeasurement[] = new Array(n);
+    for (let i = 0; i < n; i += 1) {
+      const start = offsets[i]!;
+      const end = offsets[i + 1]!;
+      items[i] = {
+        key: this.rows[i]!.key,
+        index: i,
+        start,
+        end,
+        size: end - start,
+      };
+    }
+    this.cachedMeasurements = items;
+    return items;
+  }
+
+  takeSnapshot(): TranscriptVirtualMeasurement[] {
+    if (this.measured.size === 0) return [];
+    const offsets = this.ensureOffsets();
+    const n = this.rows.length;
+    const items: TranscriptVirtualMeasurement[] = [];
+    for (let i = 0; i < n; i += 1) {
+      const row = this.rows[i]!;
+      const size = this.measured.get(row.key);
+      if (size === undefined) continue;
+      const start = offsets[i]!;
+      items.push({
+        key: row.key,
+        index: i,
+        start,
+        end: start + size,
+        size,
+      });
+    }
+    return items;
+  }
+
+  /** Computes the contiguous mounted window `[start, end]`, visible range
+   *  `[visibleStart, visibleEnd]`, and any out-of-window active pins. */
+  computeWindow({
+    scrollTop,
+    scrollInset,
+    viewportHeight,
+    bottomInset,
+    following,
+    selectionPinned,
+    activeIndexes,
+    anchorIndex = -1,
+    surfaceActive = true,
+    previous,
+    useHysteresis = false,
+  }: {
+    scrollTop: number;
+    scrollInset: number;
+    viewportHeight: number;
+    bottomInset: number;
+    following: boolean;
+    selectionPinned: readonly number[];
+    activeIndexes: readonly number[];
+    anchorIndex?: number;
+    surfaceActive?: boolean;
+    previous?: FlowWindow | null;
+    useHysteresis?: boolean;
+  }): FlowWindow {
+    const n = this.rows.length;
+    if (n === 0) return EMPTY_FLOW_WINDOW;
+    const offsets = this.ensureOffsets();
+    const last = n - 1;
+
+    if (!surfaceActive) {
+      const pinnedOutside = activeIndexes.filter((idx) => idx >= 0 && idx < n);
+      return {
+        start: -1,
+        end: -1,
+        visibleStart: -1,
+        visibleEnd: -1,
+        pinnedOutside,
+      };
+    }
+
+    const total = offsets[n]!;
+    const shownHeight = viewportHeight > 0 ? Math.max(1, viewportHeight - Math.max(0, bottomInset)) : 0;
+
+    let visibleStart: number;
+    let visibleEnd: number;
+
+    if (viewportHeight <= 0) {
+      if (following) {
+        visibleEnd = last;
+        visibleStart = Math.max(0, n - TRANSCRIPT_VIRTUAL_OVERSCAN);
+      } else {
+        visibleStart = 0;
+        visibleEnd = Math.min(last, TRANSCRIPT_VIRTUAL_OVERSCAN - 1);
+      }
+    } else if (following) {
+      visibleEnd = last;
+      const targetTop = Math.max(0, total + TRANSCRIPT_BOTTOM_SPACER - shownHeight);
+      visibleStart = this.findRowEndingAfter(targetTop);
+    } else {
+      const viewTop = Math.max(0, scrollTop - scrollInset);
+      const viewBottom = viewTop + shownHeight;
+      visibleStart = this.findRowEndingAfter(viewTop);
+      visibleEnd = this.findRowStartingBefore(viewBottom, visibleStart);
+    }
+
+    let start: number;
+    let end: number;
+    if (viewportHeight > 0) {
+      const most = Math.ceil(viewportHeight / TRANSCRIPT_MIN_ROW_PX);
+      const firstStart = offsets[visibleStart]!;
+      const lastEnd = offsets[visibleEnd + 1]!;
+      start = visibleStart;
+      while (start > 0 && visibleStart - start < most && offsets[start]! > firstStart - viewportHeight) {
+        start -= 1;
+      }
+      end = visibleEnd;
+      while (end < last && end - visibleEnd < most && offsets[end + 1]! < lastEnd + viewportHeight) {
+        end += 1;
+      }
+    } else {
+      start = Math.max(0, visibleStart - TRANSCRIPT_VIRTUAL_OVERSCAN);
+      end = Math.min(last, visibleEnd + TRANSCRIPT_VIRTUAL_OVERSCAN);
+    }
+
+    // Keep text selection contiguously mounted in normal flow.
+    for (const idx of selectionPinned) {
+      if (idx >= 0 && idx < n) {
+        if (idx < start) start = idx;
+        if (idx > end) end = idx;
+      }
+    }
+    if (anchorIndex >= 0 && anchorIndex < n) {
+      if (anchorIndex < start) start = anchorIndex;
+      if (anchorIndex > end) end = anchorIndex;
+    }
+
+    // Hysteresis: avoid re-mounting rows on tiny scroll deltas while the
+    // previous window still provides comfortable margin around the visible slice,
+    // while capping excess overscan so prepends/appends never grow the DOM unboundedly.
+    if (
+      useHysteresis &&
+      previous &&
+      previous.start >= 0 &&
+      previous.end >= previous.start &&
+      previous.end <= last &&
+      previous.start <= visibleStart &&
+      previous.end >= visibleEnd
+    ) {
+      const minMargin = viewportHeight > 0 ? Math.min(viewportHeight * 0.25, 240) : 0;
+      const maxMargin = viewportHeight > 0 ? Math.max(viewportHeight * 2.5, 1600) : Number.POSITIVE_INFINITY;
+      const maxExtraRows =
+        viewportHeight > 0 ? Math.ceil((viewportHeight * 2.5) / TRANSCRIPT_MIN_ROW_PX) : TRANSCRIPT_VIRTUAL_OVERSCAN * 3;
+      const topMargin = offsets[visibleStart]! - offsets[previous.start]!;
+      const bottomMargin = offsets[previous.end + 1]! - offsets[visibleEnd + 1]!;
+      const topCovered = previous.start === 0 || topMargin >= minMargin;
+      const bottomCovered = previous.end === last || bottomMargin >= minMargin;
+      const topBounded =
+        previous.start >= start || (topMargin <= maxMargin && visibleStart - previous.start <= maxExtraRows);
+      const bottomBounded =
+        previous.end <= end || (bottomMargin <= maxMargin && previous.end - visibleEnd <= maxExtraRows);
+      const selectionCovered = selectionPinned.every(
+        (idx) => idx < 0 || idx >= n || (idx >= previous.start && idx <= previous.end)
+      );
+      const anchorCovered =
+        anchorIndex < 0 || anchorIndex >= n || (anchorIndex >= previous.start && anchorIndex <= previous.end);
+      if (topCovered && bottomCovered && topBounded && bottomBounded && selectionCovered && anchorCovered) {
+        start = previous.start;
+        end = previous.end;
+      }
+    }
+
+    const pinnedOutside: number[] = [];
+    for (const idx of activeIndexes) {
+      if (idx >= 0 && idx < n && (idx < start || idx > end)) {
+        pinnedOutside.push(idx);
+      }
+    }
+
+    return { start, end, visibleStart, visibleEnd, pinnedOutside };
+  }
+}

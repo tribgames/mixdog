@@ -18,9 +18,14 @@ use mixdog_rt::TaskClass;
 use super::invocation::POWERSHELL_BOOTSTRAP;
 use super::invocation::ps_quote;
 
-/// The session scratch variables: they differ between sessions by design, so they stay out of the reuse signature and
-/// are set by the hand-off prelude (`SCRATCH_ENV_KEYS`).
-const SCRATCH_KEYS: [&str; 3] = ["TEMP", "TMP", "TMPDIR"];
+/// Per-session variables that differ between sessions and worktrees by design: they stay out of the
+/// reuse signature and are set (or cleared) by the hand-off prelude (`SCRATCH_ENV_KEYS` +
+/// `MIXDOG_SESSION_CWD`).
+const HAND_OFF_KEYS: [&str; 4] = ["TEMP", "TMP", "TMPDIR", "MIXDOG_SESSION_CWD"];
+
+/// Bounded pool of warm PowerShell standbys so concurrent shell calls and multi-worktree agents get
+/// warm hits without evicting each other's parked shells.
+const POOL_CAPACITY: usize = 3;
 
 fn disabled() -> bool {
     std::env::var("MIXDOG_SHELL_WARM_STANDBY").as_deref() == Ok("0")
@@ -48,7 +53,7 @@ fn signature(env: &EnvSpec) -> String {
     for (key, value) in &env.set {
         effective.insert(key.clone(), value.clone());
     }
-    let entries: Vec<String> = effective.iter().filter(|(key, _)| !SCRATCH_KEYS.contains(&key.as_str())).map(|(key, value)| format!("{key}={value}")).collect();
+    let entries: Vec<String> = effective.iter().filter(|(key, _)| !HAND_OFF_KEYS.contains(&key.as_str())).map(|(key, value)| format!("{key}={value}")).collect();
     sha2::Sha256::digest(entries.join("\n")).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -60,11 +65,12 @@ fn value_in(env: &EnvSpec, key: &str) -> Option<String> {
     (env.inherit && !env.remove.iter().any(|k| k == key)).then(|| std::env::var(key).ok()).flatten()
 }
 
-/// What is fed ahead of the command's script (`feed`): the command's own scratch variables (set, or cleared when it has
-/// none), then its working directory for PowerShell and for .NET. The values travel in the clear, as quoted literals: a
-/// script that decodes its own text is what antivirus heuristics take for a hidden payload.
+/// What is fed ahead of the command's script (`feed`): the command's own per-session variables (set,
+/// or cleared when it has none), then its working directory for PowerShell and for .NET. The values
+/// travel in the clear, as quoted literals: a script that decodes its own text is what antivirus
+/// heuristics take for a hidden payload.
 pub fn hand_off_prelude(env: &EnvSpec, cwd: &str) -> String {
-    let mut prelude: String = SCRATCH_KEYS
+    let mut prelude: String = HAND_OFF_KEYS
         .iter()
         .map(|key| match value_in(env, key) {
             Some(value) => format!("$env:{key} = {}; ", ps_quote(&value)),
@@ -102,22 +108,28 @@ impl Parked {
 
 #[derive(Default)]
 struct State {
-    parked: Option<Parked>,
-    /// A standby is being started: no second one is started beside it.
-    warming: bool,
+    parked: Vec<Parked>,
+    /// Standbys currently being started: `parked.len() + warming <= POOL_CAPACITY`.
+    warming: usize,
     /// Shutdown: nothing is parked any more.
     closed: bool,
 }
 
-/// The parked standby of one runtime.
+/// The parked standby pool of one runtime.
 #[derive(Default)]
 pub struct Standby {
     state: Mutex<State>,
     seq: AtomicU64,
-    /// Cancelled on shutdown so an in-flight standby warmup abandons promptly.
+    /// Cancelled on shutdown so in-flight standby warmups abandon promptly.
     cancel: tokio_util::sync::CancellationToken,
     /// Signalled whenever a standby is parked.
     parked_signal: tokio::sync::Notify,
+}
+
+impl Drop for Standby {
+    fn drop(&mut self) {
+        self.end();
+    }
 }
 
 impl Standby {
@@ -125,111 +137,138 @@ impl Standby {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// `takeWarmShellStandby`: the parked standby's handle when it can run a command of `shell` with `env`, `None` on
-    /// any miss. A standby that drifted is ended; either way the next one is started.
+    /// `takeWarmShellStandby`: a parked standby's handle when it can run a command of `shell` with
+    /// `env`, `None` on any miss. Dead or idle-expired standbys are ended; either way the pool
+    /// refills up to [`POOL_CAPACITY`].
     pub fn take(self: &Arc<Self>, processes: &Arc<dyn ProcessManager>, shell: &str, env: &EnvSpec) -> Option<ProcessHandle> {
         if disabled() {
             return None;
         }
         let wanted = signature(env);
-        let mut state = self.state();
-        let taken = match state.parked.take() {
-            Some(parked) if !parked.alive() => {
-                parked.end();
-                None
+        let limit = idle_limit();
+        let (taken, stale) = {
+            let mut state = self.state();
+            let mut stale = Vec::new();
+            let mut i = 0;
+            while i < state.parked.len() {
+                if state.parked[i].started.elapsed() > limit || !state.parked[i].alive() {
+                    stale.push(state.parked.remove(i));
+                } else {
+                    i += 1;
+                }
             }
-            Some(parked) if parked.shell != shell || parked.started.elapsed() > idle_limit() || parked.env != wanted => {
-                parked.end();
-                None
-            }
-            Some(parked) => {
-                parked.idle.abort();
-                Some(parked.handle)
-            }
-            None => None,
+            let taken = match state.parked.iter().position(|parked| parked.shell == shell && parked.env == wanted) {
+                Some(pos) => {
+                    let parked = state.parked.remove(pos);
+                    parked.idle.abort();
+                    Some(parked.handle)
+                }
+                None => {
+                    if !state.parked.is_empty() && state.parked.len() + state.warming >= POOL_CAPACITY {
+                        stale.push(state.parked.remove(0));
+                    }
+                    None
+                }
+            };
+            self.refill(&mut state, processes, shell, env, &wanted);
+            (taken, stale)
         };
-        self.refill(&mut state, processes, shell, env);
+        for parked in stale {
+            parked.end();
+        }
         taken
     }
 
-    /// `ensureWarmShellStandby`: starts the next standby beside the command, unless one is starting.
-    fn refill(self: &Arc<Self>, state: &mut State, processes: &Arc<dyn ProcessManager>, shell: &str, env: &EnvSpec) {
-        if state.warming || state.closed || state.parked.is_some() {
+    /// `ensureWarmShellStandby`: warms standbys beside the command until `parked + warming` reaches
+    /// [`POOL_CAPACITY`].
+    fn refill(self: &Arc<Self>, state: &mut State, processes: &Arc<dyn ProcessManager>, shell: &str, env: &EnvSpec, env_sig: &str) {
+        if state.closed {
+            return;
+        }
+        let missing = POOL_CAPACITY.saturating_sub(state.parked.len() + state.warming);
+        if missing == 0 {
             return;
         }
         // Spawned where the daemon runs, not in the command's folder, which a parked process would hold open.
         let Some(cwd) = std::env::current_dir().ok().and_then(|dir| AbsPath::new(&dir)) else { return };
-        state.warming = true;
-        let handle = ProcessHandle(format!("shell-standby-{}", self.seq.fetch_add(1, Ordering::Relaxed) + 1));
-        let request = SpawnRequest {
-            handle: handle.clone(),
-            command: CommandSpec::Shell { script: POWERSHELL_BOOTSTRAP.to_owned(), shell: Some(shell.to_owned()) },
-            cwd,
-            env: env.clone(),
-            pty: None,
-            stdin_piped: true,
-            output: OutputMode::Separate,
-            owner: ProcessOwner::Internal,
-            time_limit: None,
-            no_child_processes: false,
-        };
-        let (standby, processes, shell, env, cancel) = (Arc::clone(self), Arc::clone(processes), shell.to_owned(), signature(env), self.cancel.clone());
-        mixdog_rt::spawn("shell-standby", TaskClass::Work, async move {
-            let spawned = tokio::select! {
-                biased;
-                () = cancel.cancelled() => false,
-                () = mixdog_rt::time::sleep(Duration::from_secs(30)) => false,
-                res = processes.spawn(request) => res.is_ok(),
+        for _ in 0..missing {
+            state.warming += 1;
+            let handle = ProcessHandle(format!("shell-standby-{}", self.seq.fetch_add(1, Ordering::Relaxed) + 1));
+            let request = SpawnRequest {
+                handle: handle.clone(),
+                command: CommandSpec::Shell { script: POWERSHELL_BOOTSTRAP.to_owned(), shell: Some(shell.to_owned()) },
+                cwd: cwd.clone(),
+                env: env.clone(),
+                pty: None,
+                stdin_piped: true,
+                output: OutputMode::Separate,
+                owner: ProcessOwner::Internal,
+                time_limit: None,
+                no_child_processes: false,
             };
-            let mut state = standby.state();
-            state.warming = false;
-            if !spawned {
-                return;
-            }
-            if state.closed {
-                let _ = processes.kill(&handle);
-                return;
-            }
-            let idle = standby.end_when_idle(handle.clone());
-            state.parked = Some(Parked { handle, processes, shell, env, started: tokio::time::Instant::now(), idle });
-            drop(state);
-            standby.parked_signal.notify_waiters();
-        });
+            let (standby, processes, shell, env_sig, cancel) =
+                (Arc::clone(self), Arc::clone(processes), shell.to_owned(), env_sig.to_owned(), self.cancel.clone());
+            mixdog_rt::spawn("shell-standby", TaskClass::Work, async move {
+                let spawned = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => false,
+                    () = mixdog_rt::time::sleep(Duration::from_secs(30)) => false,
+                    res = processes.spawn(request) => res.is_ok(),
+                };
+                let mut state = standby.state();
+                state.warming = state.warming.saturating_sub(1);
+                if !spawned {
+                    return;
+                }
+                if state.closed || state.parked.len() >= POOL_CAPACITY {
+                    drop(state);
+                    let _ = processes.kill(&handle);
+                    return;
+                }
+                let idle = standby.end_when_idle(handle.clone());
+                state.parked.push(Parked { handle, processes, shell, env: env_sig, started: tokio::time::Instant::now(), idle });
+                drop(state);
+                standby.parked_signal.notify_waiters();
+            });
+        }
     }
 
-    /// Ends the standby `handle` once it has waited its time, if it is still the parked one.
+    /// Ends the standby `handle` once it has waited its time, if it is still parked.
     fn end_when_idle(self: &Arc<Self>, handle: ProcessHandle) -> tokio::task::AbortHandle {
         let standby = Arc::downgrade(self);
         mixdog_rt::spawn("shell-standby-idle", TaskClass::Work, async move {
             mixdog_rt::time::sleep(idle_limit()).await;
             let Some(standby) = standby.upgrade() else { return };
-            let mut state = standby.state();
-            if state.parked.as_ref().is_some_and(|parked| parked.handle == handle) {
-                let parked = state.parked.take().expect("the parked standby");
-                drop(state);
+            let parked = {
+                let mut state = standby.state();
+                state.parked.iter().position(|parked| parked.handle == handle).map(|pos| state.parked.remove(pos))
+            };
+            if let Some(parked) = parked {
                 parked.processes.kill(&parked.handle).ok();
             }
         })
         .abort_handle()
     }
 
-    /// Shutdown: the parked standby is ended and none is parked after it.
+    /// Shutdown: every parked standby is ended and none is parked after it.
     pub fn end(&self) {
         self.cancel.cancel();
-        let mut state = self.state();
-        state.closed = true;
-        if let Some(parked) = state.parked.take() {
-            drop(state);
-            parked.end();
+        let parked = {
+            let mut state = self.state();
+            state.closed = true;
+            std::mem::take(&mut state.parked)
+        };
+        for entry in parked {
+            entry.end();
         }
     }
 
-    /// The parked standby's handle, for tests.
+    /// A parked standby's handle, for tests.
     pub fn parked(&self) -> Option<ProcessHandle> {
-        self.state().parked.as_ref().map(|parked| parked.handle.clone())
+        self.state().parked.first().map(|parked| parked.handle.clone())
     }
 
-    /// The parked standby's handle once one is parked, for tests; the caller bounds the wait.
+    /// A parked standby's handle once one is parked, for tests; the caller bounds the wait.
     pub async fn wait_parked(&self) -> ProcessHandle {
         loop {
             let mut signal = std::pin::pin!(self.parked_signal.notified());
@@ -240,5 +279,132 @@ impl Standby {
             }
             signal.await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use async_trait::async_trait;
+    use mixdog_core_api::domain::common::EventSource;
+    use mixdog_core_api::domain::process::ProcessError;
+    use mixdog_core_api::domain::process::ProcessEvent;
+    use mixdog_core_api::domain::process::ProcessInfo;
+    use mixdog_core_api::domain::process::PtySize;
+    use mixdog_core_api::domain::process::SpawnedProcess;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct MockStandbyProcesses {
+        alive: Mutex<Vec<ProcessHandle>>,
+        spawned: Mutex<Vec<ProcessHandle>>,
+        killed: Mutex<Vec<ProcessHandle>>,
+    }
+
+    #[async_trait]
+    impl ProcessManager for MockStandbyProcesses {
+        async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
+            self.alive.lock().unwrap().push(request.handle.clone());
+            self.spawned.lock().unwrap().push(request.handle.clone());
+            Ok(SpawnedProcess { handle: request.handle, pid: 1 })
+        }
+
+        fn subscribe(&self, _handle: &ProcessHandle, _from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            Err(ProcessError::UnknownHandle)
+        }
+
+        fn subscribe_holding(&self, _handle: &ProcessHandle, _from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            Err(ProcessError::UnknownHandle)
+        }
+
+        async fn write_stdin(&self, _handle: &ProcessHandle, _bytes: Vec<u8>) -> Result<(), ProcessError> {
+            Ok(())
+        }
+
+        fn close_stdin(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
+            Ok(())
+        }
+
+        fn resize_pty(&self, _handle: &ProcessHandle, _size: PtySize) -> Result<(), ProcessError> {
+            Ok(())
+        }
+
+        fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+            self.alive.lock().unwrap().retain(|h| h != handle);
+            self.killed.lock().unwrap().push(handle.clone());
+            Ok(())
+        }
+
+        fn list(&self) -> Vec<ProcessInfo> {
+            self.alive
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|handle| ProcessInfo { handle: handle.clone(), pid: 1, owner: ProcessOwner::Internal, pty: None, exit: None })
+                .collect()
+        }
+    }
+
+    fn env_with_cwd(cwd: Option<&str>) -> EnvSpec {
+        let mut set = vec![("LANG".to_owned(), "C.UTF-8".to_owned()), ("TEMP".to_owned(), "C:\\scratch\\a".to_owned())];
+        let mut remove = Vec::new();
+        match cwd {
+            Some(dir) => set.push(("MIXDOG_SESSION_CWD".to_owned(), dir.to_owned())),
+            None => remove.push("MIXDOG_SESSION_CWD".to_owned()),
+        }
+        EnvSpec { inherit: false, set, remove }
+    }
+
+    #[tokio::test]
+    async fn standby_hits_warm_pool_across_session_cwd_and_updates_prelude() {
+        let _tokens = mixdog_rt::testing::tokens();
+        let mock = Arc::new(MockStandbyProcesses::default());
+        let processes: Arc<dyn ProcessManager> = mock.clone();
+        let standby = Arc::new(Standby::default());
+        let env_alpha = env_with_cwd(Some("C:\\work\\alpha"));
+        let env_beta = env_with_cwd(Some("C:\\work\\beta"));
+        let env_quote = env_with_cwd(Some("C:\\work\\it's worktree"));
+        let env_cleared = env_with_cwd(None);
+
+        assert_eq!(signature(&env_alpha), signature(&env_beta));
+        assert_eq!(signature(&env_alpha), signature(&env_quote));
+        assert_eq!(signature(&env_alpha), signature(&env_cleared));
+
+        // First cold take warms the full pool up to POOL_CAPACITY.
+        assert!(standby.take(&processes, "pwsh.exe", &env_alpha).is_none());
+        mixdog_rt::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let mut signal = std::pin::pin!(standby.parked_signal.notified());
+                signal.as_mut().enable();
+                if standby.state().parked.len() == POOL_CAPACITY {
+                    break;
+                }
+                signal.await;
+            }
+        })
+        .await
+        .expect("pool warmed to POOL_CAPACITY");
+
+        // Concurrent/multi-worktree callers with different MIXDOG_SESSION_CWD all get warm hits.
+        let mut handles = HashSet::new();
+        for env in [&env_alpha, &env_beta, &env_quote] {
+            let hit = standby.take(&processes, "pwsh.exe", env).expect("warm hit from pool");
+            assert!(handles.insert(hit), "each pooled standby handle is distinct");
+        }
+        assert!(mock.killed.lock().unwrap().is_empty(), "warm hits across cwds must not evict parked shells");
+
+        // Prelude updates and escapes MIXDOG_SESSION_CWD when present and clears it when absent.
+        let prelude_quote = hand_off_prelude(&env_quote, "C:\\work\\it's worktree");
+        assert!(prelude_quote.contains("$env:MIXDOG_SESSION_CWD = 'C:\\work\\it''s worktree'; "), "{prelude_quote}");
+        let prelude_cleared = hand_off_prelude(&env_cleared, "C:\\work\\beta");
+        assert!(prelude_cleared.contains("Remove-Item -LiteralPath 'Env:MIXDOG_SESSION_CWD' -ErrorAction SilentlyContinue; "), "{prelude_cleared}");
+
+        // Wait for at least one refilled standby and verify end() kills every parked standby.
+        let _ = mixdog_rt::time::timeout(Duration::from_secs(5), standby.wait_parked()).await.expect("pool refilled");
+        standby.end();
+        assert!(standby.parked().is_none());
+        assert!(!mock.killed.lock().unwrap().is_empty());
     }
 }

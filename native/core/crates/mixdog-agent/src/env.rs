@@ -785,6 +785,19 @@ pub trait Compactor: Send + Sync {
     /// Whether compacting to `budget_tokens` would shrink the transcript.
     async fn reduces(&self, request: &CompactRequest<'_>) -> bool;
 
+    /// Whether a negative (`false`) [`Self::reduces`] result for `(messages, budget_tokens, trigger)`
+    /// depends solely on those inputs and may be memoized across unchanged steps. Defaults to `false`
+    /// so wrappers that consult live external state (e.g., pending goal reminders) are never falsely memoized.
+    fn can_memoize_irreducible(&self) -> bool {
+        false
+    }
+
+    /// Like [`Self::reduces`], returning `Err(())` when the dry-run failed transiently so callers
+    /// treat the pass as non-reducing without caching the transient failure as irreducible.
+    async fn reduces_checked(&self, request: &CompactRequest<'_>) -> Result<bool, ()> {
+        Ok(self.reduces(request).await)
+    }
+
     /// Cancel-safe: dropping the future abandons the pass.
     async fn compact(&self, request: CompactRequest<'_>) -> Result<CompactOutput, CompactError>;
 

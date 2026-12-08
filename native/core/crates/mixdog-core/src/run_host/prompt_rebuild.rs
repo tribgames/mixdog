@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use mixdog_agent::compact::blob_reads::turn_cancel;
 use mixdog_core_api::domain::tool::ToolIo;
 use mixdog_core_prompt::prompt::compose::ProfileSkip;
+use mixdog_core_prompt::prompt::notice::OwnedSections;
 use mixdog_core_prompt::prompt::real_sources::RealSources;
 use mixdog_core_prompt::prompt::real_sources::SourceWants;
 use mixdog_core_session::session::UserCwd;
@@ -30,7 +31,10 @@ use super::prompt_session::PromptPaths;
 use super::prompt_session::SessionPrompt;
 use super::prompt_session::SessionPromptInput;
 use super::prompt_session::compose_session_prompt;
+use super::prompt_session::compose_session_prompt_sections;
 use super::prompt_session::read_session_prompt_files;
+use super::prompt_session::read_session_prompt_sections_files;
+use super::prompt_session::session_prompt_sections_wants;
 use super::prompt_session::session_prompt_wants;
 use super::route_surface::is_agent_owner;
 use super::tool_pool::model_surface::workflow_disallows_agent_tool;
@@ -38,6 +42,7 @@ use super::tool_surface::unused_model_edit_tool_name;
 use mixdog_core_prompt::prompt::probes::StartupObservations;
 
 /// What a rebuild is composed from, besides the settings the composer reads itself.
+#[derive(Clone)]
 pub struct RebuildRequest {
     /// The thread's header: its prompt identity, folder, owner and workflow as they stand.
     pub header: Header,
@@ -57,6 +62,13 @@ pub struct RebuildRequest {
 #[async_trait]
 pub trait PromptRebuild: Send + Sync + 'static {
     async fn rebuild(&self, request: RebuildRequest) -> Result<SessionPrompt, String>;
+
+    /// Lightweight prompt-settings sections without rebuilding the full prompt or running
+    /// shell/git/cwd startup probes. Returns `Ok(None)` when the implementation does not offer a
+    /// separate lightweight path (callers fall back to [`Self::rebuild`]).
+    async fn sections(&self, _request: &RebuildRequest) -> Result<Option<OwnedSections>, String> {
+        Ok(None)
+    }
 }
 
 /// `buildSkillManifest(collectPromptSkillsCached(cwd, config))`: the manifest of the skills a session working in `cwd` may see.
@@ -71,6 +83,7 @@ pub trait PromptSkills: Send + Sync + 'static {
 pub struct CatalogPromptSkills(pub Arc<SkillCatalog>);
 
 /// `buildSkillManifest(skills)` over an already filtered list.
+#[cfg(test)]
 fn manifest_of(skills: &[Skill]) -> String {
     let listed: Vec<&Skill> = skills.iter().collect();
     build_manifest(&listed)
@@ -79,8 +92,9 @@ fn manifest_of(skills: &[Skill]) -> String {
 #[async_trait]
 impl PromptSkills for CatalogPromptSkills {
     async fn manifest(&self, cwd: &str) -> Result<String, String> {
-        let visible = self.0.visible(Path::new(cwd)).await.map_err(|error| error.to_string())?;
-        Ok(manifest_of(&visible))
+        let visible = self.0.visible_skills(Path::new(cwd)).await.map_err(|error| error.to_string())?;
+        let listed: Vec<&Skill> = visible.iter().map(Arc::as_ref).collect();
+        Ok(build_manifest(&listed))
     }
 }
 
@@ -153,9 +167,8 @@ impl Owned {
     }
 }
 
-#[async_trait]
-impl PromptRebuild for ComposedPrompt {
-    async fn rebuild(&self, request: RebuildRequest) -> Result<SessionPrompt, String> {
+impl ComposedPrompt {
+    async fn prepare_owned(&self, request: RebuildRequest) -> Result<(Arc<Owned>, Option<String>), String> {
         let header = &request.header;
         let text = |key: &str| header.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
         let identity = header.get("promptIdentity").cloned().unwrap_or(Value::Null);
@@ -169,12 +182,31 @@ impl PromptRebuild for ComposedPrompt {
         let config = (self.config)();
         // `delegationDisabled(session, ownerIsAgent)` reads the workflow the session holds now.
         let delegation_free = !owner_is_agent && header.get("workflow").is_some_and(|workflow| workflow_disallows_agent_tool(workflow, agent_mode));
-        let core_memory = if owner_is_agent { String::new() } else { self.core_memory.load(&cwd, agent.as_deref().unwrap_or_default()).await };
+        let core_memory_fut = async {
+            if owner_is_agent {
+                String::new()
+            } else {
+                self.core_memory.load(&cwd, agent.as_deref().unwrap_or_default()).await
+            }
+        };
         // `opts.cwd || captureOriginalUserCwd()`.
-        let prompt_cwd =
-            if cwd.is_empty() { self.user_cwd.captured_cwd(None).await.map_err(|error| error.to_string())?.unwrap_or_default() } else { cwd.clone() };
-        let skill_manifest =
-            if tool_free_role || request.allow.as_ref().is_some_and(Vec::is_empty) { String::new() } else { self.skills.manifest(&cwd).await? };
+        let prompt_cwd_fut = async {
+            if cwd.is_empty() {
+                self.user_cwd.captured_cwd(None).await.map_err(|error| error.to_string()).map(Option::unwrap_or_default)
+            } else {
+                Ok(cwd.clone())
+            }
+        };
+        let skill_manifest_fut = async {
+            if tool_free_role || request.allow.as_ref().is_some_and(Vec::is_empty) {
+                Ok(String::new())
+            } else {
+                self.skills.manifest(&cwd).await
+            }
+        };
+        let (core_memory, prompt_cwd, skill_manifest) = tokio::join!(core_memory_fut, prompt_cwd_fut, skill_manifest_fut);
+        let prompt_cwd = prompt_cwd?;
+        let skill_manifest = skill_manifest?;
         let mut omit = request.denied.clone();
         omit.push(unused_model_edit_tool_name(&request.model).to_owned());
         // `summary?.name || summary?.id || null`: the workflow the notice names.
@@ -200,6 +232,14 @@ impl PromptRebuild for ComposedPrompt {
             config,
             request,
         });
+        Ok((owned, workflow_name))
+    }
+}
+
+#[async_trait]
+impl PromptRebuild for ComposedPrompt {
+    async fn rebuild(&self, request: RebuildRequest) -> Result<SessionPrompt, String> {
+        let (owned, workflow_name) = self.prepare_owned(request).await?;
         let reads = {
             let owned = owned.clone();
             Arc::new(move |paths: PromptPaths<'_>| read_session_prompt_files(&owned.input(), &paths))
@@ -217,6 +257,20 @@ impl PromptRebuild for ComposedPrompt {
         let mut composed = compose(&self.io, &self.probes, &self.observed, self.facts.clone(), &turn_cancel(), job).await?;
         composed.sections.workflow_name = workflow_name;
         Ok(composed)
+    }
+
+    async fn sections(&self, request: &RebuildRequest) -> Result<Option<OwnedSections>, String> {
+        let (owned, workflow_name) = self.prepare_owned(request.clone()).await?;
+        let reads = {
+            let owned = owned.clone();
+            Arc::new(move |paths: PromptPaths<'_>| read_session_prompt_sections_files(&owned.input(), &paths))
+        };
+        let wants = session_prompt_sections_wants(&owned.input());
+        let assemble = Arc::new(move |paths: PromptPaths<'_>, sources: &RealSources<'_>| compose_session_prompt_sections(&owned.input(), &paths, sources));
+        let job: ComposeJob<OwnedSections> = ComposeJob { wants, reads, assemble };
+        let mut sections = compose(&self.io, &self.probes, &self.observed, self.facts.clone(), &turn_cancel(), job).await?;
+        sections.workflow_name = workflow_name;
+        Ok(Some(sections))
     }
 }
 

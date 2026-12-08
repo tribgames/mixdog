@@ -28,12 +28,12 @@ use mixdog_rt::DurabilityIo;
 use mixdog_rt::InLane;
 use mixdog_rt::InteractiveIo;
 use mixdog_rt::LaneToken;
-use mixdog_statefile::IoLane;
 use mixdog_statefile::Opts;
-use mixdog_statefile::Peek;
 use mixdog_statefile::StateError;
 use serde::Serialize;
 use serde_json::Value;
+use sha2::Digest;
+use sha2::Sha256;
 use tokio_util::sync::CancellationToken;
 
 use super::action::GrantKey;
@@ -105,18 +105,37 @@ fn grant_opts() -> Opts {
 
 enum Read {
     Missing,
-    Table(GrantTable),
+    Table(Arc<GrantTable>),
     /// The file's text does not parse.
     Corrupt,
 }
 
-/// Reads and parses the file; touches nothing.
-fn read_file<L: IoLane>(lane: &InLane<L>, path: &Path) -> Result<Read, StoreError> {
-    Ok(match mixdog_statefile::peek(lane, path, None).map_err(io_error)? {
-        Peek::Value(doc) => Read::Table(table_of(&doc)),
-        Peek::Absent => Read::Missing,
-        Peek::Damaged(_) | Peek::Unsupported => Read::Corrupt,
-    })
+struct CachedTable {
+    digest: [u8; 32],
+    table: Arc<GrantTable>,
+}
+
+/// Reads `grants.json`, serving the cached table when the file's content hash matches.
+fn read_file_cached(_lane: &InLane<InteractiveIo>, path: &Path, cache: &std::sync::Mutex<Option<CachedTable>>) -> Result<Read, StoreError> {
+    let Some(bytes) = mixdog_statefile::read_content(path).map_err(io_error)? else {
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return Ok(Read::Missing);
+    };
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|c| c.digest == digest) {
+        return Ok(Read::Table(Arc::clone(&hit.table)));
+    }
+    match mixdog_statefile::parse_json_text(&bytes) {
+        Ok(doc) => {
+            let table = Arc::new(table_of(&doc));
+            *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedTable { digest, table: Arc::clone(&table) });
+            Ok(Read::Table(table))
+        }
+        Err(_) => {
+            *cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            Ok(Read::Corrupt)
+        }
+    }
 }
 
 /// The grants as the writer sees them: a damaged file is kept aside (under the file's lock, after
@@ -216,6 +235,8 @@ pub struct FileGrantStore {
     cancel: mixdog_rt::CancellationToken,
     /// Epoch ms stamped on a grant or audit line that carries none.
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Parsed `grants.json` cached by content SHA-256 so repeated `mode_for` checks skip JSON parsing.
+    cache: Arc<std::sync::Mutex<Option<CachedTable>>>,
     #[cfg(test)]
     corrupt_waiting: tokio::sync::Notify,
 }
@@ -242,6 +263,7 @@ impl FileGrantStore {
             durability,
             writes: mixdog_rt::Gate::new(),
             cancel: mixdog_rt::CancellationToken::new(),
+            cache: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(test)]
             corrupt_waiting: tokio::sync::Notify::new(),
         })
@@ -250,17 +272,19 @@ impl FileGrantStore {
     /// Readers never take the writer order unless the file looks damaged. Then (as Node's
     /// `atomic-file` recovery does) they take it, read again, and quarantine only if the file is
     /// still damaged: a writer may have repaired it since the first read.
-    async fn read_table(&self) -> Result<GrantTable, StoreError> {
+    async fn read_table(&self) -> Result<Arc<GrantTable>, StoreError> {
         let path = self.grants_path.clone();
-        match run(self.interactive, move |lane| read_file(lane, &path)).await? {
+        let cache = Arc::clone(&self.cache);
+        match run(self.interactive, move |lane| read_file_cached(lane, &path, &cache)).await? {
             Read::Table(table) => Ok(table),
-            Read::Missing => Ok(GrantTable::default()),
+            Read::Missing => Ok(Arc::new(GrantTable::default())),
             Read::Corrupt => {
                 #[cfg(test)]
                 self.corrupt_waiting.notify_waiters();
                 let _order = self.writes.enter(&self.cancel).await.map_err(|_| cancelled())?;
+                *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 let path = self.grants_path.clone();
-                run(self.durability, move |lane| load_locked(lane, &path)).await
+                Ok(Arc::new(run(self.durability, move |lane| load_locked(lane, &path)).await?))
             }
         }
     }
@@ -270,7 +294,7 @@ impl FileGrantStore {
     async fn update<R: Send + 'static>(&self, change: impl FnOnce(&mut GrantTable) -> (R, bool) + Send + 'static) -> Result<R, StoreError> {
         let _order = self.writes.enter(&self.cancel).await.map_err(|_| cancelled())?;
         let path = self.grants_path.clone();
-        run(self.durability, move |lane| {
+        let result = run(self.durability, move |lane| {
             let mut outcome = None;
             mixdog_statefile::update_json(
                 lane,
@@ -290,7 +314,9 @@ impl FileGrantStore {
             })?;
             Ok(outcome.expect("the mutator ran"))
         })
-        .await
+        .await;
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        result
     }
 
     /// Sets one row of the permission table (A236); `Ask` removes the grant.
@@ -633,5 +659,49 @@ mod tests {
         let only_a = store.read_audit(Some("a"), 1).await.expect("read");
         assert_eq!(only_a.len(), 1);
         assert_eq!(only_a[0].decision, "remembered");
+    }
+
+    #[tokio::test]
+    async fn cached_grant_table_serves_repeated_reads_and_invalidates_on_write() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = store_in(dir.path());
+        store.grant("bot", &comment(), ApprovalRemember::Agent, "Desktop").await.expect("grant");
+        assert_eq!(store.mode_for("bot", &comment(), false).await, Ok(PermissionMode::Allow));
+        let first_ptr = Arc::as_ptr(&store.cache.lock().unwrap().as_ref().expect("cache populated").table);
+        assert_eq!(store.mode_for("bot", &comment(), false).await, Ok(PermissionMode::Allow));
+        let second_ptr = Arc::as_ptr(&store.cache.lock().unwrap().as_ref().expect("cache hit").table);
+        assert_eq!(first_ptr, second_ptr, "unchanged grants.json must reuse cached Arc<GrantTable>");
+
+        let id = store.list_grants(Some("bot")).await.expect("list")[0].id.clone();
+        assert_eq!(store.revoke_grant(&id).await, Ok(true));
+        assert!(store.cache.lock().unwrap().is_none(), "write must invalidate grant cache");
+        assert_eq!(store.mode_for("bot", &comment(), false).await, Ok(PermissionMode::Ask));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::disallowed_types, reason = "test restores exact file mtime via std::fs::File::set_modified")]
+    async fn same_length_same_mtime_revocation_is_immediately_observed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = store_in(dir.path());
+        let key = GrantKey::Kind(ActionKind::Comment);
+        store.grant("bot", &key, ApprovalRemember::Agent, "Desktop").await.expect("grant");
+        assert_eq!(store.mode_for("bot", &key, false).await, Ok(PermissionMode::Allow));
+
+        let path = dir.path().join(GRANTS_FILE);
+        let orig_mtime = std::fs::metadata(&path).expect("meta").modified().expect("mtime");
+        let original = std::fs::read_to_string(&path).expect("read grants");
+        let rewritten = original.replacen("\"allow\"", "\"block\"", 1);
+        assert_ne!(rewritten, original);
+        assert_eq!(rewritten.len(), original.len(), "allow and block must have identical byte length");
+
+        std::fs::write(&path, &rewritten).expect("rewrite grants");
+        std::fs::File::options().write(true).open(&path).expect("open grants").set_modified(orig_mtime).expect("restore mtime");
+        assert_eq!(std::fs::metadata(&path).expect("meta after").modified().expect("mtime after"), orig_mtime);
+
+        assert_eq!(
+            store.mode_for("bot", &key, false).await,
+            Ok(PermissionMode::Block),
+            "same-length same-mtime allow->block rewrite must be observed immediately"
+        );
     }
 }

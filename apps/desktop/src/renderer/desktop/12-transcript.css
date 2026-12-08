@@ -217,7 +217,7 @@
    the keyboard changing height never resize it; its shell still ends at the
    dock's top edge and clips what runs on under the dock. The covered height is
    the timeline's bottom inset (transcript-list-dock-inset.ts), which the
-   scroller carries for its scrollbar track and scroll padding. */
+   scroller carries for its bottom spacer, scrollbar track and scroll padding. */
 .conversation > .transcript-shell {
   overflow: clip;
 }
@@ -294,44 +294,51 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
   padding: 44px 0 0;
   gap: 0;
 }
-/* Review chrome rides the SCROLLED thread (turn diffs), so a
-   late worker result grows scroll content the bottom anchor already owns
-   instead of resizing the viewport under the composer. */
+/* Normal-flow spacer virtualization: mounted rows flow naturally so streaming,
+   markdown parse, card toggles, and width rewraps lay out in one browser pass
+   without overlapping or clipping; off-window ranges live in top/bottom spacers. */
 .transcript-virtual-space {
   position: relative;
   width: 100%;
   flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
   /* The scrolling viewport already owns compositing. Promoting each pane's
      inner sizer creates independent layers that can present different scroll
      phases when a fast wheel ramp collides with the bottom boundary. */
   contain: layout style;
-  /* clip, not hidden: a hidden box is a scroll container, and a sticky code
-     header (22-markdown.css) would stick to this never-scrolled box instead
-     of the transcript. */
-  overflow: clip;
+}
+.transcript-virtual-spacer-top,
+.transcript-virtual-spacer-bottom {
+  flex: 0 0 auto;
+  width: 100%;
+  pointer-events: none;
 }
 .transcript-live-part {
   min-width: 0;
 }
 /* A live part whose first word has not been revealed yet holds its first
    line: its row takes no step above the band, so an empty part would be a
-   0px row (the virtualizer keeps its estimate for those) and the band would
-   jump when the first line lands. */
+   0px row and the band would jump when the first line lands. */
 .transcript-live-part[data-streaming-tail="true"] {
   min-height: 24px;
 }
 .transcript-virtual-row {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  /* Isolate each row's layout and style work without size/paint containment so
+     natural height measurement and sticky code headers stay intact. */
+  contain: layout style;
+}
+/* Active rows kept mounted outside the contiguous flow window stay out of
+   normal flow so they do not double-count height already held in spacers. */
+.transcript-virtual-row[data-pinned-outside="true"] {
   position: absolute;
   top: 0;
   left: 0;
   width: 100%;
-  box-sizing: border-box;
-  /* The row box is exactly the geometry the virtualizer believes in: content
-     that has not settled yet is clipped instead of pushing its neighbours. */
-  overflow: clip;
-  /* Isolate each row's layout and style work without size/paint containment so
-     virtualizer height measurement and sticky code headers stay intact. */
-  contain: layout style;
+  pointer-events: none;
 }
 .transcript-virtual-row:has([data-transcript-pending]) {
   min-height: var(--transcript-measured-height, 0px);

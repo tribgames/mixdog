@@ -283,7 +283,7 @@ pub struct BuildInputs<'a> {
     pub effort: Option<&'a EffortProjection>,
     /// Verdict cache for tool schemas; without one every build re-validates.
     pub schemas: Option<&'a SchemaMemo>,
-    /// The body's `prompt_cache_key` where the route derives it from the request's prefix (instructions, tools, effort,
+    /// The body's `prompt_cache_key` where the route derives it from the request's prefix (instructions, tools,
     /// service tier) as well as its own key.
     pub prompt_cache_key: Option<&'a dyn Fn(&super::cache_key::Prefix<'_>) -> String>,
     /// A later transport pass may strip a prefix, so the tool outputs must stand alone.
@@ -595,6 +595,34 @@ pub fn build_body(profile: &ResponsesProfile, inputs: &BuildInputs<'_>) -> Built
         }
     }
     BuiltRequest { body, excluded }
+}
+
+/// Computes the exact set of tool names that [`build_body`] puts in the wire `tools` array without lowering
+/// messages or serializing the request body.
+pub fn known_tool_names(
+    request: &ModelRequest,
+    lowering: ToolLowering,
+    custom_tools: bool,
+    tool_label: &str,
+    schemas: Option<&SchemaMemo>,
+) -> std::collections::HashSet<String> {
+    let fallback_memo = SchemaMemo::default();
+    let accepted = schemas.unwrap_or(&fallback_memo).accepted_wire_tools_except(
+        &request.tools,
+        Rule::OpenAi,
+        tool_label,
+        &mut |_| {},
+        &|tool| custom_tools && is_freeform(tool),
+    );
+    let mut tools: Vec<Value> = crate::providers::hosted::responses_tools(&request.options);
+    tools.extend(declare_tools(lowering, custom_tools, &accepted));
+    crate::providers::leak::tool_names_from_values(&tools, crate::providers::leak::ToolNames::Named)
+}
+
+impl ResponsesProfile {
+    pub fn known_tools(&self, request: &ModelRequest, schemas: Option<&SchemaMemo>) -> std::collections::HashSet<String> {
+        known_tool_names(request, self.tools, self.input.custom_tools, &self.tool_label, schemas)
+    }
 }
 
 /// `auto`, `none` and `required` go as they are; any other value names the

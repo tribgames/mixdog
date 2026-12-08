@@ -137,10 +137,10 @@ fn a_request_after_an_effort_change_keeps_every_byte_of_the_request_before_it() 
         assert_eq!(last[2], json!({ "role": "system", "content": [], "output_config": { "effort": "high" } }));
         assert_eq!(last[6], json!({ "role": "system", "content": [], "output_config": { "effort": "medium" } }));
         assert_eq!(last[5]["content"][0]["type"], "tool_result");
-        // The request sent right after the batch already ends on that control, behind its breakpoint.
+        // The request sent right after the batch already ends on that control, behind its breakpoints.
         let step = messages(&bodies[2]);
         assert_eq!(step.last(), Some(&last[6]));
-        assert_eq!(marked_blocks(&step), [(5, 0)]);
+        assert_eq!(marked_blocks(&step), [(4, 0), (5, 0)]);
     }
 }
 

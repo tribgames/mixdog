@@ -171,12 +171,16 @@ codegen-units = 16
 panic = "abort"
 
 # The build `update:dev:fast` installs on the PC that builds it (apps/desktop/scripts/dev-update-windows.ps1): release
-# with more codegen units, for a shorter build. Never CI or a published build. Cargo sets a build script's PROFILE to
-# `release` for any profile inheriting it, so build-support/dev_only.rs refuses the development-only features here as in
-# `release`.
+# with opt-level 1 for workspace crates and more codegen units, for a shorter build, while keeping dependencies at
+# opt-level 3. Never CI or a published build. Cargo sets a build script's PROFILE to `release` for any profile
+# inheriting it, so build-support/dev_only.rs refuses the development-only features here as in `release`.
 [profile.release-local]
 inherits = "release"
+opt-level = 1
 codegen-units = 64
+
+[profile.release-local.package."*"]
+opt-level = 3
 
 # The relay is one server for every user: a panic in one connection's handler is answered (500, a dead socket, a logged
 # frame) and the others go on, so it unwinds. Every build of the shipped relay names this profile

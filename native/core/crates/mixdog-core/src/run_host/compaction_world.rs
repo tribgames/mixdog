@@ -377,6 +377,7 @@ pub(crate) mod tests {
             processes: Arc::new(MockProcessManager::default()),
             progress: Arc::new(MockProgress::default()),
             io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+            ledger: Arc::new(|| None),
         });
         CompactionServices {
             config,
@@ -458,7 +459,7 @@ pub(crate) mod tests {
     struct Asked;
     #[async_trait]
     impl AgentAsk for Asked {
-        async fn ask(&self, model: &str, system: &str, prompt: &str) -> Result<AgentAnswer, String> {
+        async fn ask(&self, model: &str, _effort: Option<&str>, system: &str, prompt: &str) -> Result<AgentAnswer, String> {
             Ok(AgentAnswer { text: format!("{AGENT}|{model}|{system}|{prompt}"), stop_reason: Some("end_turn".to_owned()), ..Default::default() })
         }
     }

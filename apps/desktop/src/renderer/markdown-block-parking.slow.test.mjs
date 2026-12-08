@@ -426,11 +426,14 @@ test('a long code block keeps only the lines near the reader in the DOM', async 
     whole: await page.evaluate('window.codeOf("whole")'),
     parked: await page.evaluate('window.codeOf("parked")'),
   });
-  await page.evaluate(`
+  await page.evaluate(`(async () => {
     const root = window.codeRoot(${CODE_LINES});
     window.renderReply('whole', [root], false);
     window.renderReply('parked', [root], true);
-    window.frames()`);
+    await window.frames();
+    // .transcript-virtual-row flows below the 500px top spacer, so scrollTop=500 is the top of the reply.
+    await window.scrollBoth(500);
+  })()`);
   assert.deepEqual(errors, [], 'both replies rendered');
 
   const first = await code();
@@ -534,11 +537,14 @@ test('code inside a list returns from the parked list with its lines parked', as
     whole: await page.evaluate('window.codeOf("whole")'),
     parked: await page.evaluate('window.codeOf("parked")'),
   });
-  await page.evaluate(`
+  await page.evaluate(`(async () => {
     const root = window.codeRoot(${lines}, { listed: true });
     window.renderReply('whole', [root], false);
     window.renderReply('parked', [root], true);
-    window.frames()`);
+    await window.frames();
+    // .transcript-virtual-row flows below the 500px top spacer, so scrollTop=500 is the top of the reply.
+    await window.scrollBoth(500);
+  })()`);
   const first = await code();
   assert.ok(first.parked.stretches.some(Boolean), 'the lines of code inside a list park');
   sameCode(first.whole, first.parked, 'at the top');

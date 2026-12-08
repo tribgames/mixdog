@@ -93,10 +93,12 @@ export function useTranscriptHistoryFill(
           })
         : null;
     const check = (): void => {
-      checkedAt.current = revisionRef.current;
       // No timeline yet, no rows to fill: the extent would come from a forced
       // layout of an empty pane. The row count that mounts it checks again.
-      if (!transcriptScrollGeometryRegistered(root)) return;
+      if (!transcriptScrollGeometryRegistered(root)) {
+        checkedAt.current = revisionRef.current;
+        return;
+      }
       const next = root.querySelector('.transcript-virtual-space');
       if (observer && next !== space) {
         if (space) observer.unobserve(space);
@@ -106,11 +108,13 @@ export function useTranscriptHistoryFill(
       const extent = transcriptScrollExtent(root);
       if (visibleOnly) {
         if (extent.viewportHeight <= 0) return;
+        checkedAt.current = revisionRef.current;
         overflowing = extent.maxScrollTop >= 1;
         if (overflowing) return;
         requestRef.current();
         return;
       }
+      checkedAt.current = revisionRef.current;
       overflowing = extent.maxScrollTop > transcriptHistoryLead(extent.viewportHeight);
       if (overflowing) return;
       if (extent.maxScrollTop > TRANSCRIPT_HISTORY_TOP_PX) {

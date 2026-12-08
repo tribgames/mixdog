@@ -18,8 +18,6 @@ use crate::providers::compat::CompatConfig;
 use crate::providers::compat::CompatProfile;
 use crate::providers::compat::chat::ChatDecoder;
 use crate::providers::compat::profile::CredentialKind;
-use crate::providers::leak::ToolNames;
-use crate::providers::leak::body_tool_names;
 
 /// A Vertex model id resolved to its publisher, id and wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,8 +169,7 @@ pub struct MaasDecoder {
 
 pub fn decoder(request: &ModelRequest, model: &VertexModel) -> MaasDecoder {
     let engine = engine("");
-    let sent = engine_request(request, model);
-    let known = body_tool_names(&engine, &sent, ToolNames::Chat);
+    let known = engine.known_tools_for_model(&model.qualified(), request);
     MaasDecoder {
         inner: ChatDecoder::new(engine.profile().clone(), mixdog_protocol::ProviderId::from("vertex-ai")).with_known_tools(known),
         pricing_model: model.qualified(),

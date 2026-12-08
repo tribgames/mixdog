@@ -225,6 +225,9 @@ struct Child {
 }
 
 fn run_child(args: &Args, root: &Path, excluded: &[PathBuf], env: &Env<'_>) -> Child {
+    if super::cache::is_cancelled(env.cancel) {
+        return Child { text: format!("Error: {}", super::cache::CANCELLED_ERR), roots: Vec::new(), complete: false };
+    }
     match run_scoped(args, root, env, excluded) {
         Ok(answer) => {
             if args.mode == "callers" && args.depth.unwrap_or(1.0) >= 2.0 {

@@ -171,9 +171,9 @@ enum Job {
     /// The session's snapshots as they are when the job runs (`persistScopeSync`), with the changes unwritten then.
     Flush { scope: String },
     /// A released session's last content, or its deletion (`releaseReadSnapshotScope`), and the changes it writes.
-    Save { scope: String, json: Option<String>, marks: Vec<u64> },
-    /// A forgotten path leaves every persisted file (`deleteReadSnapshotPathEverywhere`).
-    Sweep { path: String, mark: u64 },
+    Save { scope: String, files: Option<Vec<(String, Snapshot)>>, marks: Vec<u64> },
+    /// Forgotten paths leave every persisted file (`deleteReadSnapshotPathEverywhere`).
+    SweepBatch { paths: Vec<String>, mark: u64 },
 }
 
 /// Where a session's snapshots survive a restart: `read-snapshots/<scope>.json` under the plugin
@@ -261,13 +261,64 @@ fn next_snapshot(identity: FileVersion, meta: &SnapshotMeta, prior: Option<&Snap
     next
 }
 
-fn sweep_persisted_path(store: &dyn SnapshotPersist, path: &str) {
+fn json_escaped_inner(value: &str) -> String {
+    let encoded = serde_json::to_string(value).expect("string serializes to JSON");
+    encoded[1..encoded.len() - 1].to_owned()
+}
+
+#[cfg(windows)]
+fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    let first_lo = needle[0].to_ascii_lowercase();
+    let first_hi = needle[0].to_ascii_uppercase();
+    let end = haystack.len() - needle.len();
+    for i in 0..=end {
+        let b = haystack[i];
+        if (b == first_lo || b == first_hi) && haystack[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Fast raw-text pre-check before JSON deserialization: returns `false` only when it is impossible
+/// for any JSON object key in `text` to match any canonical path in `escaped_paths`.
+fn may_contain_any_path(text: &str, escaped_paths: &[String]) -> bool {
+    if !text.is_ascii() || text.contains("\\u") || text.contains("\\/") {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        escaped_paths.iter().any(|needle| needle.is_ascii() && contains_ascii_ci(text.as_bytes(), needle.as_bytes()))
+    }
+    #[cfg(not(windows))]
+    {
+        escaped_paths.iter().any(|needle| text.contains(needle.as_str()))
+    }
+}
+
+fn sweep_persisted_paths(store: &dyn SnapshotPersist, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let escaped: Vec<String> = paths.iter().map(|p| json_escaped_inner(p)).collect();
     for scope in store.scopes() {
         let Some(text) = store.load(&scope) else { continue };
+        if !may_contain_any_path(&text, &escaped) {
+            continue;
+        }
         let Ok(JsonValue::Object(mut obj)) = serde_json::from_str::<JsonValue>(&text) else { continue };
         // A file persisted by an earlier build holds the key as it was spelled.
         let rows = obj.len();
-        obj.retain(|key, _| canonical_key(key) != path);
+        obj.retain(|key, _| {
+            let canonical = canonical_key(key);
+            !paths.iter().any(|target| target == &canonical)
+        });
         if obj.len() == rows {
             continue;
         }
@@ -815,6 +866,80 @@ mod tests {
         let left = disk.0.lock().unwrap().clone();
         assert_eq!(left, [("a".to_owned(), r#"{"/b":{"mtimeMs":2,"size":2},"/c":{"mtimeMs":3,"size":3}}"#.to_owned())]);
     }
+
+    struct CountingPersist {
+        files: Mutex<Vec<(String, String)>>,
+        scopes_calls: std::sync::atomic::AtomicUsize,
+        saved_scopes: Mutex<Vec<String>>,
+    }
+
+    impl SnapshotPersist for CountingPersist {
+        fn load(&self, scope: &str) -> Option<String> {
+            self.files.lock().unwrap().iter().find(|(s, _)| s == scope).map(|(_, j)| j.clone())
+        }
+        fn scopes(&self) -> Vec<String> {
+            self.scopes_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.files.lock().unwrap().iter().map(|(s, _)| s.clone()).collect()
+        }
+        fn save(&self, scope: &str, json: Option<&str>) {
+            self.saved_scopes.lock().unwrap().push(scope.to_owned());
+            let mut files = self.files.lock().unwrap();
+            files.retain(|(s, _)| s != scope);
+            if let Some(json) = json {
+                files.push((scope.to_owned(), json.to_owned()));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn batched_sweep_skips_untouched_persisted_files_without_rewriting() {
+        let untouched = r#"{"/keep/one.rs":{"mtimeMs":1,"size":10}}"#.to_owned();
+        let partial = r#"{"/del/a.rs":{"mtimeMs":1,"size":10},"/keep/two.rs":{"mtimeMs":2,"size":20}}"#.to_owned();
+        let emptied = r#"{"/del/b.rs":{"mtimeMs":1,"size":10}}"#.to_owned();
+        let store = Arc::new(CountingPersist {
+            files: Mutex::new(vec![("untouched".to_owned(), untouched.clone()), ("partial".to_owned(), partial), ("emptied".to_owned(), emptied)]),
+            scopes_calls: std::sync::atomic::AtomicUsize::new(0),
+            saved_scopes: Mutex::new(Vec::new()),
+        });
+        let state = persistent(store.clone());
+        state.forget_paths(&["/del/a.rs", "/del/b.rs"]);
+        state.settle().await;
+
+        assert_eq!(store.scopes_calls.load(std::sync::atomic::Ordering::SeqCst), 1, "batched forget_paths must scan persisted scopes once");
+        let saved = store.saved_scopes.lock().unwrap().clone();
+        assert!(!saved.iter().any(|s| s == "untouched"), "untouched persisted session must not be rewritten: {saved:?}");
+        assert!(saved.iter().any(|s| s == "partial") && saved.iter().any(|s| s == "emptied"), "{saved:?}");
+        let files = store.files.lock().unwrap().clone();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files.iter().find(|(s, _)| s == "untouched").map(|(_, j)| j.as_str()), Some(untouched.as_str()));
+        assert_eq!(files.iter().find(|(s, _)| s == "partial").map(|(_, j)| j.as_str()), Some(r#"{"/keep/two.rs":{"mtimeMs":2,"size":20}}"#));
+        assert!(files.iter().all(|(s, _)| s != "emptied"));
+    }
+
+    #[tokio::test]
+    async fn sweep_does_not_skip_persisted_files_with_unicode_case_folding_characters() {
+        // Kelvin sign (U+212A) folds to ASCII 'k' under `to_lowercase()` on Windows.
+        let persisted = "{\"/dir/\u{212a}ey.txt\":{\"mtimeMs\":1,\"size\":10}}".to_owned();
+        let escaped = vec![json_escaped_inner("/dir/key.txt")];
+        assert!(
+            may_contain_any_path(&persisted, &escaped),
+            "non-ASCII persisted content must take the conservative full JSON-parse path"
+        );
+        let store = Arc::new(CountingPersist {
+            files: Mutex::new(vec![("kelvin".to_owned(), persisted.clone())]),
+            scopes_calls: std::sync::atomic::AtomicUsize::new(0),
+            saved_scopes: Mutex::new(Vec::new()),
+        });
+        let state = persistent(store.clone());
+        state.forget_paths(&["/dir/key.txt"]);
+        state.settle().await;
+        let files = store.files.lock().unwrap().clone();
+        if cfg!(windows) {
+            assert!(files.is_empty(), "Windows sweep must fold U+212A to 'k' and remove the entry: {files:?}");
+        } else {
+            assert_eq!(files.len(), 1, "Unix paths remain distinct bytes");
+        }
+    }
 }
 
 /// libuv's `mtimeMs`: seconds times 1000 plus the nanoseconds over 1e6.
@@ -909,7 +1034,7 @@ impl Shared {
                     let _ = reply.send(None);
                 }
                 Job::Save { marks, .. } => marks.into_iter().for_each(|mark| self.marks.withdrawn(mark)),
-                Job::Sweep { mark, .. } => self.marks.withdrawn(mark),
+                Job::SweepBatch { mark, .. } => self.marks.withdrawn(mark),
                 Job::Flush { .. } => {}
             }
             return;
@@ -950,26 +1075,36 @@ impl Shared {
                     let _ = reply.send(text);
                 }
                 Job::Flush { scope } => {
-                    let (json, marks) = {
+                    let (files, marks) = {
                         let mut inner = self.lock();
-                        let json = inner.scopes.iter().find(|s| s.key == scope).map(|s| files_to_json(&s.files));
-                        (json, inner.take_unwritten(&scope))
+                        let files = inner.scopes.iter().find(|s| s.key == scope).map(|s| s.files.clone());
+                        (files, inner.take_unwritten(&scope))
                     };
                     // A session released since the flush was asked for has its own save queued, with its changes.
-                    match json {
-                        Some(json) => {
-                            let ran = persist.run(move |store| store.save(&scope, json.as_deref())).await;
+                    match files {
+                        Some(files) => {
+                            let ran = persist
+                                .run(move |store| {
+                                    let json = files_to_json(&files);
+                                    store.save(&scope, json.as_deref())
+                                })
+                                .await;
                             self.report(&marks, ran);
                         }
                         None => marks.into_iter().for_each(|mark| self.marks.withdrawn(mark)),
                     }
                 }
-                Job::Save { scope, json, marks } => {
-                    let ran = persist.run(move |store| store.save(&scope, json.as_deref())).await;
+                Job::Save { scope, files, marks } => {
+                    let ran = persist
+                        .run(move |store| {
+                            let json = files.as_deref().and_then(files_to_json);
+                            store.save(&scope, json.as_deref())
+                        })
+                        .await;
                     self.report(&marks, ran);
                 }
-                Job::Sweep { path, mark } => {
-                    let ran = persist.run(move |store| sweep_persisted_path(store, &path)).await;
+                Job::SweepBatch { paths, mark } => {
+                    let ran = persist.run(move |store| sweep_persisted_paths(store, &paths)).await;
                     self.report(&[mark], ran);
                 }
             }
@@ -993,10 +1128,10 @@ impl Shared {
         inner.timers.retain(|(s, _)| *s != key);
         inner.outbox.retain(|job| !matches!(job, Job::Flush { scope } if *scope == key));
         inner.hydrated.retain(|k| *k != key);
-        let json = if delete { None } else { files_to_json(&released.files) };
+        let files = (!delete).then_some(released.files);
         let mut marks = inner.take_unwritten(&key);
         marks.push(self.marks.accept());
-        self.enqueue(inner, Job::Save { scope: key, json, marks });
+        self.enqueue(inner, Job::Save { scope: key, files, marks });
     }
 
     /// Scope access order: the used scope moves to the end; past 32 the oldest is released.
@@ -1282,7 +1417,7 @@ impl ReadState {
                 inner.hydrated.retain(|k| k != scope);
                 let mut marks = inner.take_unwritten(scope);
                 marks.push(self.shared.marks.accept());
-                self.shared.enqueue(&mut inner, Job::Save { scope: scope.to_owned(), json: None, marks });
+                self.shared.enqueue(&mut inner, Job::Save { scope: scope.to_owned(), files: None, marks });
             }
         }
     }
@@ -1315,26 +1450,37 @@ impl ReadState {
     /// `clearReadSnapshotForPath`: the path's cached answers and every session's snapshot of it,
     /// in memory and in every persisted file.
     pub fn forget_path(&self, path: &str) {
-        self.invalidate(&[path]);
-        self.sweep_path(path);
+        self.forget_paths(&[path]);
     }
 
-    /// `forget_path` for a caller that already invalidated the path (and so signalled it).
-    pub(super) fn sweep_path(&self, path: &str) {
-        let path = canonical_key(path);
-        let path = path.as_str();
+    /// Batched [`forget_path`](Self::forget_path): invalidates all `paths` and queues one sweep
+    /// across persisted session files.
+    pub fn forget_paths(&self, paths: &[&str]) {
+        if paths.is_empty() {
+            return;
+        }
+        self.invalidate(paths);
+        self.sweep_paths(paths);
+    }
+
+    /// `forget_paths` for a caller that already invalidated the paths (and so signalled them).
+    pub(super) fn sweep_paths(&self, paths: &[&str]) {
+        if paths.is_empty() {
+            return;
+        }
+        let canonical: Vec<String> = paths.iter().map(|p| canonical_key(p)).collect();
         let touched: Vec<String> = {
             let mut inner = self.shared.lock();
             let mut touched = Vec::new();
             for s in &mut inner.scopes {
                 let before = s.files.len();
-                s.files.retain(|(p, _)| p != path);
+                s.files.retain(|(p, _)| !canonical.iter().any(|target| target == p));
                 if s.files.len() != before {
                     touched.push(s.key.clone());
                 }
             }
             let mark = self.shared.marks.accept();
-            self.shared.enqueue(&mut inner, Job::Sweep { path: path.to_owned(), mark });
+            self.shared.enqueue(&mut inner, Job::SweepBatch { paths: canonical, mark });
             touched
         };
         for key in touched {

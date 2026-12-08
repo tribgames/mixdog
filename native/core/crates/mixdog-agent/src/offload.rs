@@ -16,11 +16,11 @@ use crate::result_kind::ResultKind;
 use crate::result_kind::classify_result_kind;
 
 pub const OFFLOAD_PREFIX: &str = "[tool output offloaded:";
-pub(crate) const DEFAULT_THRESHOLD: usize = 50_000;
+pub const DEFAULT_THRESHOLD: usize = 50_000;
 const GREP_THRESHOLD: usize = 20_000;
 const SHELL_SESSION_THRESHOLD: usize = 30_000;
-const MESSAGE_MAX: usize = 200_000;
-const MIN_PART: usize = 2_000;
+pub const MESSAGE_MAX: usize = 200_000;
+pub const MIN_PART: usize = 2_000;
 const PREVIEW: usize = 512;
 const GIT_PREVIEW: usize = 8_000;
 
@@ -93,11 +93,11 @@ pub trait ImageIntake: Send + Sync {
     async fn store_blob(&self, reference: &str, name: &str) -> Option<(String, String)>;
 }
 
-fn aggregate_excluded(tool: &str) -> bool {
+pub fn aggregate_excluded(tool: &str) -> bool {
     matches!(tool.to_lowercase().as_str(), "shell" | "task" | "read" | "head" | "tail" | "diff" | "skill" | "skill_view" | "skills_list")
 }
 
-fn u16_len(s: &str) -> usize {
+pub fn u16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
@@ -148,7 +148,7 @@ fn build_preview(text: &str, max: usize) -> (String, bool) {
 
 /// One text body replaced by its pointer and preview; unchanged when it did
 /// not persist (persistence is the reduction's commit point).
-async fn offload_text(store: &dyn ArtifactStore, tool: &str, text: &str) -> Option<String> {
+pub async fn offload_text(store: &dyn ArtifactStore, tool: &str, text: &str) -> Option<String> {
     let artifact = store.persist(text).await?;
     // git offloads were fetched from the preview most of the time, so git
     // keeps a head and tail large enough to answer from directly.
@@ -204,7 +204,7 @@ fn offloadable_len(content: &Content) -> usize {
 
 /// Whether the result's own text reads as an error (`classifyResultKind(text) === 'error'`): the convention is read from
 /// the very start of the body, whatever the call's recorded kind says.
-fn reads_as_error(text: &str) -> bool {
+pub fn reads_as_error(text: &str) -> bool {
     classify_result_kind(text, "") == ResultKind::Error
 }
 
@@ -369,7 +369,7 @@ mod tests {
 /// Characters a tool's result may keep inline (`usize::MAX`: never offloaded).
 /// Read-like tools bound themselves; shell and task already cap and name
 /// their full log on disk.
-fn threshold(tool: &str) -> usize {
+pub fn threshold(tool: &str) -> usize {
     match tool.to_lowercase().as_str() {
         "read" | "head" | "tail" | "diff" | "skill" | "skill_view" | "skills_list" | "shell" | "task" => usize::MAX,
         "grep" => GREP_THRESHOLD,
@@ -469,9 +469,7 @@ async fn planned_offload(store: &dyn ArtifactStore, tool: &str, content: &Conten
 /// Per-tool limits first, then the message-level budget across the batch's
 /// remaining text results: largest first, ties preferring the latest result.
 pub async fn offload_batch(store: &dyn ArtifactStore, entries: &mut [BatchEntry]) {
-    for entry in entries.iter_mut() {
-        offload_in_place(store, &entry.tool, &mut entry.content, false).await;
-    }
+    futures::future::join_all(entries.iter_mut().map(|entry| offload_in_place(store, &entry.tool, &mut entry.content, false))).await;
     let eligible = |e: &BatchEntry| !aggregate_excluded(&e.tool);
     let mut total: usize = entries.iter().filter(|e| eligible(e)).map(|e| inline_len(&e.content)).sum();
     let mut attempted = vec![false; entries.len()];

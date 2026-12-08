@@ -11,5 +11,6 @@ runs:
   steps:
     - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
       with:
-        node-version: "22"
+        # >=22.22.3 enables tsx's in-thread module.registerHooks; stay on the 22.x LTS line.
+        node-version: ">=22.22.3 <23"
         package-manager-cache: false

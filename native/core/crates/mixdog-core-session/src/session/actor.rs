@@ -1222,6 +1222,8 @@ pub(crate) enum Inbox {
     /// [`Inbox::IdleDue`] for a caller that waits for the decision: answered once the thread stays loaded or has left the
     /// directory (an archive of a tree lets go of what it opened before the next tree starts).
     IdleRelease(oneshot::Sender<()>),
+    /// Cold-record release: unloads an idle thread only if no `for_use` open promoted it.
+    ColdRelease(oneshot::Sender<()>),
 }
 
 /// A route move waiting for its new route's context status: applied, with those figures, when the read returns.
@@ -1474,9 +1476,11 @@ pub(in crate::session) enum JobDone {
         tx: Waiter,
         result: Result<Value, CoreError>,
     },
-    /// A side question's answer (`thread/askSide`); `background`: one the client asked on its own.
+    /// A side question's answer (`thread/askSide`); `background`: one the client asked on its own,
+    /// bound to the `generation` that started it.
     SideAnswered {
         background: bool,
+        generation: u64,
         op: Option<OpId>,
         tx: Waiter,
         result: Result<Value, CoreError>,
@@ -2015,6 +2019,8 @@ pub(crate) struct SessionActor {
     /// The releases waiting for the idle decision they asked for ([`Inbox::IdleRelease`]): answered once the thread stays, or has
     /// left the directory; dropped with the actor.
     idle_acks: Vec<oneshot::Sender<()>>,
+    /// Cold-record releases waiting for the idle decision ([`Inbox::ColdRelease`]): cancelled if a `for_use` open promotes the thread.
+    cold_acks: Vec<oneshot::Sender<()>>,
     /// Lets the directory start close work only after the previous actor has disposed of its runtime.
     unload_stopped: Option<oneshot::Sender<()>>,
     /// What an archive preparation of this thread must not cross, as the last step left it ([`super::archive_trees::RetentionMark`]).
@@ -2529,6 +2535,7 @@ impl SessionActor {
             receipts_shed_at: None,
             receipts_unlistable: false,
             idle_acks: Vec::new(),
+            cold_acks: Vec::new(),
             unload_stopped: None,
             retention_seen: None,
             goal_deferred: false,
@@ -2681,7 +2688,7 @@ impl SessionActor {
                 self.unload_due = false;
                 if self.tombstoned {
                     self.try_unload();
-                } else if self.idle_evict_at.is_none() || !self.idle_acks.is_empty() {
+                } else if self.idle_evict_at.is_none() || !self.idle_acks.is_empty() || !self.cold_acks.is_empty() {
                     self.on_idle_evict();
                 }
             }
@@ -2827,6 +2834,9 @@ impl SessionActor {
     }
 
     fn accept_record_with_final(&mut self, record: Record, class: Class, display: Display, notes: Vec<Note>, effects: Vec<Effect>, turn_final: bool) -> u64 {
+        if matches!(&record, Record::Queue(queue) if matches!(queue.action, QueueAction::Enqueue | QueueAction::Prioritize)) {
+            self.restored_queue = false;
+        }
         let record = Arc::new(record);
         // Rows leave the model context with a compaction or a rewind; a call enters it with the assistant row that makes it.
         let rows_leave = matches!(&*record, Record::Compacted(_) | Record::Rewind(_));
@@ -3439,7 +3449,7 @@ impl SessionActor {
             JobDone::StopDurable { sid, result } => self.stop_durable(&sid, result),
             JobDone::RetryProvenance(wait) => self.retry_provenance_read(wait),
             JobDone::Replied { op, tx, result } => self.replied(op, tx, result),
-            JobDone::SideAnswered { background, op, tx, result } => self.side_answered(background, op, tx, result),
+            JobDone::SideAnswered { background, generation, op, tx, result } => self.side_answered(background, generation, op, tx, result),
             JobDone::Compacted { id, op, tx, result, recover, requested } => self.compacted(id, op, tx, result, recover, requested),
             JobDone::CompactionEnded(id) => {
                 self.compactions = self.compactions.saturating_sub(1);
@@ -6289,6 +6299,14 @@ impl SessionActor {
                 self.idle_acks.push(ack);
                 self.on_idle_evict();
             }
+            Inbox::ColdRelease(ack) => {
+                if self.cell.opened_for_use.load(SeqCst) {
+                    let _ = ack.send(());
+                } else {
+                    self.cold_acks.push(ack);
+                    self.on_idle_evict();
+                }
+            }
             Inbox::StoredPatch { req, tx, attempt } => self.stored_patch(req, tx, attempt),
             Inbox::Request { req, tx } => {
                 let tx = match &req.op {
@@ -6559,13 +6577,23 @@ impl SessionActor {
         self.compactions as usize > self.given_up.len()
     }
 
-    /// Whether a completion may wake this idle thread: the session did not turn
-    /// `autoWakeCompletions` off (`infrastructure.mjs:154`, default on at
-    /// `runtime-core.mjs:31`), its owner is not closing (`notification-bus.mjs:27-31`), and its
-    /// last turn did not stop on provider quota: a wake would fail the same way, so the
-    /// completion waits for that turn's retry or the user's next message.
+    /// A closed session or a worker whose tombstone blocks work (`blocks_work`) cannot auto-wake
+    /// on a completion notification; a revived worker carrying an older tombstone can still wake.
+    fn header_terminal_for_wake(header: &Header) -> bool {
+        header.get("closed") == Some(&Value::Bool(true))
+            || header.get("status").and_then(Value::as_str).is_some_and(|status| status.eq_ignore_ascii_case("closed"))
+            || header.get("worker").and_then(Value::as_object).is_some_and(|worker| {
+                worker.get("tombstone").and_then(Value::as_object).is_some_and(|tombstone| super::agent_registry::rows::blocks_work(worker, Some(tombstone)))
+            })
+    }
+
+    /// Whether a completion may wake this idle thread: the session is not closing or terminal,
+    /// `autoWakeCompletions` is not off (`infrastructure.mjs:154`, default on at
+    /// `runtime-core.mjs:31`), and its last turn did not stop on provider quota: a wake would fail
+    /// the same way, so the completion waits for that turn's retry or the user's next message.
     fn completion_wake(&self) -> bool {
         !self.cell.closed.load(SeqCst)
+            && !Self::header_terminal_for_wake(&self.acked.header)
             && self.acked.header.get(super::session_options::AUTO_WAKE_COMPLETIONS) != Some(&Value::Bool(false))
             && !self.quota_stopped()
     }
@@ -6576,6 +6604,9 @@ impl SessionActor {
         let DeferredStart { input, mut body, op_ref, reply, prompt, wake, retried: _, work } = start;
         // A turn ran: the thread keeps `idleEvictMs` from here on (`arm_idle_evict`).
         self.only_read = false;
+        if !work.qids.is_empty() {
+            self.restored_queue = false;
+        }
         // Work a user Stop froze never runs, whichever stage resumes it (a deferred start released, a provenance read back): it
         // finishes its disposition instead.
         if let Some(sid) = self.stop_or_latched(&work) {
@@ -6592,8 +6623,12 @@ impl SessionActor {
             return;
         }
         // A guess of the next message is of the conversation this turn moves on from.
-        if self.side_asks.turn_starts() {
+        let (cancel_side, stale_waiters) = self.side_asks.turn_starts();
+        if cancel_side {
             self.deps.side.cancel(&self.id);
+        }
+        for (op, tx) in stale_waiters {
+            self.effect_done(Effect::Reply { op, tx: Some(tx), value: json!({ "text": "" }) });
         }
         if self.admitted_pick.as_ref().is_none_or(|(id, _)| id != &work.id) {
             self.admitted_pick = Some((work.id.clone(), self.acked.header.get("pendingRoute").cloned()));

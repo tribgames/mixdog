@@ -358,7 +358,7 @@ async fn direct_unary_reuses_the_attached_tail_only_under_the_same_key() {
         traits(),
         Arc::new(super::cache::runtime::RtCacheRuntime),
         super::cache::registry::Registry::shared(),
-        Tuning::default(),
+        Tuning { disabled: false, ..Tuning::default() },
     );
     let mut request = request();
     request.options.send_group = Some("cached".into());

@@ -32,10 +32,15 @@ export function usePanePresentation(): PanePresentation {
 /** The presentation of a conversation outside the panes that is hidden and shown again in place (the side dock's
  *  agent session view): each time it is shown again is a visit of its own, from the commit that shows it. A visit is
  *  prepared, as a pane's switch is, until the conversation calls it `ready`: what it shows meanwhile is its cover. */
-export function useShownPresentation(shown: boolean): PanePresentation {
-  const [visits, setVisits] = useState({ shown, visit: 0, preparing: true });
-  if (visits.shown !== shown) {
-    setVisits({ shown, visit: shown ? visits.visit + 1 : visits.visit, preparing: shown || visits.preparing });
+export function useShownPresentation(shown: boolean, identity = ''): PanePresentation {
+  const [visits, setVisits] = useState({ shown, identity, visit: 0, preparing: true });
+  if (visits.shown !== shown || (shown && visits.identity !== identity)) {
+    setVisits({
+      shown,
+      identity,
+      visit: shown ? visits.visit + 1 : visits.visit,
+      preparing: shown || visits.preparing,
+    });
   }
   const { visit, preparing } = visits;
   return useMemo(

@@ -873,14 +873,14 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
       pendingTranscriptSync.current = true;
       return;
     }
-    syncTranscriptWidths();
+    syncTranscriptWidths({ dockInset: true });
   });
   useEffect(
     () =>
       onActiveResizeEnd(() => {
         if (!pendingTranscriptSync.current) return;
         pendingTranscriptSync.current = false;
-        syncTranscriptWidths();
+        syncTranscriptWidths({ dockInset: true });
       }),
     []
   );

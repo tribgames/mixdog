@@ -1,5 +1,7 @@
 use mixdog_agent::compact::pressure::invalidate_provider_context_baseline;
 use mixdog_agent::env::Clock;
+use mixdog_agent::message::AgentMessage;
+use mixdog_core_api::domain::provider::Role;
 use mixdog_store::schema::record::HeaderChange;
 use serde_json::{Value, json};
 
@@ -69,5 +71,97 @@ pub fn has_unanswered_tool_calls(messages: &[Value]) -> bool {
         .any(|call| call.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()).is_some_and(|id| !answered.contains(&id)))
 }
 
+/// `hasUnansweredToolCalls` directly over [`AgentMessage`]s: scans backwards from the tail without
+/// decoding or cloning transcript rows.
+pub fn has_unanswered_tool_calls_messages(messages: &[AgentMessage]) -> bool {
+    let Some(index) = messages.iter().rposition(|m| m.message.role == Role::Assistant && !m.message.tool_calls.is_empty()) else {
+        return false;
+    };
+    let tail = &messages[index + 1..];
+    messages[index]
+        .message
+        .tool_calls
+        .iter()
+        .filter(|call| !call.id.is_empty())
+        .any(|call| !tail.iter().any(|m| m.message.role == Role::Tool && m.message.tool_call_id.as_deref() == Some(call.id.as_str())))
+}
+
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use mixdog_core_api::domain::provider::{Content, Message, ToolCall};
+
+    use super::*;
+
+    fn user_msg(text: &str) -> AgentMessage {
+        AgentMessage::user(text)
+    }
+
+    fn assistant_text(text: &str) -> AgentMessage {
+        AgentMessage::new(Message::new(Role::Assistant, Content::Text(text.into())))
+    }
+
+    fn assistant_calls(ids: &[&str]) -> AgentMessage {
+        let mut msg = Message::new(Role::Assistant, Content::Text(String::new().into()));
+        msg.tool_calls = ids
+            .iter()
+            .map(|id| ToolCall { id: (*id).to_owned(), name: "read".to_owned(), arguments: json!({}), native_type: None })
+            .collect();
+        AgentMessage::new(msg)
+    }
+
+    fn tool_result(id: Option<&str>) -> AgentMessage {
+        let mut msg = Message::new(Role::Tool, Content::Text("ok".into()));
+        msg.tool_call_id = id.map(str::to_owned);
+        AgentMessage::new(msg)
+    }
+
+    fn assert_matches_rows(messages: &[AgentMessage], expected: bool) {
+        let rows: Vec<Value> = messages.iter().map(super::super::message_row::row_of).collect();
+        assert_eq!(has_unanswered_tool_calls(&rows), expected);
+        assert_eq!(has_unanswered_tool_calls_messages(messages), expected);
+    }
+
+    #[test]
+    fn tail_only_has_unanswered_tool_calls_matches_full_row_semantics_across_multi_turn_histories() {
+        assert_matches_rows(&[], false);
+        assert_matches_rows(&[user_msg("hi"), assistant_text("hello")], false);
+
+        // Single turn with answered calls.
+        assert_matches_rows(&[user_msg("go"), assistant_calls(&["c1", "c2"]), tool_result(Some("c1")), tool_result(Some("c2"))], false);
+
+        // Single turn with one call still waiting.
+        assert_matches_rows(&[user_msg("go"), assistant_calls(&["c1", "c2"]), tool_result(Some("c1"))], true);
+
+        // Multi-turn history: an older unanswered call is superseded by a newer answered assistant tool turn.
+        assert_matches_rows(
+            &[
+                user_msg("turn 1"),
+                assistant_calls(&["old_unanswered"]),
+                user_msg("turn 2"),
+                assistant_calls(&["c3", "c4"]),
+                tool_result(Some("c4")),
+                tool_result(Some("c3")),
+                assistant_text("done"),
+            ],
+            false,
+        );
+
+        // Multi-turn history: earlier turns answered, latest assistant tool turn still pending.
+        assert_matches_rows(
+            &[
+                user_msg("turn 1"),
+                assistant_calls(&["c1"]),
+                tool_result(Some("c1")),
+                assistant_text("ok"),
+                user_msg("turn 2"),
+                assistant_calls(&["c2", "c3"]),
+                tool_result(Some("c2")),
+                tool_result(None),
+            ],
+            true,
+        );
+
+        // Empty tool-call ids do not count as unanswered (matches JS/row_of predicate).
+        assert_matches_rows(&[user_msg("go"), assistant_calls(&["", "c1"]), tool_result(Some("c1"))], false);
+    }
+}

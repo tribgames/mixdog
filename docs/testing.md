@@ -255,7 +255,7 @@ path. The handoff downloads the worker's manifest by artifact ID and stages the 
   calling a publishing workflow is an error until reviewed. Matrices are counted only in the two forms the gate uses (axes alone, an
   `include` list alone); any other form is an error. `latest-guard.yml` reports pointer drift only and writes no release.
 
-`scripts/ci/coverage/coverage.test.mjs` exercises the adversarial cases (a file whose leg ran no case, a skipped suite, an unreviewed
+`scripts/ci/coverage/coverage.slow.test.mjs` exercises the adversarial cases (a file whose leg ran no case, a skipped suite, an unreviewed
 skip, an unlaunched child slot, a narrowed Rust filter, a removed matrix leg, a disabled job or removed `needs`, Python skip text
 with both quote styles, stale exceptions), each failing closed, and the cases of the reviewed hardening: a child slot credited
 from itself, a sibling or a top-level run, a case reported by the wrong leg, missing or foreign provenance, a dirty checkout, an

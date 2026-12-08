@@ -37,6 +37,14 @@ pub(super) enum RunError {
     Overflow,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SkippedUntracked {
+    /// Tracked diff alone exceeded the output cap, so `git ls-files` for untracked files was not run.
+    Unchecked,
+    /// `git diff --no-index` stopped early after the output cap, skipping this many untracked files.
+    Count(usize),
+}
+
 pub(super) struct GitRun {
     pub code: Option<i32>,
     pub stdout: Vec<u8>,
@@ -45,11 +53,12 @@ pub(super) struct GitRun {
     pub retries: usize,
     pub retry_ms: u64,
     pub not_utf8: bool,
+    pub skipped_untracked: Option<SkippedUntracked>,
 }
 
 impl GitRun {
     fn failed(error: RunError) -> Self {
-        Self { code: None, stdout: Vec::new(), stderr: Vec::new(), error: Some(error), retries: 0, retry_ms: 0, not_utf8: false }
+        Self { code: None, stdout: Vec::new(), stderr: Vec::new(), error: Some(error), retries: 0, retry_ms: 0, not_utf8: false, skipped_untracked: None }
     }
 
     pub fn succeeded(&self) -> bool {
@@ -101,6 +110,16 @@ pub(super) fn append_text(left: &str, right: &str) -> String {
     format!("{left}{sep}{right}")
 }
 
+pub(super) fn push_text(target: &mut String, right: &str) {
+    if right.is_empty() {
+        return;
+    }
+    if !target.is_empty() && !target.ends_with('\n') {
+        target.push('\n');
+    }
+    target.push_str(right);
+}
+
 fn output_lines(value: &str) -> Vec<&str> {
     value.split_inclusive('\n').collect()
 }
@@ -129,24 +148,45 @@ struct Capped {
     truncated: bool,
 }
 
-fn cap_output(text: &str, cap: Cap) -> Capped {
+fn cap_output(text: &str, cap: Cap, skipped_untracked: Option<SkippedUntracked>) -> Capped {
     let lines = output_lines(text);
     let line_cut = lines.len() > cap.lines;
     let kept = if line_cut { lines[..cap.lines].concat() } else { text.to_owned() };
+    let untracked_note = match skipped_untracked {
+        Some(SkippedUntracked::Unchecked) => Some("untracked files skipped after output cap".to_owned()),
+        Some(SkippedUntracked::Count(n)) => {
+            let plural = if n == 1 { "" } else { "s" };
+            Some(format!("{n} additional untracked file{plural} skipped after output cap"))
+        }
+        None => None,
+    };
     if u16len(&kept) <= cap.chars {
         let text = if line_cut {
+            let omitted = match &untracked_note {
+                Some(note) => format!("at least {} more lines omitted; {note}", lines.len() - cap.lines),
+                None => format!("{} more lines omitted", lines.len() - cap.lines),
+            };
             append_text(
                 &kept,
                 &cap_marker(
                     &format!("{} lines", cap.lines),
-                    &format!("{} more lines omitted", lines.len() - cap.lines),
+                    &omitted,
+                    &format!("raise output_limit (max {OUTPUT_LIMIT_MAX}) or narrow the command (-- <path>, -n/--skip)"),
+                ),
+            )
+        } else if let Some(note) = &untracked_note {
+            append_text(
+                &kept,
+                &cap_marker(
+                    &format!("{} lines", cap.lines),
+                    note,
                     &format!("raise output_limit (max {OUTPUT_LIMIT_MAX}) or narrow the command (-- <path>, -n/--skip)"),
                 ),
             )
         } else {
             text.to_owned()
         };
-        return Capped { text, truncated: line_cut };
+        return Capped { text, truncated: line_cut || untracked_note.is_some() };
     }
     let units: Vec<u16> = kept.encode_utf16().collect();
     let from = (cap.chars.saturating_sub(1)).min(units.len().saturating_sub(1));
@@ -158,12 +198,16 @@ fn cap_output(text: &str, cap: Cap) -> Capped {
     let head = String::from_utf16_lossy(&units[..cut]);
     let shown = output_lines(&head).len();
     let omitted_chars = u16len(text) - cut;
+    let omitted = match &untracked_note {
+        Some(note) => format!("at least {} more lines ({omitted_chars} chars) omitted; {note}", lines.len() - shown),
+        None => format!("{} more lines ({omitted_chars} chars) omitted", lines.len() - shown),
+    };
     Capped {
         text: append_text(
             &head,
             &cap_marker(
                 &format!("{} chars", cap.chars),
-                &format!("{} more lines ({omitted_chars} chars) omitted", lines.len() - shown),
+                &omitted,
                 "narrow the command (-- <path>, -n/--skip) to page",
             ),
         ),
@@ -182,7 +226,8 @@ fn visible_stderr(value: &str) -> String {
 }
 
 fn has_diff_header(text: &str) -> bool {
-    Regex::new(r"(?m)^diff --git ").is_ok_and(|re| re.is_match(text))
+    static RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?m)^diff --git ").expect("static pattern"));
+    RE.is_match(text)
 }
 
 fn binary_section_header(line: &str) -> Option<(&str, &str)> {
@@ -239,13 +284,15 @@ fn collapse_binary_patches(text: &str) -> String {
     out
 }
 
-fn present_stdout(plan: &Plan, stdout: &str) -> String {
+pub(super) fn present_stdout(plan: &Plan, stdout: &str) -> String {
     if plan.operation == "merge-tree" {
-        return Regex::new(r"(?m)^Auto-merging .*(?:\r?\n|$)").map_or_else(|_| stdout.to_owned(), |re| re.replace_all(stdout, "").into_owned());
+        static AUTO_MERGING: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?m)^Auto-merging .*(?:\r?\n|$)").expect("static pattern"));
+        return AUTO_MERGING.replace_all(stdout, "").into_owned();
     }
     if PATCH_OPERATIONS.contains(&plan.operation.as_str()) && has_diff_header(stdout) {
-        let stripped = Regex::new(r"(?m)^index [0-9a-f,]+\.\.[0-9a-f]+(?: [0-7]+)?\r?(?:\n|$)")
-            .map_or_else(|_| stdout.to_owned(), |re| re.replace_all(stdout, "").into_owned());
+        static INDEX_LINE: std::sync::LazyLock<Regex> =
+            std::sync::LazyLock::new(|| Regex::new(r"(?m)^index [0-9a-f,]+\.\.[0-9a-f]+(?: [0-7]+)?\r?(?:\n|$)").expect("static pattern"));
+        let stripped = INDEX_LINE.replace_all(stdout, "");
         return collapse_binary_patches(&stripped);
     }
     stdout.to_owned()
@@ -282,7 +329,7 @@ fn failure_reason(plan: &Plan, run: &GitRun) -> String {
 
 pub(super) fn command_result(plan: &Plan, run: &GitRun, cap: Cap) -> Rendered {
     let stdout = present_stdout(plan, &run.out());
-    let capped = cap_output(&append_text(&stdout, &visible_stderr(&run.err())), cap);
+    let capped = cap_output(&append_text(&stdout, &visible_stderr(&run.err())), cap, run.skipped_untracked);
     let mut output = capped.text;
     if capped.truncated && has_diff_header(&stdout) {
         output = append_text(&output, LARGE_DIFF_HINT);
@@ -317,10 +364,10 @@ mod tests {
     #[test]
     fn caps_by_lines_then_characters() {
         let text = "a\nb\nc\nd\n";
-        let capped = cap_output(text, Cap { lines: 2, chars: 100 });
+        let capped = cap_output(text, Cap { lines: 2, chars: 100 }, None);
         assert!(capped.text.starts_with("a\nb\n[output capped at 2 lines; 2 more lines omitted; narrow: raise output_limit"));
         assert!(capped.truncated);
-        let capped = cap_output("aaaa\nbbbb\ncccc\n", Cap { lines: 10, chars: 7 });
+        let capped = cap_output("aaaa\nbbbb\ncccc\n", Cap { lines: 10, chars: 7 }, None);
         assert!(capped.text.starts_with("aaaa\n[output capped at 7 chars; 2 more lines (10 chars) omitted;"));
     }
 
@@ -479,7 +526,7 @@ diff --git a/a.txt b/a.txt
         for i in 0..520 {
             diff.push_str(&format!("+line {i}\n"));
         }
-        let run = GitRun { code: Some(0), stdout: diff.into_bytes(), stderr: Vec::new(), error: None, retries: 0, retry_ms: 0, not_utf8: false };
+        let run = GitRun { code: Some(0), stdout: diff.into_bytes(), stderr: Vec::new(), error: None, retries: 0, retry_ms: 0, not_utf8: false, skipped_untracked: None };
         let untrimmed = command_result(&plan, &run, Cap { lines: 600, chars: COMMAND_CHAR_BUDGET });
         assert!(!untrimmed.text.contains(LARGE_DIFF_HINT), "hint should not appear when nothing was cut");
         let trimmed = command_result(&plan, &run, Cap { lines: 500, chars: COMMAND_CHAR_BUDGET });
@@ -523,7 +570,7 @@ impl Runner<'_> {
         spec.max_output = MAX_CAPTURE_BYTES;
         // `runGit`: `startGit(env, ...)`, the git PATH resolves to with its launcher's environment.
         match mixdog_scm::git::start_git(self.exec, self.lane, spec, self.cancel).await {
-            Ok(out) => GitRun { code: out.code, stdout: out.stdout, stderr: out.stderr, error: None, retries: 0, retry_ms: 0, not_utf8: false },
+            Ok(out) => GitRun { code: out.code, stdout: out.stdout, stderr: out.stderr, error: None, retries: 0, retry_ms: 0, not_utf8: false, skipped_untracked: None },
             Err(ScmFailure::Unavailable { .. }) => GitRun::failed(RunError::NotFound),
             Err(ScmFailure::Cancelled) => GitRun::failed(RunError::Aborted),
             Err(ScmFailure::TimedOut { .. }) => GitRun::failed(RunError::TimedOut),

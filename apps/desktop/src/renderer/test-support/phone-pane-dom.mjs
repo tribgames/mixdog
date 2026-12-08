@@ -90,14 +90,47 @@ function stubPaneLayout(window) {
       return this.classList.contains('transcript') ? 800 : 0;
     },
   });
+  const spaceHeight = (element) => {
+    const sp = space(element);
+    if (!sp) return 0;
+    const explicit = Number.parseFloat(sp.style.height);
+    if (Number.isFinite(explicit) && explicit > 0) return explicit;
+    const topSp = Number.parseFloat(sp.querySelector('.transcript-virtual-spacer-top')?.style.height) || 0;
+    const botSp = Number.parseFloat(sp.querySelector('.transcript-virtual-spacer-bottom')?.style.height) || 0;
+    let rows = 0;
+    for (const row of sp.querySelectorAll('.transcript-virtual-row:not([data-pinned-outside="true"])')) {
+      rows += rectHeight(row);
+    }
+    return topSp + rows + botSp;
+  };
   Object.defineProperty(proto, 'scrollHeight', {
     configurable: true,
     get() {
-      return this.classList.contains('transcript') ? Number.parseFloat(space(this)?.style.height) || 0 : 0;
+      return this.classList.contains('transcript') ? spaceHeight(this) : 0;
     },
   });
   proto.getBoundingClientRect = function getBoundingClientRect() {
     const height = rectHeight(this);
+    if (this.classList.contains('transcript-virtual-space')) {
+      const vp = this.closest?.('.transcript');
+      const top = vp ? -(vp.scrollTop || 0) : 0;
+      const h = vp ? spaceHeight(vp) : height;
+      return { x: 0, y: top, top, left: 0, right: 412, bottom: top + h, width: 412, height: h, toJSON() {} };
+    }
+    if (this.classList.contains('transcript-virtual-row') && this.dataset?.pinnedOutside !== 'true') {
+      const sp = this.parentElement;
+      if (sp?.classList?.contains('transcript-virtual-space')) {
+        const vp = sp.closest?.('.transcript');
+        let y = (vp ? -(vp.scrollTop || 0) : 0) + (Number.parseFloat(sp.querySelector('.transcript-virtual-spacer-top')?.style.height) || 0);
+        for (const child of sp.children) {
+          if (child === this) break;
+          if (child.classList.contains('transcript-virtual-row') && child.dataset?.pinnedOutside !== 'true') {
+            y += rectHeight(child);
+          }
+        }
+        return { x: 0, y, top: y, left: 0, right: 412, bottom: y + height, width: 412, height, toJSON() {} };
+      }
+    }
     return { x: 0, y: 0, top: 0, left: 0, right: 412, bottom: height, width: 412, height, toJSON() {} };
   };
 }

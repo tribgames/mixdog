@@ -357,23 +357,21 @@ struct AgentQuestion {
 
 #[async_trait]
 impl AgentAsk for AgentQuestion {
-    async fn ask(&self, model: &str, system: &str, prompt: &str) -> Result<AgentAnswer, String> {
+    async fn ask(&self, model: &str, effort: Option<&str>, system: &str, prompt: &str) -> Result<AgentAnswer, String> {
         use mixdog_core_session::session::Clock as _;
         let now_ms = Arc::new(|| mixdog_core_session::session::SystemClock.now_ms());
-        let answered = crate::runs::ask_once(&self.agents, &self.preset, model, system, prompt, now_ms).await?;
-        let input_excludes_cache = answered.usage.as_ref().is_some_and(crate::surface::input_excludes_cache);
-        Ok(AgentAnswer {
-            text: answered.text,
-            stop_reason: answered.stop_reason,
-            usage: answered.usage.map(|usage| mixdog_core_api::domain::provider::Usage {
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                cache_read_tokens: usage.cached_read_tokens,
-                reasoning_tokens: usage.thought_tokens,
-                ..Default::default()
-            }),
-            input_excludes_cache,
-        })
+        let answered = crate::runs::ask_once(&self.agents, &self.preset, (model, effort), system, prompt, now_ms).await?;
+        Ok(agent_answer(answered))
+    }
+}
+
+fn agent_answer(answered: crate::runs::Answered) -> AgentAnswer {
+    let input_excludes_cache = answered.usage.as_ref().is_some_and(crate::surface::input_excludes_cache);
+    AgentAnswer {
+        text: answered.text,
+        stop_reason: answered.stop_reason,
+        usage: answered.usage.as_ref().map(crate::surface::provider_usage),
+        input_excludes_cache,
     }
 }
 
@@ -1591,5 +1589,54 @@ mod tests {
             assert!(host.ready_calls().is_empty(), "explicit route must not call ensure_ready");
             assert_eq!(host.fallback_calls(), 0, "explicit route must not call default_search_fallback");
         }
+    }
+
+    #[test]
+    fn agent_answer_preserves_full_acp_usage_fields() {
+        use crate::runs::Answered;
+        use crate::session::ContextUse;
+        use crate::surface::TurnUsage;
+        use mixdog_core_api::domain::provider::UsdTicks;
+
+        let exclusive = agent_answer(Answered {
+            text: "summary".into(),
+            stop_reason: Some("end_turn".into()),
+            usage: Some(TurnUsage {
+                input_tokens: 550,
+                output_tokens: 200,
+                cached_read_tokens: 300,
+                cached_write_tokens: 150,
+                thought_tokens: Some(40),
+                total_tokens: Some(1240),
+                context: Some(ContextUse { used: 1200, size: 100_000 }),
+                cost: UsdTicks::from_usd(0.025),
+                ..TurnUsage::default()
+            }),
+        });
+        assert!(exclusive.input_excludes_cache);
+        let usage = exclusive.usage.expect("usage preserved");
+        assert_eq!(usage.input_tokens, 550);
+        assert_eq!(usage.output_tokens, 200);
+        assert_eq!(usage.cache_read_tokens, 300);
+        assert_eq!(usage.cache_write_tokens, 150);
+        assert_eq!(usage.reasoning_tokens, Some(40));
+        assert_eq!(usage.cost, UsdTicks::from_usd(0.025));
+        assert_eq!(usage.raw, Some(json!({ "input_tokens_scope": "turn", "context_tokens": 1200 })));
+
+        let inclusive = agent_answer(Answered {
+            text: "summary".into(),
+            stop_reason: Some("end_turn".into()),
+            usage: Some(TurnUsage {
+                input_tokens: 1000,
+                output_tokens: 200,
+                cached_read_tokens: 300,
+                cached_write_tokens: 150,
+                total_tokens: Some(1200),
+                ..TurnUsage::default()
+            }),
+        });
+        assert!(!inclusive.input_excludes_cache);
+        let usage = inclusive.usage.expect("usage preserved");
+        assert_eq!(usage.cache_write_tokens, 150);
     }
 }

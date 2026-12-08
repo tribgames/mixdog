@@ -85,7 +85,7 @@ async fn a_create_the_transport_times_out_is_retried_then_resolves_no_cache() {
         transport.clone(),
         Arc::new(LadderRuntime),
         Arc::new(Registry::default()),
-        Tuning::default(),
+        Tuning { disabled: false, ..Tuning::default() },
     );
     let ask = Ask {
         model: g["model"].as_str().unwrap(),
@@ -100,4 +100,42 @@ async fn a_create_the_transport_times_out_is_retried_then_resolves_no_cache() {
     assert_transport("geminiCacheCreate", &transport);
     let want: Vec<String> = crate::transport::site_probe::logged("geminiCacheCreate").iter().map(|l| (*l).to_owned()).collect();
     assert_eq!(logged(), want);
+}
+
+#[tokio::test]
+async fn explicit_cache_is_disabled_by_default_and_enabled_only_on_opt_in() {
+    use crate::transport::site_probe::TimingOut;
+
+    assert!(Tuning::default().disabled);
+    for off in [None, Some(""), Some("0"), Some("false"), Some("off"), Some("no"), Some("auto")] {
+        let tuning = Tuning::from_env(|name| (name == "MIXDOG_GEMINI_EXPLICIT_CACHE").then_some(off).flatten().map(str::to_owned));
+        assert!(tuning.disabled, "expected disabled for {off:?}");
+    }
+    for on in ["1", "true", "TRUE", " on ", "yes"] {
+        let tuning = Tuning::from_env(|name| (name == "MIXDOG_GEMINI_EXPLICIT_CACHE").then(|| on.to_owned()));
+        assert!(!tuning.disabled, "expected enabled for {on:?}");
+    }
+
+    let transport = TimingOut::new();
+    let cache = ExplicitCache::new(
+        "key",
+        "https://generativelanguage.googleapis.com",
+        transport.clone(),
+        Arc::new(LadderRuntime),
+        Arc::new(Registry::default()),
+        Tuning::default(),
+    );
+    let system = system(2);
+    let contents = vec![serde_json::json!({ "role": "user", "parts": [{ "text": "Hello." }] })];
+    let answer = cache
+        .ensure(Ask {
+            model: "gemini-2.5-pro",
+            request: CacheRequest { system_instruction: &system, tools: &[], tool_config: None, contents: &contents },
+            state: None,
+            iteration: 1,
+            fork: false,
+        })
+        .await;
+    assert_eq!(answer, super::layer::Answer { cache_name: None, state: None });
+    assert!(transport.seen().is_empty(), "implicit default must not call cachedContents.create");
 }

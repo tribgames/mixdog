@@ -21,6 +21,7 @@ use mixdog_core_api::domain::provider::ImageSource;
 use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::MessageSource;
 use mixdog_core_api::domain::provider::ModelRequest;
+use mixdog_core_api::domain::provider::ProviderReplay;
 use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::ToolCall;
@@ -29,6 +30,7 @@ use mixdog_core_api::domain::provider::ToolExclusionSink;
 use mixdog_core_api::domain::provider::UserLocation;
 use mixdog_core_api::domain::provider::WireCodec;
 use mixdog_core_api::domain::provider::WireRequest;
+use mixdog_protocol::ProviderId;
 use serde_json::Value;
 use serde_json::json;
 
@@ -303,8 +305,9 @@ fn messages_of(codec: &AnthropicCodec, messages: Vec<Message>, options: RequestO
 fn the_message_breakpoint_sits_on_the_last_message_and_moves_with_each_turn() {
     let first = messages_of(&api(), conversation(&["q1"]), RequestOptions::default());
     let second = messages_of(&api(), conversation(&["q1", "a1", "q2"]), RequestOptions::default());
+    assert_eq!(first.iter().map(marked).collect::<Vec<_>>(), [true]);
     assert_eq!(first[0]["content"][0]["cache_control"], json!({ "type": "ephemeral" }));
-    assert_eq!(second.iter().map(marked).collect::<Vec<_>>(), [false, false, true]);
+    assert_eq!(second.iter().map(marked).collect::<Vec<_>>(), [false, true, true]);
     // The marker left the first message: its text is what the cache holds, and nothing else of it changed.
     assert_eq!(first[0]["content"][0]["text"], "q1");
     assert_eq!(second[0]["content"], "q1");
@@ -318,13 +321,16 @@ fn a_fork_keeps_the_saved_requests_breakpoint_and_writes_none_for_its_suffix() {
     let saved = messages_of(&api(), conversation(&turns[..2]), RequestOptions::default());
     let options = RequestOptions { shared_cache_prefix_count: Some(3), ..RequestOptions::default() };
     let fork = messages_of(&api(), conversation(&turns), options);
-    // The count includes the system message: [S, q1, a1] is shared, so the marker is a1's.
+    // The count includes the system message: [S, q1, a1] is shared, so the markers match saved (q1 and a1).
     assert_eq!(fork.len(), 5);
     assert_eq!(fork[..2], saved[..]);
-    assert_eq!(fork.iter().map(marked).collect::<Vec<_>>(), [false, true, false, false, false]);
+    assert_eq!(fork.iter().map(marked).collect::<Vec<_>>(), [true, true, false, false, false]);
+    let single = RequestOptions { shared_cache_prefix_count: Some(2), ..RequestOptions::default() };
+    let fork = messages_of(&api(), conversation(&turns), single);
+    assert_eq!(fork.iter().map(marked).collect::<Vec<_>>(), [true, false, false, false, false]);
     let longer = RequestOptions { shared_cache_prefix_count: Some(5), ..RequestOptions::default() };
     let fork = messages_of(&api(), conversation(&turns), longer);
-    assert_eq!(fork.iter().map(marked).collect::<Vec<_>>(), [false, false, false, true, false]);
+    assert_eq!(fork.iter().map(marked).collect::<Vec<_>>(), [false, false, true, true, false]);
 }
 
 #[test]
@@ -336,18 +342,49 @@ fn a_fork_whose_prefix_is_not_in_the_request_marks_nothing() {
 
 #[test]
 fn the_breakpoints_are_capped_at_four_and_the_system_layer_comes_first() {
-    let system = |n: usize| (0..n).map(|i| text(Role::System, &format!("rule {i}"))).collect::<Vec<_>>();
-    let ask = |n: usize| {
-        let mut messages = system(n);
-        messages.push(text(Role::User, "q"));
-        body(&api(), &request("claude-sonnet-4-6", messages, Vec::new(), RequestOptions::default()))
+    let system_marked = |body: &Value| {
+        body["system"].as_array().unwrap().iter().map(|b| b.get("cache_control").is_some()).collect::<Vec<_>>()
     };
-    let three = ask(3);
-    assert_eq!(three["system"].as_array().unwrap().iter().filter(|b| b.get("cache_control").is_some()).count(), 3);
-    assert!(marked(&three["messages"][0]), "one breakpoint is left for the messages");
-    let four = ask(4);
-    assert_eq!(four["system"].as_array().unwrap().iter().filter(|b| b.get("cache_control").is_some()).count(), 4);
-    assert!(!marked(&four["messages"][0]), "the system layer took all four");
+    let message_marked = |body: &Value| body["messages"].as_array().unwrap().iter().map(marked).collect::<Vec<_>>();
+    let total_marks = |body: &Value| {
+        system_marked(body).into_iter().filter(|m| *m).count() + message_marked(body).into_iter().filter(|m| *m).count()
+    };
+
+    // 2 Tier::System + 1 Tier::Tier3 + 1 Tier::Env -> 2 system breakpoints (last System, Tier3) + 2 message breakpoints = 4.
+    let mut tier3 = text(Role::System, "session_marker_core");
+    tier3.cache_tier = Some(CacheTier::Tier3);
+    let mut env = text(Role::System, "env");
+    env.cache_tier = Some(CacheTier::Env);
+    let mut messages = vec![text(Role::System, "base_rules"), text(Role::System, "stable_system_context"), tier3.clone(), env.clone()];
+    messages.extend([text(Role::User, "q1"), text(Role::Assistant, "a1"), text(Role::User, "q2")]);
+    let full = body(&api(), &request("claude-sonnet-4-6", messages, Vec::new(), RequestOptions::default()));
+    assert_eq!(system_marked(&full), [false, true, true, false]);
+    assert_eq!(message_marked(&full), [false, true, true]);
+    assert_eq!(total_marks(&full), 4);
+
+    // Single-message conversation with the same 2+1+1 system layout gets 2 system + 1 message = 3 breakpoints.
+    let single = body(
+        &api(),
+        &request(
+            "claude-sonnet-4-6",
+            vec![text(Role::System, "base_rules"), text(Role::System, "stable_system_context"), tier3.clone(), env, text(Role::User, "q1")],
+            Vec::new(),
+            RequestOptions::default(),
+        ),
+    );
+    assert_eq!(system_marked(&single), [false, true, true, false]);
+    assert_eq!(message_marked(&single), [true]);
+    assert_eq!(total_marks(&single), 3);
+
+    // Additional System and Tier3 blocks still collapse to the last block of each tier (2 system + 2 message <= 4).
+    let mut tier3_second = text(Role::System, "session_marker_extra");
+    tier3_second.cache_tier = Some(CacheTier::Tier3);
+    let mut many = (0..4).map(|i| text(Role::System, &format!("rule {i}"))).collect::<Vec<_>>();
+    many.extend([tier3, tier3_second, text(Role::User, "q1"), text(Role::Assistant, "a1"), text(Role::User, "q2")]);
+    let capped = body(&api(), &request("claude-sonnet-4-6", many, Vec::new(), RequestOptions::default()));
+    assert_eq!(system_marked(&capped), [false, false, false, true, false, true]);
+    assert_eq!(message_marked(&capped), [false, true, true]);
+    assert_eq!(total_marks(&capped), 4);
 }
 
 #[test]
@@ -391,10 +428,21 @@ fn a_thinking_block_is_never_the_one_that_carries_the_breakpoint() {
         ),
     )["messages"]
         .clone();
-    // The tail is the tool result, a block that can carry the marker.
+    // The last two markable messages carry the breakpoints: the tool_result and the preceding tool_use.
     assert_eq!(messages[2]["content"][0]["type"], "tool_result");
     assert!(messages[2]["content"][0].get("cache_control").is_some());
-    assert!(!marked(&messages[1]));
+    assert_eq!(messages[1]["content"][1]["type"], "tool_use");
+    assert!(messages[1]["content"][1].get("cache_control").is_some());
+    assert!(!marked(&messages[0]));
+
+    // A thinking-only assistant turn is skipped; the two message breakpoints land on the surrounding user turns.
+    let mut thinking_only = text(Role::Assistant, "");
+    thinking_only.push_replay(ProviderReplay {
+        owner: ProviderId::from("anthropic"),
+        items: json!([{ "type": "thinking", "thinking": "hmm", "signature": "sig" }]),
+    });
+    let with_thinking = messages_of(&api(), vec![text(Role::User, "q1"), thinking_only, text(Role::User, "q2")], RequestOptions::default());
+    assert_eq!(with_thinking.iter().map(marked).collect::<Vec<_>>(), [true, false, true]);
 }
 
 fn reminder(body: &str) -> Message {

@@ -1,3 +1,5 @@
+use mixdog_core_prompt::prompt::blocks::{BASE_KEY, CORE_KEY, ENV_KEY, STABLE_KEY, TIER3_KEY};
+use mixdog_store::schema::record::Header;
 use serde_json::Value;
 
 pub const TOOL_EXPOSURE_BRIDGE: &str = "bridge-v1";
@@ -101,6 +103,51 @@ pub fn tool_exposure_migration_needed(session: &Value, provider: Option<&str>, l
     let provider = provider.or_else(|| session.get("provider").and_then(Value::as_str)).unwrap_or_default();
     let target = tool_exposure_mode_for_provider(provider, session.get("wireRoute"));
     current != target || (target == TOOL_EXPOSURE_BRIDGE && bridge_surface_outdated(session, load_tool))
+}
+
+/// Equivalent to [`tool_exposure_migration_needed`] evaluated directly against a persisted [`Header`]
+/// without cloning the header or materializing `SystemBlocks::node_messages`.
+/// `load_tool` is invoked only when the header is already on the bridge exposure and needs a version check.
+pub fn header_exposure_migration_needed_with(header: &Header, provider: Option<&str>, load_tool: impl FnOnce() -> LoadToolDef) -> bool {
+    let current = if let Some(mode) = truthy_str(header.get("toolExposureMode")) {
+        mode
+    } else {
+        let Some(mode) = truthy_str(header.get("deferredProviderMode")) else {
+            return false;
+        };
+        if mode == "native" { TOOL_EXPOSURE_NATIVE } else { "legacy-fixed" }
+    };
+    let provider = provider.or_else(|| header.get("provider").and_then(Value::as_str)).unwrap_or_default();
+    let target = tool_exposure_mode_for_provider(provider, header.get("wireRoute"));
+    if current != target {
+        return true;
+    }
+    if target != TOOL_EXPOSURE_BRIDGE || header.get("toolExposureMode").and_then(Value::as_str) != Some(TOOL_EXPOSURE_BRIDGE) {
+        return false;
+    }
+    let load_tool = load_tool();
+    let mut expected_schema: Option<String> = None;
+    let stale_tool = header.get("tools").and_then(Value::as_array).is_some_and(|tools| {
+        tools.iter().any(|tool| match tool.get("name").and_then(Value::as_str) {
+            Some("search_tools") => true,
+            Some("load_tool") => {
+                if tool.get("description").and_then(Value::as_str) != Some(load_tool.description.as_str()) {
+                    return true;
+                }
+                let expected = expected_schema.get_or_insert_with(|| load_tool.input_schema.to_string());
+                tool.get("inputSchema").map(Value::to_string).as_deref() != Some(expected.as_str())
+            }
+            _ => false,
+        })
+    });
+    if stale_tool {
+        return true;
+    }
+    let combined = header.get("bp3EnvSplit") != Some(&Value::Bool(true));
+    let core_key = if combined { TIER3_KEY } else { CORE_KEY };
+    [BASE_KEY, STABLE_KEY, core_key, ENV_KEY]
+        .into_iter()
+        .any(|key| header.get(key).and_then(Value::as_str).is_some_and(|c| c.contains("<tool-bridge>") && !c.contains(TOOL_BRIDGE_GUIDANCE)))
 }
 
 /// `bridgeSurfaceOutdated`: a bridge session an earlier bridge revision built — its eager surface

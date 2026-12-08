@@ -9,6 +9,7 @@ import {
   INSTALL_DIRS,
   NATIVE_DLL_REL,
   decideNativeDllCopy,
+  defaultTsxCacheDir,
   defaultWorktreePath,
   parseArgs,
   resolveMainCheckoutRoot,
@@ -167,6 +168,7 @@ test('runCleanLocalGate orchestrates setup, parallel installs, DLL copy, gate, p
   events.length = 0;
   const copied = [];
   const cleaned = [];
+  let seenGateEnv = null;
   const passResult = await runCleanLocalGate({
     commit: 'HEAD',
     worktreeDir: join(dir, 'wt-pass'),
@@ -175,13 +177,15 @@ test('runCleanLocalGate orchestrates setup, parallel installs, DLL copy, gate, p
     platform: 'win32',
     gitCommonDir,
     gitRunner,
+    env: {},
     statFile: () => ({ mtimeMs: 1_796_500_500_000 }),
     copyFile: (src, dest) => copied.push({ src, dest }),
     runInstall: async (installDir) => {
       events.push(['install', installDir]);
       return { dir: installDir, code: 0, output: '' };
     },
-    runGate: async ({ worktreePath, gateArgs }) => {
+    runGate: async ({ worktreePath, gateArgs, env }) => {
+      seenGateEnv = env;
       events.push(['gate', worktreePath, ...gateArgs]);
       return { code: 0, output: '' };
     },
@@ -193,6 +197,8 @@ test('runCleanLocalGate orchestrates setup, parallel installs, DLL copy, gate, p
   assert.equal(copied.length, 1);
   assert.ok(copied[0].dest.endsWith(NATIVE_DLL_REL));
   assert.equal(cleaned.length, 1);
+  assert.equal(seenGateEnv.MIXDOG_TEST_TSX_CACHE_DIR, defaultTsxCacheDir(repoRoot));
+  assert.ok(!seenGateEnv.MIXDOG_TEST_TSX_CACHE_DIR.startsWith(join(dir, 'wt-pass')));
   assert.ok(events.some((e) => e[0] === 'gate' && e.includes('--test-concurrency=4')));
   assert.ok(findGatePass(gatePassFilePath(gitCommonDir), SHA_A));
 

@@ -269,6 +269,8 @@ export function useSidebarListScroll({
     const previousIds = recentRowIdsRef.current;
     const nextIds = rows.map((session) => session.id);
     recentRowIdsRef.current = nextIds;
+    const anchor = recentScrollAnchorRef.current;
+    if (!anchor) return;
     if (
       scroller &&
       scroller.scrollTop <= 1 &&
@@ -277,8 +279,7 @@ export function useSidebarListScroll({
       recentScrollAnchorRef.current = null;
       return;
     }
-    const anchor = recentScrollAnchorRef.current;
-    if (scroller && anchor && scroller.scrollTop > 1) {
+    if (scroller && scroller.scrollTop > 1) {
       // The reader's row is the first visible one still beside a neighbour it
       // had: a row the update re-sorted (a session that just got activity)
       // left both, and following it threw the list to the row's new place.

@@ -9,9 +9,23 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::sync::DropGuard;
 
+use mixdog_agent::env::Clock;
 use mixdog_core_ports::ports::threads::Section;
 use mixdog_core_run::run_host::progress::RunProgress;
+use mixdog_core_run::run_host::progress::StreamKind;
 use mixdog_core_session::session::RunPort;
+
+/// Records a stream delta on `progress` in place without waking watch subscribers (`ToolHints`,
+/// `TurnLiveness`) unless the visible stage changed (e.g., `requesting` -> `streaming`). Readers
+/// that poll timestamps (`Watchdog`, `QuietWatch`, status reads) borrow the updated stamps directly.
+pub(crate) fn stream_delta_quiet(progress: &watch::Sender<RunProgress>, clock: &dyn Clock, kind: StreamKind) {
+    let now = clock.now_ms();
+    progress.send_if_modified(|run| {
+        let before = run.stage();
+        run.stream_delta(kind, now);
+        run.stage() != before
+    });
+}
 
 /// The run's progress sink over the session cell's progress value.
 pub struct RunToolProgress {
@@ -54,35 +68,15 @@ pub struct ToolHints {
 }
 
 impl ToolHints {
-    pub fn start(mut changes: watch::Receiver<RunProgress>, port: RunPort) -> Self {
+    pub fn start(changes: watch::Receiver<RunProgress>, port: RunPort) -> Self {
         let stop = CancellationToken::new();
         let done = stop.clone();
         let task = mixdog_rt::spawn("run-tool-hint", TaskClass::Work, async move {
-            let mut shown: Option<Value> = None;
-            loop {
-                tokio::select! {
-                    _ = done.cancelled() => return,
-                    changed = changes.changed() => {
-                        if changed.is_err() {
-                            return;
-                        }
-                    }
-                }
-                let hint = changes.borrow_and_update().tool_hint().to_value();
-                if hint == shown {
-                    continue;
-                }
-                let section = Section::ProgressHint(hint.clone());
-                tokio::select! {
-                    _ = done.cancelled() => return,
-                    sent = port.section(section) => {
-                        if sent.is_err() {
-                            return;
-                        }
-                    }
-                }
-                shown = hint;
-            }
+            drive_hints(changes, done, move |section| {
+                let port = port.clone();
+                async move { port.section(section).await.is_ok() }
+            })
+            .await;
         });
         Self { stop: stop.drop_guard(), task }
     }
@@ -90,6 +84,38 @@ impl ToolHints {
     pub async fn finish(self) {
         drop(self.stop);
         let _ = self.task.await;
+    }
+}
+
+async fn drive_hints<P, F>(mut changes: watch::Receiver<RunProgress>, done: CancellationToken, publish: P)
+where
+    P: Fn(Section) -> F,
+    F: std::future::Future<Output = bool>,
+{
+    let mut shown: Option<Value> = None;
+    loop {
+        tokio::select! {
+            _ = done.cancelled() => return,
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+        }
+        let hint = changes.borrow_and_update().tool_hint().to_value();
+        if hint == shown {
+            continue;
+        }
+        let section = Section::ProgressHint(hint.clone());
+        tokio::select! {
+            _ = done.cancelled() => return,
+            ok = publish(section) => {
+                if !ok {
+                    return;
+                }
+            }
+        }
+        shown = hint;
     }
 }
 
@@ -222,5 +248,81 @@ mod tests {
         changes.borrow_and_update();
         sink.progress(ToolProgress::Output(b"same".to_vec()));
         assert!(!changes.has_changed().unwrap());
+    }
+
+    /// Defect caught: streaming text/reasoning deltas waking `ToolHints` on every chunk or emitting
+    /// redundant `Section::ProgressHint` publications when no tool hint changed.
+    #[tokio::test]
+    async fn pure_text_deltas_do_not_wake_or_notify_tool_hints() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        struct Moving(AtomicI64);
+        impl Clock for Moving {
+            fn now_ms(&self) -> i64 {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+
+        let (tx, rx) = watch::channel(RunProgress::default());
+        let clock = Arc::new(Moving(AtomicI64::new(1_000)));
+        let publisher = ProgressPublisher::new(tx.clone(), clock.clone());
+        let sink = RunToolProgress::new(tx.clone());
+        let published: Arc<Mutex<Vec<Option<Value>>>> = Arc::new(Mutex::new(Vec::new()));
+        let notified = Arc::new(tokio::sync::Notify::new());
+        let stop = CancellationToken::new();
+        let driver = tokio::spawn({
+            let published = published.clone();
+            let notified = notified.clone();
+            let done = stop.clone();
+            async move {
+                drive_hints(rx, done, move |section| {
+                    let published = published.clone();
+                    let notified = notified.clone();
+                    async move {
+                        if let Section::ProgressHint(value) = section {
+                            published.lock().expect("published").push(value);
+                            notified.notify_one();
+                        }
+                        true
+                    }
+                })
+                .await;
+            }
+        });
+
+        publisher.ask_start();
+        publisher.stage("requesting");
+        let mut probe = tx.subscribe();
+
+        // First delta transitions requesting -> streaming (one stage wake, no hint published).
+        clock.0.store(2_000, Ordering::SeqCst);
+        stream_delta_quiet(&tx, clock.as_ref(), StreamKind::Text);
+        assert!(probe.has_changed().unwrap(), "initial stage transition wakes stage followers");
+        probe.borrow_and_update();
+
+        // Subsequent text and reasoning deltas update timestamps in place without waking subscribers.
+        for step in 1..=20 {
+            clock.0.store(2_000 + step * 50, Ordering::SeqCst);
+            stream_delta_quiet(&tx, clock.as_ref(), if step % 2 == 0 { StreamKind::Text } else { StreamKind::Reasoning });
+            assert!(!probe.has_changed().unwrap(), "pure streaming delta {step} must not wake ToolHints");
+        }
+        let snap = tx.borrow().snapshot(3_000).expect("active snapshot");
+        assert_eq!(snap.last_visible_text_at, 3_000, "timestamps still update in place");
+        tokio::task::yield_now().await;
+        assert!(published.lock().expect("published").is_empty(), "no ProgressHint emitted during text streaming");
+
+        // Real tool progress still wakes and publishes its hint, and leaving tool_running clears it.
+        publisher.tool_call(Some("shell"));
+        sink.progress(ToolProgress::Stage("building".into()));
+        notified.notified().await;
+        assert_eq!(published.lock().expect("published").as_slice(), [Some(json!({ "text": "building" }))]);
+
+        publisher.stage("streaming");
+        notified.notified().await;
+        assert_eq!(published.lock().expect("published").as_slice(), [Some(json!({ "text": "building" })), None]);
+
+        stop.cancel();
+        let _ = driver.await;
     }
 }

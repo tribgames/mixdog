@@ -1,9 +1,14 @@
 import { createRequire } from 'node:module';
 import { act } from 'react';
-import { JSDOM } from 'jsdom';
 
-// react-dom decides at load time whether a DOM exists, so it loads lazily, only when a root is requested.
+// react-dom decides at load time whether a DOM exists, and jsdom is expensive to parse when a file only
+// imports non-DOM helpers or skips DOM tests, so both load lazily on first use.
 const require = createRequire(import.meta.url);
+let cachedJsdom;
+function getJsdom() {
+  cachedJsdom ??= require('jsdom').JSDOM;
+  return cachedJsdom;
+}
 
 const BASE_GLOBALS = ['window', 'document', 'IS_REACT_ACT_ENVIRONMENT'];
 
@@ -91,6 +96,7 @@ export function installTestDom(t, options = {}) {
     actEnvironment = true,
     rootId = false,
   } = options;
+  const JSDOM = getJsdom();
   const dom = new JSDOM(html, { url: 'https://mixdog.test/', ...jsdom });
   const { window } = dom;
   // Frames still pending at restore are cancelled: one firing after it would

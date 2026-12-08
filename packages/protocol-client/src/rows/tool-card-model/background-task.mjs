@@ -81,7 +81,7 @@ function backgroundTaskMetaFromArgs(args = {}) {
     startedAt: args.startedAt || args.started || '',
     finishedAt: args.finishedAt || args.finished || '',
     error: args.error || '',
-    type: args.type || args.action || '',
+    type: args.action || args.type || '',
     body: '',
     hasResponse: false,
   };
@@ -175,7 +175,7 @@ export function backgroundTaskDetail(meta = {}, elapsed = '') {
 
 export function isBackgroundTaskResponseArgs(normalizedName, args = {}) {
   if (!isBackgroundTaskTool(normalizedName)) return false;
-  const type = String(args?.type || args?.action || '').toLowerCase();
+  const type = String(args?.action || args?.type || '').toLowerCase();
   const status = String(args?.status || '').toLowerCase();
   if (/^(running|pending|queued)$/i.test(status)) return false;
   return (

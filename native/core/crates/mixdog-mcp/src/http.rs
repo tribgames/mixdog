@@ -173,52 +173,29 @@ struct SseEnd {
 /// Splits an SSE byte stream into events and forwards each `data` payload that is JSON. Returns
 /// when the stream ends or `shutdown` is cancelled.
 async fn pump_sse(response: reqwest::Response, tx: IncomingTx, shutdown: CancellationToken) -> SseEnd {
-    let mut end = SseEnd::default();
-    let mut stream = response.bytes_stream();
-    let mut buffer = String::new();
-    let mut pending_bytes: Vec<u8> = Vec::new();
+    pump_sse_stream(response.bytes_stream(), tx, shutdown).await
+}
+
+async fn pump_sse_stream<S, B, E>(mut stream: S, tx: IncomingTx, shutdown: CancellationToken) -> SseEnd
+where
+    S: futures::Stream<Item = Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+{
+    let mut parser = crate::sse::EventParser::default();
     loop {
         let chunk = tokio::select! {
             () = shutdown.cancelled() => break,
             chunk = stream.next() => chunk,
         };
         let Some(Ok(chunk)) = chunk else { break };
-        pending_bytes.extend_from_slice(&chunk);
-        match std::str::from_utf8(&pending_bytes) {
-            Ok(text) => {
-                buffer.push_str(text);
-                pending_bytes.clear();
-            }
-            Err(error) => {
-                let valid = error.valid_up_to();
-                buffer.push_str(std::str::from_utf8(&pending_bytes[..valid]).unwrap_or_default());
-                pending_bytes.drain(..valid);
-            }
-        }
-        let normalized = buffer.replace("\r\n", "\n");
-        let mut rest = normalized.as_str();
-        while let Some(stop) = rest.find("\n\n") {
-            let event = &rest[..stop];
-            rest = &rest[stop + 2..];
-            for line in event.lines() {
-                if let Some(id) = line.strip_prefix("id:") {
-                    end.last_id = Some(id.strip_prefix(' ').unwrap_or(id).to_owned());
-                } else if let Some(ms) = line.strip_prefix("retry:").and_then(|ms| ms.trim().parse::<u64>().ok()) {
-                    end.retry = Some(Duration::from_millis(ms));
-                }
-            }
-            let data: Vec<&str> = event.lines().filter_map(|l| l.strip_prefix("data:")).map(|d| d.strip_prefix(' ').unwrap_or(d)).collect();
-            if data.is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<Value>(&data.join("\n")) {
+        for event in parser.push(chunk.as_ref()) {
+            match serde_json::from_str::<Value>(&event.data) {
                 Ok(value) => deliver(&tx, value),
                 Err(error) => tracing::warn!(%error, "mcp http: SSE data is not JSON"),
             }
         }
-        buffer = rest.to_owned();
     }
-    end
+    SseEnd { last_id: parser.last_id().map(str::to_owned), retry: parser.retry() }
 }
 
 /// How the standalone GET stream came up.
@@ -357,6 +334,34 @@ mod tests {
             let challenge = challenge.map(|c| format!(" with {c}")).unwrap_or_default();
             let _ = self.events.send(format!("refused again {}{challenge}", attempted.unwrap_or_default()));
         }
+    }
+
+    #[tokio::test]
+    async fn pump_sse_parses_incremental_chunks_crlf_and_resume_metadata() {
+        let chunks: Vec<Result<&[u8], ()>> = vec![
+            Ok(b"id: 42\r".as_slice()),
+            Ok(b"\nretry: 250\r\n".as_slice()),
+            Ok(b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\r".as_slice()),
+            Ok(b"\n\r".as_slice()),
+            Ok(b"\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\r\ndata: \"text\":\"caf\xC3".as_slice()),
+            Ok(b"\xA9\"}\r\n\r\n".as_slice()),
+            Ok(b"id: 99\r\n\r\n".as_slice()),
+            Ok(b"data: {\"unterminated\":true}".as_slice()),
+        ];
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let end = pump_sse_stream(futures::stream::iter(chunks), tx, CancellationToken::new()).await;
+        assert_eq!(end, SseEnd { last_id: Some("99".to_owned()), retry: Some(Duration::from_millis(250)) });
+        let mut messages = Vec::new();
+        while let Ok(Incoming::Message(value)) = rx.try_recv() {
+            messages.push(value);
+        }
+        assert_eq!(
+            messages,
+            vec![
+                serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}),
+                serde_json::json!({"jsonrpc": "2.0", "id": 2, "text": "café"}),
+            ]
+        );
     }
 
     /// The renewed token is refused with another challenge than the first refusal's: that last challenge is the one

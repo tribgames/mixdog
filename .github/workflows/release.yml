@@ -625,7 +625,7 @@ jobs:
       matrix:
         include:
           - { key: linux-arm64, runner: ubuntu-22.04-arm }
-          - { key: darwin-arm64, runner: mixdog-m4-gate }
+          - { key: darwin-arm64, runner: macos-15 }
           - { key: win32-x64, runner: windows-2022 }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -714,7 +714,7 @@ jobs:
     with:
       phase: prepare
       ref: ${{ inputs.ref }}
-      runner: mixdog-m4-gate
+      runner: macos-15
       platform: darwin
       arch: arm64
 
@@ -750,7 +750,7 @@ jobs:
     with:
       phase: prepare
       ref: ${{ inputs.ref }}
-      runner: mixdog-m4-gate
+      runner: macos-15-intel
       platform: darwin
       arch: x64
 

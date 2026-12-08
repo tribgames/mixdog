@@ -317,3 +317,176 @@ async fn a_worker_holding_only_a_held_completion_is_idle_evictable_and_delivers_
     let Reply::Value(deleted) = deletable.request(delete_req).await.expect("idle delete") else { panic!("expected value") };
     assert_eq!(deleted, json!({ "deleted": true }), "idle delete must not refuse a held completion notice as queued");
 }
+
+/// Regression: a tombstoned worker left with an orphaned completion notification in its durable
+/// queue must not mark the core busy, must remain evictable, and must be deletable by guarded
+/// retention (`delete_stored`) even when `autoWakeCompletions` is on by default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tombstoned_worker_with_orphaned_completion_is_not_busy_and_deletable_by_retention() {
+    use mixdog_store::schema::blob::Slot;
+    use mixdog_store::schema::bounded::Text;
+    use mixdog_store::schema::record::{QueueAction, QueueRecord, Record};
+
+    let rig = Rig::new();
+    rig.store.listed.store(true, SeqCst);
+    let first = SessionDirectory::new(rig.deps());
+    let worker = super::tests::start_with_session(&first, json!({ "owner": "agent" })).await;
+    let id = worker.id.clone();
+    worker
+        .request(CoreRequest {
+            method: mixdog_core_api::ids::Method("thread/header/patch"),
+            params: json!({
+                "threadId": id,
+                "set": {
+                    "archivedAt": 1_794_965_657_469_i64,
+                    "worker": {
+                        "tag": "zombie-worker",
+                        "tombstone": { "tag": "zombie-worker", "reapedAt": "2026-11-17T08:12:15.194Z" }
+                    }
+                }
+            }),
+            op: None,
+            ctx: CallContext::internal("test"),
+        })
+        .await
+        .expect("stamp tombstone and archive");
+    let activity = super::sub_agent_retention::activity_at(&worker.cell.header.load());
+    first.shutdown().await;
+
+    let (qid, orphaned) = super::completions::entry(
+        "shell",
+        "task-orphan",
+        "failed",
+        "<task-notification><task-id>task-orphan</task-id><status>failed</status></task-notification>",
+        1,
+        0,
+    )
+    .expect("completion entry");
+    rig.store.append_record(
+        &id,
+        Record::Queue(QueueRecord {
+            qid: Text::try_from(qid.as_str()).unwrap(),
+            action: QueueAction::Enqueue,
+            reason: None,
+            op: None,
+            entry: Some(Slot::Inline(orphaned)),
+        }),
+    );
+
+    let counted = Arc::new(Counted::default());
+    let (_hold, directory) = held_counting(&rig, counted.clone());
+    let live = mixdog_rt::CancellationToken::new();
+
+    let deleted = directory.delete_stored(id.as_str(), activity, &[], &live).await.expect("delete_stored");
+    assert!(deleted, "tombstoned worker with orphaned completion must be deleted by retention");
+    assert_eq!(counted.held.load(SeqCst), 0, "tombstoned worker with orphaned completion must not hold core busy");
+    assert!(directory.handle(&id).is_none(), "deleted worker must not remain loaded");
+    directory.shutdown().await;
+}
+
+/// Regression: a cold session with a restored user prompt opened only for a guarded delete check
+/// must still refuse the delete (protecting the prompt), must not pin `core_busy`, and must
+/// release from memory once the delete refuses, while a later resume still drains the prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cold_session_with_restored_prompt_is_not_core_busy_and_releases_on_refused_delete() {
+    use mixdog_store::schema::blob::Slot;
+    use mixdog_store::schema::bounded::Text;
+    use mixdog_store::schema::record::{QueueAction, QueueRecord, Record};
+
+    let rig = Rig::new();
+    rig.store.listed.store(true, SeqCst);
+    let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ran_for_script = ran.clone();
+    rig.set_script(Arc::new(move |run| {
+        let ran = ran_for_script.clone();
+        Box::pin(async move {
+            ran.fetch_add(1, SeqCst);
+            run.port.input_durable().await.expect("input durable");
+            super::seams::RunOutcome::Completed(Default::default())
+        })
+    }));
+    let first = SessionDirectory::new(rig.deps());
+    let created = super::tests::start_with_session(&first, json!({ "owner": "agent" })).await;
+    let id = created.id.clone();
+    let activity = super::sub_agent_retention::activity_at(&created.cell.header.load());
+    first.shutdown().await;
+
+    let prompt = json!({
+        "kind": "prompt",
+        "message": "saved before crash",
+        "enqueuedAt": 1,
+        "priority": "next",
+    });
+    rig.store.append_record(
+        &id,
+        Record::Queue(QueueRecord {
+            qid: Text::try_from("restored_prompt_1").unwrap(),
+            action: QueueAction::Enqueue,
+            reason: None,
+            op: None,
+            entry: Some(Slot::Inline(prompt)),
+        }),
+    );
+
+    let counted = Arc::new(Counted::default());
+    let (_hold, directory) = held_counting(&rig, counted.clone());
+    let live = mixdog_rt::CancellationToken::new();
+
+    let deleted = directory.delete_stored(id.as_str(), activity, &[], &live).await.expect("delete_stored");
+    assert!(!deleted, "guarded delete must still protect a genuine restored user prompt");
+    assert_eq!(counted.held.load(SeqCst), 0, "dormant restored queue must not mark core busy");
+    assert!(directory.handle(&id).is_none(), "refused cold delete must release the thread from memory");
+
+    // Reopening for use and resuming still drains the restored prompt intact.
+    let reopened = directory.open_handle(&id, &CallContext::internal("test")).await.expect("reopen");
+    reopened.cell.deliver(super::control::Ctl::Resumed);
+    eventually_on!(&[&reopened.cell.stepped], || (ran.load(SeqCst) == 1 && idle(&reopened)).then_some(())).await;
+    directory.shutdown().await;
+}
+
+/// Regression: a revived worker whose header still carries an old tombstone (`reapedAt` earlier
+/// than its newer `turnStartedAt`, e.g. resumed after the 7-day tombstone TTL) must still wake
+/// automatically on completion notifications.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revived_worker_carrying_old_tombstone_still_wakes_on_completion() {
+    use mixdog_tools::exec::TaskNotifier;
+
+    let rig = Rig::new();
+    let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ran_for_script = ran.clone();
+    rig.set_script(Arc::new(move |run| {
+        let ran = ran_for_script.clone();
+        Box::pin(async move {
+            ran.fetch_add(1, SeqCst);
+            run.port.input_durable().await.expect("input durable");
+            super::seams::RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let worker = super::tests::start_with_session(&directory, json!({ "owner": "agent" })).await;
+    let id = worker.id.clone();
+    worker
+        .request(CoreRequest {
+            method: mixdog_core_api::ids::Method("thread/header/patch"),
+            params: json!({
+                "threadId": id,
+                "set": {
+                    "worker": {
+                        "sessionId": id,
+                        "tag": "revived-worker",
+                        "createdAt": "2026-11-10T08:00:00.000Z",
+                        "turnStartedAt": "2026-11-25T10:00:00.000Z",
+                        "tombstone": { "tag": "revived-worker", "reapedAt": "2026-11-17T08:12:15.194Z" }
+                    }
+                }
+            }),
+            op: None,
+            ctx: CallContext::internal("test"),
+        })
+        .await
+        .expect("stamp revived worker with older tombstone");
+
+    directory.finished(&id, "shell", "task-revived", "completed", "task-revived finished.".into()).await;
+    eventually_on!(&[&worker.cell.stepped], || (ran.load(SeqCst) == 1 && idle(&worker)).then_some(())).await;
+    directory.shutdown().await;
+}

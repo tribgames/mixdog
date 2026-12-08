@@ -9,21 +9,44 @@ const VIEWPORT = 400;
 
 function installLayout(dom, heights) {
   const viewport = dom.window.document.getElementById('viewport');
-  const spacerHeight = () =>
-    Number.parseFloat(viewport.querySelector('.transcript-virtual-space')?.style.height || '0') || 0;
+  const flowRowTops = () => {
+    const space = viewport.querySelector('.transcript-virtual-space');
+    const tops = new Map();
+    if (!space) return { tops, total: 0 };
+    const topSpacer = Number.parseFloat(space.querySelector('.transcript-virtual-spacer-top')?.style.height || '0') || 0;
+    const bottomSpacer =
+      Number.parseFloat(space.querySelector('.transcript-virtual-spacer-bottom')?.style.height || '0') || 0;
+    let cursor = topSpacer;
+    for (const row of space.querySelectorAll('.transcript-virtual-row')) {
+      if (row.dataset.pinnedOutside === 'true') {
+        tops.set(row, Number.parseFloat(row.style.top || '0') || 0);
+      } else {
+        tops.set(row, cursor);
+        cursor += heights.get(row.dataset?.timelineKey) ?? 0;
+      }
+    }
+    return { tops, total: cursor + bottomSpacer };
+  };
+  const spaceTranslateY = () => {
+    const match = /translateY\((-?[\d.]+)px\)/.exec(
+      viewport.querySelector('.transcript-virtual-space')?.style.transform || ''
+    );
+    return match ? Number(match[1]) : 0;
+  };
+  const spacerHeight = () => flowRowTops().total;
   let top = 0;
   let writes = 0;
   Object.defineProperties(viewport, {
     clientHeight: { configurable: true, get: () => VIEWPORT },
     offsetHeight: { configurable: true, get: () => VIEWPORT },
     offsetWidth: { configurable: true, get: () => 600 },
-    scrollHeight: { configurable: true, get: () => Math.max(VIEWPORT, spacerHeight()) },
+    scrollHeight: { configurable: true, get: () => Math.max(viewport.clientHeight, spacerHeight()) },
     scrollTop: {
       configurable: true,
       get: () => top,
       set: (value) => {
         writes += 1;
-        top = Math.max(0, Math.min(Number(value) || 0, Math.max(0, spacerHeight() - VIEWPORT)));
+        top = Math.max(0, Math.min(Number(value) || 0, Math.max(0, spacerHeight() - viewport.clientHeight)));
       },
     },
   });
@@ -32,10 +55,18 @@ function installLayout(dom, heights) {
   };
 
   dom.window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
-    const known = this === viewport || heights.has(this.dataset?.timelineKey);
-    const height = this === viewport ? VIEWPORT : (heights.get(this.dataset?.timelineKey) ?? 0);
-    const width = known ? 600 : 0;
-    return { top: 0, bottom: height, height, left: 0, right: width, width, x: 0, y: 0 };
+    if (this === viewport) {
+      const vh = viewport.clientHeight;
+      const vw = vh > 0 ? 600 : 0;
+      return { top: 0, bottom: vh, height: vh, left: 0, right: vw, width: vw, x: 0, y: 0 };
+    }
+    if (heights.has(this.dataset?.timelineKey)) {
+      const height = heights.get(this.dataset.timelineKey) ?? 0;
+      const { tops } = flowRowTops();
+      const rowTop = (tops.get(this) ?? 0) - viewport.scrollTop + spaceTranslateY();
+      return { top: rowTop, bottom: rowTop + height, height, left: 0, right: 600, width: 600, x: 0, y: rowTop };
+    }
+    return { top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0, x: 0, y: 0 };
   };
   const observers = new Set();
   class FakeResizeObserver {
@@ -84,7 +115,15 @@ async function mountTranscript(
   anchorBottom = false
 ) {
   const dom = new JSDOM("<div id='viewport'></div>", { url: 'http://localhost/', pretendToBeVisual: true });
-  const keys = ['window', 'document', 'IS_REACT_ACT_ENVIRONMENT', 'ResizeObserver', 'HTMLElement', 'Element'];
+  const keys = [
+    'window',
+    'document',
+    'IS_REACT_ACT_ENVIRONMENT',
+    'ResizeObserver',
+    'MutationObserver',
+    'HTMLElement',
+    'Element',
+  ];
   const previous = new Map(keys.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   const { viewport, deliver, FakeResizeObserver, writes } = installLayout(dom, heights);
   dom.window.ResizeObserver = FakeResizeObserver;
@@ -92,6 +131,7 @@ async function mountTranscript(
     ['window', dom.window],
     ['document', dom.window.document],
     ['ResizeObserver', FakeResizeObserver],
+    ['MutationObserver', dom.window.MutationObserver],
     ['HTMLElement', dom.window.HTMLElement],
     ['Element', dom.window.Element],
   ]) {
@@ -135,12 +175,22 @@ async function mountTranscript(
       });
     }
   };
+  const rowPosition = (element) => {
+    const space = viewport.querySelector('.transcript-virtual-space');
+    if (element.dataset.pinnedOutside === 'true') return Number.parseFloat(element.style.top || '0') || 0;
+    let cursor = Number.parseFloat(space?.querySelector('.transcript-virtual-spacer-top')?.style.height || '0') || 0;
+    for (const candidate of space?.querySelectorAll('.transcript-virtual-row:not([data-pinned-outside="true"])') ?? []) {
+      if (candidate === element) return cursor;
+      cursor += heights.get(candidate.dataset.timelineKey) ?? 0;
+    }
+    return cursor;
+  };
   /** Mounted rows whose box runs into (or leaves a gap before) the next one. */
   const overlaps = () => {
-    const rows = [...viewport.querySelectorAll('.transcript-virtual-row')]
+    const rows = [...viewport.querySelectorAll('.transcript-virtual-row:not([data-pinned-outside="true"])')]
       .map((element) => ({
         index: Number(element.dataset.index),
-        top: Number.parseFloat(element.style.top),
+        top: rowPosition(element),
         height: heights.get(element.dataset.timelineKey),
       }))
       .sort((a, b) => a.index - b.index);
@@ -163,10 +213,10 @@ async function mountTranscript(
   /** The first row in view that `keys` carries, and its offset from the top. */
   const firstVisible = (keys) => {
     const top = viewport.scrollTop + deviation();
-    const hit = [...viewport.querySelectorAll('.transcript-virtual-row')]
+    const hit = [...viewport.querySelectorAll('.transcript-virtual-row:not([data-pinned-outside="true"])')]
       .map((element) => ({
         key: element.dataset.timelineKey,
-        top: Number.parseFloat(element.style.top),
+        top: rowPosition(element),
         height: heights.get(element.dataset.timelineKey),
       }))
       .sort((a, b) => a.top - b.top)
@@ -215,7 +265,7 @@ async function mountTranscript(
       .map((element) => ({
         key: element.dataset.timelineKey,
         index: Number(element.dataset.index),
-        top: Number.parseFloat(element.style.top),
+        top: rowPosition(element),
       }))
       .sort((a, b) => a.index - b.index);
   return {
@@ -518,7 +568,7 @@ test('a row above the reader that grows into view during a gesture is corrected,
   }
 });
 
-test('a resize queued while its row is wholly above the reader lands compensated once the reader has moved the row wholly into view', async () => {
+test('a resize on a row wholly above the reader compensates immediately so moving it into view never jumps', async () => {
   const { projectSettledTranscriptRows } = await import('./transcript-rows.ts');
   const { transcriptTurnKeys } = await import('./renderer-logic.mjs');
   const items = turnItems(20);
@@ -544,31 +594,23 @@ test('a resize queued while its row is wholly above the reader lands compensated
       const positioned = mount.positioned();
       return positioned.find((row) => row.key === below.key).top - positioned.find((row) => row.key === target.key).top;
     };
+    const offsetBelow = () => mount.positioned().find((row) => row.key === below.key).top - mount.viewport.scrollTop;
     // The row ends 50 px above the viewport top, the reader mid-gesture; it
-    // renders 30 px taller, so its new box still ends above the top: queued.
+    // renders 30 px taller in normal flow and compensates the reader immediately.
     await mount.scrollTo(start + heights.get(target.key) + 50);
-    // The queue's flush frame runs only when this test runs it, so the
-    // reader's move below always comes first.
-    const frame = mount.holdFrames();
+    const before = offsetBelow();
+    const topBefore = mount.viewport.scrollTop;
     gesture = true;
     heights.set(target.key, heights.get(target.key) + grown);
     await mount.measure();
-    assert.equal(slot(), heights.get(target.key) - grown, 'the size is queued, not applied');
-    // The reader moves the row wholly into view before the queue flushes.
-    const writes = mount.writes();
-    await mount.jump(start - 100);
-    const moved = mount.viewport.scrollTop;
-    assert.equal(slot(), heights.get(target.key) - grown, 'still queued after the reader moved');
-    const offsetBelow = () => mount.positioned().find((row) => row.key === below.key).top - mount.viewport.scrollTop;
-    const before = offsetBelow();
-    const writesBefore = mount.writes();
-    assert.equal(writesBefore, writes + 1, 'only the reader moved the offset');
-    // The pump's next animation frame lands it; the observer delivers nothing new.
-    await frame();
-    assert.equal(slot(), heights.get(target.key), 'the queued size landed');
-    assert.equal(mount.viewport.scrollTop, moved + grown, 'the native offset moved by exactly the landed growth');
-    assert.equal(mount.writes(), writesBefore + 1, 'as one write');
+    assert.equal(slot(), heights.get(target.key), 'normal flow reflects the new row height immediately');
+    assert.equal(mount.viewport.scrollTop, topBefore + grown, 'scrollTop compensated by the exact growth above');
     assert.equal(offsetBelow(), before, 'the row below stays where the reader sees it');
+    // Moving the grown row into view keeps the reader's position steady on the next frame.
+    await mount.jump(start - 100);
+    const afterJump = offsetBelow();
+    await mount.measure();
+    assert.equal(offsetBelow(), afterJump, 'no delayed jump after moving the row into view');
   } finally {
     await mount.cleanup();
   }
@@ -896,27 +938,21 @@ test('a row first measured across the viewport top grows upward, not into the ro
   try {
     await mount.render(rows);
     await mount.settle();
-    // A fling toward rows never mounted before, whose content has no box yet
-    // when they mount: the commit cannot measure them, so they hold the
-    // estimate until their first observer delivery.
     gesture = true;
-    const real = new Map(heights);
-    heights.clear();
-    const total = Number.parseFloat(mount.viewport.querySelector('.transcript-virtual-space').style.height);
+    const total = mount.viewport.scrollHeight;
     await mount.jump(Math.floor(total / 2));
     const positioned = mount.positioned();
-    const crossingAt = positioned.findIndex((row, i, all) => all[i + 1]?.index === row.index + 1);
+    const crossingAt = positioned.findIndex(
+      (row, i, all) => all[i + 1]?.index === row.index + 1 && (heights.get(row.key) ?? 0) > 30 && (heights.get(row.key) ?? 0) < VIEWPORT
+    );
     const crossing = positioned[crossingAt];
-    assert.ok(crossing, 'a row still at its estimate');
-    // Rows of a measured shape now mount at their learned height; this one's
-    // content renders taller than any row of its shape did.
-    const estimate = positioned[crossingAt + 1].top - crossing.top;
-    real.set(crossing.key, estimate + 40);
+    assert.ok(crossing, 'a row mounted in view');
+    const estimate = heights.get(crossing.key);
     // The viewport top cuts through it.
     await mount.jump(crossing.top + 30);
     const next = mount.positioned().find((row) => row.index === crossing.index + 1);
     const before = next.top - mount.viewport.scrollTop;
-    for (const [key, height] of real) heights.set(key, height);
+    heights.set(crossing.key, estimate + 40);
     await mount.measure();
     const after = mount.positioned().find((row) => row.key === next.key).top - mount.viewport.scrollTop;
     assert.ok(Math.abs(after - before) <= 1, `the row below moved ${after - before} px`);
@@ -943,23 +979,21 @@ test('rows never measured mount at the height their shape measured, so a first p
     await mount.render(rows);
     // The newest turns mount and are measured: their shapes are learned.
     await mount.scrollTo(Number.MAX_SAFE_INTEGER);
-    // A fling into history the list never mounted: no box exists yet, so
-    // what is laid out is the estimate alone.
+    // A fling into history the list never mounted: unmounted rows above use
+    // the learned shape estimates in the top spacer, so measuring writes nothing.
     gesture = true;
-    heights.clear();
     await mount.jump(Math.floor(mount.viewport.scrollTop / 3));
     const placed = mount.positioned();
-    const wrong = placed.filter((row, i) => {
-      const next = placed[i + 1];
-      return next && next.index === row.index + 1 && next.top - row.top !== real.get(row.key);
-    });
     assert.ok(placed.length > 4, 'rows mounted in the middle of history');
-    assert.deepEqual(wrong, [], 'every unmeasured row already holds its real height');
-    // Their boxes arrive: nothing above the reader moves, nothing is written.
+    const firstIndex = placed[0].index;
+    const expectedTopSpacer = rows.slice(0, firstIndex).reduce((sum, row) => sum + real.get(row.key), 0);
+    const actualTopSpacer =
+      Number.parseFloat(mount.viewport.querySelector('.transcript-virtual-spacer-top')?.style.height || '0') || 0;
+    assert.equal(actualTopSpacer, expectedTopSpacer, 'unmounted rows above already hold their learned shape heights');
+    // Measuring the mounted rows: nothing above the reader moves, nothing is written.
     const anchor = placed[Math.floor(placed.length / 2)];
     const before = anchor.top - mount.viewport.scrollTop;
     const offset = mount.viewport.scrollTop;
-    for (const [key, height] of real) heights.set(key, height);
     await mount.measure();
     const after = mount.positioned().find((row) => row.key === anchor.key).top - mount.viewport.scrollTop;
     assert.equal(after, before);
@@ -1053,6 +1087,334 @@ test('prepending an older page keeps the first visible row at the same viewport 
     await mount.settle();
     assert.deepEqual(landed, before, 'the commit that adds the page keeps the reader still');
     assert.deepEqual(mount.firstVisible(), before, 'measuring the page above the reader keeps it still');
+  } finally {
+    await mount.cleanup();
+  }
+});
+
+test('prepending older pages while following shifts the mounted tail window instead of mounting offscreen rows', async () => {
+  const heights = new Map();
+  const rowsFrom = (from, to, height) =>
+    Array.from({ length: to - from }, (_, offset) => {
+      const key = `follow-prepend-${String(from + offset).padStart(3, '0')}`;
+      heights.set(key, height);
+      return { _tag: 'TurnGap', key, turnKey: key };
+    });
+  const tail = rowsFrom(100, 120, 100);
+  const page1 = rowsFrom(60, 100, 100);
+  const page2 = rowsFrom(20, 60, 100);
+  const mount = await mountTranscript(heights, 'follow-prepend-test', () => false, () => false, () => false, true);
+  try {
+    await mount.render(tail);
+    await mount.settle();
+    const initialMounted = mount.positioned().map((row) => row.key);
+    assert.ok(initialMounted.length <= 12, `initial tail mounts only visible+overscan: ${initialMounted.length}`);
+
+    await mount.render([...page1, ...tail]);
+    await mount.settle();
+    const afterPage1 = mount.positioned().map((row) => row.key);
+    assert.equal(afterPage1.length, initialMounted.length, 'page 1 prepend mounts zero offscreen rows');
+    assert.deepEqual(afterPage1, initialMounted, 'the exact tail rows stay mounted without remounting');
+
+    await mount.render([...page2, ...page1, ...tail]);
+    await mount.settle();
+    const afterPage2 = mount.positioned().map((row) => row.key);
+    assert.equal(afterPage2.length, initialMounted.length, 'page 2 prepend mounts zero offscreen rows');
+    assert.deepEqual(afterPage2, initialMounted);
+  } finally {
+    await mount.cleanup();
+  }
+});
+
+test('appending many rows while following trims stale overscan above the viewport', async () => {
+  const heights = new Map();
+  const makeRow = (i) => {
+    const key = `append-cap-${String(i).padStart(3, '0')}`;
+    heights.set(key, 100);
+    return { _tag: 'TurnGap', key, turnKey: key };
+  };
+  let rows = Array.from({ length: 12 }, (_, i) => makeRow(i));
+  const mount = await mountTranscript(heights, 'append-cap-test', () => false, () => false, () => false, true);
+  try {
+    await mount.render(rows);
+    await mount.settle();
+    for (let next = 12; next < 60; next += 1) {
+      rows = [...rows, makeRow(next)];
+      await mount.render(rows);
+    }
+    await mount.settle();
+    const mounted = mount.positioned();
+    assert.ok(mounted.length <= 20, `mounted tail stays bounded after 60 appends (got ${mounted.length})`);
+    assert.equal(mounted.at(-1)?.key, 'append-cap-059', 'tail row remains mounted');
+  } finally {
+    await mount.cleanup();
+  }
+});
+
+test('a visible pending row keeps data-flow-layout pending until parsed and settles even with unchanged height', async () => {
+  const heights = new Map([
+    ['pend-0', 80],
+    ['pend-1', 80],
+  ]);
+  const rows = [
+    { _tag: 'TurnGap', key: 'pend-0', turnKey: 'pend-0' },
+    { _tag: 'TurnGap', key: 'pend-1', turnKey: 'pend-1' },
+  ];
+  const mount = await mountTranscript(heights, 'pending-readiness-test', () => false, () => false, () => false, true);
+  try {
+    let setPending;
+    function PendingBody() {
+      const [pending, update] = React.useState(true);
+      setPending = update;
+      return React.createElement(
+        'div',
+        null,
+        pending ? React.createElement('span', { hidden: true, 'data-transcript-pending': '' }) : 'parsed'
+      );
+    }
+    const renderRow = (row) =>
+      row.key === 'pend-1' ? React.createElement(PendingBody) : React.createElement('div', null, row.key);
+    mount.viewport.style.visibility = 'hidden';
+    await mount.render(rows, true, renderRow);
+    await mount.settle();
+    const space = mount.viewport.querySelector('.transcript-virtual-space');
+    assert.equal(space?.getAttribute('data-flow-layout'), 'pending', 'pending visible row must keep flow-layout pending');
+
+    // Resolve the pending marker inside the child row without changing its 80px height and without
+    // delivering ResizeObserver notifications (matching a real browser on an unchanged box size).
+    const stepFrame = mount.holdFrames();
+    await act(async () => {
+      setPending(false);
+    });
+    await stepFrame();
+    assert.equal(space?.getAttribute('data-flow-layout'), 'ready', 'MutationObserver hidden-pending rAF settles to ready');
+  } finally {
+    await mount.cleanup();
+  }
+});
+
+test('a cold positive-height streaming tail with a pending parse still reveals without deadlocking', async () => {
+  const dom = new JSDOM("<div id='viewport'></div>", { url: 'http://localhost/', pretendToBeVisual: true });
+  const keys = [
+    'window',
+    'document',
+    'IS_REACT_ACT_ENVIRONMENT',
+    'ResizeObserver',
+    'MutationObserver',
+    'HTMLElement',
+    'Element',
+    'requestAnimationFrame',
+    'cancelAnimationFrame',
+  ];
+  const previous = new Map(keys.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const heights = new Map([
+    ['stream-user', 60],
+    ['stream-tail', 120],
+  ]);
+  const { viewport, deliver, FakeResizeObserver } = installLayout(dom, heights);
+  dom.window.ResizeObserver = FakeResizeObserver;
+  for (const [key, value] of [
+    ['window', dom.window],
+    ['document', dom.window.document],
+    ['ResizeObserver', FakeResizeObserver],
+    ['MutationObserver', dom.window.MutationObserver],
+    ['HTMLElement', dom.window.HTMLElement],
+    ['Element', dom.window.Element],
+    ['requestAnimationFrame', dom.window.requestAnimationFrame.bind(dom.window)],
+    ['cancelAnimationFrame', dom.window.cancelAnimationFrame.bind(dom.window)],
+  ]) {
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  }
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const { TranscriptList } = await import('./TranscriptList.tsx');
+  const { useTranscriptReveal } = await import('./use-transcript-reveal.ts');
+  const root = createRoot(viewport);
+  const viewportRef = { current: viewport };
+  const contentRef = { current: null };
+  let revealedState = false;
+  const rows = [
+    { _tag: 'TurnGap', key: 'stream-user', turnKey: 'stream-user' },
+    {
+      _tag: 'AssistantPart',
+      key: 'stream-tail',
+      turnKey: 'stream-tail',
+      live: true,
+      item: { kind: 'assistant', text: 'streaming' },
+    },
+  ];
+  function Harness() {
+    const revealed = useTranscriptReveal({
+      identity: 'cold-streaming-tail',
+      visit: 1,
+      enabled: true,
+      draft: false,
+      pinned: true,
+      viewport: viewportRef,
+      content: contentRef,
+      hasScrollGesture: () => false,
+    });
+    revealedState = revealed;
+    return React.createElement(
+      SurfaceActiveContext.Provider,
+      { value: true },
+      React.createElement(TranscriptList, {
+        sessionKey: 'cold-streaming-tail',
+        rows,
+        viewport: viewportRef,
+        content: contentRef,
+        shouldAnchorBottom: true,
+        scrollToEndRef: { current: () => {} },
+        renderRow: (row) =>
+          row.key === 'stream-tail'
+            ? React.createElement(
+                'article',
+                { className: 'message assistant streaming' },
+                React.createElement('span', { hidden: true, 'data-transcript-pending': '' })
+              )
+            : React.createElement('div', null, row.key),
+        markProgrammaticScroll: () => {},
+        hasScrollGesture: () => false,
+        hasTouchScroll: () => false,
+        touchHoldsCorrections: () => false,
+        onSelectionAutoScroll: () => {},
+      })
+    );
+  }
+  try {
+    await act(async () => {
+      root.render(React.createElement(Harness));
+    });
+    for (let pass = 0; pass < 4; pass += 1) {
+      await act(async () => {
+        deliver();
+        await new Promise((resolve) => dom.window.requestAnimationFrame(resolve));
+      });
+    }
+    const space = viewport.querySelector('.transcript-virtual-space');
+    assert.equal(space?.getAttribute('data-flow-layout'), 'ready', 'streaming tail with pending marker reaches ready');
+    assert.equal(revealedState, true, 'cold streaming tail uncovers before its parse marker clears');
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+});
+
+test('a tall settled reply filling the viewport stays put when growth happens below the reader and compensates for growth above', async () => {
+  const heights = new Map([
+    ['above-row', 200],
+    ['tall-reply', 2400],
+    ['below-row', 200],
+  ]);
+  const rows = [
+    { _tag: 'TurnGap', key: 'above-row', turnKey: 'above-row' },
+    { _tag: 'TurnGap', key: 'tall-reply', turnKey: 'tall-reply' },
+    { _tag: 'TurnGap', key: 'below-row', turnKey: 'below-row' },
+  ];
+  const mount = await mountTranscript(heights, 'tall-reply-anchor-test', () => false, () => false, () => false, false);
+  try {
+    await mount.render(rows);
+    await mount.settle();
+    // Scroll into the middle of the 2400px settled reply (top=-700, bottom=+1700 in 400px viewport).
+    await mount.scrollTo(900);
+    const beforeBelowGrowth = mount.viewport.scrollTop;
+    assert.equal(beforeBelowGrowth, 900);
+
+    // Content below the reader inside the same tall reply grows by +400px: reader's text has not moved.
+    heights.set('tall-reply', 2800);
+    await mount.measure();
+    assert.equal(
+      mount.viewport.scrollTop,
+      beforeBelowGrowth,
+      'growth below the reader inside a viewport-filling settled reply must not shift scrollTop'
+    );
+
+    // Content above the tall reply grows by +150px: scrollTop must shift by +150px to keep the reader's sentence still.
+    heights.set('above-row', 350);
+    await mount.measure();
+    assert.equal(
+      mount.viewport.scrollTop,
+      beforeBelowGrowth + 150,
+      'growth above the tall settled reply compensates scrollTop by the exact delta'
+    );
+  } finally {
+    await mount.cleanup();
+  }
+});
+
+test('opening or closing a side panel preserves the visible inner heading inside a tall settled reply', async () => {
+  let viewportWidth = 840;
+  let headingOffsetInRow = 720;
+  const heights = new Map([
+    ['above-row', 200],
+    ['tall-reply', 2400],
+  ]);
+  const rows = [
+    { _tag: 'TurnGap', key: 'above-row', turnKey: 'above-row' },
+    { _tag: 'TurnGap', key: 'tall-reply', turnKey: 'tall-reply' },
+  ];
+  const { syncTranscriptWidths } = await import('./transcript-list-resize-patch.ts');
+  const mount = await mountTranscript(
+    heights,
+    'inner-width-anchor-test',
+    () => false,
+    () => false,
+    () => false,
+    false
+  );
+  try {
+    Object.defineProperty(mount.viewport, 'clientWidth', { configurable: true, get: () => viewportWidth });
+    Object.defineProperty(mount.viewport, 'offsetWidth', { configurable: true, get: () => viewportWidth });
+    await mount.render(rows);
+    await mount.settle();
+
+    // Inject an inner heading block inside the tall reply whose top tracks re-wrap growth above the reader.
+    const doc = mount.viewport.ownerDocument;
+    const win = doc.defaultView;
+    const tallRow = mount.viewport.querySelector('.transcript-virtual-row[data-timeline-key="tall-reply"]');
+    assert.ok(tallRow, 'tall-reply row is mounted');
+    const heading = doc.createElement('h2');
+    heading.textContent = 'Section 5';
+    tallRow.append(heading);
+    const baseGetRect = win.HTMLElement.prototype.getBoundingClientRect;
+    win.HTMLElement.prototype.getBoundingClientRect = function getRectWithInner() {
+      if (this === mount.viewport) {
+        return { top: 0, bottom: VIEWPORT, height: VIEWPORT, left: 0, right: viewportWidth, width: viewportWidth, x: 0, y: 0 };
+      }
+      if (this === heading) {
+        const rowRect = baseGetRect.call(tallRow);
+        const top = rowRect.top + headingOffsetInRow;
+        return { top, bottom: top + 32, height: 32, left: 0, right: viewportWidth, width: viewportWidth, x: 0, y: top };
+      }
+      return baseGetRect.call(this);
+    };
+
+    // Scroll so the heading sits at viewport top + 20px (rowTop = 200 - 900 = -700, heading top = -700 + 720 = +20).
+    await mount.scrollTo(900);
+    assert.equal(Math.round(heading.getBoundingClientRect().top), 20);
+
+    // Side panel opens -> viewport narrows from 840 to 640; prose above the heading re-wraps +220px taller.
+    viewportWidth = 640;
+    headingOffsetInRow = 940;
+    heights.set('tall-reply', 2620);
+    await act(async () => {
+      syncTranscriptWidths({ dockInset: true });
+    });
+    assert.equal(mount.viewport.scrollTop, 1120, 'scrollTop shifts by +220px to match prose re-wrap above the heading');
+    assert.equal(Math.round(heading.getBoundingClientRect().top), 20, 'visible heading stays at +20px when panel opens');
+
+    // Side panel closes -> viewport widens back to 840; prose above shrinks -220px.
+    viewportWidth = 840;
+    headingOffsetInRow = 720;
+    heights.set('tall-reply', 2400);
+    await act(async () => {
+      syncTranscriptWidths({ dockInset: true });
+    });
+    assert.equal(mount.viewport.scrollTop, 900, 'scrollTop returns to 900 when panel closes');
+    assert.equal(Math.round(heading.getBoundingClientRect().top), 20, 'visible heading stays at +20px when panel closes');
   } finally {
     await mount.cleanup();
   }

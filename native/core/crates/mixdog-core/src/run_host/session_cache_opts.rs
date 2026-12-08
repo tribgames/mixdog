@@ -117,20 +117,21 @@ fn maintenance_of(agent: Option<&str>, header_schema_allowed: Option<&[String]>)
     maintenance_of_entry(&hidden, header_schema_allowed)
 }
 
-fn cache_strategy(maintenance: Option<MaintenanceLoop>, env_ttl: &str) -> Value {
+fn cache_strategy(maintenance: Option<MaintenanceLoop>, worker: bool, env_ttl: &str) -> Value {
     let messages = match maintenance {
         Some(MaintenanceLoop::SingleRequest) => "none",
         Some(MaintenanceLoop::ToolLoop) => "5m",
         None if matches!(env_ttl, "1h" | "5m" | "none") => env_ttl,
+        None if worker => "5m",
         None => "1h",
     };
     json!({ "tools": "none", "system": "1h", "tier3": "1h", "messages": messages })
 }
 
-fn opts_with(route: &CacheRoute<'_>, maintenance: Option<MaintenanceLoop>, env_ttl: &str) -> Option<Value> {
+fn opts_with(route: &CacheRoute<'_>, maintenance: Option<MaintenanceLoop>, worker: bool, env_ttl: &str) -> Option<Value> {
     let mut opts = Map::new();
     if writes_hour_breakpoints(route) {
-        opts.insert("cacheStrategy".into(), cache_strategy(maintenance, env_ttl));
+        opts.insert("cacheStrategy".into(), cache_strategy(maintenance, worker, env_ttl));
     }
     if maintenance.is_some() {
         opts.insert("promptCacheScope".into(), Value::from(SHARED));
@@ -142,20 +143,20 @@ fn opts_with(route: &CacheRoute<'_>, maintenance: Option<MaintenanceLoop>, env_t
 /// adapter's resolution for the call; `None` for a provider of one wire). `None` when the route and the agent state no policy.
 pub fn call_cache_opts(provider: &str, model: &str, wire: Option<&str>, agent: Option<&str>) -> Option<Value> {
     let pin = wire.map(|wire| json!({ "provider": provider, "model": model, "wire": wire }));
-    opts_in_env(&CacheRoute { provider, model, wire_route: pin.as_ref() }, agent, None)
+    opts_in_env(&CacheRoute { provider, model, wire_route: pin.as_ref() }, agent, None, false)
 }
 
 /// `buildSessionProviderCacheOpts` for the route `header` names: its model and pinned wire decide whether a gateway's
 /// requests are Anthropic Messages bodies.
 pub fn route_cache_opts(header: &Header, agent: Option<&str>) -> Option<Value> {
     let allowed = string_list(header.get("schemaAllowedTools"));
-    opts_in_env(&CacheRoute::of(header), agent, allowed.as_deref())
+    opts_in_env(&CacheRoute::of(header), agent, allowed.as_deref(), is_agent_owner(header))
 }
 
-fn opts_in_env(route: &CacheRoute<'_>, agent: Option<&str>, header_schema_allowed: Option<&[String]>) -> Option<Value> {
+fn opts_in_env(route: &CacheRoute<'_>, agent: Option<&str>, header_schema_allowed: Option<&[String]>, worker: bool) -> Option<Value> {
     let agent = agent.filter(|a| !a.is_empty());
     let env = std::env::var("MIXDOG_CACHE_MESSAGES_TTL").unwrap_or_default();
-    opts_with(route, maintenance_of(agent, header_schema_allowed), env.trim())
+    opts_with(route, maintenance_of(agent, header_schema_allowed), worker, env.trim())
 }
 
 pub fn stamp_cache_opts(header: &mut Header) {
@@ -167,7 +168,7 @@ pub fn stamp_cache_opts(header: &mut Header) {
 pub fn stamp_cache_opts_with_env(header: &mut Header, env_ttl: &str) {
     let agent = Some(text(header, "agent")).filter(|agent| !agent.is_empty());
     let allowed = string_list(header.get("schemaAllowedTools"));
-    let opts = opts_with(&CacheRoute::of(header), maintenance_of(agent.as_deref(), allowed.as_deref()), env_ttl);
+    let opts = opts_with(&CacheRoute::of(header), maintenance_of(agent.as_deref(), allowed.as_deref()), is_agent_owner(header), env_ttl);
     header.insert("providerCacheOpts".into(), opts.unwrap_or(Value::Null));
     header.insert("providerCacheOptsOverride".into(), Value::Bool(false));
 }
@@ -185,7 +186,8 @@ fn refreshed_with_env(header: &Header, env_ttl: &str) -> Option<Value> {
     }
     let agent = Some(text(header, "agent")).filter(|agent| !agent.is_empty());
     let allowed = string_list(header.get("schemaAllowedTools"));
-    let next = opts_with(&CacheRoute::of(header), maintenance_of(agent.as_deref(), allowed.as_deref()), env_ttl).unwrap_or(Value::Null);
+    let next = opts_with(&CacheRoute::of(header), maintenance_of(agent.as_deref(), allowed.as_deref()), is_agent_owner(header), env_ttl)
+        .unwrap_or(Value::Null);
     (header.get("providerCacheOpts").unwrap_or(&Value::Null) != &next).then_some(next)
 }
 
@@ -215,7 +217,7 @@ mod tests {
     }
 
     /// An explicit policy keeps what it holds; a stamped one on a provider that takes no policy is cleared; a delegated
-    /// worker and an internal role pick up `1h` like a Lead.
+    /// worker picks up `5m` for its message tail while keeping `1h` system/tier3, and a non-worker session keeps `1h`.
     #[test]
     fn only_an_explicit_policy_is_left_alone_and_one_no_route_takes_is_cleared() {
         let held = json!({ "cacheStrategy": { "messages": "5m" } });
@@ -225,11 +227,19 @@ mod tests {
         let mut other = lead(held.clone());
         other.insert("provider".into(), json!("xai"));
         assert_eq!(refreshed_cache_opts(&other), Some(Value::Null));
-        for (key, value) in [("owner", "agent"), ("agent", "explore-agent")] {
-            let mut follower = lead(held.clone());
-            follower.insert(key.into(), json!(value));
-            assert_eq!(refreshed_with_env(&follower, "").map(|opts| opts["cacheStrategy"]["messages"].clone()), Some(json!("1h")), "{key}");
-        }
+
+        let mut worker = lead(held.clone());
+        worker.insert("owner".into(), json!("agent"));
+        assert_eq!(
+            refreshed_with_env(&worker, ""),
+            Some(json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "5m" } }))
+        );
+        worker.insert("providerCacheOptsOverride".into(), json!(true));
+        assert_eq!(refreshed_with_env(&worker, ""), None);
+
+        let mut follower = lead(held);
+        follower.insert("agent".into(), json!("explore-agent"));
+        assert_eq!(refreshed_with_env(&follower, "").map(|opts| opts["cacheStrategy"]["messages"].clone()), Some(json!("1h")));
     }
 
     fn created(provider: &str, agent: &str) -> Header {
@@ -246,25 +256,33 @@ mod tests {
         header
     }
 
-    /// A delegated worker created on a breakpoint route records a `1h` message tail; a one-shot maintenance role marks no
-    /// tail on the shared scope; a key-prefix provider states no breakpoint policy.
+    /// A delegated worker created on a breakpoint route records a `5m` message tail with `1h` system/tier3; Lead keeps a
+    /// `1h` message tail; a one-shot maintenance role marks no tail on the shared scope; a key-prefix provider states no
+    /// breakpoint policy.
     #[test]
-    fn a_created_agent_session_records_one_hour_tail_and_one_shot_marks_none() {
+    fn a_created_agent_session_records_five_minute_tail_and_one_shot_marks_none() {
         let worker = stamped("anthropic-oauth", "worker");
-        assert_eq!(worker["providerCacheOpts"], json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "1h" } }));
+        assert_eq!(worker["providerCacheOpts"], json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "5m" } }));
         assert_eq!(worker["providerCacheOptsOverride"], json!(false));
+        let mut lead_header = Header::new();
+        lead_header.insert("provider".into(), json!("anthropic-oauth"));
+        stamp_cache_opts_with_env(&mut lead_header, "");
+        assert_eq!(lead_header["providerCacheOpts"], json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "1h" } }));
         let role = stamped("anthropic-oauth", "title-agent");
         assert_eq!(role["providerCacheOpts"]["cacheStrategy"]["messages"], "none");
         assert_eq!(role["providerCacheOpts"]["promptCacheScope"], "shared");
         assert_eq!(stamped("openai-oauth", "worker")["providerCacheOpts"], Value::Null, "a key-prefix provider states no breakpoint policy");
     }
 
-    /// Refresh upgrades a worker stamped with `5m` to `1h`, and leaves a one-shot role with no tail.
+    /// Refresh moves a worker stamped with `1h` onto `5m`, leaves one already on `5m` alone, and leaves a one-shot role
+    /// with no tail.
     #[test]
-    fn refresh_upgrades_a_five_minute_worker_and_leaves_one_shot_roles_alone() {
+    fn refresh_moves_a_one_hour_worker_to_five_minutes_and_leaves_one_shot_roles_alone() {
         let mut worker = created("anthropic-oauth", "worker");
-        worker.insert("providerCacheOpts".into(), json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "5m" } }));
-        assert_eq!(messages_of(&worker), Some(json!("1h")));
+        worker.insert("providerCacheOpts".into(), json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "1h" } }));
+        assert_eq!(messages_of(&worker), Some(json!("5m")));
+        worker.insert("providerCacheOpts".into(), refreshed_with_env(&worker, "").unwrap());
+        assert_eq!(messages_of(&worker), None, "a worker already on 5m is left alone");
         let mut one_shot = stamped("anthropic-oauth", "title-agent");
         one_shot.insert("id".into(), json!("sess_2"));
         assert_eq!(messages_of(&one_shot), None, "a one-shot role keeps marking no tail");
@@ -273,16 +291,21 @@ mod tests {
     #[test]
     fn the_messages_override_applies_to_every_class_but_the_one_shot_roles() {
         let anthropic = CacheRoute { provider: "anthropic", model: "", wire_route: None };
-        let policy = |agent, ttl| opts_with(&anthropic, maintenance_of(agent, None), ttl).unwrap()["cacheStrategy"]["messages"].clone();
-        assert_eq!(policy(Some("worker"), "1h"), "1h");
-        assert_eq!(policy(Some("worker"), "5m"), "5m");
-        assert_eq!(policy(None, "none"), "none");
-        assert_eq!(policy(None, "bogus"), "1h");
-        assert_eq!(policy(Some("title-agent"), "1h"), "none");
-        assert_eq!(opts_with(&anthropic, Some(MaintenanceLoop::ToolLoop), "1h").unwrap()["cacheStrategy"]["messages"], "5m");
+        let policy = |agent, worker, ttl| opts_with(&anthropic, maintenance_of(agent, None), worker, ttl).unwrap()["cacheStrategy"]["messages"].clone();
+        assert_eq!(policy(Some("worker"), true, ""), "5m");
+        assert_eq!(policy(Some("worker"), true, "bogus"), "5m");
+        assert_eq!(policy(Some("worker"), true, "1h"), "1h");
+        assert_eq!(policy(Some("worker"), true, "5m"), "5m");
+        assert_eq!(policy(Some("worker"), true, "none"), "none");
+        assert_eq!(policy(None, false, ""), "1h");
+        assert_eq!(policy(None, false, "none"), "none");
+        assert_eq!(policy(None, false, "bogus"), "1h");
+        assert_eq!(policy(Some("title-agent"), true, "1h"), "none");
+        assert_eq!(opts_with(&anthropic, Some(MaintenanceLoop::ToolLoop), true, "1h").unwrap()["cacheStrategy"]["messages"], "5m");
         let pin = json!({ "provider": "openrouter", "model": "anthropic/claude-sonnet-5", "wire": "messages" });
         let openrouter = CacheRoute { provider: "openrouter", model: "anthropic/claude-sonnet-5", wire_route: Some(&pin) };
-        assert_eq!(opts_with(&openrouter, maintenance_of(Some("worker"), None), "5m").unwrap()["cacheStrategy"]["messages"], "5m");
+        assert_eq!(opts_with(&openrouter, maintenance_of(Some("worker"), None), true, "").unwrap()["cacheStrategy"]["messages"], "5m");
+        assert_eq!(opts_with(&openrouter, maintenance_of(Some("worker"), None), true, "1h").unwrap()["cacheStrategy"]["messages"], "1h");
     }
 
     /// Maintenance roles that expose tools (can loop within a turn) get a `5m` message tail with `1h` system/tier3 on the
@@ -307,10 +330,10 @@ mod tests {
             "promptCacheScope": "shared"
         });
         for entry in [&with_read_profile, &with_full_profile, &with_default_profile, &with_allowed_tools] {
-            assert_eq!(opts_with(&anthropic, maintenance_of_entry(entry, None), ""), Some(expected_loop.clone()), "{entry}");
+            assert_eq!(opts_with(&anthropic, maintenance_of_entry(entry, None), true, ""), Some(expected_loop.clone()), "{entry}");
         }
         for entry in [&with_empty_tools, &tool_free] {
-            assert_eq!(opts_with(&anthropic, maintenance_of_entry(entry, None), ""), Some(expected_single.clone()), "{entry}");
+            assert_eq!(opts_with(&anthropic, maintenance_of_entry(entry, None), true, ""), Some(expected_single.clone()), "{entry}");
         }
 
         // A maintenance session whose header grants tools stamps `5m` and refreshes an old `none` stamp to `5m`.
@@ -350,8 +373,8 @@ mod tests {
     }
 
     /// Claude through OpenRouter's Messages wire (the wire the adapter pinned for it) and Claude on Vertex AI are written
-    /// with the direct route's breakpoints, so they get the direct route's `1h` strategy for Lead and worker, and `none` for
-    /// a one-shot role.
+    /// with the direct route's breakpoints, so they get the direct route's strategy: `1h` for Lead, `5m` for a worker, and
+    /// `none` for a one-shot role.
     #[test]
     fn a_breakpoint_route_gets_the_direct_routes_strategy() {
         let routes = [
@@ -360,9 +383,9 @@ mod tests {
             ("vertex-ai", "claude-sonnet-4-6", None),
             ("vertex-ai", "publishers/anthropic/models/claude-opus-4-8", None),
         ];
-        for agent in ["", "worker", "title-agent"] {
+        for (agent, expected_messages) in [("", "1h"), ("worker", "5m"), ("title-agent", "none")] {
             let expected = stamped_on("anthropic-oauth", "claude-sonnet-5", None, agent);
-            assert!(expected.get("cacheStrategy").is_some(), "{agent}");
+            assert_eq!(expected["cacheStrategy"]["messages"], expected_messages, "{agent}");
             for (provider, model, pin) in routes {
                 assert_eq!(stamped_on(provider, model, pin, agent), expected, "{provider} {model} {agent}");
             }
@@ -410,14 +433,14 @@ mod tests {
         header.insert("wireRoute".into(), json!({ "provider": "anthropic-oauth", "model": "claude-sonnet-5", "wire": "messages" }));
         header.insert("provider".into(), json!("openrouter"));
         header.insert("model".into(), json!("anthropic/claude-sonnet-5"));
-        assert_eq!(opts_with(&CacheRoute::of(&header), None, ""), None, "no wire is resolved for the new route yet");
+        assert_eq!(opts_with(&CacheRoute::of(&header), None, false, ""), None, "no wire is resolved for the new route yet");
         header.insert("wireRoute".into(), json!({ "provider": "openrouter", "model": "anthropic/claude-sonnet-5", "wire": "messages", "source": "family" }));
-        assert_eq!(opts_with(&CacheRoute::of(&header), None, ""), Some(direct_opts.clone()));
+        assert_eq!(opts_with(&CacheRoute::of(&header), None, false, ""), Some(direct_opts.clone()));
         header.insert("providerCacheOpts".into(), direct_opts);
         header.insert("wireRoute".into(), json!({ "provider": "openrouter", "model": "anthropic/claude-sonnet-5", "wire": "chat", "source": "reroute" }));
         assert_eq!(refreshed_with_env(&header, ""), Some(Value::Null), "the fallback to Chat clears the strategy");
         header.insert("wireRoute".into(), json!({ "provider": "openrouter", "model": "openai/gpt-6.1-sol", "wire": "messages" }));
         header.insert("model".into(), json!("openai/gpt-6.1-sol"));
-        assert_eq!(opts_with(&CacheRoute::of(&header), None, ""), None);
+        assert_eq!(opts_with(&CacheRoute::of(&header), None, false, ""), None);
     }
 }

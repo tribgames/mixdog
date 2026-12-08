@@ -84,6 +84,8 @@ jobs:
         with:
           name: server-cores
           path: apps/desktop/.runtime/server-cores
+          # Already gzip-compressed (.tgz).
+          compression-level: 0
           if-no-files-found: error
           # github.event is the dispatch of a calling Deploy: a release rehearsal's artifacts (unmerged code) live one day.
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
@@ -94,6 +96,8 @@ jobs:
         with:
           name: server-cores-linux
           path: apps/desktop/.runtime/server-cores/mixdog-server-linux-*.tgz
+          # Already gzip-compressed (.tgz).
+          compression-level: 0
           if-no-files-found: error
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -103,6 +107,8 @@ jobs:
           path: |
             apps/desktop/.runtime/server-cores/servers.json
             apps/desktop/.runtime/server-cores/mixdog-server-darwin-*.tgz
+          # Already gzip-compressed (.tgz).
+          compression-level: 0
           if-no-files-found: error
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
 
@@ -270,6 +276,8 @@ jobs:
         with:
           name: server-cores-darwin-signed
           path: ${{ steps.certificate.outputs.signed == 'true' && 'server-cores-signed' || 'server-cores-in' }}
+          # Already gzip-compressed (.tgz).
+          compression-level: 0
           if-no-files-found: error
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
 
@@ -320,6 +328,8 @@ jobs:
         with:
           name: server-cores
           path: server-cores
+          # Already gzip-compressed (.tgz).
+          compression-level: 0
           if-no-files-found: error
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
       # The manifest of that set by itself: a package carries nothing else of it, and the bundles are hundreds of megabytes

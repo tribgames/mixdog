@@ -580,6 +580,8 @@ export function useIslandSlotPresence(
     };
     reserve(heldHeightRef.current <= 0 && held > 0);
     let armed = false;
+    let initialSettling = held === 0 && Boolean(island.querySelector(ISLAND_UNDECIDED));
+    let placementSettling = false;
     let grace = 0;
     let height = -1;
     let motion: Animation | null = null;
@@ -588,6 +590,7 @@ export function useIslandSlotPresence(
     const stopMotion = () => {
       motion?.cancel();
       motion = null;
+      slot.removeAttribute('data-motion');
       slot.removeAttribute('data-overdrawn');
     };
     // `from`: where the slot has to start for the dock's total height to stay where it is painted, so the transcript's
@@ -608,10 +611,12 @@ export function useIslandSlotPresence(
         reducedMotion?.matches ||
         typeof slot.animate !== 'function'
       ) {
+        slot.removeAttribute('data-motion');
         slot.removeAttribute('data-overdrawn');
         done?.();
         return;
       }
+      slot.setAttribute('data-motion', '');
       slot.toggleAttribute('data-overdrawn', from < 0);
       const animation = slot.animate([{ [SLOT_HEIGHT]: `${from}px` }, { [SLOT_HEIGHT]: `${target}px` }], SLOT_MOTION);
       motion = animation;
@@ -626,6 +631,7 @@ export function useIslandSlotPresence(
       animation.onfinish = () => {
         if (motion !== animation) return;
         motion = null;
+        slot.removeAttribute('data-motion');
         slot.removeAttribute('data-overdrawn');
         done?.();
       };
@@ -635,10 +641,13 @@ export function useIslandSlotPresence(
       slot.getBoundingClientRect().height +
       Math.min(0, Number.parseFloat(window.getComputedStyle(slot).marginTop) || 0);
     const region = slot.closest('.composer-region');
-    // The dock's other members (the composer, its context line, quota): they come and go with the island's content (a
-    // waiting approval takes the composer's place), so the slot's motion starts from the dock's painted total.
+    // Only an unsettled approval card hides the composer in CSS (15-approval-prompt.css), so `shift` compensates for
+    // that swap alone and never for an unrelated sibling resize (e.g. composer data-card toggle or textarea growth).
+    const approvalHidesComposer = () =>
+      Boolean(island.querySelector('.composer-island-approval > .approval-prompt:not([data-settled])'));
     const others = () => (region ? region.getBoundingClientRect().height - share() : 0);
     let othersHeight = others();
+    let composerHiddenByApproval = approvalHidesComposer();
     // The stage's own height, unshrunk by the slot.
     const natural = () => {
       slot.setAttribute('data-measuring', '');
@@ -666,28 +675,48 @@ export function useIslandSlotPresence(
       const painted = share();
       const othersBefore = othersHeight;
       othersHeight = others();
-      const shift = mutated ? othersBefore - othersHeight : 0;
+      const nextHiddenByApproval = approvalHidesComposer();
+      const approvalSwap = nextHiddenByApproval !== composerHiddenByApproval;
+      composerHiddenByApproval = nextHiddenByApproval;
+      const shift = mutated && approvalSwap ? othersBefore - othersHeight : 0;
       const shifted = Math.abs(shift) >= 1;
-      const placed = mutated && sessionIdRef.current !== route;
-      if (mutated) route = sessionIdRef.current;
-      // Where the slot starts for the dock to keep its painted height through this commit.
-      const from = armed && !placed ? painted + shift : undefined;
+      const nextRoute = sessionIdRef.current;
+      const routeChanged = nextRoute !== route;
+      if (routeChanged) {
+        route = nextRoute;
+        stopMotion();
+        placementSettling = Boolean(nextRoute);
+      }
       const content = Boolean(island.querySelector(ISLAND_CONTENT));
-      if (placed) stopMotion();
-      if (placed && !content) {
+      const undecided = Boolean(island.querySelector(ISLAND_UNDECIDED));
+      const entering = Boolean(pane?.hasAttribute('data-transcript-entering') || slot.closest('[data-preparing]'));
+      if (routeChanged && !content) {
         cancelGrace();
+        const restored = nextRoute ? (rememberedSlotHeight(nextRoute) ?? 0) : 0;
+        if (undecided && restored > 0) {
+          held = restored;
+          reserve(true);
+          presence('grace');
+          resize(restored);
+          return;
+        }
         reserve(false);
         collapse();
         return;
       }
+      const snap = entering || routeChanged || placementSettling || initialSettling;
+      // Where the slot starts for the dock to keep its painted height through this commit.
+      const from = armed && !snap ? painted + shift : undefined;
       if (content) {
         cancelGrace();
         reserve(false);
+        initialSettling = false;
+        placementSettling = false;
         // Shown first: a closed slot has no box to measure.
         presence('open');
         if (pane && mode === 'approval') measureApprovalRoom(slot, island, stage, pane);
         const target = natural();
-        resize(target, from, undefined, shifted && !placed);
+        resize(target, from, undefined, shifted && !snap);
         if (mode === 'pill') {
           rememberSlotHeight(sessionIdRef.current, target);
           // Laid out by natural() above.
@@ -696,7 +725,11 @@ export function useIslandSlotPresence(
         }
         return;
       }
-      if (reserving && !island.querySelector(ISLAND_UNDECIDED)) {
+      if (!undecided) {
+        initialSettling = false;
+        placementSettling = false;
+      }
+      if (reserving && !undecided) {
         cancelGrace();
         reserve(false);
         held = 0;

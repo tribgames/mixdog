@@ -517,7 +517,6 @@ fn usage_snapshot<'a>(session: &'a Header, policy: &Policy, messages: &[AgentMes
     }
     // A stored-history normalization can replace inline media with placeholders without changing the
     // transcript; the turn, count and tail anchors above already hold then.
-    let _ = signer.exact(messages);
     let used = number(get(snapshot, "usedTokens"));
     (finite(used) && used >= 0.0).then_some(snapshot)
 }

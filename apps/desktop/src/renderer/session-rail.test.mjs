@@ -2144,6 +2144,283 @@ test('Context mounted on an unmeasured window shows its rows and their estimated
   );
 });
 
+test('Context ties breakdown to reading, avoids cross-session guesses, and deduplicates prefetched IPC', async (t) => {
+  const { ContextSection, prefetchContextStatus } = await import('./session-rail-info.tsx');
+  const asked = [];
+  let resolveStatus;
+  let nextResolver = null;
+  const { document, root } = await mount(
+    t,
+    React.createElement(ContextSection, {
+      open: true,
+      onToggle() {},
+      snapshot: {
+        sessionId: 'cold-context-reserve',
+        contextTokens: 200000,
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+      },
+      onViewDetails() {},
+    }),
+    {
+      invokeCapability: (request) => {
+        asked.push(request);
+        return new Promise((resolve, reject) => {
+          if (nextResolver) nextResolver(resolve, reject);
+          else resolveStatus = resolve;
+        });
+      },
+    }
+  );
+  // A cold unseen session does not guess a row count from other sessions.
+  const body = () => document.querySelector('[data-category="context"] .session-rail-context');
+  assert.ok(body(), 'context body mounted');
+  assert.equal(body().style.minHeight, '', 'cold unseen session never guesses a cross-session minHeight');
+  assert.equal(asked.length, 1);
+
+  await act(async () => {
+    resolveStatus({
+      value: {
+        messages: { semantic: { system: { tokens: 2000 }, chat: { tokens: 10000 } } },
+        request: { toolSchemaBreakdown: { code: { tokens: 3000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(body().style.minHeight, '', 'minHeight clears once rows render');
+  assert.equal(document.querySelectorAll('[data-category="context"] .session-rail-part').length, 3);
+
+  // When a new reading arrives for the same session, stale breakdown figures are NOT shown against the new
+  // total while this session's own space (14 + 3*26 = 92px) is retained during reload.
+  let rejectNext;
+  nextResolver = (_resolve, reject) => {
+    rejectNext = reject;
+  };
+  await act(async () => {
+    root.render(
+      React.createElement(ContextSection, {
+        open: true,
+        onToggle() {},
+        snapshot: {
+          sessionId: 'cold-context-reserve',
+          contextTokens: 200000,
+          stats: { currentContextTokens: 75000, currentContextSource: 'last_api_request' },
+        },
+        onViewDetails() {},
+      })
+    );
+  });
+  assert.equal(asked.length, 2);
+  assert.equal(
+    document.querySelectorAll('[data-category="context"] .session-rail-part').length,
+    0,
+    'mismatched old breakdown figures are hidden while awaiting the new reading'
+  );
+  assert.equal(body().style.minHeight, '92px', 'retains this session own known breakdown height while awaiting match');
+  // A failed refresh clears the space and never falls back to stale cached figures.
+  await act(async () => {
+    rejectNext(new Error('network'));
+    await Promise.resolve();
+  });
+  assert.equal(body().style.minHeight, '', 'reserved height clears after failed refresh');
+  assert.equal(
+    document.querySelectorAll('[data-category="context"] .session-rail-part').length,
+    0,
+    'failed refresh does not revert to stale cached breakdown'
+  );
+
+  // Prefetching before render deduplicates into a single contextStatus IPC even when a reading is present.
+  let resolvePrefetch;
+  nextResolver = (resolve) => {
+    resolvePrefetch = resolve;
+  };
+  prefetchContextStatus('prefetched-cold-session');
+  assert.equal(asked.length, 3);
+  await act(async () => {
+    root.render(
+      React.createElement(ContextSection, {
+        open: true,
+        onToggle() {},
+        snapshot: {
+          sessionId: 'prefetched-cold-session',
+          contextTokens: 200000,
+          stats: { currentContextTokens: 50000, currentContextSource: 'last_api_request' },
+        },
+        onViewDetails() {},
+      })
+    );
+  });
+  assert.equal(asked.length, 3, 'in-flight prefetch promise is reused instead of firing a second IPC');
+  await act(async () => {
+    resolvePrefetch({
+      value: { messages: { semantic: { chat: { tokens: 12000 } } } },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(
+    document.querySelector('[data-category="context"] .session-rail-part[data-context-key="messages"] .session-rail-num')
+      ?.textContent,
+    '50k'
+  );
+
+  // Expanding a collapsed Context section later must fetch fresh instead of serving a stale entry prefetch.
+  let resolveCollapsedPrefetch;
+  nextResolver = (resolve) => {
+    resolveCollapsedPrefetch = resolve;
+  };
+  prefetchContextStatus('collapsed-prefetch-session');
+  assert.equal(asked.length, 4);
+  await act(async () => {
+    resolveCollapsedPrefetch({
+      value: { messages: { semantic: { chat: { tokens: 1000 } } } },
+    });
+    await Promise.resolve();
+  });
+  await act(async () => {
+    root.render(
+      React.createElement(ContextSection, {
+        open: false,
+        onToggle() {},
+        snapshot: {
+          sessionId: 'collapsed-prefetch-session',
+          contextTokens: 200000,
+          stats: { currentContextTokens: 60000, currentContextSource: 'last_api_request' },
+        },
+        onViewDetails() {},
+      })
+    );
+  });
+  assert.equal(asked.length, 4, 'collapsed section does not fetch while closed');
+  let resolveExpanded;
+  nextResolver = (resolve) => {
+    resolveExpanded = resolve;
+  };
+  await act(async () => {
+    root.render(
+      React.createElement(ContextSection, {
+        open: true,
+        onToggle() {},
+        snapshot: {
+          sessionId: 'collapsed-prefetch-session',
+          contextTokens: 200000,
+          stats: { currentContextTokens: 80000, currentContextSource: 'last_api_request' },
+        },
+        onViewDetails() {},
+      })
+    );
+  });
+  assert.equal(asked.length, 5, 'expanding Context later fires a fresh contextStatus IPC instead of reusing entry prefetch');
+  await act(async () => {
+    resolveExpanded({
+      value: { messages: { semantic: { chat: { tokens: 20000 } } } },
+    });
+    await Promise.resolve();
+  });
+
+  // A new reading arriving while an entry prefetch is still in flight triggers a fresh IPC instead of joining the stale one.
+  let resolveStaleInflight;
+  nextResolver = (resolve) => {
+    resolveStaleInflight = resolve;
+  };
+  prefetchContextStatus('inflight-reading-change');
+  assert.equal(asked.length, 6);
+  await act(async () => {
+    root.render(
+      React.createElement(ContextSection, {
+        open: true,
+        onToggle() {},
+        snapshot: {
+          sessionId: 'inflight-reading-change',
+          contextTokens: 200000,
+          stats: { currentContextTokens: 30000, currentContextSource: 'last_api_request' },
+        },
+        onViewDetails() {},
+      })
+    );
+  });
+  assert.equal(asked.length, 6, 'initial mount joins in-flight entry prefetch');
+  let resolveFreshReading;
+  nextResolver = (resolve) => {
+    resolveFreshReading = resolve;
+  };
+  await act(async () => {
+    root.render(
+      React.createElement(ContextSection, {
+        open: true,
+        onToggle() {},
+        snapshot: {
+          sessionId: 'inflight-reading-change',
+          contextTokens: 200000,
+          stats: { currentContextTokens: 45000, currentContextSource: 'last_api_request' },
+        },
+        onViewDetails() {},
+      })
+    );
+  });
+  assert.equal(asked.length, 7, 'new reading while prefetch is in flight fires a fresh IPC');
+  await act(async () => {
+    resolveFreshReading({
+      value: {
+        messages: { semantic: { system: { tokens: 5000 }, chat: { tokens: 40000 } } },
+      },
+    });
+    resolveStaleInflight({
+      value: { messages: { semantic: { chat: { tokens: 1000 } } } },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(
+    document.querySelector('[data-category="context"] .session-rail-part[data-context-key="messages"] .session-rail-num')
+      ?.textContent,
+    '40k',
+    'late stale in-flight prefetch cannot overwrite the fresh reading breakdown'
+  );
+
+  // An abandoned prefetch (disposed before ContextSection ever mounts) is dropped so a later visit fetches fresh.
+  let resolveAbandoned;
+  nextResolver = (resolve) => {
+    resolveAbandoned = resolve;
+  };
+  const cancelAbandoned = prefetchContextStatus('abandoned-prefetch-session');
+  assert.equal(asked.length, 8);
+  await act(async () => {
+    resolveAbandoned({
+      value: { messages: { semantic: { chat: { tokens: 2000 } } } },
+    });
+    await Promise.resolve();
+  });
+  cancelAbandoned();
+  let resolveRevisit;
+  nextResolver = (resolve) => {
+    resolveRevisit = resolve;
+  };
+  await act(async () => {
+    root.render(
+      React.createElement(ContextSection, {
+        open: true,
+        onToggle() {},
+        snapshot: {
+          sessionId: 'abandoned-prefetch-session',
+          contextTokens: 200000,
+          stats: { currentContextTokens: 90000, currentContextSource: 'last_api_request' },
+        },
+        onViewDetails() {},
+      })
+    );
+  });
+  assert.equal(asked.length, 9, 'revisiting after an abandoned prefetch fetches fresh instead of pairing stale data');
+  assert.equal(
+    document.querySelectorAll('[data-category="context"] .session-rail-part').length,
+    0,
+    'abandoned prefetched rows are not shown against the newer reading'
+  );
+  await act(async () => {
+    resolveRevisit({
+      value: { messages: { semantic: { chat: { tokens: 90000 } } } },
+    });
+    await Promise.resolve();
+  });
+});
+
 const worktreeProject = 'C:/work/app';
 const worktreeWorkspace = (extra = {}) => ({
   cwd: worktreeProject,
@@ -3214,5 +3491,39 @@ test('SessionRail attaches its motion observer on initial mount and animates sub
     animations.some((a) => a.card === 'todo' && a.frames[1].height === '0px'),
     'subsequent section departure animates after initial mount'
   );
+  await act(async () => root.render(null));
+});
+
+test('useSessionRailOpen flips false when a rail slot becomes covered or closes', async (t) => {
+  const { root, document } = installTestDom(t, { html: '<!doctype html><div id="root"></div>', rootId: 'root' });
+  const { publishSessionRailSlot, useSessionRailOpen } = await import('./session-rail-layout.ts');
+  const states = [];
+  function Probe() {
+    const open = useSessionRailOpen('rail-open-leaf');
+    states.push(open);
+    return null;
+  }
+  const el = document.createElement('div');
+  t.after(() => publishSessionRailSlot('rail-open-leaf', null));
+  await act(async () => {
+    root.render(React.createElement(Probe));
+  });
+  assert.equal(states.at(-1), false, 'closed before a slot is published');
+  await act(async () => {
+    publishSessionRailSlot('rail-open-leaf', { element: el, sessionId: 's1', draftId: '', covered: false });
+  });
+  assert.equal(states.at(-1), true, 'open when mounted and uncovered');
+  await act(async () => {
+    publishSessionRailSlot('rail-open-leaf', { element: el, sessionId: 's1', draftId: '', covered: true });
+  });
+  assert.equal(states.at(-1), false, 'flips false when covered by a side dock');
+  await act(async () => {
+    publishSessionRailSlot('rail-open-leaf', { element: el, sessionId: 's1', draftId: '', covered: false });
+  });
+  assert.equal(states.at(-1), true, 'flips back to true when uncovered');
+  await act(async () => {
+    publishSessionRailSlot('rail-open-leaf', null);
+  });
+  assert.equal(states.at(-1), false, 'flips false directly from open when closed');
   await act(async () => root.render(null));
 });

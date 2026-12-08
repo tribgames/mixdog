@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use crate::run_host::retry::{RandomJitter, TimerWait};
 use crate::run_host::session_cache_opts::call_cache_opts;
-use crate::run_host::summary_host::{NoApprovals, SummaryDeps};
+use crate::run_host::summary_host::{AcpUsageScope, NoApprovals, SummaryDeps};
 use mixdog_core_ports::ports::route_facts::RouteSender;
 
 const MAINTAINER_ROLE: &str = "maintainer";
@@ -165,7 +165,22 @@ impl TitleModel for TitleCompletion {
         let provider = match deps.facts.sender(Some(&Map::new()), &provider_name).await.map_err(TitleError::Failed)? {
             Some(RouteSender::Provider(provider)) => provider,
             Some(RouteSender::Agent(agent)) => {
-                let answer = agent.ask(&model, &system_prompt(locale), text).await.map_err(|error| TitleError::Failed(format!("Error: {error}")))?;
+                let effort = if effort.is_empty() { "low" } else { effort.as_str() };
+                let started_at = deps.clock.now_ms();
+                let answer =
+                    agent.ask(&model, Some(effort), &system_prompt(locale), text).await.map_err(|error| TitleError::Failed(format!("Error: {error}")))?;
+                deps.record_acp_completion(
+                    AcpUsageScope {
+                        provider: &provider_name,
+                        model: &model,
+                        session_id: (!session_id.is_empty()).then_some(session_id),
+                        owner_session_id: None,
+                        source_type: "session-title",
+                        started_at,
+                    },
+                    &answer,
+                )
+                .await;
                 return Ok(mixdog_js::js_trim(&answer.text).to_owned());
             }
             None => return Err(TitleError::Failed(format!("Error: Session title provider is unavailable: {provider_name}"))),
@@ -261,5 +276,122 @@ mod tests {
         assert_eq!(provider_model(by_default), Some(("anthropic".to_owned(), "claude-x".to_owned())));
         let by_maintainer = title_route(&config(json!({ "presets": presets, "default": "main", "agents": { "maintainer": "light" } })));
         assert_eq!(provider_model(by_maintainer), Some(("openai".to_owned(), "gpt-mini".to_owned())));
+    }
+
+    #[tokio::test]
+    async fn acp_title_completion_threads_effort_and_records_usage_in_ledger() {
+        use std::sync::Mutex;
+
+        use mixdog_agent::env::Clock;
+        use mixdog_ai::registry::accounting::{UsageRow, UsageSink};
+        use mixdog_core_api::domain::common::AbsPath;
+        use mixdog_core_api::domain::mock::{MockFileService, MockProcessManager, MockProgress};
+        use mixdog_core_api::domain::provider::Usage;
+        use mixdog_core_api::domain::tool::ToolIo;
+        use mixdog_core_ports::ports::route_facts::{AgentAnswer, AgentAsk, RouteFacts};
+
+        struct FixedClock;
+        impl Clock for FixedClock {
+            fn now_ms(&self) -> i64 {
+                1_700_000_000_000
+            }
+        }
+
+        struct RecordingLedger(Mutex<Vec<UsageRow>>);
+        #[async_trait]
+        impl UsageSink for RecordingLedger {
+            async fn record_queued(&self, row: UsageRow) -> Result<(), String> {
+                self.0.lock().unwrap().push(row);
+                Ok(())
+            }
+        }
+
+        struct RecordingAgent(Mutex<Vec<(String, Option<String>)>>);
+        #[async_trait]
+        impl AgentAsk for RecordingAgent {
+            async fn ask(&self, model: &str, effort: Option<&str>, _system: &str, _prompt: &str) -> Result<AgentAnswer, String> {
+                self.0.lock().unwrap().push((model.to_owned(), effort.map(str::to_owned)));
+                Ok(AgentAnswer {
+                    text: "  Concise Title  ".into(),
+                    stop_reason: Some("end_turn".into()),
+                    usage: Some(Usage { input_tokens: 120, output_tokens: 12, cache_read_tokens: 40, cache_write_tokens: 20, ..Usage::default() }),
+                    input_excludes_cache: true,
+                })
+            }
+        }
+
+        struct AgentFacts(Arc<RecordingAgent>);
+        #[async_trait]
+        impl RouteFacts for AgentFacts {
+            fn is_known(&self, provider: &str, _: &Map<String, Value>) -> bool {
+                provider == "acp-agent"
+            }
+            async fn ensure_ready(&self, _: &Map<String, Value>, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn model_meta(&self, _: &str, _: &str) -> Value {
+                Value::Null
+            }
+            fn window_meta(&self, _: &str, _: &str, _: &Value) -> Option<Value> {
+                None
+            }
+            fn catalog_knows(&self, _: &str, _: &str) -> bool {
+                false
+            }
+            fn fast_capable(&self, _: &str, _: &Value, _: Option<&str>, _: &Value) -> bool {
+                false
+            }
+            fn ultrafast_capable(&self, _: &str, _: &Value) -> bool {
+                false
+            }
+            async fn sender(&self, _: Option<&Map<String, Value>>, provider: &str) -> Result<Option<RouteSender>, String> {
+                Ok((provider == "acp-agent").then(|| RouteSender::Agent(self.0.clone())))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let catalog = crate::run_host::compaction_world::tests::cold_catalog(dir.path()).await;
+        let ledger = Arc::new(RecordingLedger(Mutex::new(Vec::new())));
+        let agent = Arc::new(RecordingAgent(Mutex::new(Vec::new())));
+        let active_cfg = Arc::new(Mutex::new(config(json!({ "agents": { "maintainer": { "provider": "acp-agent", "model": "m", "effort": "high" } } }))));
+
+        let title = TitleCompletion::new(Arc::new(SummaryDeps {
+            facts: Arc::new(AgentFacts(agent.clone())),
+            catalog,
+            config: {
+                let active_cfg = active_cfg.clone();
+                Arc::new(move || active_cfg.lock().unwrap().clone())
+            },
+            env: Arc::new(|_| None),
+            clock: Arc::new(FixedClock),
+            data_dir: AbsPath::new(dir.path()).unwrap(),
+            files: Arc::new(MockFileService::default()),
+            processes: Arc::new(MockProcessManager::default()),
+            progress: Arc::new(MockProgress::default()),
+            io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+            ledger: {
+                let ledger = ledger.clone();
+                Arc::new(move || Some(ledger.clone() as Arc<dyn UsageSink>))
+            },
+        }));
+
+        let out = title.generate("Fix the cache bug", "sess_title", "en", &CancellationToken::new()).await.expect("title succeeds");
+        assert_eq!(out, "Concise Title");
+
+        *active_cfg.lock().unwrap() = config(json!({ "agents": { "maintainer": { "provider": "acp-agent", "model": "m" } } }));
+        let _ = title.generate("Another message", "", "en", &CancellationToken::new()).await.expect("default effort title succeeds");
+
+        assert_eq!(*agent.0.lock().unwrap(), vec![("m".to_owned(), Some("high".to_owned())), ("m".to_owned(), Some("low".to_owned()))]);
+
+        let rows = ledger.0.lock().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].provider, "acp-agent");
+        assert_eq!(rows[0].model, "m");
+        assert_eq!(rows[0].session_id, "sess_title");
+        assert_eq!(rows[0].source_type, "session-title");
+        assert_eq!((rows[0].input, rows[0].output, rows[0].cache_read, rows[0].cache_write), (120.0, 12.0, 40.0, 20.0));
+        assert_eq!(rows[1].session_id, "");
+        assert_eq!(rows[1].source_type, "session-title");
     }
 }

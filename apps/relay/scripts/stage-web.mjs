@@ -1,7 +1,7 @@
 // Stage the built desktop renderer beside the relay for web-app deployment, with text assets precompressed (brotli) here rather than on the VPS. Build filenames carry a content hash, so compressed output is reusable across deploys.
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, extname, join, relative, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, extname, join, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { brotliCompress, constants } from 'node:zlib';
 import { HASHED_ASSET_NAME } from '../lib/hashed-asset-name.mjs';
@@ -10,8 +10,8 @@ import { mapPool } from './map-pool.mjs';
 const relayRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const rendererDist = join(relayRoot, '..', 'desktop', 'out', 'renderer');
 const webDir = join(relayRoot, 'renderer');
-// Survives the staging wipe below: keyed by the hashed build filename, so a
-// hit is byte-identical to what compression would produce again.
+// Survives the staging wipe below: keyed by the hashed build filename and
+// brotli quality, so dev (q5) and prod (q10/q11) caches never collide.
 const cacheDir = join(relayRoot, '.web-precompress');
 
 const compressBrotli = promisify(brotliCompress);
@@ -37,9 +37,26 @@ const MIN_BYTES = 1024;
 const KEEP_RATIO = 0.95;
 // Quality 11 costs ~8s on the 7.6MB Monaco chunk for ~10% over quality 10.
 const LARGE_FILE_BYTES = 2 * 1024 * 1024;
+// Dev VPS deploys opt in via MIXDOG_DEV_VPS_FAST_BROTLI=1; production releases
+// leave it unset and keep quality 10/11.
+const DEV_VPS_FAST_BROTLI_QUALITY = 5;
 // zlib's async API runs on the libuv threadpool, so this is real parallelism;
 // the bound keeps peak memory to a handful of buffered chunks.
 const CONCURRENCY = 6;
+
+export function isFastDevBrotliEnabled(env = process.env) {
+  return /^(1|true|yes)$/i.test(String(env?.MIXDOG_DEV_VPS_FAST_BROTLI || '').trim());
+}
+
+export function resolveBrotliQuality(byteLength, { fastBrotli = false } = {}) {
+  if (fastBrotli) return DEV_VPS_FAST_BROTLI_QUALITY;
+  return byteLength >= LARGE_FILE_BYTES ? 10 : 11;
+}
+
+export function brotliCacheName(relativeName, quality) {
+  const cacheKey = relativeName.replaceAll('\\', '_').replaceAll('/', '_');
+  return `${cacheKey}.q${quality}.br`;
+}
 
 function* walk(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -49,63 +66,70 @@ function* walk(dir) {
   }
 }
 
-const stats = { files: 0, raw: 0, brotli: 0, cacheHits: 0 };
+async function runStageWeb() {
+  const fastBrotli = isFastDevBrotliEnabled(process.env);
+  const stats = { files: 0, raw: 0, brotli: 0, cacheHits: 0 };
 
-async function encode(cacheName, cacheable, produce) {
-  const cachePath = join(cacheDir, cacheName);
-  if (cacheable && existsSync(cachePath)) {
-    stats.cacheHits += 1;
-    return readFileSync(cachePath);
+  async function encode(cacheName, cacheable, produce) {
+    const cachePath = join(cacheDir, cacheName);
+    if (cacheable && existsSync(cachePath)) {
+      stats.cacheHits += 1;
+      return readFileSync(cachePath);
+    }
+    const encoded = await produce();
+    if (cacheable) {
+      try {
+        writeFileSync(cachePath, encoded);
+      } catch {
+        /* cache is optional */
+      }
+    }
+    return encoded;
   }
-  const encoded = await produce();
-  if (cacheable) {
-    try {
-      writeFileSync(cachePath, encoded);
-    } catch {
-      /* cache is optional */
+
+  async function precompress(file) {
+    const raw = readFileSync(file);
+    if (raw.length < MIN_BYTES) return;
+    const relativeName = relative(webDir, file);
+    const cacheable = HASHED_ASSET_NAME.test(relativeName);
+    const quality = resolveBrotliQuality(raw.length, { fastBrotli });
+    const brotliBody = await encode(brotliCacheName(relativeName, quality), cacheable, () =>
+      compressBrotli(raw, {
+        params: {
+          [constants.BROTLI_PARAM_QUALITY]: quality,
+          [constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+        },
+      })
+    );
+    if (brotliBody.length < raw.length * KEEP_RATIO) {
+      writeFileSync(`${file}.br`, brotliBody);
+      stats.files += 1;
+      stats.raw += raw.length;
+      stats.brotli += brotliBody.length;
     }
   }
-  return encoded;
-}
 
-async function precompress(file) {
-  const raw = readFileSync(file);
-  if (raw.length < MIN_BYTES) return;
-  const relativeName = relative(webDir, file);
-  const cacheKey = relativeName.split(sep).join('_');
-  const cacheable = HASHED_ASSET_NAME.test(relativeName);
-  const quality = raw.length >= LARGE_FILE_BYTES ? 10 : 11;
-  const brotliBody = await encode(`${cacheKey}.br`, cacheable, () =>
-    compressBrotli(raw, {
-      params: {
-        [constants.BROTLI_PARAM_QUALITY]: quality,
-        [constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
-      },
-    })
-  );
-  if (brotliBody.length < raw.length * KEEP_RATIO) {
-    writeFileSync(`${file}.br`, brotliBody);
-    stats.files += 1;
-    stats.raw += raw.length;
-    stats.brotli += brotliBody.length;
+  if (!existsSync(join(rendererDist, 'index.html'))) {
+    console.error('[relay] renderer build not found. Run `npm run build` in apps/desktop first.');
+    process.exit(1);
   }
+  rmSync(webDir, { recursive: true, force: true });
+  cpSync(rendererDist, webDir, { recursive: true });
+  mkdirSync(cacheDir, { recursive: true });
+
+  const targets = [...walk(webDir)].filter((file) => COMPRESSIBLE.has(extname(file).toLowerCase()));
+  const startedAt = Date.now();
+  await mapPool(targets, CONCURRENCY, precompress);
+
+  const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(2)}MB`;
+  const qualityNote = fastBrotli ? `, q${DEV_VPS_FAST_BROTLI_QUALITY}` : '';
+  console.log(`[relay] staged web app -> ${webDir}`);
+  console.log(
+    `[relay] precompressed ${stats.files} files: ${mb(stats.raw)} -> ${mb(stats.brotli)} brotli` +
+      ` (${stats.cacheHits} cache hits${qualityNote}, ${((Date.now() - startedAt) / 1000).toFixed(1)}s)`
+  );
 }
 
-if (!existsSync(join(rendererDist, 'index.html'))) {
-  console.error('[relay] renderer build not found. Run `npm run build` in apps/desktop first.');
-  process.exit(1);
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  await runStageWeb();
 }
-rmSync(webDir, { recursive: true, force: true });
-cpSync(rendererDist, webDir, { recursive: true });
-mkdirSync(cacheDir, { recursive: true });
-
-const targets = [...walk(webDir)].filter((file) => COMPRESSIBLE.has(extname(file).toLowerCase()));
-const startedAt = Date.now();
-await mapPool(targets, CONCURRENCY, precompress);
-
-const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(2)}MB`;
-console.log(`[relay] staged web app -> ${webDir}`);
-console.log(
-  `[relay] precompressed ${stats.files} files: ${mb(stats.raw)} -> ${mb(stats.brotli)} brotli` +
-    ` (${stats.cacheHits} cache hits, ${((Date.now() - startedAt) / 1000).toFixed(1)}s)`
-);

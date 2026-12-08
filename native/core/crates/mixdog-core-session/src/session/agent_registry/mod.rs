@@ -18,7 +18,7 @@ pub mod flow;
 mod lead_row;
 mod pool_docs;
 pub mod restart;
-mod rows;
+pub(super) mod rows;
 pub mod sessions;
 pub mod signals;
 pub mod status_rows;

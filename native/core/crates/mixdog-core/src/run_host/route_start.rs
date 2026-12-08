@@ -275,6 +275,10 @@ impl TurnSettings for TurnStart {
         self.settings.migrate_exposure(thread, rows).await
     }
 
+    async fn migrate_exposure_with_pending(&self, thread: &ThreadId, pending_tools: bool) -> Result<Option<Header>, String> {
+        self.settings.migrate_exposure_with_pending(thread, pending_tools).await
+    }
+
     async fn fold_compacted(&self, thread: &ThreadId) -> Result<Option<Header>, String> {
         self.settings.fold_compacted(thread).await
     }

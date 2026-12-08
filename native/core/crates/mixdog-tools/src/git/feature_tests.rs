@@ -832,3 +832,37 @@ fn git_specs_document_quoting_timeout_caps_status_rewrite_and_worker_snapshots()
     assert_eq!(lead.input_schema["properties"]["worktree_action"]["enum"], json!(["enter", "return", "merge", "remove", "list", "prune"]));
     assert_eq!(agent.input_schema["properties"]["worktree_action"]["enum"], json!(["list"]));
 }
+
+#[tokio::test]
+async fn stageable_diff_accumulates_untracked_files_in_deterministic_order_and_respects_early_cap() {
+    let p = plain();
+    for i in 0..12 {
+        std::fs::write(p.ws.join(format!("z_{i:02}.txt")), format!("content-{i:02}\n")).unwrap();
+    }
+
+    let full = p.run(json!({"command": "git diff", "output_limit": 500})).await;
+    let mut prev = 0;
+    for i in 0..12 {
+        let header = format!("diff --git a/z_{i:02}.txt b/z_{i:02}.txt");
+        let pos = full.find(&header).unwrap_or_else(|| panic!("missing {header} in:\n{full}"));
+        assert!(pos >= prev, "untracked files must appear in deterministic sorted order:\n{full}");
+        prev = pos + header.len();
+    }
+
+    let capped = p.run(json!({"command": "git diff", "output_limit": 5})).await;
+    assert!(
+        capped.contains("[output capped at 5 lines; at least ") && capped.contains("untracked files skipped after output cap"),
+        "early cap before ls-files must disclose skipped untracked files:\n{capped}"
+    );
+
+    let mid_capped = p.run(json!({"command": "git diff", "output_limit": 12})).await;
+    assert!(
+        mid_capped.contains("[output capped at 12 lines; at least ")
+            && mid_capped.contains("additional untracked file")
+            && mid_capped.contains("skipped after output cap"),
+        "early cap mid-untracked must disclose remaining skipped untracked files:\n{mid_capped}"
+    );
+
+    let stageable = p.run(json!({"command": "git diff", "include_stage_ids": true, "output_limit": 5})).await;
+    assert!(stageable.contains("z_11.txt: "), "include_stage_ids must keep all untracked stage IDs even under a tight output cap:\n{stageable}");
+}

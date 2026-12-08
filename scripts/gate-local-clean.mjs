@@ -76,6 +76,10 @@ export function defaultWorktreePath({
   return join(dirname(resolve(repoRoot)), `.mixdog-gate-worktree-${short}-${pid}-${suffix}`);
 }
 
+export function defaultTsxCacheDir(mainCheckoutRoot) {
+  return join(resolve(mainCheckoutRoot), 'node_modules', '.cache', 'mixdog-tests');
+}
+
 export function decideNativeDllCopy({ platform = process.platform, dllExists, dllMtimeMs, latestNativeCommitTimeSec }) {
   if (platform !== 'win32') {
     return { copy: false, reason: 'DLL copy applies only on Windows' };
@@ -291,6 +295,7 @@ export async function runCleanLocalGate({
   killTree = killProcessTree,
   abortSignal = undefined,
   onSignalExit = (code) => process.exit(code),
+  env = process.env,
   log = console.log,
 } = {}) {
   const startedAt = Date.now();
@@ -303,6 +308,10 @@ export async function runCleanLocalGate({
   const mainCheckoutRoot = resolveMainCheckoutRoot(resolvedCommonDir, repoRoot);
   const passFile = gatePassFilePath(resolvedCommonDir);
   const targetWorktree = worktreeDir ? resolve(worktreeDir) : defaultWorktreePath({ repoRoot, commitSha });
+  const tsxCacheDir = env.MIXDOG_TEST_TSX_CACHE_DIR
+    ? resolve(env.MIXDOG_TEST_TSX_CACHE_DIR)
+    : defaultTsxCacheDir(mainCheckoutRoot);
+  const gateEnv = { ...env, MIXDOG_TEST_TSX_CACHE_DIR: tsxCacheDir };
 
   const sourceDll = join(mainCheckoutRoot, NATIVE_DLL_REL);
   const dllStat = statFile(sourceDll);
@@ -329,6 +338,7 @@ export async function runCleanLocalGate({
     log(`[gate:local:clean] worktree: ${targetWorktree}`);
     log(`[gate:local:clean] parallel npm ci: ${INSTALL_DIRS.join(', ')}`);
     log(`[gate:local:clean] native DLL copy: ${dllDecision.copy ? 'yes' : 'no'} (${dllDecision.reason})`);
+    log(`[gate:local:clean] tsx cache: ${tsxCacheDir}`);
     log(`[gate:local:clean] gate command: node ${gateArgs.join(' ')}`);
     log(`[gate:local:clean] pass record: ${passFile ?? 'none'}`);
     return {
@@ -336,6 +346,7 @@ export async function runCleanLocalGate({
       dryRun: true,
       commitSha,
       worktreePath: targetWorktree,
+      tsxCacheDir,
       installDirs: [...INSTALL_DIRS],
       dllDecision,
       passFile,
@@ -407,9 +418,17 @@ export async function runCleanLocalGate({
     }
 
     const gateResult = runGate
-      ? await runGate({ worktreePath: targetWorktree, gateArgs, activeChildren, spawnTracked })
+      ? await runGate({
+          worktreePath: targetWorktree,
+          gateArgs,
+          env: gateEnv,
+          tsxCacheDir,
+          activeChildren,
+          spawnTracked,
+        })
       : await spawnTracked(process.execPath, gateArgs, {
           cwd: targetWorktree,
+          env: gateEnv,
           stdio: 'inherit',
         });
 

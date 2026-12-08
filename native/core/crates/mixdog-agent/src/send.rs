@@ -635,7 +635,19 @@ impl Run {
             _ => &request.messages[..],
         };
         let provider = self.provider.id().as_str().to_owned();
-        let next = crate::prefix_guard::snapshot(messages, &request.tools, &request.options.hosted_tools, &provider, &self.model);
+        if self.prefix_guard_cache.is_empty()
+            && let Some(prev) = self.carry.prefix_guard.as_ref()
+        {
+            self.prefix_guard_cache.seed_from_settled(prev);
+        }
+        let next = crate::prefix_guard::snapshot_with_cache(
+            &mut self.prefix_guard_cache,
+            messages,
+            &request.tools,
+            &request.options.hosted_tools,
+            &provider,
+            &self.model,
+        );
         let intent = self.cache_break_intent.clone();
         let options = crate::prefix_guard::GuardOptions { provider: &provider, model: &self.model, intent: intent.as_deref(), mutation_source: None };
         let mut refused = None;
@@ -684,6 +696,7 @@ impl Run {
     /// miss check runs (`traceActualCacheMiss`), and the one-shot intent is spent.
     fn settle_prefix(&mut self, response: &ModelResponse) {
         let previous_guard = std::mem::replace(&mut self.carry.prefix_guard, self.guard_candidate.take());
+        self.prefix_guard_cache.remember_settled();
         self.trace_actual_cache_miss(response, previous_guard.as_ref());
         self.cache_break_intent = None;
     }
@@ -984,6 +997,7 @@ impl Run {
                 gate.send_replace(false);
             }));
         }
+        let mut streamed_step = crate::batch::StepCalls::default();
         loop {
             let mut pending = std::pin::pin!(stream.next());
             // The stages an open stream raises (a WebSocket resume's retry) are delivered with each poll that raised them,
@@ -1131,14 +1145,18 @@ impl Run {
                 // may resolve an alias/router to a different coordinate space and the served model is not yet known.
                 let _local = identity.local_work();
                 let streamed = &builder.so_far().tool_calls;
-                let step = self.step_calls(streamed);
                 let k = streamed.len() - 1;
-                let awaiting_served_space = step.projected_name(k) == Some("computer")
+                if streamed_step.len() + 1 == streamed.len() {
+                    self.push_step_call(&mut streamed_step, &streamed[k]);
+                } else {
+                    streamed_step = self.step_calls(streamed);
+                }
+                let awaiting_served_space = streamed_step.projected_name(k) == Some("computer")
                     && self.computer_coordinate_space.is_none()
                     && self.served_model.is_none()
                     && self.provider.served_model_may_change_coordinate_space(&self.model);
                 if !awaiting_served_space {
-                    self.try_eager(&call, &started_in, &step, k, crate::batch::Decided::default(), None).await;
+                    self.try_eager(&call, &started_in, &streamed_step, k, crate::batch::Decided::default(), None).await;
                 }
             }
             if is_returned_calls {
@@ -1747,18 +1765,22 @@ impl Run {
     /// once is allowed when nothing reached the user; a second overflow, or
     /// one after output was shown, surfaces.
     async fn on_context_overflow(&mut self, error: ProviderError, replay_safe: bool) -> Result<Recovery, AgentError> {
-        let settings = self.config.compact.as_ref();
-        let policy = settings.and_then(CompactPolicy::resolve);
+        let (policy, context_window) = {
+            let settings = self.config.compact.as_ref();
+            (
+                settings.and_then(CompactPolicy::resolve),
+                settings.and_then(|s| s.context_window).filter(|window| *window > 0),
+            )
+        };
         if !self.context_overflow_retry_used && policy.is_some() && replay_safe {
             self.context_overflow_retry_used = true;
             self.reactive_overflow_retry_pending = true;
             return Ok(Recovery::RetryRound);
         }
-        if let Some(compactor) = self.env.compactor.as_ref() {
-            compactor.prepare(&self.messages).await;
+        if let Some(compactor) = self.env.compactor.clone() {
+            self.prepare_compactor(compactor.as_ref()).await;
         }
         let estimate = self.env.compactor.as_ref().map(|c| c.estimate_tokens(&self.messages));
-        let context_window = settings.and_then(|s| s.context_window).filter(|window| *window > 0);
         let overflow = AgentError::ContextOverflow(Box::new(ContextOverflow {
             stage: "send",
             provider: self.provider.id().to_string(),

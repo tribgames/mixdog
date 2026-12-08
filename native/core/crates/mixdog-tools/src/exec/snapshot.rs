@@ -36,13 +36,49 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Snapshots older than this belong to a dead instance.
 const SNAPSHOT_STALE_MS: u128 = 60 * 60 * 1000;
 
+#[derive(Clone)]
+enum FlightOutcome {
+    Ready(Option<PathBuf>),
+    Retry,
+}
+
 #[derive(Default)]
 pub struct Snapshots {
     cache: Mutex<HashMap<String, PathBuf>>,
     /// Shells whose snapshot failed: later calls fall through at once instead of paying another
     /// 10 s timeout each.
     failed: Mutex<HashSet<String>>,
+    /// Per-key single-flight registry so concurrent shell calls share one login-shell snapshot.
+    in_flight: Mutex<HashMap<String, tokio::sync::watch::Receiver<Option<FlightOutcome>>>>,
     swept: AtomicBool,
+    #[cfg(test)]
+    waiters: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    wait_entered: tokio::sync::Notify,
+}
+
+struct FlightGuard<'a> {
+    snapshots: &'a Snapshots,
+    key: String,
+    tx: Option<tokio::sync::watch::Sender<Option<FlightOutcome>>>,
+}
+
+impl FlightGuard<'_> {
+    fn finish(mut self, outcome: FlightOutcome) {
+        lock(&self.snapshots.in_flight).remove(&self.key);
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(outcome));
+        }
+    }
+}
+
+impl Drop for FlightGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            lock(&self.snapshots.in_flight).remove(&self.key);
+            let _ = tx.send(Some(FlightOutcome::Retry));
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -154,31 +190,90 @@ impl Snapshots {
             .ok()?;
         let (config_exists, mtime, size) = probe;
         let key = format!("{}|{mtime}|{size}", request.shell_path);
-        if lock(&self.failed).contains(&key) {
-            return None;
-        }
-        let cached = lock(&self.cache).get(&key).cloned();
-        if let Some(path) = cached {
-            let probe = path.clone();
-            let present = request.lane.submit(request.cancel, move |_| probe.exists()).ok()?.await.ok()?;
-            if present {
-                return Some(path);
+        loop {
+            if request.cancel.is_cancelled() {
+                return None;
+            }
+            enum Action {
+                Failed,
+                Cached(PathBuf),
+                Wait(tokio::sync::watch::Receiver<Option<FlightOutcome>>),
+                Lead(tokio::sync::watch::Sender<Option<FlightOutcome>>),
+            }
+            let action = {
+                let mut flights = lock(&self.in_flight);
+                if let Some(rx) = flights.get(&key) {
+                    Action::Wait(rx.clone())
+                } else if lock(&self.failed).contains(&key) {
+                    Action::Failed
+                } else if let Some(path) = lock(&self.cache).get(&key).cloned() {
+                    Action::Cached(path)
+                } else {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    flights.insert(key.clone(), rx);
+                    Action::Lead(tx)
+                }
+            };
+            match action {
+                Action::Failed => return None,
+                Action::Cached(path) => {
+                    let probe = path.clone();
+                    let present = request.lane.submit(request.cancel, move |_| probe.exists()).ok()?.await.ok()?;
+                    if present {
+                        return Some(path);
+                    }
+                    let mut cache = lock(&self.cache);
+                    if cache.get(&key) == Some(&path) {
+                        cache.remove(&key);
+                    }
+                }
+                Action::Wait(mut rx) => {
+                    #[cfg(test)]
+                    {
+                        self.waiters.fetch_add(1, Ordering::SeqCst);
+                        self.wait_entered.notify_waiters();
+                    }
+                    let outcome = loop {
+                        if let Some(outcome) = rx.borrow().clone() {
+                            break outcome;
+                        }
+                        tokio::select! {
+                            biased;
+                            () = request.cancel.cancelled() => return None,
+                            changed = rx.changed() => {
+                                if changed.is_err() {
+                                    break FlightOutcome::Retry;
+                                }
+                            }
+                        }
+                    };
+                    match outcome {
+                        FlightOutcome::Ready(result) => return result,
+                        FlightOutcome::Retry => continue,
+                    }
+                }
+                Action::Lead(tx) => {
+                    let guard = FlightGuard { snapshots: self, key: key.clone(), tx: Some(tx) };
+                    let path = fresh_snapshot_path(&dir, request.shell_path);
+                    let made = path.clone();
+                    let make_dir = dir.clone();
+                    let _ = request
+                        .lane
+                        .submit(request.cancel, move |_| {
+                            let _ = std::fs::create_dir_all(&make_dir);
+                            made
+                        })
+                        .ok()?
+                        .await;
+                    let result = self.run(&request, &path, config_exists.then(|| config.to_string_lossy().into_owned())).await;
+                    let cancelled = request.cancel.is_cancelled();
+                    self.record(key, &result, cancelled);
+                    let outcome = if result.is_none() && cancelled { FlightOutcome::Retry } else { FlightOutcome::Ready(result.clone()) };
+                    guard.finish(outcome);
+                    return result;
+                }
             }
         }
-        let path = fresh_snapshot_path(&dir, request.shell_path);
-        let made = path.clone();
-        let make_dir = dir.clone();
-        let _ = request
-            .lane
-            .submit(request.cancel, move |_| {
-                let _ = std::fs::create_dir_all(&make_dir);
-                made
-            })
-            .ok()?
-            .await;
-        let result = self.run(&request, &path, config_exists.then(|| config.to_string_lossy().into_owned())).await;
-        self.record(key, &result, request.cancel.is_cancelled());
-        result
     }
 
     /// A snapshot a stopped call never finished says nothing about the shell: only an uncancelled
@@ -334,5 +429,235 @@ mod tests {
         snapshots.drain(mixdog_rt::testing::tokens().maintenance_io, &CancellationToken::new()).await;
         assert!(!file.exists());
         assert!(lock(&snapshots.cache).is_empty());
+    }
+
+    struct ChannelEvents(tokio::sync::mpsc::UnboundedReceiver<ProcessEvent>);
+
+    #[async_trait::async_trait]
+    impl mixdog_core_api::domain::common::EventSource<ProcessEvent> for ChannelEvents {
+        async fn next(&mut self) -> Option<ProcessEvent> {
+            self.0.recv().await
+        }
+    }
+
+    struct SingleFlightProcesses {
+        spawns: std::sync::atomic::AtomicUsize,
+        spawn_tx: tokio::sync::watch::Sender<usize>,
+        release_rx: tokio::sync::watch::Receiver<bool>,
+        senders: Mutex<HashMap<ProcessHandle, tokio::sync::mpsc::UnboundedSender<ProcessEvent>>>,
+        receivers: Mutex<HashMap<ProcessHandle, tokio::sync::mpsc::UnboundedReceiver<ProcessEvent>>>,
+    }
+
+    impl SingleFlightProcesses {
+        fn new() -> (Arc<Self>, tokio::sync::watch::Receiver<usize>, tokio::sync::watch::Sender<bool>) {
+            let (spawn_tx, spawn_rx) = tokio::sync::watch::channel(0usize);
+            let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+            let this = Arc::new(Self {
+                spawns: std::sync::atomic::AtomicUsize::new(0),
+                spawn_tx,
+                release_rx,
+                senders: Mutex::default(),
+                receivers: Mutex::default(),
+            });
+            (this, spawn_rx, release_tx)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ProcessManager for SingleFlightProcesses {
+        async fn spawn(&self, request: SpawnRequest) -> Result<mixdog_core_api::domain::process::SpawnedProcess, mixdog_core_api::domain::process::ProcessError> {
+            let CommandSpec::Argv { args, .. } = &request.command else { panic!("expected argv") };
+            let script = args.get(2).expect("snapshot script");
+            let path = script
+                .strip_prefix("SNAPSHOT_FILE='")
+                .and_then(|rest| rest.split_once("'\n"))
+                .map(|(p, _)| p.replace("'\\''", "'"))
+                .expect("SNAPSHOT_FILE header");
+            std::fs::write(&path, "alias -- ll='ls -la'\n").unwrap();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            lock(&self.senders).insert(request.handle.clone(), tx.clone());
+            lock(&self.receivers).insert(request.handle.clone(), rx);
+            let n = self.spawns.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = self.spawn_tx.send(n);
+            let mut release = self.release_rx.clone();
+            tokio::spawn(async move {
+                let _ = release.wait_for(|ready| *ready).await;
+                let _ = tx.send(ProcessEvent::Exited {
+                    seq: 0,
+                    exit: mixdog_core_api::domain::process::ProcessExit { status: ExitStatus::Code(0), killed: None },
+                });
+            });
+            Ok(mixdog_core_api::domain::process::SpawnedProcess { handle: request.handle, pid: n as u32 })
+        }
+
+        fn subscribe(
+            &self,
+            handle: &ProcessHandle,
+            _from_seq: Option<u64>,
+        ) -> Result<Box<dyn mixdog_core_api::domain::common::EventSource<ProcessEvent>>, mixdog_core_api::domain::process::ProcessError> {
+            let rx = lock(&self.receivers).remove(handle).ok_or(mixdog_core_api::domain::process::ProcessError::UnknownHandle)?;
+            Ok(Box::new(ChannelEvents(rx)))
+        }
+
+        fn subscribe_holding(
+            &self,
+            handle: &ProcessHandle,
+            from_seq: Option<u64>,
+        ) -> Result<Box<dyn mixdog_core_api::domain::common::EventSource<ProcessEvent>>, mixdog_core_api::domain::process::ProcessError> {
+            self.subscribe(handle, from_seq)
+        }
+
+        async fn write_stdin(&self, _handle: &ProcessHandle, _bytes: Vec<u8>) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Ok(())
+        }
+
+        fn close_stdin(&self, _handle: &ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Ok(())
+        }
+
+        fn resize_pty(
+            &self,
+            _handle: &ProcessHandle,
+            _size: mixdog_core_api::domain::process::PtySize,
+        ) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            Ok(())
+        }
+
+        fn kill(&self, handle: &ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
+            if let Some(tx) = lock(&self.senders).remove(handle) {
+                let _ = tx.send(ProcessEvent::Exited {
+                    seq: 0,
+                    exit: mixdog_core_api::domain::process::ProcessExit {
+                        status: ExitStatus::Code(1),
+                        killed: Some(mixdog_core_api::domain::process::KillReason::Requested),
+                    },
+                });
+            }
+            Ok(())
+        }
+
+        fn list(&self) -> Vec<mixdog_core_api::domain::process::ProcessInfo> {
+            Vec::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_snapshot_requests_for_same_key_deduplicate_into_one_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let (mock, mut spawn_rx, release_tx) = SingleFlightProcesses::new();
+        let processes: Arc<dyn ProcessManager> = mock.clone();
+        let snapshots = Arc::new(Snapshots::default());
+        let shell_path = dir.path().join("fakebash").to_string_lossy().into_owned();
+        let cwd = AbsPath::new(dir.path()).unwrap();
+
+        let launch = |id: &str, cancel: CancellationToken| {
+            let snapshots = Arc::clone(&snapshots);
+            let processes = Arc::clone(&processes);
+            let shell_path = shell_path.clone();
+            let data_dir = dir.path().to_path_buf();
+            let cwd = cwd.clone();
+            let call = ToolCallId::from(id);
+            tokio::spawn(async move {
+                snapshots
+                    .get(SnapshotRequest {
+                        processes: &processes,
+                        lane: tokens.spawn_io,
+                        cancel: &cancel,
+                        shell_path: &shell_path,
+                        data_dir: &data_dir,
+                        launcher_dir: "",
+                        cwd,
+                        thread: ThreadId::from("t"),
+                        call,
+                    })
+                    .await
+            })
+        };
+
+        let leader = launch("c0", CancellationToken::new());
+        mixdog_rt::time::timeout(Duration::from_secs(5), spawn_rx.wait_for(|&n| n >= 1)).await.expect("leader spawned").unwrap();
+
+        let followers = [launch("c1", CancellationToken::new()), launch("c2", CancellationToken::new()), launch("c3", CancellationToken::new())];
+        mixdog_rt::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let mut entered = std::pin::pin!(snapshots.wait_entered.notified());
+                entered.as_mut().enable();
+                if snapshots.waiters.load(Ordering::SeqCst) >= 3 {
+                    break;
+                }
+                entered.await;
+            }
+        })
+        .await
+        .expect("followers joined single-flight");
+
+        release_tx.send(true).unwrap();
+        let first = leader.await.unwrap().expect("leader snapshot path");
+        for follower in followers {
+            let got = follower.await.unwrap().expect("follower snapshot path");
+            assert_eq!(got, first);
+        }
+        assert_eq!(mock.spawns.load(Ordering::SeqCst), 1, "concurrent callers must share one login-shell spawn");
+    }
+
+    #[tokio::test]
+    async fn cancelling_snapshot_leader_lets_waiting_caller_retry_and_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let (mock, mut spawn_rx, release_tx) = SingleFlightProcesses::new();
+        let processes: Arc<dyn ProcessManager> = mock.clone();
+        let snapshots = Arc::new(Snapshots::default());
+        let shell_path = dir.path().join("fakezsh").to_string_lossy().into_owned();
+        let cwd = AbsPath::new(dir.path()).unwrap();
+
+        let launch = |id: &str, cancel: CancellationToken| {
+            let snapshots = Arc::clone(&snapshots);
+            let processes = Arc::clone(&processes);
+            let shell_path = shell_path.clone();
+            let data_dir = dir.path().to_path_buf();
+            let cwd = cwd.clone();
+            let call = ToolCallId::from(id);
+            tokio::spawn(async move {
+                snapshots
+                    .get(SnapshotRequest {
+                        processes: &processes,
+                        lane: tokens.spawn_io,
+                        cancel: &cancel,
+                        shell_path: &shell_path,
+                        data_dir: &data_dir,
+                        launcher_dir: "",
+                        cwd,
+                        thread: ThreadId::from("t"),
+                        call,
+                    })
+                    .await
+            })
+        };
+
+        let leader_cancel = CancellationToken::new();
+        let leader = launch("lead", leader_cancel.clone());
+        mixdog_rt::time::timeout(Duration::from_secs(5), spawn_rx.wait_for(|&n| n >= 1)).await.expect("leader spawned").unwrap();
+
+        let follower = launch("waiter", CancellationToken::new());
+        mixdog_rt::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let mut entered = std::pin::pin!(snapshots.wait_entered.notified());
+                entered.as_mut().enable();
+                if snapshots.waiters.load(Ordering::SeqCst) >= 1 {
+                    break;
+                }
+                entered.await;
+            }
+        })
+        .await
+        .expect("follower joined single-flight");
+
+        leader_cancel.cancel();
+        assert!(leader.await.unwrap().is_none(), "cancelled leader returns None");
+        mixdog_rt::time::timeout(Duration::from_secs(5), spawn_rx.wait_for(|&n| n >= 2)).await.expect("follower retried as new leader").unwrap();
+        release_tx.send(true).unwrap();
+        assert!(follower.await.unwrap().is_some(), "follower must retry and succeed after leader cancellation");
+        assert_eq!(mock.spawns.load(Ordering::SeqCst), 2);
     }
 }

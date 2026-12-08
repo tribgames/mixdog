@@ -202,6 +202,11 @@ pub struct TurnContext {
     /// Slot for an outer turn loop that may continue after this round (steers, completion reminder, Stop hook):
     /// a normal completion hands its trailing assistant commit here instead of committing before the outer loop decides.
     pub defer_final: Option<Arc<std::sync::Mutex<Option<ItemCommit>>>>,
+    /// When true, `runs::serve_with_refusal` owns recovery for `max_tokens`/`refusal` and emits `acp-stopped-early`
+    /// only if recovery is exhausted.
+    pub defer_cut_short_notice: bool,
+    /// Optional per-model/language tail reminder appended to post-rollover and recovery prompts.
+    pub tail_reminder: Option<String>,
     /// The lane the images of the turn's tool results are fitted on.
     pub fit: Arc<dyn mixdog_core_api::domain::ext::ToolImageFitter>,
 }
@@ -493,9 +498,18 @@ fn image_output_for<'a>(session: &AgentSession, fit: &'a dyn mixdog_core_api::do
     }
 }
 
+pub(crate) fn budget_tool_name<'a>(name: &'a str, arguments: &'a Value) -> &'a str {
+    let bare = name.strip_prefix("mcp__plugin_mixdog_mixdog__").unwrap_or(name);
+    if bare == "call_tool"
+        && let Some(target) = arguments.get("name").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty())
+    {
+        return target.strip_prefix("mcp__plugin_mixdog_mixdog__").unwrap_or(target);
+    }
+    bare
+}
+
 fn is_user_input_tool(name: &str, arguments: &Value) -> bool {
-    let target = if name == "call_tool" { arguments.get("name").and_then(Value::as_str).map_or(name, mixdog_js::js_trim) } else { name };
-    matches!(target, "ask_user" | "handoff_user")
+    matches!(budget_tool_name(name, arguments), "ask_user" | "handoff_user")
 }
 
 impl Launch {
@@ -527,7 +541,8 @@ impl Launch {
                 };
                 let fallback = crate::runs::NoAttachments;
                 let attachments: &dyn crate::runs::Attachments = attachments.as_deref().unwrap_or(&fallback);
-                let answer = crate::mcp::rendered(&outcome, &ask.name, image_output, attachments, artifacts.as_deref()).await;
+                let budget_name = budget_tool_name(&ask.name, &ask.arguments);
+                let answer = crate::mcp::rendered(&outcome, budget_name, image_output, attachments, artifacts.as_deref()).await;
                 (rows::tool_message(new_item_id(), &outcome.message), skill_bodies, None, answer, false)
             }
             Err(Some(text)) => {
@@ -543,7 +558,9 @@ impl Launch {
                 } else {
                     (None, None)
                 };
-                let task = keep(&handover, &cwd, &ask.name, (calls, id.clone(), pending), (image_output, fit.clone()), attachments, artifacts, running);
+                let budget_name = budget_tool_name(&ask.name, &ask.arguments);
+                let task =
+                    keep(&handover, &cwd, &ask.name, budget_name, (calls, id.clone(), pending), (image_output, fit.clone()), attachments, artifacts, running);
                 session.keep_call(ask.name.clone(), ask.arguments.clone(), task.clone());
                 let text = crate::mcp::kept(&ask.name, &task);
                 let row = if committed_tx.is_some() {
@@ -570,6 +587,7 @@ fn keep(
     handed: &Handover,
     cwd: &str,
     tool: &str,
+    budget_tool: &str,
     (calls, id, pending): (Arc<HandedCalls>, String, Option<PendingRow>),
     (image_output, fit): (crate::mcp::ImageOutput<'_>, Arc<dyn mixdog_core_api::domain::ext::ToolImageFitter>),
     attachments: Option<Arc<dyn crate::runs::Attachments>>,
@@ -581,7 +599,7 @@ fn keep(
     let call = mixdog_rt::spawn("acp.kept-call", TaskClass::Work, mixdog_rt::carry_task_locals(running));
     let stop = call.abort_handle();
     let render: Arc<dyn Fn(&Value) -> String + Send + Sync> = Arc::new(|result: &Value| result["content"].as_str().unwrap_or_default().to_owned());
-    let tool_name = tool.to_owned();
+    let tool_name = budget_tool.to_owned();
     let job = NewJob {
         operation: tool.to_owned(),
         owner: JobOwner { caller_session_id: Some(handed.thread.as_str().to_owned()), ..JobOwner::default() },
@@ -738,9 +756,9 @@ struct Reply<'a> {
     /// The estimated tokens of the tool answers handed to the agent since that occupancy was told: what its next
     /// request holds beyond the reading.
     appended: u64,
-    /// Inline tokens already handed to the agent in the current tool batch (reset on a new live usage report or quiet
-    /// model output).
-    batch_inline_tokens: u64,
+    /// Inline UTF-16 characters of non-excluded tool results already handed in the current tool batch (reset on a new
+    /// quiet live usage report or quiet model output).
+    batch_inline_chars: usize,
     /// True once a tool answer was handed to the agent and no assistant reply text has streamed since.
     answered_since_reply: bool,
     /// Mid-turn compaction state once the agent's context, as read or as its next request is estimated, reaches Mixdog's trigger.
@@ -915,25 +933,36 @@ impl Reply<'_> {
                 self.surface.window(context.size, self.context.selected_window).await?;
             }
             let occupancy_changed = self.occupancy != Some(context.used) && context.used > 0;
+            let first_live = is_live && context.used > 0 && !self.saw_live_usage;
             if is_live && context.used > 0 {
                 // Only subtract what the reported jump actually absorbed: a delayed usage_update from an earlier model
                 // step can arrive during or right after a tool batch before those answers have entered any request.
                 match self.occupancy {
+                    _ if first_live => {
+                        self.appended = 0;
+                        if self.is_quiet() {
+                            self.batch_inline_chars = 0;
+                        }
+                    }
                     Some(prev) if context.used < prev => {
                         self.appended = 0;
-                        self.batch_inline_tokens = 0;
+                        self.batch_inline_chars = 0;
                     }
                     Some(prev) => {
                         let absorbed = context.used.saturating_sub(prev);
                         self.appended = self.appended.saturating_sub(absorbed);
-                        self.batch_inline_tokens = if self.is_quiet() { 0 } else { self.batch_inline_tokens.saturating_sub(absorbed) };
+                        if self.is_quiet() {
+                            self.batch_inline_chars = 0;
+                        }
                     }
                     None => {
+                        self.appended = 0;
                         if self.is_quiet() {
-                            self.batch_inline_tokens = 0;
+                            self.batch_inline_chars = 0;
                         }
                     }
                 }
+                self.saw_live_usage = true;
             }
             if occupancy_changed || cost_changed {
                 if context.used > 0 {
@@ -957,22 +986,15 @@ impl Reply<'_> {
                 let reserve = crate::runs::next_round_reserve(effective, trigger);
                 let projected = context.used.saturating_add(self.appended);
                 let in_rollover_zone = projected.saturating_add(reserve) >= trigger;
-                if is_live && context.used > 0 {
-                    let first_live = !self.saw_live_usage;
-                    self.saw_live_usage = true;
-                    if first_live && after_rollover && context.used.saturating_add(reserve) >= trigger {
-                        self.mid_turn_disabled = true;
-                        if matches!(
-                            self.mid_turn_compact,
-                            Some(
-                                MidTurnCompact::Armed { .. }
-                                    | MidTurnCompact::Observing { .. }
-                                    | MidTurnCompact::Confirmed { .. }
-                                    | MidTurnCompact::Trigger { .. }
-                            )
-                        ) {
-                            self.mid_turn_compact = None;
-                        }
+                if first_live && after_rollover && context.used.saturating_add(reserve) >= trigger {
+                    self.mid_turn_disabled = true;
+                    if matches!(
+                        self.mid_turn_compact,
+                        Some(
+                            MidTurnCompact::Armed { .. } | MidTurnCompact::Observing { .. } | MidTurnCompact::Confirmed { .. } | MidTurnCompact::Trigger { .. }
+                        )
+                    ) {
+                        self.mid_turn_compact = None;
                     }
                 }
                 if is_live && !self.mid_turn_disabled && context.used >= trigger {
@@ -1130,7 +1152,7 @@ impl Reply<'_> {
         }
         self.answered_since_reply = false;
         if self.is_quiet() {
-            self.batch_inline_tokens = 0;
+            self.batch_inline_chars = 0;
         }
         self.mark_output();
         self.context.mark(|progress, now| progress.stream_delta(StreamKind::Text, now));
@@ -1172,7 +1194,7 @@ impl Reply<'_> {
 
     async fn thought(&mut self, chunk: &str) -> Result<(), RunError> {
         if self.is_quiet() && !chunk.trim().is_empty() {
-            self.batch_inline_tokens = 0;
+            self.batch_inline_chars = 0;
         }
         self.context.mark(|progress, now| progress.stream_delta(StreamKind::Reasoning, now));
         self.mark(CallMark::Streaming).await;
@@ -1503,29 +1525,16 @@ impl Reply<'_> {
         answer_tokens(answer, self.chars_per_token())
     }
 
+    fn record_batch_inline_chars(&mut self, name: &str, answer: &Value) {
+        if !mixdog_agent::offload::aggregate_excluded(name) {
+            self.batch_inline_chars = self.batch_inline_chars.saturating_add(crate::mcp::answer_inline_u16_chars(answer));
+        }
+    }
+
     async fn fit_answer(&mut self, name: &str, answer: &mut Value) {
         let max_bytes = self.session.preset.quirks.max_inline_text_bytes.filter(|b| *b > 0);
-        let chars_per_token = self.chars_per_token();
         let artifacts = self.context.calls.as_ref().and_then(|calls| calls.artifacts());
-        if let Some(window) = self.effective_context_window() {
-            let batch_budget = crate::mcp::batch_inline_token_budget(window);
-            if batch_budget > 0 {
-                let batch_remaining = batch_budget.saturating_sub(self.batch_inline_tokens);
-                let usage_headroom =
-                    self.occupancy.zip(self.context.mid_turn_compaction.as_ref().and_then(|cfg| (cfg.trigger)(window))).map(|(used, trigger)| {
-                        let reserve = crate::runs::next_round_reserve(window, trigger);
-                        trigger.saturating_sub(reserve).saturating_sub(used.saturating_add(self.appended))
-                    });
-                let remaining = usage_headroom.map_or(batch_remaining, |headroom| batch_remaining.min(headroom));
-                let in_flight = (self.running.saturating_sub(self.planning) as u64).saturating_add(1);
-                let allow = remaining / in_flight;
-                crate::mcp::enforce_answer_token_budget(answer, name, allow, batch_budget, max_bytes, chars_per_token, artifacts.as_deref()).await;
-                return;
-            }
-        }
-        if let Some(max_bytes) = max_bytes {
-            crate::mcp::enforce_answer_text_budget(answer, name, max_bytes, artifacts.as_deref()).await;
-        }
+        crate::mcp::enforce_answer_runtime_budget(answer, name, self.batch_inline_chars, max_bytes, artifacts.as_deref()).await;
     }
 
     fn send_fitted_answer(&mut self, answer_tx: tokio::sync::oneshot::Sender<Value>, name: &str, answer: Value) -> bool {
@@ -1543,10 +1552,10 @@ impl Reply<'_> {
 
     /// Sends a plain tool call answer to the agent: once the last of its open calls is answered, the agent has the
     /// turn back.
-    async fn send_answer(&mut self, answer_tx: tokio::sync::oneshot::Sender<Value>, name: &str, mut answer: Value) -> bool {
-        self.fit_answer(name, &mut answer).await;
-        let handing = self.answer_tokens(&answer);
-        self.batch_inline_tokens = self.batch_inline_tokens.saturating_add(handing);
+    async fn send_answer(&mut self, answer_tx: tokio::sync::oneshot::Sender<Value>, name: &str, arguments: &Value, mut answer: Value) -> bool {
+        let budget_name = budget_tool_name(name, arguments);
+        self.fit_answer(budget_name, &mut answer).await;
+        self.record_batch_inline_chars(budget_name, &answer);
         self.send_fitted_answer(answer_tx, name, answer)
     }
 
@@ -1603,7 +1612,7 @@ impl Reply<'_> {
         if let Some(task) = self.session.kept_call(&ask.name, &ask.arguments, running) {
             self.model_time.mark(CallMark::ToolCall, received);
             let base = crate::mcp::result_text(crate::mcp::kept_again(&ask.name, &task), false);
-            self.send_answer(ask.answer, &ask.name, base).await;
+            self.send_answer(ask.answer, &ask.name, &ask.arguments, base).await;
             return Ok(());
         }
         let id = match self.open_handed(&ask.name, &ask.arguments).await {
@@ -1616,13 +1625,14 @@ impl Reply<'_> {
         let Some(calls) = self.context.calls.clone() else {
             let outcome = crate::mcp::unrun(&id, "This turn runs no Mixdog tools.");
             let stored = self.commit_result(rows::tool_message(new_item_id(), &outcome.message)).await;
+            let budget_name = budget_tool_name(&ask.name, &ask.arguments);
             let answer =
-                crate::mcp::rendered(&outcome, &ask.name, image_output_for(self.session, self.context.fit.as_ref()), &crate::runs::NoAttachments, None).await;
+                crate::mcp::rendered(&outcome, budget_name, image_output_for(self.session, self.context.fit.as_ref()), &crate::runs::NoAttachments, None).await;
             if stored.is_err() {
                 let _ = ask.answer.send(answer);
                 return stored;
             }
-            self.send_answer(ask.answer, &ask.name, answer).await;
+            self.send_answer(ask.answer, &ask.name, &ask.arguments, answer).await;
             return Ok(());
         };
         let launch = Launch {
@@ -1690,7 +1700,8 @@ impl Reply<'_> {
                 return Ok(Some(reply.ask));
             }
         }
-        self.fit_answer(&reply.ask.name, &mut answer).await;
+        let budget_name = budget_tool_name(&reply.ask.name, &reply.ask.arguments);
+        self.fit_answer(budget_name, &mut answer).await;
         let handing = self.answer_tokens(&answer);
         self.next_request_due(handing);
         if self.is_quiet() && matches!(self.mid_turn_compact, Some(MidTurnCompact::Trigger { .. })) {
@@ -1699,8 +1710,10 @@ impl Reply<'_> {
             self.withheld_tool_results.push(WithheldToolResult { tool_name: reply.ask.name.clone(), is_error, content });
             return Ok(Some(reply.ask));
         }
-        self.appended += handing;
-        self.batch_inline_tokens = self.batch_inline_tokens.saturating_add(handing);
+        if self.occupancy.is_some() {
+            self.appended += handing;
+        }
+        self.record_batch_inline_chars(budget_name, &answer);
         self.send_fitted_answer(reply.ask.answer, &reply.ask.name, answer);
         self.settle_observing_if_quiet();
         Ok(None)
@@ -1849,14 +1862,15 @@ impl Reply<'_> {
         self.end_text(surface.as_ref()).await?;
         self.plans += 1;
         let id = self.session.call_id(&format!("plan-{}", self.plans), self.context.turn.as_str(), self.epoch);
-        let (arguments, text) = rows::plan(update);
+        let (raw_arguments, _) = rows::plan(update);
+        let (arguments, text, is_empty) = sanitize_plan(raw_arguments);
         let name = crate::mcp::STEP_LIST_TOOL;
         self.commit_assistant(surface.as_ref(), new_item_id(), "", vec![(id.clone(), name.to_owned(), arguments.clone())]).await?;
         // The session has one step list, the one its `todo` tool keeps: where the agent is handed that tool, its own
         // plan is written into the same list by the same call, launched beside the turn's other work so it never
         // stalls the turn loop. A session that hands no tools shows the plan as the call's card only.
         match self.context.calls.clone() {
-            Some(calls) if !arguments["items"].as_array().is_none_or(Vec::is_empty) => {
+            Some(calls) if !is_empty => {
                 let call = ToolCall { id: id.clone(), name: name.to_owned(), arguments, native_type: None };
                 let gone = self.session.gone().clone();
                 let stop = self.stop.clone();
@@ -1884,7 +1898,31 @@ impl Reply<'_> {
                 ));
                 Ok(())
             }
-            _ => self.commit_result(rows::tool_result(new_item_id(), &id, text, false, None)).await,
+            Some(calls) => {
+                let gone = self.session.gone().clone();
+                let stop = self.stop.clone();
+                let ended = self.launched.clone();
+                self.running += 1;
+                self.planning += 1;
+                self.show_mark(CallMark::ToolCall).await;
+                self.launches.push(mixdog_rt::spawn(
+                    "acp.handed-plan",
+                    TaskClass::Work,
+                    mixdog_rt::carry_task_locals(async move {
+                        let cleared = tokio::select! {
+                            biased;
+                            cleared = clear_handed_todo(&calls, &id, name) => Some(cleared),
+                            () = gone.cancelled() => None,
+                            () = stop.cancelled() => None,
+                        };
+                        let result_text = cleared.unwrap_or(text);
+                        let row = rows::tool_result(new_item_id(), &id, result_text, false, None);
+                        let _ = ended.send(LaunchedResult { row, skill_bodies: Vec::new(), committed: None, reply: None });
+                    }),
+                ));
+                Ok(())
+            }
+            None => self.commit_result(rows::tool_result(new_item_id(), &id, text, false, None)).await,
         }
     }
 
@@ -2115,6 +2153,86 @@ impl Reply<'_> {
     }
 }
 
+const MAX_PLAN_ITEMS: usize = 50;
+const MAX_PLAN_ITEM_CHARS: usize = 200;
+
+/// Clamps and normalizes ACP `plan` items to `mixdog-tools`'s `todo` limits (at most 50 unique non-empty one-line
+/// steps, each at most 200 Unicode scalar characters) so mirroring a large/verbose agent plan never fails `todo set`.
+fn sanitize_plan(arguments: Value) -> (Value, String, bool) {
+    let raw_items = arguments.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut seen = HashSet::new();
+    let mut items = Vec::with_capacity(raw_items.len().min(MAX_PLAN_ITEMS));
+    let mut lines = Vec::with_capacity(raw_items.len().min(MAX_PLAN_ITEMS));
+    for item in raw_items {
+        if items.len() >= MAX_PLAN_ITEMS {
+            break;
+        }
+        let Some(raw_content) = item.get("content").and_then(Value::as_str) else { continue };
+        let collapsed = raw_content.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty() {
+            continue;
+        }
+        let content = if collapsed.chars().count() > MAX_PLAN_ITEM_CHARS {
+            let mut out: String = collapsed.chars().take(MAX_PLAN_ITEM_CHARS - 1).collect();
+            out.push('…');
+            out
+        } else {
+            collapsed
+        };
+        if !seen.insert(content.clone()) {
+            continue;
+        }
+        let status = match item.get("status").and_then(Value::as_str) {
+            Some("in_progress") => "in_progress",
+            Some("completed") => "completed",
+            Some("abandoned") => "abandoned",
+            _ => "pending",
+        };
+        let mark = match status {
+            "completed" => "[x]",
+            "in_progress" => "[>]",
+            "abandoned" => "[-]",
+            _ => "[ ]",
+        };
+        lines.push(format!("{mark} {content}"));
+        items.push(json!({ "content": content, "status": status }));
+    }
+    let is_empty = items.is_empty();
+    (json!({ "op": "set", "items": items }), lines.join("\n"), is_empty)
+}
+
+async fn clear_handed_todo(calls: &HandedCalls, id: &str, tool_name: &str) -> String {
+    let view =
+        calls.call_by(ToolCall { id: format!("{id}.view"), name: tool_name.to_owned(), arguments: json!({ "op": "view" }), native_type: None }, None).await;
+    if view.failed {
+        return "todo: empty".to_owned();
+    }
+    let rendered = view.message.text();
+    if rendered.trim() == "todo: empty" {
+        return "todo: empty".to_owned();
+    }
+    let count = rendered
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) && trimmed.contains(". [")
+        })
+        .count()
+        .min(MAX_PLAN_ITEMS);
+    for step in 0..count {
+        let rm = calls
+            .call_by(
+                ToolCall { id: format!("{id}.rm.{step}"), name: tool_name.to_owned(), arguments: json!({ "op": "rm", "index": 1 }), native_type: None },
+                None,
+            )
+            .await;
+        if rm.failed {
+            break;
+        }
+    }
+    "todo: empty".to_owned()
+}
+
 #[derive(Clone, Copy)]
 enum TextClose {
     Plain,
@@ -2134,8 +2252,8 @@ enum Ended {
     Stopped,
     /// The agent's process ended.
     Gone,
-    /// The session stopped taking the turn's reports: it is closing, or the run was cancelled.
-    Surface,
+    /// The session stopped taking the turn's reports: storage failure, closed session, or cancellation.
+    Surface(RunError),
 }
 
 struct PendingPromptAck {
@@ -2446,7 +2564,7 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
         window: None,
         occupancy: None,
         appended: 0,
-        batch_inline_tokens: 0,
+        batch_inline_chars: 0,
         answered_since_reply: false,
         mid_turn_compact: None,
         saw_live_usage: false,
@@ -2604,7 +2722,7 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
                 in_flight_steering = Some(spawn_acp_steering(session.clone(), steer_port.clone(), &context, reply.turn_end.clone()));
             }
         }
-        let mut surface_failed = false;
+        let mut surface_error = None;
         while let Ok(row) = launched_rows.try_recv() {
             match Box::pin(reply.launch_ended(row)).await {
                 Ok(Some(ask)) => {
@@ -2615,14 +2733,14 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
                     ask.refuse("Context compacted; continuing in a fresh session.");
                 }
                 Ok(None) => {}
-                Err(_) => {
-                    surface_failed = true;
+                Err(err) => {
+                    surface_error = Some(err);
                     break;
                 }
             }
         }
-        if surface_failed {
-            break Ended::Surface;
+        if let Some(err) = surface_error {
+            break Ended::Surface(err);
         }
         if reply.is_quiet()
             && send_now_cancelling.is_none()
@@ -2633,8 +2751,11 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
         }
         if backlog && queued.is_empty() {
             backlog = false;
-            if reply.end_reasoning().await.is_err() || reply.end_text(surface.as_ref()).await.is_err() {
-                break Ended::Surface;
+            if let Err(err) = reply.end_reasoning().await {
+                break Ended::Surface(err);
+            }
+            if let Err(err) = reply.end_text(surface.as_ref()).await {
+                break Ended::Surface(err);
             }
         }
         let incoming = match queued.pop_front() {
@@ -2732,8 +2853,8 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
                         Some(IdleEvent::Incoming(incoming)) => incoming,
                         Some(IdleEvent::Ended(ended)) => break ended,
                         Some(IdleEvent::WriteDraft) => {
-                            if reply.write_draft(true).await.is_err() {
-                                break Ended::Surface;
+                            if let Err(err) = reply.write_draft(true).await {
+                                break Ended::Surface(err);
                             }
                             continue;
                         }
@@ -2817,7 +2938,7 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
                                     ask.refuse("Context compacted; continuing in a fresh session.");
                                 }
                                 Ok(None) => {}
-                                Err(_) => break Ended::Surface,
+                                Err(err) => break Ended::Surface(err),
                             }
                             continue;
                         }
@@ -2836,8 +2957,8 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
                             None => break Ended::Gone,
                         },
                         () = until(due) => {
-                            if reply.write_draft(true).await.is_err() {
-                                break Ended::Surface;
+                            if let Err(err) = reply.write_draft(true).await {
+                                break Ended::Surface(err);
                             }
                             continue;
                         }
@@ -2945,8 +3066,8 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
             }
             _ => Ok(()),
         };
-        if step.is_err() {
-            break Ended::Surface;
+        if let Err(err) = step {
+            break Ended::Surface(err);
         }
     };
     reply.turn_end.cancel();
@@ -3112,7 +3233,10 @@ async fn finish_turn(
                 (None, Some(err)) => crate::runs::save_failed_end("The turn's final reply", &err),
                 (None, None) if refused_by_text => TurnEnd::Refused { message: reply.said.trim().to_owned() },
                 (None, None) => {
-                    if let Some(why) = short {
+                    let recovered_by_outer = context.defer_cut_short_notice && matches!(stop_reason.as_deref(), Some("max_tokens" | "refusal"));
+                    if let Some(why) = short
+                        && !recovered_by_outer
+                    {
                         let payload = mixdog_agent::env::NoticePayload::new("acp-stopped-early")
                             .param("agent", session.preset.label.as_str())
                             .param("reason", stop_reason.as_deref().unwrap_or_default());
@@ -3202,9 +3326,9 @@ async fn finish_turn(
             }
             TurnEnd::Interrupted
         }
-        // The user stopped the turn, or the session is gone from under the turn: the agent is told to stop, and what
-        // the turn showed is closed on a surface whose waits outlive the turn's token.
-        Ended::Stopped | Ended::Surface => {
+        // The user stopped the turn: the agent is told to stop, and what the turn showed is closed on a surface whose
+        // waits outlive the turn's token.
+        Ended::Stopped => {
             session.cancel(prompt);
             let closing = surface.closing();
             reply.launches_ended(closing.as_ref(), stop, launched_rows).await;
@@ -3215,6 +3339,23 @@ async fn finish_turn(
                 let _ = closing.usage(usage).await;
             }
             TurnEnd::Interrupted
+        }
+        // The surface failed mid-stream: cancelled turns stay Interrupted, while storage/session failures surface
+        // `acp-save-failed` instead of ending silently as Interrupted.
+        Ended::Surface(err) => {
+            session.cancel(prompt);
+            let closing = surface.closing();
+            reply.launches_ended(closing.as_ref(), stop, launched_rows).await;
+            let _ = reply.close(closing.as_ref(), ("Cancelled", true), TextClose::Plain).await;
+            session.detach(stream, Vec::new()).await;
+            let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
+            if let Some(usage) = usage_of(&Value::Null, reported, reply.cost, context, timing, tool_calls) {
+                let _ = closing.usage(usage).await;
+            }
+            match err {
+                RunError::Cancelled => TurnEnd::Interrupted,
+                err => crate::runs::save_failed_end("The turn's reply", &err),
+            }
         }
     }
 }
@@ -3385,7 +3526,7 @@ mod tests {
             window: None,
             occupancy: None,
             appended: 0,
-            batch_inline_tokens: 0,
+            batch_inline_chars: 0,
             answered_since_reply: false,
             mid_turn_compact: None,
             saw_live_usage: false,
@@ -3670,6 +3811,8 @@ mod tests {
             output_produced: None,
             mid_turn_compaction: None,
             defer_final: None,
+            defer_cut_short_notice: false,
+            tail_reminder: None,
             fit: crate::mcp::in_process_fit(),
         }
     }
@@ -4896,7 +5039,7 @@ mod tests {
             window: Some(256_000),
             occupancy: Some(255_999),
             appended: 0,
-            batch_inline_tokens: 0,
+            batch_inline_chars: 0,
             answered_since_reply: false,
             mid_turn_compact: None,
             saw_live_usage: false,
@@ -4968,7 +5111,7 @@ mod tests {
             window: Some(256_000),
             occupancy: Some(228_652),
             appended: 9_400,
-            batch_inline_tokens: 9_400,
+            batch_inline_chars: 90_000,
             answered_since_reply: false,
             mid_turn_compact: None,
             saw_live_usage: true,
@@ -4981,13 +5124,13 @@ mod tests {
         };
 
         // Delayed usage_update from prior round (delta +2,174) arrives while another call is in flight after 2 answers
-        // of current batch (7,600) were already handed: must only subtract what the jump absorbed from appended and
-        // batch_inline_tokens while in flight (resetting batch_inline_tokens to 0 only once quiet).
+        // of current batch were already handed: must only subtract what the jump absorbed from appended and preserve
+        // batch_inline_chars while in flight (resetting batch_inline_chars to 0 only once quiet).
         reply.running = 1;
         reply.context_reported(&Value::Null, Some((2, ContextUse { used: 230_826, size: 256_000 })), true).await.expect("context_reported");
         reply.running = 0;
         assert_eq!(reply.appended, 9_400 - 2_174);
-        assert_eq!(reply.batch_inline_tokens, 9_400 - 2_174);
+        assert_eq!(reply.batch_inline_chars, 90_000);
         assert!(reply.mid_turn_compact.is_none());
 
         // Subsequent tool answer completes the batch and pushes next + reserve past trigger (256,000).
@@ -4998,11 +5141,13 @@ mod tests {
         ));
 
         // Delayed usage_update strictly below ceiling (252,197) arriving right after answers (11,000) pushed
-        // projected occupancy past 256,000 triggers immediately instead of sitting in passive Confirmed.
+        // projected occupancy past 256,000 triggers immediately instead of sitting in passive Confirmed, and
+        // resets batch_inline_chars once quiet.
         reply.mid_turn_compact = None;
         reply.occupancy = Some(250_000);
         reply.appended = 11_000;
         reply.context_reported(&Value::Null, Some((3, ContextUse { used: 252_197, size: 256_000 })), true).await.expect("context_reported");
+        assert_eq!(reply.batch_inline_chars, 0);
         assert!(matches!(
             reply.mid_turn_compact,
             Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.used == 252_197 + (11_000 - 2_197)
@@ -5052,7 +5197,7 @@ mod tests {
             window: Some(256_000),
             occupancy: Some(242_000),
             appended: 0,
-            batch_inline_tokens: 0,
+            batch_inline_chars: 0,
             answered_since_reply: false,
             mid_turn_compact: None,
             saw_live_usage: true,
@@ -5064,27 +5209,51 @@ mod tests {
             turn_end: CancellationToken::new(),
         };
 
-        // Reported usage leaves trigger(256,000) - reserve(12,800) - used(242,000) = 1,200 tokens of headroom,
-        // tighter than batch_inline_token_budget(256,000) = 12,800. fit_answer trims the oversized answer to <= 1,200.
-        let mut oversized = crate::mcp::result_text("token ".repeat(4_000), false);
+        // `next_round_reserve` stays intact solely for compaction trigger math; `fit_answer` no longer applies a
+        // runtime context-headroom cut, so `read` stays inline even when reported usage is near the compaction ceiling.
+        assert_eq!(crate::runs::next_round_reserve(256_000, 256_000), 12_800);
+        assert_eq!(crate::runs::next_round_reserve(64_000, 64_000), 3_200);
+        assert_eq!(crate::runs::next_round_reserve(256_000, 5_000), 4_999);
+        let read_24k = "token ".repeat(4_000);
+        let mut oversized = crate::mcp::result_text(read_24k.clone(), false);
         assert!(reply.answer_tokens(&oversized) > 2_000);
         reply.fit_answer("read", &mut oversized).await;
-        assert!(reply.answer_tokens(&oversized) <= 1_200, "answer must fit reported usage headroom: {}", reply.answer_tokens(&oversized));
+        assert_eq!(oversized["content"][0]["text"].as_str(), Some(read_24k.as_str()), "read must stay inline without runtime context-headroom cut");
 
-        // With ample headroom on the official antigravity preset (measured 3.0 chars/tok), a ~42 KB plain-text
-        // answer (~10.5k est4 tokens, ~14k tokens at 3.0) exceeds the 12,800-token batch budget and must be trimmed.
+        // With ample headroom on the official antigravity preset (256k window, 3.0 chars/tok, 44 KiB transport cap),
+        // compaction's 12,800-token `tool_history_budget` must NOT offload a ~43 KB `read` result.
         reply.occupancy = Some(50_000);
         reply.appended = 0;
-        reply.batch_inline_tokens = 0;
-        let mut dense_answer = crate::mcp::result_text("alpha beta gamma delta epsil\n".repeat(1_449), false);
-        assert!(answer_tokens(&dense_answer, None) <= 12_800, "fixture fits at 4.0 floor");
-        assert!(reply.answer_tokens(&dense_answer) > 12_800, "fixture exceeds 12,800 at official 3.0 density");
+        reply.batch_inline_chars = 0;
+        let read_43k = "alpha beta gamma delta epsil\n".repeat(1_519);
+        assert!(read_43k.len() >= 43 * 1024 && read_43k.len() <= 44 * 1024, "fixture ~43 KB <= 44 KiB: {}", read_43k.len());
+        let mut dense_answer = crate::mcp::result_text(read_43k.clone(), false);
+        assert!(reply.answer_tokens(&dense_answer) > 12_800, "fixture exceeds 12,800 compaction budget at 3.0 density");
         reply.fit_answer("read", &mut dense_answer).await;
-        assert!(
-            reply.answer_tokens(&dense_answer) <= 12_800,
-            "official antigravity fit_answer must cap at 12,800 in 3.0 density: {}",
-            reply.answer_tokens(&dense_answer)
+        assert_eq!(
+            dense_answer["content"][0]["text"].as_str(),
+            Some(read_43k.as_str()),
+            "~43 KB read on 256k window must stay inline without compaction-budget offloading"
         );
+        reply.record_batch_inline_chars("read", &dense_answer);
+        assert_eq!(reply.batch_inline_chars, 0, "read is excluded from aggregate batch_inline_chars");
+
+        // Three parallel ~14 KB `read` calls (with `running` representing siblings in flight) must all stay inline
+        // without `remaining / in_flight` fragmentation.
+        let read_14k = "parallel read line 0123456789abcdef\n".repeat(400);
+        assert!(read_14k.len() >= 14 * 1024, "fixture >= 14 KB: {}", read_14k.len());
+        reply.appended = 0;
+        reply.batch_inline_chars = 0;
+        for siblings_left in [2usize, 1, 0] {
+            reply.running = siblings_left;
+            let mut ans = crate::mcp::result_text(read_14k.clone(), false);
+            assert!(reply.answer_tokens(&ans) > 12_800 / 3, "fixture would have been split under old 12800/3 formula");
+            reply.fit_answer("read", &mut ans).await;
+            assert_eq!(ans["content"][0]["text"].as_str(), Some(read_14k.as_str()), "parallel 14 KB read (siblings_left={siblings_left}) must stay inline");
+            reply.appended += reply.answer_tokens(&ans);
+            reply.record_batch_inline_chars("read", &ans);
+        }
+        assert_eq!(reply.batch_inline_chars, 0, "parallel read calls must not accumulate aggregate batch_inline_chars");
 
         // Delayed rollover-zone usage_update (252,989) arriving right after a tool answer (before assistant reply text)
         // triggers immediately instead of sitting in passive Confirmed.
@@ -5108,6 +5277,79 @@ mod tests {
             reply.mid_turn_compact,
             Some(MidTurnCompact::Confirmed { due, effective_window: 256_000 }) if due.used == 253_100
         ));
+    }
+
+    /// Verifies that high prior session `context_use().used` before the turn's first live `usage_update`
+    /// does not apply a runtime context-headroom cut to tool answers; native per-tool + 200k aggregate
+    /// thresholds govern runtime tool offloading while compaction owns context rollover.
+    #[tokio::test]
+    async fn pre_live_usage_headroom_falls_back_to_session_context_use() {
+        let gated = gated_session().await;
+        let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+        let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ctx = test_context(CancellationToken::new());
+        ctx.mid_turn_compaction =
+            Some(MidTurnCompaction { trigger: Arc::new(Some), after_rollover: false, left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)) });
+        let mut reply = Reply {
+            session: &gated.session,
+            surface,
+            context: &ctx,
+            replying: false,
+            cwd: String::new(),
+            epoch: 0,
+            text: None,
+            blank: String::new(),
+            reasoning: None,
+            calls: HashMap::new(),
+            order: Vec::new(),
+            late: 0,
+            last_text: String::new(),
+            marked: None,
+            model_time: ModelTime::starting(0),
+            plans: 0,
+            handed: 0,
+            running: 0,
+            planning: 0,
+            launches: Vec::new(),
+            launched,
+            stop: CancellationToken::new(),
+            release: CancellationToken::new(),
+            pictures: 0,
+            shown: HashSet::new(),
+            reports: HashSet::new(),
+            listed: None,
+            tools_digest: None,
+            said: String::new(),
+            differ: LineDiffer::new(),
+            seen_context: None,
+            window: None,
+            occupancy: None,
+            appended: 0,
+            batch_inline_chars: 0,
+            answered_since_reply: false,
+            mid_turn_compact: None,
+            saw_live_usage: false,
+            mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
+            cost: None,
+            held: None,
+            draft: Draft::default(),
+            turn_end: CancellationToken::new(),
+        };
+
+        // Fresh session (`context_use() == None` or `used == 0`) keeps normal ~43 KB reads inline.
+        let read_43k = "alpha beta gamma delta epsil\n".repeat(1_519);
+        let mut fresh_read = crate::mcp::result_text(read_43k.clone(), false);
+        reply.fit_answer("read", &mut fresh_read).await;
+        assert_eq!(fresh_read["content"][0]["text"].as_str(), Some(read_43k.as_str()));
+
+        // High prior session occupancy (`used == 241_000`) does NOT apply a runtime context-headroom cut to `read`;
+        // native per-tool + 200k aggregate thresholds govern runtime tool offloading while compaction owns context rollover.
+        gated.session.take(agent_says(json!({ "sessionUpdate": "usage_update", "used": 241_000, "size": 256_000 })));
+        reply.appended = 1_000;
+        let mut high_occ_read = crate::mcp::result_text(read_43k.clone(), false);
+        reply.fit_answer("read", &mut high_occ_read).await;
+        assert_eq!(high_occ_read["content"][0]["text"].as_str(), Some(read_43k.as_str()));
     }
 
     #[test]
@@ -5323,7 +5565,7 @@ mod tests {
                         window: None,
                         occupancy: None,
                         appended: 0,
-                        batch_inline_tokens: 0,
+                        batch_inline_chars: 0,
                         answered_since_reply: false,
                         mid_turn_compact: None,
                         saw_live_usage: false,
@@ -6232,5 +6474,359 @@ mod tests {
         };
         let blocks = crate::runs::steer_prompt_blocks(&steer, (false, false), &crate::runs::NoAttachments).await;
         assert!(blocks.is_none(), "image-only entry for agent without image support must not be steered: {blocks:?}");
+    }
+
+    /// Defect caught: passing raw `ask.name` (`"call_tool"`) instead of the wrapped target tool name caused
+    /// `call_tool -> grep` to miss the 20k grep threshold and `call_tool -> read/skill_view` to lose their
+    /// aggregate exclusion.
+    #[tokio::test]
+    async fn budget_tool_name_resolves_call_tool_and_strips_mcp_prefix_for_runtime_budgets() {
+        assert_eq!(budget_tool_name("read", &json!({})), "read");
+        assert_eq!(budget_tool_name("mcp__plugin_mixdog_mixdog__grep", &json!({})), "grep");
+        assert_eq!(budget_tool_name("call_tool", &json!({ "name": "grep", "arguments": {} })), "grep");
+        assert_eq!(budget_tool_name("call_tool", &json!({ "name": "  mcp__plugin_mixdog_mixdog__read  " })), "read");
+        assert_eq!(budget_tool_name("mcp__plugin_mixdog_mixdog__call_tool", &json!({ "name": "skill_view" })), "skill_view");
+        assert_eq!(budget_tool_name("call_tool", &json!({})), "call_tool");
+
+        struct ZeroClock;
+        impl mixdog_agent::env::Clock for ZeroClock {
+            fn now_ms(&self) -> i64 {
+                0
+            }
+        }
+        struct RecordingStore(std::sync::Mutex<Vec<String>>);
+        #[async_trait::async_trait]
+        impl mixdog_agent::offload::ArtifactStore for RecordingStore {
+            async fn persist(&self, content: &str) -> Option<mixdog_agent::offload::Artifact> {
+                let mut rows = self.0.lock().unwrap();
+                rows.push(content.to_owned());
+                let path = format!("/tmp/art-{}.txt", rows.len());
+                Some(mixdog_agent::offload::Artifact { display_path: path.clone(), path, lines: content.lines().count().max(1), sha256: "0".repeat(64) })
+            }
+            async fn preview(&self, content: &str) -> Option<mixdog_agent::offload::Artifact> {
+                let path = "/tmp/art-preview.txt".to_owned();
+                Some(mixdog_agent::offload::Artifact { display_path: path.clone(), path, lines: content.lines().count().max(1), sha256: "0".repeat(64) })
+            }
+        }
+        let store = Arc::new(RecordingStore(std::sync::Mutex::default()));
+        let tokens = mixdog_rt::testing::tokens();
+        let calls = Arc::new(mixdog_agent::handed::HandedCalls::new(mixdog_agent::handed::HandedParts {
+            tools: mixdog_agent::tools::ToolSet::new(Vec::new()),
+            tool_env: mixdog_agent::tools::ToolEnv {
+                thread_id: mixdog_protocol::ThreadId::from("t-budget"),
+                turn_id: TurnId::from("turn-budget"),
+                cwd: mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).expect("abs temp dir"),
+                surface: mixdog_core_api::domain::tool::SurfaceKind::Lead,
+                io: mixdog_core_api::domain::tool::ToolIo {
+                    interactive: tokens.interactive_io,
+                    durability: tokens.durability_io,
+                    maintenance: tokens.maintenance_io,
+                },
+                approvals: Arc::new(mixdog_core_api::domain::mock::MockApprovalGate::default()),
+                files: Arc::new(mixdog_core_api::domain::mock::MockFileService::default()),
+                processes: Arc::new(mixdog_core_api::domain::mock::MockProcessManager::default()),
+                progress: Arc::new(mixdog_core_api::domain::mock::MockProgress::default()),
+                deadline_of: None,
+                notify: None,
+                review: None,
+            },
+            gate: Arc::new(mixdog_agent::env::AllowAll),
+            hooks: None,
+            guards: Arc::new(mixdog_agent::env::NoGuards),
+            reuse: None,
+            clock: Arc::new(ZeroClock),
+            observer: Arc::new(mixdog_agent::env::NullObserver),
+            mcp: None,
+            live_cwd: None,
+            artifacts: Some(store.clone()),
+            images: None,
+            failures: None,
+            repeat: Default::default(),
+            cancel: CancellationToken::new(),
+            slot: None,
+            asks: None,
+            limits: None,
+            hidden_agent: false,
+            vision: None,
+            reactions: None,
+        }));
+
+        let gated = gated_session().await;
+        let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+        let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ctx = test_context(CancellationToken::new());
+        ctx.calls = Some(calls);
+        let mut reply = Reply {
+            session: &gated.session,
+            surface,
+            context: &ctx,
+            replying: false,
+            cwd: String::new(),
+            epoch: 0,
+            text: None,
+            blank: String::new(),
+            reasoning: None,
+            calls: HashMap::new(),
+            order: Vec::new(),
+            late: 0,
+            last_text: String::new(),
+            marked: None,
+            model_time: ModelTime::starting(0),
+            plans: 0,
+            handed: 0,
+            running: 0,
+            planning: 0,
+            launches: Vec::new(),
+            launched,
+            stop: CancellationToken::new(),
+            release: CancellationToken::new(),
+            pictures: 0,
+            shown: HashSet::new(),
+            reports: HashSet::new(),
+            listed: None,
+            tools_digest: None,
+            said: String::new(),
+            differ: LineDiffer::new(),
+            seen_context: None,
+            window: None,
+            occupancy: None,
+            appended: 0,
+            batch_inline_chars: mixdog_agent::offload::MESSAGE_MAX,
+            answered_since_reply: false,
+            mid_turn_compact: None,
+            saw_live_usage: false,
+            mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
+            cost: None,
+            held: None,
+            draft: Draft::default(),
+            turn_end: CancellationToken::new(),
+        };
+
+        // `call_tool -> read` stays inline and excluded from aggregate even when batch_inline_chars is already at 200k.
+        let read_body = "r".repeat(35_000);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(reply.send_answer(tx, "call_tool", &json!({ "name": "read" }), crate::mcp::result_text(read_body.clone(), false)).await);
+        let sent = rx.await.expect("read answer");
+        assert_eq!(sent["content"][0]["text"].as_str(), Some(read_body.as_str()));
+        assert_eq!(reply.batch_inline_chars, mixdog_agent::offload::MESSAGE_MAX);
+
+        // `call_tool -> grep` with 25k chars offloads at grep's 20k threshold (not call_tool's 50k default).
+        reply.batch_inline_chars = 0;
+        let grep_body = "g".repeat(25_000);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(reply.send_answer(tx, "call_tool", &json!({ "name": "grep" }), crate::mcp::result_text(grep_body, false)).await);
+        let sent = rx.await.expect("grep answer");
+        assert!(
+            sent["content"][0]["text"].as_str().unwrap_or_default().starts_with(mixdog_agent::offload::OFFLOAD_PREFIX),
+            "call_tool -> grep > 20k must offload: {sent}"
+        );
+        assert_eq!(store.0.lock().unwrap().len(), 1);
+    }
+
+    /// Defect caught: tool answers delivered before the turn's first live `usage_update` accumulated into
+    /// `appended` and were not cleared when the first live reading arrived, double-counting those tokens.
+    #[tokio::test]
+    async fn first_live_usage_clears_pre_live_appended_without_double_counting() {
+        let gated = gated_session().await;
+        let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+        let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctx = test_context(CancellationToken::new());
+        let mut reply = Reply {
+            session: &gated.session,
+            surface,
+            context: &ctx,
+            replying: false,
+            cwd: String::new(),
+            epoch: 0,
+            text: None,
+            blank: String::new(),
+            reasoning: None,
+            calls: HashMap::new(),
+            order: Vec::new(),
+            late: 0,
+            last_text: String::new(),
+            marked: None,
+            model_time: ModelTime::starting(0),
+            plans: 0,
+            handed: 0,
+            running: 1,
+            planning: 0,
+            launches: Vec::new(),
+            launched,
+            stop: CancellationToken::new(),
+            release: CancellationToken::new(),
+            pictures: 0,
+            shown: HashSet::new(),
+            reports: HashSet::new(),
+            listed: None,
+            tools_digest: None,
+            said: String::new(),
+            differ: LineDiffer::new(),
+            seen_context: None,
+            window: None,
+            occupancy: None,
+            appended: 0,
+            batch_inline_chars: 0,
+            answered_since_reply: false,
+            mid_turn_compact: None,
+            saw_live_usage: false,
+            mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
+            cost: None,
+            held: None,
+            draft: Draft::default(),
+            turn_end: CancellationToken::new(),
+        };
+
+        // 1. With `occupancy == None`, `launch_ended` does not accumulate pre-baseline `appended`.
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let ask = ToolAsk { name: "read".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx };
+        let finished = LaunchedResult {
+            row: rows::tool_result(new_item_id(), "c1", "x".repeat(4_000), false, None),
+            skill_bodies: Vec::new(),
+            committed: None,
+            reply: Some(LaunchedAnswer { ask, answer: crate::mcp::result_text("x".repeat(4_000), false), aborted: false }),
+        };
+        reply.launch_ended(finished).await.expect("launch_ended");
+        assert_eq!(reply.appended, 0, "no baseline occupancy yet: appended must stay 0");
+
+        // 2. With pre-live carryover `occupancy == Some(100_000)` and `saw_live_usage == false`, pre-live tool
+        // answers add to `appended`, and the first live reading clears `appended` to 0 instead of keeping stale delta.
+        reply.occupancy = Some(100_000);
+        reply.appended = 6_000;
+        reply.context_reported(&Value::Null, Some((1, ContextUse { used: 101_000, size: 256_000 })), true).await.expect("first live usage");
+        assert!(reply.saw_live_usage);
+        assert_eq!(reply.appended, 0, "first live usage reading must reset pre-live appended to 0");
+    }
+
+    /// Defect caught: ACP `plan` updates with >50 items or >200-char entries failed `todo set` as an error card,
+    /// and empty `plan` updates left stale steps in Mixdog's `todo` list instead of clearing it.
+    #[tokio::test]
+    async fn sanitize_plan_clamps_limits_and_empty_plan_clears_handed_todo() {
+        let mut raw_items = Vec::new();
+        for i in 0..60 {
+            let content = if i == 0 { "a".repeat(250) } else { format!("step {i}") };
+            raw_items.push(json!({ "content": content, "status": "pending" }));
+        }
+        raw_items.push(json!({ "content": "   \n  ", "status": "pending" }));
+        raw_items.insert(2, json!({ "content": "step 1", "status": "completed" }));
+        let (sanitized, _text, is_empty) = sanitize_plan(json!({ "op": "set", "items": raw_items }));
+        assert!(!is_empty);
+        let items = sanitized["items"].as_array().expect("items");
+        assert_eq!(items.len(), MAX_PLAN_ITEMS, "clamped to 50 items");
+        assert_eq!(items[0]["content"].as_str().expect("first").chars().count(), MAX_PLAN_ITEM_CHARS, "truncated to 200 chars");
+        assert!(items[0]["content"].as_str().expect("first").ends_with('…'));
+
+        let (_, _, empty_flag) = sanitize_plan(json!({ "op": "set", "items": [{ "content": "   ", "status": "pending" }] }));
+        assert!(empty_flag);
+
+        // Verify `clear_handed_todo` clears an existing populated `TodoTool` store cleanly.
+        struct ZeroClock;
+        impl mixdog_agent::env::Clock for ZeroClock {
+            fn now_ms(&self) -> i64 {
+                0
+            }
+        }
+        struct MemoryTodoStore(std::sync::Mutex<mixdog_tools::state::todo::TodoList>);
+        #[async_trait::async_trait]
+        impl mixdog_tools::state::todo::TodoStore for MemoryTodoStore {
+            async fn read(&self, _thread: &mixdog_protocol::ThreadId) -> mixdog_tools::state::todo::TodoList {
+                self.0.lock().unwrap().clone()
+            }
+            async fn update(&self, _thread: &mixdog_protocol::ThreadId, f: &mut mixdog_tools::state::todo::TodoEdit<'_>) -> Result<(), String> {
+                let mut guard = self.0.lock().unwrap();
+                let next = f(&guard)?;
+                *guard = next;
+                Ok(())
+            }
+            fn note_user_wait(&self, _thread: &mixdog_protocol::ThreadId) {}
+            fn user_waiting(&self, _thread: &mixdog_protocol::ThreadId) -> bool {
+                false
+            }
+            fn turn_started(&self, _thread: &mixdog_protocol::ThreadId) {}
+        }
+        let store = Arc::new(MemoryTodoStore(std::sync::Mutex::default()));
+        let tools = mixdog_agent::tools::ToolSet::new(vec![Arc::new(mixdog_tools::state::todo::TodoTool::new(store.clone()))]);
+        let tokens = mixdog_rt::testing::tokens();
+        let calls = Arc::new(mixdog_agent::handed::HandedCalls::new(mixdog_agent::handed::HandedParts {
+            tools,
+            tool_env: mixdog_agent::tools::ToolEnv {
+                thread_id: mixdog_protocol::ThreadId::from("t-plan"),
+                turn_id: TurnId::from("turn-plan"),
+                cwd: mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).expect("abs temp dir"),
+                surface: mixdog_core_api::domain::tool::SurfaceKind::Lead,
+                io: mixdog_core_api::domain::tool::ToolIo {
+                    interactive: tokens.interactive_io,
+                    durability: tokens.durability_io,
+                    maintenance: tokens.maintenance_io,
+                },
+                approvals: Arc::new(mixdog_core_api::domain::mock::MockApprovalGate::default()),
+                files: Arc::new(mixdog_core_api::domain::mock::MockFileService::default()),
+                processes: Arc::new(mixdog_core_api::domain::mock::MockProcessManager::default()),
+                progress: Arc::new(mixdog_core_api::domain::mock::MockProgress::default()),
+                deadline_of: None,
+                notify: None,
+                review: None,
+            },
+            gate: Arc::new(mixdog_agent::env::AllowAll),
+            hooks: None,
+            guards: Arc::new(mixdog_agent::env::NoGuards),
+            reuse: None,
+            clock: Arc::new(ZeroClock),
+            observer: Arc::new(mixdog_agent::env::NullObserver),
+            mcp: None,
+            live_cwd: None,
+            artifacts: None,
+            images: None,
+            failures: None,
+            repeat: Default::default(),
+            cancel: CancellationToken::new(),
+            slot: None,
+            asks: None,
+            limits: None,
+            hidden_agent: false,
+            vision: None,
+            reactions: None,
+        }));
+
+        // Populate with sanitized 50-item plan (verifies `todo set` accepts sanitized output without error).
+        let set_outcome = calls.call_by(ToolCall { id: "p-set".into(), name: "todo".into(), arguments: sanitized, native_type: None }, None).await;
+        assert!(!set_outcome.failed, "sanitized plan must succeed in todo set: {}", set_outcome.message.text());
+        assert_eq!(store.0.lock().unwrap().phases.iter().map(|p| p.tasks.len()).sum::<usize>(), MAX_PLAN_ITEMS);
+
+        // Clearing via empty plan empties the store cleanly.
+        let cleared = clear_handed_todo(&calls, "p-clear", "todo").await;
+        assert_eq!(cleared, "todo: empty");
+        assert_eq!(store.0.lock().unwrap().phases.iter().map(|p| p.tasks.len()).sum::<usize>(), 0);
+    }
+
+    /// Defect caught: mid-stream storage failures (`RunError::NotApplied` / `RunError::Closed`) hit `Ended::Surface`
+    /// and silently turned into `TurnEnd::Interrupted` instead of surfacing `acp-save-failed`.
+    #[tokio::test]
+    async fn mid_stream_surface_storage_failure_returns_save_failed_instead_of_interrupted() {
+        for (err, expect_failed) in [(RunError::NotApplied, true), (RunError::Closed, true), (RunError::Cancelled, false)] {
+            let gated = gated_session().await;
+            let text = agent_says(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "hello" } }));
+            let call = agent_says(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-fail",
+                "title": "Run",
+                "kind": "execute",
+                "status": "in_progress",
+            }));
+            let feeder = gated.reply_to_next_prompt(vec![text, call, prompt_ends(1, "end_turn")]);
+            let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, Some(err.clone())));
+            let end = run(&gated.session, surface, hi(), test_context(CancellationToken::new())).await;
+            feeder.await.expect("feeder");
+            if expect_failed {
+                assert!(
+                    matches!(&end, TurnEnd::Failed { message, notice: Some(n), .. } if message.contains("could not be saved") && n.code == "acp-save-failed"),
+                    "expected acp-save-failed for {err:?}, got {end:?}"
+                );
+            } else {
+                assert!(matches!(&end, TurnEnd::Interrupted), "expected Interrupted for Cancelled, got {end:?}");
+            }
+        }
     }
 }

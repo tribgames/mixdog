@@ -324,6 +324,9 @@ jobs:
       - name: Format check (rustfmt)
         id: rustfmt
         if: steps.paths.outputs.release_commit != 'true' && ((inputs.ref != '' && steps.proof.outputs.proven != 'true') || steps.paths.outputs.full == 'true' || steps.paths.outputs.rustfmt == 'true')
+        env:
+          # Bypass rust-toolchain.toml (which lists clippy) so rustup uses the minimal rustfmt toolchain installed above without downloading clippy.
+          RUSTUP_TOOLCHAIN: ${{ steps.rust-pin.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -341,6 +344,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           FULL: ${{ (inputs.ref != '' && steps.proof.outputs.proven != 'true') || steps.paths.outputs.full == 'true' }}
           SHIPPED: ${{ steps.proof.outputs.proven == 'true' }}
+          RELEASE_CALL: ${{ inputs.ref != '' }}
           # The runtime slow lane needs the dev programs; core-select adds them independently for the entry tests.
           MIXDOGD_DEV: ${{ steps.paths.outputs.runtime == 'true' }}
           # The Windows leg (desktop-computer) boots the built app against this run's Windows dev daemon.
@@ -355,6 +359,8 @@ jobs:
           if [[ "$FULL" == true ]]; then args+=(--all); fi
           # A proved release commit: no crate is built or tested, and core-real boots the shipped mixdogd of every system.
           if [[ "$SHIPPED" == true ]]; then args+=(--shipped); fi
+          # On a release/caller run, keep mixdog-pc2 and mixdog-pc-linux2 free for mixdogd-build.yml.
+          if [[ "$RELEASE_CALL" == true ]]; then args+=(--release); fi
           # The project's own machines build an archive (and the dev daemon when core-build-<os> is not using it)
           # only while they are on (core-select.mjs SYSTEMS `buildRunner`): the runners online now, read with a token that may
           # list them (the workflow's own may not). Without the token, for a pull request from a fork and on a failed read,
@@ -1090,7 +1096,36 @@ jobs:
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Resolve the version-neutral main-native Cargo key
+        id: main-native-key
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/mixdog-main-native/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Restore the compiled main native module
+        id: main-native
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/mixdog-main-native/target
+          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/build.rs', 'native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
+          restore-keys: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-
+      # On an exact cache hit the cached .so predates this checkout's mtimes; touch it so build-test-native.mjs skips cargo
+      # and we can skip installing the Rust toolchain altogether.
+      - name: Reuse cached main native module when up to date
+        id: main-native-ready
+        if: steps.main-native.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          if [ -f native/mixdog-main-native/target/release/libmixdog_main_native.so ]; then
+            touch native/mixdog-main-native/target/release/libmixdog_main_native.so
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        if: steps.main-native-ready.outputs.ready != 'true'
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # The install step downloads the Electron zip into this cache (the
@@ -1134,23 +1169,6 @@ jobs:
           wait "$desktop_pid" || status=1
           wait "$root_pid" || status=1
           exit "$status"
-      - name: Resolve the version-neutral main-native Cargo key
-        id: main-native-key
-        shell: bash
-        run: |
-          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/mixdog-main-native/Cargo.lock)
-          test -n "$key"
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-      - name: Restore the compiled main native module
-        id: main-native
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            native/mixdog-main-native/target
-          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
-          restore-keys: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-
       - name: Run the desktop fast lane (shard ${{ matrix.shard }}/3)
         shell: bash
         env:
@@ -1294,7 +1312,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/mixdog-main-native/target
-          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
+          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/build.rs', 'native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
           restore-keys: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-
       - name: Build the native Computer Use helper
         shell: bash
@@ -1402,7 +1420,34 @@ jobs:
         id: rust-pin
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Resolve the version-neutral main-native Cargo key
+        id: main-native-key
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/mixdog-main-native/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Restore the compiled main native module
+        id: main-native
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/mixdog-main-native/target
+          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/build.rs', 'native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
+          restore-keys: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-
+      - name: Reuse cached main native module when up to date
+        id: main-native-ready
+        if: steps.main-native.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          if [ -f native/mixdog-main-native/target/release/libmixdog_main_native.so ]; then
+            touch native/mixdog-main-native/target/release/libmixdog_main_native.so
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        if: steps.main-native-ready.outputs.ready != 'true'
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       - name: Resolve Electron download key
@@ -1446,23 +1491,6 @@ jobs:
       # suites resolve in native-tools/.
       - name: Stage the native tools
         run: node scripts/stage-native-tools.mjs
-      - name: Resolve the version-neutral main-native Cargo key
-        id: main-native-key
-        shell: bash
-        run: |
-          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/mixdog-main-native/Cargo.lock)
-          test -n "$key"
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-      - name: Restore the compiled main native module
-        id: main-native
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            native/mixdog-main-native/target
-          key: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-${{ hashFiles('native/mixdog-main-native/src/**', 'native/core/crates/mixdog-browser-rules/**', 'native/core/crates/mixdog-js/**', 'native/core/vendor/icu_collator/**') }}
-          restore-keys: main-native-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.main-native-key.outputs.key }}-${{ hashFiles('native/mixdog-main-native/Cargo.toml', 'native/mixdog-main-native/.cargo/config.toml') }}-
       - name: Run the desktop slow lane (shard ${{ matrix.shard }}/3)
         shell: bash
         env:
@@ -2385,8 +2413,9 @@ jobs:
   #
   # `mixdogd-linux` builds on the project's own runner (`mixdog-pc-linux`, core-select.mjs `mixdogd_matrix_linux`) on pushes
   # and non-fork runs while that runner is online and not already used by `core-build-linux` (keeping its build folder across
-  # runs as `core-build-linux` does); `mixdogd-windows` stays on `windows-2022`: the PC's Windows side runs `core-tests-windows`
-  # (`mixdog-pc`) and `mixdogd-build.yml` (`mixdog-pc2`). On GitHub-hosted runners each restores its own `mixdogd-deps-<os>-*` cache first
+  # runs as `core-build-linux` does); `mixdogd-windows` builds on `mixdog-pc2` when online on non-release runs (keeping its
+  # build folder outside the checkout so `core-lint (windows)` does not wipe it), and stays on `windows-2022` during release
+  # calls so `mixdog-pc2` stays free for `mixdogd-build.yml`. On GitHub-hosted runners each restores its own `mixdogd-deps-<os>-*` cache first
   # (falling back to `core-deps-<os>-*`) and saves pruned third-party dependencies on `main` under `mixdogd-deps-<os>-*` so no
   # `core-build` or `core-doctests` job can ever take a partial entry as a hit.
   #
@@ -2596,14 +2625,22 @@ jobs:
             mixdogd-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
             core-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
             core-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
+      # Keep the build folder outside the checkout on the project's own machine (`mixdog-pc2`): core-lint (windows)
+      # also runs there with a clean checkout that would delete native/core/target.
+      - name: Keep the build folder outside the checkout (the project's own machine)
+        if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
+        run: |
+          kept="${MIXDOG_BUILD_ROOT:-$HOME}/mixdog-dev-daemon-build/target-${{ matrix.os }}"
+          if [ "$RUNNER_OS" = Windows ]; then kept=$(cygpath -m "$kept"); fi
+          echo "CARGO_TARGET_DIR=$kept" >> "$GITHUB_ENV"
       # Same stamp as core-build-steps, emptying a kept build folder only when the compiler changes.
       - name: Empty the kept build folder when the compiler changed (the project's own machine)
         if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
         run: |
           stamp="$(rustc --version)"
-          if [[ -d native/core/target && "$(cat native/core/target/.build-stamp 2>/dev/null)" != "$stamp" ]]; then rm -rf native/core/target; fi
-          mkdir -p native/core/target
-          printf '%s' "$stamp" > native/core/target/.build-stamp
+          if [[ -d "$CARGO_TARGET_DIR" && "$(cat "$CARGO_TARGET_DIR/.build-stamp" 2>/dev/null)" != "$stamp" ]]; then rm -rf "$CARGO_TARGET_DIR"; fi
+          mkdir -p "$CARGO_TARGET_DIR"
+          printf '%s' "$stamp" > "$CARGO_TARGET_DIR/.build-stamp"
       # Kept across runs on Windows, the folder holds one file per MSVC program without a build hash; removing the workspace's
       # programs before building guarantees freshly linked dev-controls binaries instead of reusing a program left by core-build.
       - name: Remove the workspace's programs an earlier build left in the kept build folder (the project's own machine)
@@ -2619,8 +2656,9 @@ jobs:
         if: steps.store.outputs.cache-hit != 'true'
         run: |
           cd native/core && cargo build --locked --manifest-path Cargo.toml -p mixdog-cli --bin mixdogd -p mixdog-entry --bin mixdog -p mixdog-askpass --bin mixdog-askpass --features dev-controls
+          target_dir="${CARGO_TARGET_DIR:-target}"
           rm -rf ../../mixdogd-store && mkdir -p ../../mixdogd-store
-          cp target/debug/mixdogd${{ matrix.exe }} target/debug/mixdog${{ matrix.exe }} target/debug/mixdog-askpass${{ matrix.exe }} ../../mixdogd-store/
+          cp "$target_dir/debug/mixdogd${{ matrix.exe }}" "$target_dir/debug/mixdog${{ matrix.exe }}" "$target_dir/debug/mixdog-askpass${{ matrix.exe }}" ../../mixdogd-store/
       - name: Keep the programs in the store
         if: steps.store.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3426,7 +3464,6 @@ jobs:
           done
           cargo nextest list "${reuse[@]}" --config-file native/core/.config/nextest.toml \
             --run-ignored only -E 'package(mixdog-entry) & (binary(handoff) | (binary(node_free) & test(/^exec_/)))' --message-format json > "$RUNNER_TEMP/rust-lists/handoff.json"
-          rm -rf "$RUNNER_TEMP/core-extract"
       - name: Upload the unfiltered nextest listings of this build variant
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -3440,8 +3477,9 @@ jobs:
         run: |
           test "$(id -u)" != 0
           node scripts/ci/provision-pg-runtime.mjs "$RUNNER_TEMP/pg-runtime" | tee -a "$GITHUB_ENV"
-      # Each profile is its own slot of this leg. The second runs whatever the first's tests ended, as two jobs would, but never
-      # after a failed setup; the evidence upload follows either profile that ran, so a passing one keeps its receipt.
+      # Each profile is its own slot of this leg, reusing the archive extracted once in `ignored-audit` above instead of
+      # unpacking the 1.6 GB archive three more times. The second runs whatever the first's tests ended, as two jobs would,
+      # but never after a failed setup; the evidence upload follows either profile that ran, so a passing one keeps its receipt.
       - name: Run the services-pg profile
         id: services_pg
         if: contains(fromJSON(needs.changes.outputs.core_pg_macos_profiles), 'services-pg')
@@ -3450,7 +3488,9 @@ jobs:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/services-pg.json
         run: |
           node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/services-pg/junit.xml -- \
-            --archive-file core-tests.tar.zst --workspace-remap native/core \
+            --binaries-metadata "$RUNNER_TEMP/core-extract/target/nextest/binaries-metadata.json" \
+            --cargo-metadata "$RUNNER_TEMP/core-extract/target/nextest/cargo-metadata.json" \
+            --target-dir-remap "$RUNNER_TEMP/core-extract/target" --workspace-remap native/core \
             --config-file native/core/.config/nextest.toml --profile services-pg \
             -- --run-ignored only \
             --no-tests=fail --status-level slow --final-status-level slow --failure-output immediate-final --success-output never
@@ -3462,7 +3502,9 @@ jobs:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/pg.json
         run: |
           node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/pg/junit.xml -- \
-            --archive-file core-tests.tar.zst --workspace-remap native/core \
+            --binaries-metadata "$RUNNER_TEMP/core-extract/target/nextest/binaries-metadata.json" \
+            --cargo-metadata "$RUNNER_TEMP/core-extract/target/nextest/cargo-metadata.json" \
+            --target-dir-remap "$RUNNER_TEMP/core-extract/target" --workspace-remap native/core \
             --config-file native/core/.config/nextest.toml --profile pg \
             -- --run-ignored only \
             --no-tests=fail --status-level slow --final-status-level slow --failure-output immediate-final --success-output never
@@ -3477,13 +3519,19 @@ jobs:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/handoff.json
         run: |
           node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/ci-ignored/junit.xml -- \
-            --archive-file core-tests.tar.zst --workspace-remap native/core --config-file native/core/.config/nextest.toml --profile ci-ignored \
+            --binaries-metadata "$RUNNER_TEMP/core-extract/target/nextest/binaries-metadata.json" \
+            --cargo-metadata "$RUNNER_TEMP/core-extract/target/nextest/cargo-metadata.json" \
+            --target-dir-remap "$RUNNER_TEMP/core-extract/target" --workspace-remap native/core \
+            --config-file native/core/.config/nextest.toml --profile ci-ignored \
             -E 'package(mixdog-entry) & (binary(handoff) | (binary(node_free) & test(/^exec_/)))' -- --run-ignored only --no-tests=fail
       - name: Upload the evidence of this leg
         if: ${{ !cancelled() && (steps.services_pg.outcome == 'success' || steps.services_pg.outcome == 'failure' || steps.pg.outcome == 'success' || steps.pg.outcome == 'failure' || steps.handoff.outcome == 'success' || steps.handoff.outcome == 'failure') }}
         uses: ./.github/actions/upload-evidence
         with:
           name: macos-core-pg-1of1
+      - name: Remove the extracted archive
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/core-extract"
 
   # Clippy of the daemon, which composes the core (the command the merge check runs). It is a check build: it shares nothing
   # with the test build but the build scripts, so it runs beside it on its own dependency cache, not after it on the same
@@ -3644,8 +3692,10 @@ jobs:
   # The helper starts every cargo and mixdogd child of these scripts and ends its whole tree, whatever
   # exits first; it has a Windows implementation of its own (a job object), tested on Windows.
   # The lanes of k1-lanes.mjs that stood in for Node suites are tests of the core's crates now and run in core-tests.
-  # The shipped (release) mixdogd is built and booted on a push to main and on a manual run only: a pull request
-  # that changes scripts/rust-core (core_scripts) runs the helper's builds and tests (the pure parts of k1-lanes.mjs are tested here, in the process-tree step; core-tests checks its filters),
+  # The shipping (release) mixdogd is built and booted on release/caller runs (`workflow_call`) and explicit `workflow_dispatch`
+  # runs with `full_gate: true`; regular pushes run a fast non-shipping dev `mixdogd` here so Boot + `core-session` stay verified
+  # without spending 25-37 minutes on LTO release builds. A pull request that changes scripts/rust-core (core_scripts) runs the
+  # helper's builds and tests (the pure parts of k1-lanes.mjs are tested here, in the process-tree step; core-tests checks its filters),
   # and one that changes only the core does not run this job at all (mixdogd-build.yml builds the release at a release).
   core-real:
     name: core-real (${{ matrix.os }})
@@ -3667,10 +3717,11 @@ jobs:
     env:
       MIXDOG_LEG: ${{ matrix.os }}/core-real/1of1
       MIXDOG_LEG_OS: ${{ matrix.os }}
-      # A full run (a call of the gate: a release, a deploy's native assets, the mirror; a manual full run) boots
-      # mixdogd in the shipping profile; a push and a manual ordinary run build no release mixdogd here (the dev daemon smoke
-      # runs in `core-real-dev`, which waits on `mixdogd-linux` via `needs:` instead of holding this job back).
-      SHIPPING: ${{ inputs.ref != '' || needs.changes.outputs.full == 'true' }}
+      # A release/caller run (`workflow_call`: release, deploy's native assets, mirror) or an explicit shipping manual run
+      # (`workflow_dispatch` with `full_gate: true`) boots mixdogd in the shipping profile; regular pushes and ordinary manual
+      # runs build no shipping release mixdogd here and instead run non-shipping dev verification (while still emitting the
+      # `core-session` receipt required by full-gate reconciliation and gate-proof.mjs).
+      SHIPPING: ${{ inputs.ref != '' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}
       # The release's call builds nothing here: release.yml `mixdogd` (mixdogd-build.yml) builds the shipping mixdogd of this
       # run for every target, and the smoke below runs on that build.
       SHIPPED_BUILD: ${{ inputs.gate == 'release' }}
@@ -3711,8 +3762,9 @@ jobs:
           --manifest-path native/core/Cargo.toml --manifest-path scripts/rust-core/tree-helper/Cargo.toml
       # The release mixdogd of one set of inputs and one profile is the same program: kept in a store keyed by those inputs
       # (core-select.mjs store_key_mixdogd), built only when the store has no entry for the key.
-      # Only a shipping-profile run builds a release mixdogd here: a push or a manual ordinary run smokes the development
-      # mixdogd of this run's `mixdogd-linux` job in `core-real-dev` instead, so it builds none and keeps no store entry.
+      # Only a shipping-profile run (`workflow_call` / explicit `full_gate` dispatch) builds and stores a release mixdogd here;
+      # regular pushes and ordinary manual runs compile a fast non-shipping dev `mixdogd` below (no store entry) while `core-real-dev`
+      # separately smokes the `dev-controls` build from `mixdogd-linux`.
       - name: Take the release mixdogd of these inputs from the store
         id: store
         if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING == 'true' && env.SHIPPED_BUILD != 'true'
@@ -3724,8 +3776,8 @@ jobs:
         if: steps.store.outputs.cache-hit == 'true'
         run: mkdir -p native/core/target/release && cp mixdogd-store/mixdogd native/core/target/release/mixdogd
       # Two entries, each under a segment of its own so that neither is a prefix of the other: the shipping profile's
-      # (`core-release-<os>-<arch>-shipping-...`, which relay-rust also reads) and the one of a run without a release build
-      # (`core-release-<os>-<arch>-nolto-...`: the tree-helper's build). The release's call restores neither: it builds nothing here.
+      # (`core-release-<os>-<arch>-shipping-...`, which relay-rust also reads) and the non-shipping run's
+      # (`core-release-<os>-<arch>-nolto-...`: dev `mixdogd` and `tree-helper` dependencies). The release's call restores neither: it builds nothing here.
       - name: Resolve the version-neutral Cargo cache key
         id: cargo-key
         if: runner.environment == 'github-hosted' && github.event_name != 'pull_request' && steps.store.outputs.cache-hit != 'true' && env.SHIPPED_BUILD != 'true'
@@ -3767,6 +3819,16 @@ jobs:
         with:
           path: mixdogd-store
           key: ${{ steps.store.outputs.cache-primary-key }}
+      # On regular pushes and ordinary manual runs (`SHIPPING != 'true'`), skip the slow shipping `--release` build and
+      # compile a fast non-shipping dev `mixdogd` instead so Boot + core-session still verify the daemon on Linux and macOS
+      # and emit the `core-session` receipts required by full-gate reconciliation and gate-proof.mjs.
+      - name: Build mixdogd (dev, non-shipping)
+        if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING != 'true' && env.SHIPPED_BUILD != 'true'
+        run: |
+          cd native/core && cargo build --locked --manifest-path Cargo.toml -p mixdog-cli --bin mixdogd
+          target_dir="${CARGO_TARGET_DIR:-target}"
+          mkdir -p target/release
+          cp "$target_dir/debug/mixdogd" target/release/mixdogd
       - name: Wait for the shipped mixdogd of this release (release.yml mixdogd)
         if: matrix.unix && env.SHIPPED_BUILD == 'true'
         timeout-minutes: 105
@@ -3799,27 +3861,41 @@ jobs:
         run: |
           rm -rf native/core/target/cargo-timings
           if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then rm -rf "$CARGO_TARGET_DIR/cargo-timings"; fi
-      # scripts/rust-core/lib/core-session.mjs imports `ws`; a clean runner has no node_modules. (Windows runs only the helper's tests.)
+      # scripts/rust-core/lib/core-session.mjs imports only the pure-JS, dependency-free `ws`; none of core-real's suites load
+      # any other root npm package. Install `ws` alone without install scripts.
       - name: Install
         run: |
+          rm -rf ci-node-subset node_modules
+          node scripts/ci/lock-subset.mjs ci-node-subset ws
           for attempt in 1 2 3; do
-            npm ci --prefer-offline --no-audit --no-fund && exit 0
+            npm ci --prefix ci-node-subset --ignore-scripts --prefer-offline --no-audit --no-fund && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
             echo "npm ci failed (attempt ${attempt}/3)" >&2
             sleep $((attempt * 10))
           done
-          exit 1
+          cp -R ci-node-subset/node_modules node_modules
+          test -f node_modules/ws/package.json
       # The prebake suite below runs through PowerShell and skips without one (run 46463257833): a hosted runner has it, the
-      # project's own Mac is given it once, in its user's folder.
-      - name: Have PowerShell on the search path (the project's own Mac)
-        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
+      # project's own Unix machines (macOS arm64 / Linux x64) are given it once, in their user's folder.
+      - name: Have PowerShell on the search path (the project's own Unix machine)
+        if: runner.environment == 'self-hosted' && runner.os != 'Windows'
         run: |
           if ! command -v pwsh > /dev/null; then
             dir="$HOME/.mixdog-ci-tools/powershell-7.7.0"
             if [[ ! -x "$dir/pwsh" ]]; then
               rm -rf "$dir"
               mkdir -p "$dir"
-              curl -fsSL -o "$RUNNER_TEMP/powershell.tar.gz" https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/powershell-7.7.0-osx-arm64.tar.gz
-              echo "76449f078f30193fce9cdf6610b77fda14f4224cafcbdf230245ec0dab9ef10d  $RUNNER_TEMP/powershell.tar.gz" | shasum -a 256 -c -
+              if [[ "$RUNNER_OS" == macOS ]]; then
+                asset="powershell-7.7.0-osx-arm64.tar.gz"
+                sha="76449f078f30193fce9cdf6610b77fda14f4224cafcbdf230245ec0dab9ef10d"
+                check=(shasum -a 256 -c -)
+              else
+                asset="powershell-7.7.0-linux-x64.tar.gz"
+                sha="c89d9c682d2c403dfe726f3df948e359675235a5bd6fab535776de69729ca0cb"
+                check=(sha256sum -c -)
+              fi
+              curl -fsSL -o "$RUNNER_TEMP/powershell.tar.gz" "https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/$asset"
+              echo "$sha  $RUNNER_TEMP/powershell.tar.gz" | "${check[@]}"
               tar -xzf "$RUNNER_TEMP/powershell.tar.gz" -C "$dir"
               chmod +x "$dir/pwsh"
             fi
@@ -3871,11 +3947,11 @@ jobs:
           MIXDOG_SLOT: harness
         run: node scripts/ci/node-runner.mjs benchmarks/terminal-bench-2.1/harness/anthropic_oauth_preflight_rust.test.mjs benchmarks/terminal-bench-2.1/harness/prebake-rust.test.mjs
       - name: Boot mixdogd and answer a first call
-        if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING == 'true'
+        if: matrix.unix && github.event_name != 'pull_request'
         # Red by design while mixdogd writes no history/tool-failures.jsonl (owner rs-tool-failures): the smoke fails naming it.
         run: node scripts/rust-core/smoke-mixdogd.mjs --mixdogd native/core/target/release/mixdogd
       - name: Check that a stop past its deadline ends the core it started, and the smoke's verdicts
-        if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING == 'true'
+        if: matrix.unix && github.event_name != 'pull_request'
         # One file at a time: a core starts its Postgres at boot and picks the first free port from 55432 by binding and releasing it (memory/pg/cluster.rs free_port), so two cores booting together can pick the same port and one fails in pg_ctl. A core only ever connects to the port in its own data directory's postmaster.pid, never to another Postgres. Re-check the flag once the branch that defers Postgres to first memory use (rs-boot-time) is in. The three files fail, not skip, when MIXDOGD_BIN is unset (MIXDOG_TESTS_WITHOUT_CORE=1 is the only skip, and no lane sets it).
         env:
           MIXDOGD_BIN: native/core/target/release/mixdogd
@@ -3883,21 +3959,22 @@ jobs:
           MIXDOG_SLOT: core-session
         run: node scripts/ci/node-runner.mjs --test-concurrency=1 scripts/rust-core/core-session.test.mjs scripts/rust-core/smoke-mixdogd.test.mjs
       # A skipped or todo test outside scripts/ci/coverage/exceptions.json fails the job, and so does a receipt of a step that ran no test
-      # (check-skips.mjs). The receipts named are the steps this leg runs: the last needs the shipped mixdogd (full gate), while
-      # non-full runs smoke the dev mixdogd in `core-real-dev`.
+      # (check-skips.mjs). The receipts named are the steps this leg runs: non-PR Unix runs smoke either the shipping mixdogd
+      # (workflow_call / explicit full_gate dispatch) or the dev mixdogd (regular push) and leave core-session.json.
       - name: Check that no test of core-real skipped outside the reviewed list
         env:
           RECEIPTS: ${{ runner.temp }}/receipts
           UNIX: ${{ matrix.unix }}
           EVENT: ${{ github.event_name }}
-          SHIPPING: ${{ env.SHIPPING }}
         run: |
           receipts=("$RECEIPTS/tree-helper-unit.json" "$RECEIPTS/process-tree.json" "$RECEIPTS/harness.json")
-          if [[ "$UNIX" == true && "$EVENT" != pull_request && "$SHIPPING" == true ]]; then receipts+=("$RECEIPTS/core-session.json"); fi
+          if [[ "$UNIX" == true && "$EVENT" != pull_request ]]; then receipts+=("$RECEIPTS/core-session.json"); fi
           node scripts/ci/check-skips.mjs receipts "${receipts[@]}"
       - name: Keep only the third-party dependencies in the cache
-        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true' && matrix.unix && env.SHIPPING == 'true' && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
-        run: node scripts/ci/prune-core-target.mjs --target native/core/target --profile release --manifest-path native/core/Cargo.toml
+        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true' && matrix.unix && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
+        run: |
+          if [[ "${{ env.SHIPPING }}" != true ]]; then rm -rf native/core/target/release; fi
+          node scripts/ci/prune-core-target.mjs --target native/core/target --profile "${{ env.SHIPPING == 'true' && 'release' || 'debug' }}" --manifest-path native/core/Cargo.toml
       # The release's call built no mixdogd, nor a run that took it from the store: the folder holds a program, not dependencies.
       - name: Save the compiled release dependencies
         if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true' && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
@@ -3939,14 +4016,19 @@ jobs:
       - uses: ./.github/actions/setup-node-ci
         with:
           cache-dependency-path: package-lock.json
+      # scripts/rust-core/lib/core-session.mjs imports only the pure-JS, dependency-free `ws`.
       - name: Install
         run: |
+          rm -rf ci-node-subset node_modules
+          node scripts/ci/lock-subset.mjs ci-node-subset ws
           for attempt in 1 2 3; do
-            npm ci --prefer-offline --no-audit --no-fund && exit 0
+            npm ci --prefix ci-node-subset --ignore-scripts --prefer-offline --no-audit --no-fund && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
             echo "npm ci failed (attempt ${attempt}/3)" >&2
             sleep $((attempt * 10))
           done
-          exit 1
+          cp -R ci-node-subset/node_modules node_modules
+          test -f node_modules/ws/package.json
       - name: Take the development mixdogd of this run
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:

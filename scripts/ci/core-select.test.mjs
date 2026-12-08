@@ -359,6 +359,32 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     JSON.parse(result.core_real_matrix).include.map((entry) => `${entry.os}:${entry.target}`),
     ['linux:x86_64-unknown-linux-gnu', 'macos:aarch64-apple-darwin', 'windows:x86_64-pc-windows-msvc']
   );
+  // core-real (linux) routes to mixdog-pc-linux2 and core-lint (windows) to mixdog-pc2 on non-release runs;
+  // release calls keep both on hosted runners so mixdog-pc-linux2 and mixdog-pc2 stay free for mixdogd-build.yml
+  const realAndLint = (ownMachines, opts = {}) => {
+    const run = select([], { all: true, ownMachines, ...opts });
+    const of = (matrix, os) => JSON.parse(run[matrix]).include.find((entry) => entry.os === os).runner;
+    return [of('core_real_matrix', 'linux'), of('lint_matrix', 'windows')];
+  };
+  assert.deepEqual(realAndLint([]), ['ubuntu-22.04', 'windows-2022']);
+  assert.deepEqual(realAndLint(['mixdog-pc-linux']), ['ubuntu-22.04', 'windows-2022']);
+  assert.deepEqual(realAndLint(['mixdog-pc-linux2', 'mixdog-pc2']), ['mixdog-pc-linux2', 'mixdog-pc2']);
+  assert.deepEqual(realAndLint(['mixdog-pc-linux2', 'mixdog-pc2'], { release: true }), [
+    'ubuntu-22.04',
+    'windows-2022',
+  ]);
+  const shippedOnOwn = select([], {
+    shipped: true,
+    ownMachines: ['mixdog-pc-linux2', 'mixdog-pc2', 'mixdog-m4-gate'],
+  });
+  assert.deepEqual(
+    JSON.parse(shippedOnOwn.core_real_matrix).include.map((entry) => [entry.os, entry.runner]),
+    [
+      ['linux', 'ubuntu-22.04'],
+      ['macos', 'mixdog-m4-gate'],
+      ['windows', 'windows-2022'],
+    ]
+  );
   assert.equal(result.core_pg_macos, false, 'the fixture holds no Postgres crate');
 });
 
@@ -472,14 +498,29 @@ test('the Windows boot asks for the Windows dev daemon alone, beside the archive
     [{ os: 'windows', runner: 'windows-2022', exe: '.exe' }]
   );
   assert.deepEqual(
-    JSON.parse(select([], { mixdogdWindows: true, ownMachines: ['mixdog-pc', 'mixdog-pc2'] }).mixdogd_matrix_windows)
-      .include,
+    JSON.parse(select([], { mixdogdWindows: true, ownMachines: ['mixdog-pc'] }).mixdogd_matrix_windows).include,
     [{ os: 'windows', runner: 'windows-2022', exe: '.exe' }]
   );
-  // core-tests-windows builds on mixdog-pc; the dev daemon stays hosted, and mixdog-pc2 builds release mixdogd alone
+  assert.deepEqual(
+    JSON.parse(select([], { mixdogdWindows: true, ownMachines: ['mixdog-pc', 'mixdog-pc2'] }).mixdogd_matrix_windows)
+      .include,
+    [{ os: 'windows', runner: 'mixdog-pc2', exe: '.exe' }]
+  );
+  // core-tests-windows builds on mixdog-pc; the dev daemon uses mixdog-pc2 when online on non-release runs,
+  // and stays on windows-2022 during release calls so mixdog-pc2 stays free for mixdogd-build.yml
   const fullOnOwn = select([], { all: true, mixdogdWindows: true, ownMachines: ['mixdog-pc', 'mixdog-pc2'] });
   assert.equal(fullOnOwn.windows_build, 'mixdog-pc');
   assert.deepEqual(JSON.parse(fullOnOwn.mixdogd_matrix_windows).include, [
+    { os: 'windows', runner: 'mixdog-pc2', exe: '.exe' },
+  ]);
+  const releaseOnOwn = select([], {
+    all: true,
+    release: true,
+    mixdogdWindows: true,
+    ownMachines: ['mixdog-pc', 'mixdog-pc2'],
+  });
+  assert.equal(releaseOnOwn.windows_build, 'mixdog-pc');
+  assert.deepEqual(JSON.parse(releaseOnOwn.mixdogd_matrix_windows).include, [
     { os: 'windows', runner: 'windows-2022', exe: '.exe' },
   ]);
   const both = select(['native/core/crates/delta/src/lib.rs'], { mixdogdWindows: true });

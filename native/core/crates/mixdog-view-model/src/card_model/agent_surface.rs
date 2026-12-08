@@ -121,7 +121,7 @@ pub fn agent_response_title(args: &Value, count: f64, result_text: &str) -> Stri
 /// `isAgentResponseResult`: a response is a completion notification (envelope or explicit result type); status and read
 /// checks never become one, whatever text their result carries.
 pub fn is_agent_response_result(args: &Value, result_text: &str) -> bool {
-    if js_to_lowercase(&picked_text(args, &["type", "action"])) == "result" {
+    if js_to_lowercase(&picked_text(args, &["action", "type"])) == "result" {
         return true;
     }
     parse_task_notification(js_trim(result_text)).is_some()
@@ -130,8 +130,8 @@ pub fn is_agent_response_result(args: &Value, result_text: &str) -> bool {
 /// `agentActionTitle`: the fixed action verb with the agent, model and tag; empty for an action without a verb.
 pub fn agent_action_title(args: &Value, result_text: &str) -> String {
     let name = agent_display_name(args, result_text);
-    // The runtime treats an omitted type as "spawn".
-    let picked = picked_text(args, &["type", "action"]);
+    // The runtime treats an omitted action/type as "spawn".
+    let picked = picked_text(args, &["action", "type"]);
     let action = js_to_lowercase(if picked.is_empty() { "spawn" } else { &picked });
     if action == "list" {
         return "Agent status".to_owned();
@@ -162,7 +162,7 @@ pub fn agent_action_summary(args: &Value, summary: &str) -> String {
     let name_prefix = format!("{name} \u{b7} ");
     let mut rest = if !name.is_empty() && text.starts_with(&name_prefix) { js_trim(&text[name_prefix.len()..]).to_owned() } else { text.to_owned() };
     // The action word is already the header verb (Status, Read, Send, ...).
-    let action = js_trim(&picked_text(args, &["type", "action"])).to_owned();
+    let action = js_trim(&picked_text(args, &["action", "type"])).to_owned();
     if !action.is_empty() && rest == action {
         return String::new();
     }

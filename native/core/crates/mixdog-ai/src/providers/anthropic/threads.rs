@@ -131,13 +131,21 @@ fn message_key(message: &Value) -> String {
     Value::Object(keyed).to_string()
 }
 
-fn prefix_hash(messages: &[Value], count: usize) -> String {
-    let mut hash = Sha256::new();
-    for message in &messages[..count] {
+fn update_prefix_hash(hash: &mut Sha256, messages: &[Value]) {
+    for message in messages {
         hash.update(message_key(message).as_bytes());
         hash.update(b"\n");
     }
+}
+
+fn finish_hex(hash: Sha256) -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn prefix_hash(messages: &[Value], count: usize) -> String {
+    let mut hash = Sha256::new();
+    update_prefix_hash(&mut hash, &messages[..count]);
+    finish_hex(hash)
 }
 
 /// A streamed `tool_use` names its caller; `{type: "direct"}` is what a request block without one means, so it
@@ -230,6 +238,7 @@ struct Account {
 #[derive(Default)]
 struct Inner {
     next: u64,
+    forget_seq: u64,
     scopes: HashMap<String, Generation>,
     accounts: HashMap<String, Account>,
 }
@@ -332,33 +341,36 @@ fn fingerprint(body: &Value, betas: &[String], cache_ttls: &str) -> String {
     .to_string())
 }
 
-/// Why a continue is not possible for `messages` (`None` when it is).
-fn continue_blocker(state: Option<&State>, account: &str, fingerprint: &str, messages: &[Value], now: u64) -> Option<&'static str> {
-    let Some(state) = state.filter(|s| !s.response_id.is_empty()) else { return Some("no-thread") };
+/// Why a continue is not possible for `messages` (`None` when it is), along with the in-progress SHA-256
+/// state over `messages[..n]` when computed so the caller can extend it instead of rehashing the prefix.
+fn continue_blocker(state: Option<&State>, account: &str, fingerprint: &str, messages: &[Value], now: u64) -> (Option<&'static str>, Option<(usize, Sha256)>) {
+    let Some(state) = state.filter(|s| !s.response_id.is_empty()) else { return (Some("no-thread"), None) };
     if state.account != account {
-        return Some("account");
+        return (Some("account"), None);
     }
     if state.fingerprint != fingerprint {
-        return Some("fingerprint");
+        return (Some("fingerprint"), None);
     }
     if now.saturating_sub(state.stored_at) > CONTINUE_MAX_AGE_MS {
-        return Some("expired");
+        return (Some("expired"), None);
     }
     let n = state.prefix_count;
     if messages.len() <= n {
-        return Some("prefix");
+        return (Some("prefix"), None);
     }
-    if prefix_hash(messages, n) != state.prefix_hash {
-        return Some("prefix");
+    let mut hash = Sha256::new();
+    update_prefix_hash(&mut hash, &messages[..n]);
+    if finish_hex(hash.clone()) != state.prefix_hash {
+        return (Some("prefix"), Some((n, hash)));
     }
     let stored = &messages[n];
     if stored["role"] != "assistant" || response_digest(&stored["content"]) != state.response_digest {
-        return Some("response");
+        return (Some("response"), Some((n, hash)));
     }
     let delta = messages.len() - n - 1;
     // A paused turn resumes with no messages and takes no new user turn; any other stop needs new messages.
     let bad = if state.stop_reason == "pause_turn" { delta != 0 } else { delta == 0 };
-    bad.then_some("delta")
+    (bad.then_some("delta"), Some((n, hash)))
 }
 
 fn object(body: &Value) -> Map<String, Value> {
@@ -373,27 +385,41 @@ fn create_body(body: &Value) -> Value {
 
 /// A cut continue replayed in place (`toCreate`): the wire keeps the continue's key order, `messages` and `thread`
 /// are overwritten where they stand and `system` and `tools` come back after them.
-fn replay_body(body: &Value, state: &State) -> Value {
-    let Value::Object(mut wire) = continue_body(body, state) else { unreachable!("continue_body builds an object") };
-    let full = object(body);
-    if let Some(value) = full.get("messages") {
-        wire.insert("messages".into(), value.clone());
-    }
-    wire.insert("thread".into(), json!({ "type": "create" }));
-    for key in ["system", "tools"] {
-        if let Some(value) = full.get(key) {
-            wire.insert(key.into(), value.clone());
+fn replay_body(body: &Value) -> Value {
+    let mut wire = Map::new();
+    if let Some(full) = body.as_object() {
+        for (key, value) in full {
+            if !matches!(key.as_str(), "messages" | "system" | "tools") {
+                wire.insert(key.clone(), value.clone());
+            }
         }
+        wire.insert("messages".into(), full.get("messages").cloned().unwrap_or_else(|| Value::Array(Vec::new())));
+        wire.insert("thread".into(), json!({ "type": "create" }));
+        for key in ["system", "tools"] {
+            if let Some(value) = full.get(key) {
+                wire.insert(key.into(), value.clone());
+            }
+        }
+    } else {
+        wire.insert("messages".into(), Value::Array(Vec::new()));
+        wire.insert("thread".into(), json!({ "type": "create" }));
     }
     Value::Object(wire)
 }
 
 fn continue_body(body: &Value, state: &State) -> Value {
-    let mut wire = object(body);
-    let messages = wire.shift_remove("messages").unwrap_or(Value::Null);
-    wire.shift_remove("system");
-    wire.shift_remove("tools");
-    let delta = messages.as_array().map(|all| all[state.prefix_count + 1..].to_vec()).unwrap_or_default();
+    let mut wire = Map::new();
+    let mut delta = Vec::new();
+    if let Some(full) = body.as_object() {
+        for (key, value) in full {
+            if !matches!(key.as_str(), "messages" | "system" | "tools") {
+                wire.insert(key.clone(), value.clone());
+            }
+        }
+        if let Some(all) = full.get("messages").and_then(Value::as_array) {
+            delta = all[state.prefix_count + 1..].to_vec();
+        }
+    }
     wire.insert("messages".into(), Value::Array(delta));
     wire.insert("thread".into(), json!({ "type": "continue", "previous_message_id": state.response_id }));
     Value::Object(wire)
@@ -408,11 +434,31 @@ fn breakpoint_count(wire: &Value, create: &Value) -> usize {
         + wire.get("messages").map_or(0, count_controls)
 }
 
+fn map_breakpoint_count(body: &Map<String, Value>) -> usize {
+    usize::from(body.get("cache_control").is_some_and(truthy))
+        + body.get("system").map_or(0, count_controls)
+        + body.get("tools").map_or(0, count_controls)
+        + body.get("messages").map_or(0, count_controls)
+}
+
+/// Applies the create form directly to an already-built JSON body map, returning the updated beta names, or `None`
+/// when the request carries more breakpoints than a thread allows (leaving `body` unchanged).
+pub fn create_form_map(body: &mut Map<String, Value>, betas: &[String]) -> Option<Vec<String>> {
+    if map_breakpoint_count(body) > MAX_BREAKPOINTS {
+        return None;
+    }
+    body.insert("thread".into(), json!({ "type": "create" }));
+    Some(with_beta(betas))
+}
+
 /// The create form of `body` and its beta names, or `None` when that request carries more breakpoints than a
 /// thread allows (it goes unthreaded). What a first send of the conversation puts on the wire.
+#[allow(dead_code)]
 pub fn create_form(body: &Value, betas: &[String]) -> Option<(Value, Vec<String>)> {
-    let wire = create_body(body);
-    (breakpoint_count(&wire, body) <= MAX_BREAKPOINTS).then(|| (wire, with_beta(betas)))
+    if breakpoint_count(body, body) > MAX_BREAKPOINTS {
+        return None;
+    }
+    Some((create_body(body), with_beta(betas)))
 }
 
 fn with_beta(betas: &[String]) -> Vec<String> {
@@ -449,63 +495,127 @@ fn error_details(error_body: &str) -> (String, Vec<String>, String) {
 impl Threads {
     /// The wire plan for one send.
     pub fn plan(self: &Arc<Self>, input: PlanInput<'_>) -> Plan {
-        let unthreaded = || Plan::unthreaded(input.body, input.betas);
+        self.plan_impl(input, || {})
+    }
+
+    /// Lock-minimal two-phase planning: Phase 1 snapshots small state under the mutex, hashing and wire body
+    /// construction run lock-free so concurrent sessions never serialize, and Phase 2 re-validates single-flight
+    /// and generation invariants before claiming the conversation.
+    fn plan_impl(self: &Arc<Self>, input: PlanInput<'_>, between_phases: impl FnOnce()) -> Plan {
         if input.directive.is_some_and(|d| d.force == Force::None) {
-            return unthreaded();
+            return Plan::unthreaded(input.body, input.betas);
         }
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if inner.accounts.entry(input.account.to_owned()).or_default().disabled {
-            return unthreaded();
-        }
-        let record = inner.scopes.get(input.scope).and_then(|g| g.records.get(input.provider));
-        if record.is_some_and(|r| r.disabled_account.as_deref() == Some(input.account) || r.in_flight) {
-            return unthreaded();
-        }
+
+        // Phase 1: short lock to inspect disabled/in-flight flags and snapshot the small Retry/State handles.
+        let snapshot = {
+            let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            if inner.accounts.get(input.account).is_some_and(|a| a.disabled) {
+                None
+            } else {
+                let generation = inner.scopes.get(input.scope);
+                let record = generation.and_then(|g| g.records.get(input.provider));
+                if record.is_some_and(|r| r.disabled_account.as_deref() == Some(input.account) || r.in_flight) {
+                    None
+                } else {
+                    // The attempt after a cut stream of the same send continues that send's plan; any other send
+                    // starts afresh (the previous id was consumed by the cut one).
+                    let retry = record.and_then(|r| r.retry.clone()).filter(|r| input.send_group == Some(r.group.as_str()));
+                    let prior = match &retry {
+                        Some(retry) => retry.prior.clone(),
+                        None => record.and_then(|r| r.state.clone()),
+                    };
+                    Some((generation.map(|g| g.id), record.map(|r| r.token), inner.forget_seq, retry, prior))
+                }
+            }
+        };
+        let Some((prior_generation, prior_token, prior_forget_seq, retry, prior)) = snapshot else {
+            return Plan::unthreaded(input.body, input.betas);
+        };
+
+        // Lock-free phase: compute fingerprint, continue check, delta/create wire body, and full prefix hash.
         let betas = with_beta(input.betas);
         let fingerprint = fingerprint(input.body, &betas, input.cache_ttls);
-        let messages: Vec<Value> = input.body["messages"].as_array().cloned().unwrap_or_default();
-        // The attempt after a cut stream of the same send continues that send's plan; any other send starts afresh
-        // (the previous id was consumed by the cut one).
-        let retry = record.and_then(|r| r.retry.clone()).filter(|r| input.send_group == Some(r.group.as_str()));
-        let prior = match &retry {
-            Some(retry) => retry.prior.clone(),
-            None => record.and_then(|r| r.state.clone()),
-        };
-
+        let messages: &[Value] = input.body.get("messages").and_then(Value::as_array).map_or(&[], Vec::as_slice);
         let mut mode = Mode::Create;
-        let mut wire = create_body(input.body);
         let mut replayed = retry.as_ref().is_some_and(|r| r.replayed);
         let resends = retry.as_ref().map_or(0, |r| r.resends);
-        let blocker = if input.directive.is_some_and(|d| d.force == Force::Create) {
-            Some("forced")
+        let (blocker, prefix_state) = if input.directive.is_some_and(|d| d.force == Force::Create) {
+            (Some("forced"), None)
         } else if retry.as_ref().is_some_and(|r| r.prior.is_some()) {
-            None
+            (None, None)
         } else {
-            continue_blocker(prior.as_ref(), input.account, &fingerprint, &messages, input.now)
+            continue_blocker(prior.as_ref(), input.account, &fingerprint, messages, input.now)
         };
+        let mut wire = None;
         if let (None, Some(state)) = (blocker, prior.as_ref()) {
-            let candidate = if resends >= RESENDS_BEFORE_REPLAY { replay_body(input.body, state) } else { continue_body(input.body, state) };
             if resends >= RESENDS_BEFORE_REPLAY {
                 replayed = true;
-                wire = candidate;
-            } else if breakpoint_count(&candidate, input.body) <= MAX_BREAKPOINTS {
-                mode = Mode::Continue;
-                wire = candidate;
+                wire = Some(replay_body(input.body));
+            } else {
+                let candidate = continue_body(input.body, state);
+                if breakpoint_count(&candidate, input.body) <= MAX_BREAKPOINTS {
+                    mode = Mode::Continue;
+                    wire = Some(candidate);
+                }
             }
         }
-        if mode == Mode::Create && breakpoint_count(&wire, input.body) > MAX_BREAKPOINTS {
-            return unthreaded();
-        }
+        let wire = match wire {
+            Some(wire) => {
+                if mode == Mode::Create && breakpoint_count(&wire, input.body) > MAX_BREAKPOINTS {
+                    return Plan::unthreaded(input.body, input.betas);
+                }
+                wire
+            }
+            None => {
+                if breakpoint_count(input.body, input.body) > MAX_BREAKPOINTS {
+                    return Plan::unthreaded(input.body, input.betas);
+                }
+                create_body(input.body)
+            }
+        };
+        let prefix_count = messages.len();
+        let full_prefix_hash = match prefix_state {
+            Some((hashed, mut hash)) => {
+                update_prefix_hash(&mut hash, &messages[hashed..]);
+                finish_hex(hash)
+            }
+            None => prefix_hash(messages, prefix_count),
+        };
 
-        // Take the conversation: the previous id is consumed (or abandoned) by this send either way, and only
-        // this send may store the next one.
-        inner.next += 1;
-        let token = inner.next;
-        let generation_id = inner.next;
-        let generation = inner.scopes.entry(input.scope.to_owned()).or_insert_with(|| Generation { id: generation_id, records: HashMap::new() });
-        let generation_id = generation.id;
-        let displaced =
-            generation.records.insert(input.provider.to_owned(), Record { token, in_flight: true, state: None, disabled_account: None, retry: None });
+        between_phases();
+
+        // Phase 2: short lock to re-verify account/scope invariants and atomically claim the conversation.
+        let claimed = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let disabled = inner.accounts.get(input.account).is_some_and(|a| a.disabled);
+            let current_generation = inner.scopes.get(input.scope).map(|g| g.id);
+            let current_record = inner.scopes.get(input.scope).and_then(|g| g.records.get(input.provider));
+            let raced = disabled
+                || current_record.is_some_and(|r| r.disabled_account.as_deref() == Some(input.account) || r.in_flight)
+                || current_record.map(|r| r.token) != prior_token
+                || match prior_generation {
+                    Some(gen_id) => current_generation != Some(gen_id),
+                    None => inner.forget_seq != prior_forget_seq,
+                };
+            if raced {
+                None
+            } else {
+                // Take the conversation: the previous id is consumed (or abandoned) by this send either way, and only
+                // this send may store the next one.
+                inner.next += 1;
+                let token = inner.next;
+                let generation_id = inner.next;
+                let generation = inner.scopes.entry(input.scope.to_owned()).or_insert_with(|| Generation { id: generation_id, records: HashMap::new() });
+                let generation_id = generation.id;
+                let displaced =
+                    generation.records.insert(input.provider.to_owned(), Record { token, in_flight: true, state: None, disabled_account: None, retry: None });
+                Some((generation_id, token, displaced))
+            }
+        };
+        let Some((generation_id, token, displaced)) = claimed else {
+            return Plan::unthreaded(input.body, input.betas);
+        };
+
         let replay = replayed || input.directive.is_some_and(|d| d.replay);
         let carried = if mode == Mode::Continue || retry.is_some() { prior.clone() } else { None };
         let after_replay = mode == Mode::Continue && prior.as_ref().is_some_and(|s| s.from_replay);
@@ -518,8 +628,8 @@ impl Threads {
             token,
             account: input.account.to_owned(),
             fingerprint,
-            prefix_count: messages.len(),
-            prefix_hash: prefix_hash(&messages, messages.len()),
+            prefix_count,
+            prefix_hash: full_prefix_hash,
             replay,
             mode,
             carried,
@@ -535,7 +645,9 @@ impl Threads {
         if scope.is_empty() {
             return;
         }
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner).scopes.remove(scope);
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.forget_seq = inner.forget_seq.wrapping_add(1);
+        inner.scopes.remove(scope);
     }
 
     #[cfg(test)]
@@ -892,5 +1004,206 @@ mod tests {
             send_group: None,
         });
         assert_eq!(second.mode, Mode::Continue, "committed from shared decoder alone without calling session.feed");
+    }
+
+    #[test]
+    fn plan_runs_lock_free_across_distinct_scopes() {
+        let threads = Arc::new(Threads::default());
+        let body_a = json!({
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "session a"}]}]
+        });
+        let body_b = json!({
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "session b"}]}]
+        });
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let threads_a = Arc::clone(&threads);
+        let worker = std::thread::spawn(move || {
+            threads_a.plan_impl(
+                PlanInput {
+                    scope: "scope-a",
+                    provider: "anthropic",
+                    account: "acct-1",
+                    body: &body_a,
+                    betas: &[],
+                    cache_ttls: "",
+                    now: 1_000,
+                    directive: None,
+                    send_group: None,
+                },
+                || {
+                    entered_tx.send(()).expect("notify entered");
+                    release_rx.recv_timeout(Duration::from_secs(5)).expect("released");
+                },
+            )
+        });
+
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("scope-a reached lock-free phase");
+        // If `Threads.inner` were still locked across hashing/planning, this second scope would deadlock.
+        let plan_b = threads.plan(PlanInput {
+            scope: "scope-b",
+            provider: "anthropic",
+            account: "acct-1",
+            body: &body_b,
+            betas: &[],
+            cache_ttls: "",
+            now: 1_000,
+            directive: None,
+            send_group: None,
+        });
+        assert_eq!(plan_b.mode, Mode::Create);
+
+        release_tx.send(()).expect("release scope-a");
+        let plan_a = worker.join().expect("scope-a finished");
+        assert_eq!(plan_a.mode, Mode::Create);
+    }
+
+    #[test]
+    fn plan_preserves_single_flight_and_generation_invariants_on_same_scope() {
+        let threads = Arc::new(Threads::default());
+        let body = json!({
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
+        });
+
+        // 1. Same-scope concurrent race: only one caller claims the scope; the loser falls back to unthreaded.
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let threads_racer = Arc::clone(&threads);
+        let body_racer = body.clone();
+        let racer = std::thread::spawn(move || {
+            threads_racer.plan_impl(
+                PlanInput {
+                    scope: "scope-same",
+                    provider: "anthropic",
+                    account: "acct-1",
+                    body: &body_racer,
+                    betas: &[],
+                    cache_ttls: "",
+                    now: 1_000,
+                    directive: None,
+                    send_group: None,
+                },
+                || {
+                    entered_tx.send(()).expect("notify entered");
+                    release_rx.recv_timeout(Duration::from_secs(5)).expect("released");
+                },
+            )
+        });
+
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("racer reached lock-free phase");
+        let mut winner = threads.plan(PlanInput {
+            scope: "scope-same",
+            provider: "anthropic",
+            account: "acct-1",
+            body: &body,
+            betas: &[],
+            cache_ttls: "",
+            now: 1_000,
+            directive: None,
+            send_group: None,
+        });
+        assert_eq!(winner.mode, Mode::Create);
+
+        release_tx.send(()).expect("release racer");
+        let loser = racer.join().expect("racer finished");
+        assert_eq!(loser.mode, Mode::None, "concurrent same-scope racer must fall back to unthreaded");
+        assert!(loser.session.is_none());
+
+        // Commit the winner's response so the scope has an active generation + stored state.
+        let mut decoder = SharedDecoder::new(AnthropicDecoder::for_model(ProviderId::from("anthropic"), "claude-sonnet-4-5"));
+        let mut session = winner.take_session().expect("winner session").with_decoder(decoder.clone());
+        let sse = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_gen_1\",\"model\":\"claude-sonnet-4-5\"}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"world\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        session.mark_started();
+        decoder.feed(sse.as_bytes()).expect("decoded");
+        session.complete(None);
+
+        // 2. Generation race: forgetting the scope between Phase 1 and Phase 2 prevents resurrecting stale state.
+        let follow_up = json!({
+            "model": "claude-sonnet-4-5",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+                {"role": "assistant", "content": [{"type": "text", "text": "world"}]},
+                {"role": "user", "content": [{"type": "text", "text": "next"}]}
+            ]
+        });
+        let (gen_entered_tx, gen_entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (gen_release_tx, gen_release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let threads_gen = Arc::clone(&threads);
+        let gen_worker = std::thread::spawn(move || {
+            threads_gen.plan_impl(
+                PlanInput {
+                    scope: "scope-same",
+                    provider: "anthropic",
+                    account: "acct-1",
+                    body: &follow_up,
+                    betas: &[],
+                    cache_ttls: "",
+                    now: 2_000,
+                    directive: None,
+                    send_group: None,
+                },
+                || {
+                    gen_entered_tx.send(()).expect("notify gen entered");
+                    gen_release_rx.recv_timeout(Duration::from_secs(5)).expect("gen released");
+                },
+            )
+        });
+
+        gen_entered_rx.recv_timeout(Duration::from_secs(5)).expect("gen worker reached lock-free phase");
+        threads.forget("scope-same");
+        gen_release_tx.send(()).expect("release gen worker");
+        let forgotten = gen_worker.join().expect("gen worker finished");
+        assert_eq!(forgotten.mode, Mode::None, "forgetting a scope between phases must abort the stale plan");
+        assert!(!threads.has_scope("scope-same"));
+    }
+
+    #[test]
+    fn first_use_plan_does_not_resurrect_scope_forgotten_between_phases() {
+        let threads = Arc::new(Threads::default());
+        let body = json!({
+            "model": "claude-sonnet-4-5",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
+        });
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let threads_worker = Arc::clone(&threads);
+        let worker = std::thread::spawn(move || {
+            threads_worker.plan_impl(
+                PlanInput {
+                    scope: "scope-first-use",
+                    provider: "anthropic",
+                    account: "acct-1",
+                    body: &body,
+                    betas: &[],
+                    cache_ttls: "",
+                    now: 1_000,
+                    directive: None,
+                    send_group: None,
+                },
+                || {
+                    entered_tx.send(()).expect("notify entered");
+                    release_rx.recv_timeout(Duration::from_secs(5)).expect("released");
+                },
+            )
+        });
+
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("first-use plan reached lock-free phase");
+        threads.forget("scope-first-use");
+        release_tx.send(()).expect("release worker");
+
+        let plan = worker.join().expect("worker finished");
+        assert_eq!(plan.mode, Mode::None, "first-use plan racing with forget must fall back to unthreaded");
+        assert!(plan.session.is_none());
+        assert!(!threads.has_scope("scope-first-use"), "forgotten scope must not be resurrected in Threads");
     }
 }

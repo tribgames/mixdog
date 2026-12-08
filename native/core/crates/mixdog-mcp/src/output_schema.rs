@@ -7,11 +7,13 @@
 //! registered for the later ones (the first one of an `$id` wins). Validation is `jsonschema`'s
 //! draft-07 with Ajv's own `format` and `uniqueItems` ([`crate::ajv_formats`]).
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use jsonschema::ValidationError;
@@ -73,9 +75,12 @@ fn for_engine(schema: &Value) -> Result<Value, String> {
 }
 
 struct Slot {
-    schema: Value,
+    /// Boxed so node pointers into `schema` stay address-stable for `keywords` even if `Slot` moves.
+    schema: Box<Value>,
     registered: Arc<HashMap<String, Value>>,
     compiled: OnceLock<Result<jsonschema::Validator, String>>,
+    has_refs: OnceLock<bool>,
+    keywords: KeywordCache,
 }
 
 /// `schema` compiled as the SDK's Ajv compiles it, its references resolved against `registered`.
@@ -102,57 +107,110 @@ impl Slot {
         })
     }
 
+    fn has_refs(&self) -> bool {
+        *self.has_refs.get_or_init(|| crate::ajv_stack::references(&self.schema))
+    }
+
     /// Where Ajv's validation recurses without end, or past V8's stack, Node's call fails; the walk is bounded. Without a
-    /// reference nothing recurses.
+    /// reference nothing recurses. Shallow walks run inline without spawning a 512 MiB thread; deep chains fall back to
+    /// [`crate::ajv_stack::WALK_STACK`].
     fn overflows(&self, structured: &Value, stop: &Arc<AtomicBool>) -> bool {
-        crate::ajv_stack::references(&self.schema)
-            && std::thread::scope(|scope| {
-                std::thread::Builder::new()
-                    .name("mcp-ajv-walk".to_owned())
-                    .stack_size(crate::ajv_stack::WALK_STACK)
-                    .spawn_scoped(scope, || {
-                        let keywords = KeywordChecks { registered: &self.registered, built: RefCell::default(), patterns: RefCell::default() };
-                        let docs = crate::ajv_stack::Documents::new(&self.schema, &self.registered);
-                        fancy_regex::interrupt::checking(Arc::clone(stop), || crate::ajv_stack::validation_overflows(&docs, structured, &keywords))
-                    })
-                    .expect("a thread for the validation walk")
-                    .join()
-                    .expect("the validation walk ends")
-            })
-    }
-}
-
-/// The validation walk's answers for single keywords ([`crate::ajv_stack::Keywords`]): each keyword alone, built as the
-/// result's validator is (`for_engine`, Ajv's formats, `uniqueItems` and `multipleOf`), once per schema and keyword.
-struct KeywordChecks<'r> {
-    registered: &'r Arc<HashMap<String, Value>>,
-    built: RefCell<HashMap<(usize, String), Option<jsonschema::Validator>>>,
-    patterns: RefCell<HashMap<String, Option<jsonschema::Validator>>>,
-}
-
-impl KeywordChecks<'_> {
-    fn alone(&self, schema: Value) -> Option<jsonschema::Validator> {
-        build(&for_engine(&schema).ok()?, self.registered).ok()
-    }
-}
-
-impl crate::ajv_stack::Keywords for KeywordChecks<'_> {
-    fn holds(&self, schema: &Value, keyword: &str, value: &Value) -> bool {
-        let mut built = self.built.borrow_mut();
-        let validator = built.entry((std::ptr::from_ref(schema) as usize, keyword.to_owned())).or_insert_with(|| {
-            let mut rule = schema.get(keyword)?.clone();
-            // The walk applies the schemas of `dependencies` itself.
-            if let (true, Value::Object(dependencies)) = (keyword == "dependencies", &mut rule) {
-                dependencies.retain(|_, dependency| dependency.is_array());
+        if !self.has_refs() {
+            return false;
+        }
+        let docs = crate::ajv_stack::Documents::new(&self.schema, &self.registered);
+        match crate::ajv_stack::validation_overflows_bounded(&docs, structured, &self.keywords, crate::ajv_stack::INLINE_LEVEL_LIMIT) {
+            crate::ajv_stack::WalkOutcome::Ok => false,
+            crate::ajv_stack::WalkOutcome::Overflow => true,
+            crate::ajv_stack::WalkOutcome::TooDeep => {
+                if stop.load(Ordering::Relaxed) {
+                    return false;
+                }
+                std::thread::scope(|scope| {
+                    std::thread::Builder::new()
+                        .name("mcp-ajv-walk".to_owned())
+                        .stack_size(crate::ajv_stack::WALK_STACK)
+                        .spawn_scoped(scope, || {
+                            fancy_regex::interrupt::checking(Arc::clone(stop), || {
+                                crate::ajv_stack::validation_overflows(&docs, structured, &self.keywords)
+                            })
+                        })
+                        .expect("a thread for the validation walk")
+                        .join()
+                        .expect("the validation walk ends")
+                })
             }
-            self.alone(serde_json::json!({ keyword: rule }))
-        });
+        }
+    }
+}
+
+/// The validation walk's cached answers for single keywords ([`crate::ajv_stack::Keywords`]): each keyword alone, built
+/// as the result's validator is (`for_engine`, Ajv's formats, `uniqueItems` and `multipleOf`), once per schema node and
+/// keyword across calls on the same [`Slot`].
+struct KeywordCache {
+    registered: Arc<HashMap<String, Value>>,
+    built: RwLock<HashMap<usize, HashMap<String, Option<Arc<jsonschema::Validator>>>>>,
+    patterns: RwLock<HashMap<String, Option<Arc<jsonschema::Validator>>>>,
+    #[cfg(test)]
+    compilations: AtomicUsize,
+}
+
+impl KeywordCache {
+    fn new(registered: Arc<HashMap<String, Value>>) -> Self {
+        Self {
+            registered,
+            built: RwLock::default(),
+            patterns: RwLock::default(),
+            #[cfg(test)]
+            compilations: AtomicUsize::new(0),
+        }
+    }
+
+    fn alone(&self, schema: Value) -> Option<jsonschema::Validator> {
+        #[cfg(test)]
+        self.compilations.fetch_add(1, Ordering::Relaxed);
+        build(&for_engine(&schema).ok()?, &self.registered).ok()
+    }
+}
+
+impl crate::ajv_stack::Keywords for KeywordCache {
+    fn holds(&self, schema: &Value, keyword: &str, value: &Value) -> bool {
+        let addr = std::ptr::from_ref(schema) as usize;
+        let cached = self
+            .built
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&addr)
+            .and_then(|by_keyword| by_keyword.get(keyword))
+            .map(|entry| entry.as_ref().map(Arc::clone));
+        let validator = match cached {
+            Some(validator) => validator,
+            None => {
+                let built = (|| {
+                    let mut rule = schema.get(keyword)?.clone();
+                    // The walk applies the schemas of `dependencies` itself.
+                    if let (true, Value::Object(dependencies)) = (keyword == "dependencies", &mut rule) {
+                        dependencies.retain(|_, dependency| dependency.is_array());
+                    }
+                    self.alone(serde_json::json!({ keyword: rule })).map(Arc::new)
+                })();
+                let mut map = self.built.write().unwrap_or_else(|e| e.into_inner());
+                map.entry(addr).or_default().entry(keyword.to_owned()).or_insert(built).as_ref().map(Arc::clone)
+            }
+        };
         validator.as_ref().is_none_or(|validator| validator.is_valid(value))
     }
 
     fn matches(&self, pattern: &str, name: &str) -> bool {
-        let mut patterns = self.patterns.borrow_mut();
-        let validator = patterns.entry(pattern.to_owned()).or_insert_with(|| self.alone(serde_json::json!({ "pattern": pattern })));
+        let cached = self.patterns.read().unwrap_or_else(|e| e.into_inner()).get(pattern).map(|entry| entry.as_ref().map(Arc::clone));
+        let validator = match cached {
+            Some(validator) => validator,
+            None => {
+                let built = self.alone(serde_json::json!({ "pattern": pattern })).map(Arc::new);
+                let mut map = self.patterns.write().unwrap_or_else(|e| e.into_inner());
+                map.entry(pattern.to_owned()).or_insert(built).as_ref().map(Arc::clone)
+            }
+        };
         validator.as_ref().is_some_and(|validator| validator.is_valid(&Value::String(name.to_owned())))
     }
 }
@@ -303,7 +361,14 @@ impl OutputValidators {
             // `ajv.getSchema($id)`: a repeated `$id` validates with the schema first registered under it.
             let own = schema.get("$id").and_then(Value::as_str).map(base_of);
             let schema = own.and_then(|id| registered.get(id)).cloned().unwrap_or_else(|| schema.clone());
-            let slot = Slot { schema, registered: Arc::new(registered.clone()), compiled: OnceLock::new() };
+            let registered_arc = Arc::new(registered.clone());
+            let slot = Slot {
+                schema: Box::new(schema),
+                keywords: KeywordCache::new(Arc::clone(&registered_arc)),
+                registered: registered_arc,
+                compiled: OnceLock::new(),
+                has_refs: OnceLock::new(),
+            };
             if compiles_when_listed(&slot.schema) {
                 slot.compile().as_ref().map_err(String::clone)?;
                 let mut found = Vec::new();
@@ -678,4 +743,76 @@ fn keyword_value<'s>(scope: &Scope<'s>, error: &ValidationError<'_>) -> Option<&
     let elsewhere =
         error.absolute_keyword_location().map(|uri| base_of(uri.as_str())).filter(|base| Some(*base) != own).and_then(|base| scope.registered.get(base));
     node_at(elsewhere.unwrap_or(scope.root), &segments)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn ref_schema_reuses_compiled_keyword_checks_across_validations() {
+        let listing = [
+            json!({
+                "name": "referenced",
+                "inputSchema": {"type": "object"},
+                "outputSchema": {
+                    "type": "object",
+                    "definitions": {
+                        "tag": {
+                            "type": "string",
+                            "minLength": 2,
+                            "pattern": "^[a-z]+$"
+                        }
+                    },
+                    "properties": {
+                        "tag": {"$ref": "#/definitions/tag"}
+                    },
+                    "patternProperties": {
+                        "^x-": {"$ref": "#/definitions/tag"}
+                    },
+                    "required": ["tag"]
+                }
+            }),
+            json!({
+                "name": "cyclic",
+                "inputSchema": {"type": "object"},
+                "outputSchema": {
+                    "type": "object",
+                    "allOf": [{"$ref": "#"}]
+                }
+            }),
+        ];
+        let validators = OutputValidators::of(&listing).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let ok_first = json!({"content": [], "structuredContent": {"tag": "alpha", "x-extra": "beta"}});
+        validators.check("referenced", &ok_first, &stop).unwrap();
+
+        let slot = &validators.tools["referenced"];
+        assert_eq!(slot.has_refs.get(), Some(&true));
+        let compilations_after_first = slot.keywords.compilations.load(Ordering::Relaxed);
+        assert!(compilations_after_first > 0, "expected keyword validators to be compiled on first $ref walk");
+
+        for value in [
+            json!({"content": [], "structuredContent": {"tag": "gamma", "x-extra": "delta"}}),
+            json!({"content": [], "structuredContent": {"tag": "epsilon", "x-extra": "zeta"}}),
+        ] {
+            validators.check("referenced", &value, &stop).unwrap();
+        }
+        let invalid = json!({"content": [], "structuredContent": {"tag": "BAD123", "x-extra": "ok"}});
+        assert!(matches!(validators.check("referenced", &invalid, &stop), Err(RpcError::Server { code: -32602, .. })));
+        assert_eq!(
+            slot.keywords.compilations.load(Ordering::Relaxed),
+            compilations_after_first,
+            "repeated validations on the same $ref schema must reuse compiled keyword checks"
+        );
+
+        let cyclic_err = validators.check("cyclic", &json!({"content": [], "structuredContent": {}}), &stop).unwrap_err();
+        assert!(
+            matches!(&cyclic_err, RpcError::Server { code: -32602, message, .. } if message.contains(crate::ajv_stack::STACK_OVERFLOW)),
+            "cyclic $ref must still report stack overflow: {cyclic_err:?}"
+        );
+    }
 }

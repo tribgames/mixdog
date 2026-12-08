@@ -3,7 +3,8 @@
 
 use crate::providers::file_text::{FileKind, file_fallback_text, file_kind};
 use mixdog_core_api::domain::provider::{
-    BinarySource, Content, ContentPart, DeliveryState, DocumentSource, ErrorKind, ImageSource, Message, ModelRequest, ProviderError, Role, ToolDefinition,
+    BinarySource, CacheTier, Content, ContentPart, DeliveryState, DocumentSource, ErrorKind, ImageSource, Message, MessageSource, ModelRequest, ProviderError,
+    Role, ToolDefinition,
 };
 use mixdog_protocol::{JsonObject, JsonValue, ProviderId};
 use serde_json::json;
@@ -208,11 +209,29 @@ fn attach_reasoning(dialect: &ChatDialect, owner: &ProviderId, source: &Message,
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CacheControl {
+    pub forward: bool,
+    pub auto: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct LoweredMeta {
+    is_env: bool,
+    is_tail_reminder: bool,
+}
+
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-fn lower_messages(dialect: &ChatDialect, owner: &ProviderId, messages: &[Message], cache_control: bool) -> Result<Vec<JsonValue>, ProviderError> {
+fn lower_messages_with_meta(
+    dialect: &ChatDialect,
+    owner: &ProviderId,
+    messages: &[Message],
+    cache_control: bool,
+) -> Result<(Vec<JsonValue>, Vec<LoweredMeta>), ProviderError> {
     let ids = wire_tool_call_ids(messages);
     let wire_id = |id: &str| -> String { ids.get(id).cloned().unwrap_or_else(|| id.to_owned()) };
     let mut out: Vec<JsonValue> = Vec::with_capacity(messages.len());
+    let mut non_tool_meta: Vec<LoweredMeta> = Vec::with_capacity(messages.len());
     let mut pending_media: Vec<JsonValue> = Vec::new();
     for message in messages {
         if message.role == Role::Tool {
@@ -229,6 +248,7 @@ fn lower_messages(dialect: &ChatDialect, owner: &ProviderId, messages: &[Message
         }
         if !pending_media.is_empty() {
             out.push(json!({"role": "user", "content": std::mem::take(&mut pending_media)}));
+            non_tool_meta.push(LoweredMeta::default());
         }
         let mut msg = JsonObject::new();
         msg.insert("role".into(), role_name(message.role, dialect).into());
@@ -260,13 +280,37 @@ fn lower_messages(dialect: &ChatDialect, owner: &ProviderId, messages: &[Message
             attach_reasoning(dialect, owner, message, &mut msg);
         }
         out.push(JsonValue::Object(msg));
+        non_tool_meta.push(LoweredMeta {
+            is_env: message.cache_tier == Some(CacheTier::Env),
+            is_tail_reminder: message.source == Some(MessageSource::TailReminder),
+        });
     }
     if !pending_media.is_empty() {
         out.push(json!({"role": "user", "content": pending_media}));
+        non_tool_meta.push(LoweredMeta::default());
     }
     let mut out = ensure_chat_tool_pairs(out);
     apply_receipts(&mut out, messages, wire_id);
-    Ok(out)
+    // `ensure_chat_tool_pairs` only adds, drops, or reorders tool messages; non-tool messages keep their exact order.
+    let mut meta_iter = non_tool_meta.into_iter();
+    let meta = out
+        .iter()
+        .map(|msg| {
+            if msg.get("role").and_then(JsonValue::as_str) == Some("tool") {
+                LoweredMeta::default()
+            } else {
+                meta_iter.next().unwrap_or_default()
+            }
+        })
+        .collect();
+    debug_assert!(meta_iter.next().is_none());
+    Ok((out, meta))
+}
+
+#[cfg(test)]
+#[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
+fn lower_messages(dialect: &ChatDialect, owner: &ProviderId, messages: &[Message], cache_control: bool) -> Result<Vec<JsonValue>, ProviderError> {
+    lower_messages_with_meta(dialect, owner, messages, cache_control).map(|(messages, _)| messages)
 }
 
 fn apply_receipts(out: &mut [JsonValue], messages: &[Message], wire_id: impl Fn(&str) -> String) {
@@ -302,20 +346,168 @@ fn tools_value(tools: &[ToolDefinition]) -> JsonValue {
     )
 }
 
+fn supports_auto_cache_control(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.starts_with("anthropic/") || lower.starts_with("~anthropic/") || lower.contains("claude")
+}
+
+fn is_one_shot_messages(messages: &[Message], tools: &[ToolDefinition]) -> bool {
+    if !tools.is_empty() {
+        return false;
+    }
+    let mut user_count = 0usize;
+    for message in messages {
+        match message.role {
+            Role::Assistant | Role::Tool => return false,
+            Role::User => {
+                user_count += 1;
+                if user_count > 1 {
+                    return false;
+                }
+            }
+            Role::System | Role::Developer => {}
+        }
+    }
+    true
+}
+
+fn has_wire_cache_control(messages: &[JsonValue]) -> bool {
+    messages.iter().any(|msg| {
+        msg.get("content")
+            .and_then(JsonValue::as_array)
+            .is_some_and(|parts| parts.iter().any(|part| part.get("cache_control").is_some_and(JsonValue::is_object)))
+    })
+}
+
+fn ephemeral_cache_control() -> JsonValue {
+    json!({"type": "ephemeral"})
+}
+
+fn last_markable_text_part(content: &JsonValue) -> Option<Option<usize>> {
+    match content {
+        JsonValue::String(text) if !text.trim().is_empty() => Some(None),
+        JsonValue::Array(parts) => parts
+            .iter()
+            .rposition(|part| {
+                part.get("type").and_then(JsonValue::as_str) == Some("text")
+                    && part.get("text").and_then(JsonValue::as_str).is_some_and(|t| !t.trim().is_empty())
+            })
+            .map(Some),
+        _ => None,
+    }
+}
+
+fn is_system_markable(msg: &JsonValue, meta: LoweredMeta) -> bool {
+    !meta.is_env
+        && msg.get("role").and_then(JsonValue::as_str) == Some("system")
+        && msg.get("content").and_then(last_markable_text_part).is_some()
+}
+
+fn is_conversation_markable(msg: &JsonValue, meta: LoweredMeta) -> bool {
+    !meta.is_tail_reminder
+        && matches!(msg.get("role").and_then(JsonValue::as_str), Some("user" | "assistant"))
+        && msg.get("content").and_then(last_markable_text_part).is_some()
+}
+
+fn same_role_and_content(a: &JsonValue, b: &JsonValue) -> bool {
+    a.get("role") == b.get("role") && a.get("content") == b.get("content")
+}
+
+fn auto_marker_indices(messages: &[JsonValue], meta: &[LoweredMeta]) -> Vec<usize> {
+    let mut indices = Vec::with_capacity(3);
+    if let Some(sys_idx) = messages.iter().zip(meta).rposition(|(msg, m)| is_system_markable(msg, *m)) {
+        indices.push(sys_idx);
+    }
+    indices.extend(
+        messages
+            .iter()
+            .zip(meta)
+            .enumerate()
+            .rev()
+            .filter_map(|(idx, (msg, m))| is_conversation_markable(msg, *m).then_some(idx))
+            .take(2),
+    );
+    indices
+}
+
+fn mark_message_content(msg: &mut JsonValue) {
+    let Some(content) = msg.get_mut("content") else {
+        return;
+    };
+    match last_markable_text_part(content) {
+        Some(None) => {
+            let text = content.as_str().unwrap_or_default().to_owned();
+            *content = json!([{"type": "text", "text": text, "cache_control": ephemeral_cache_control()}]);
+        }
+        Some(Some(index)) => {
+            if let Some(parts) = content.as_array_mut()
+                && let Some(part) = parts.get_mut(index)
+                && let Some(obj) = part.as_object_mut()
+            {
+                obj.insert("cache_control".into(), ephemeral_cache_control());
+            }
+        }
+        None => {}
+    }
+}
+
+#[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
+fn apply_auto_cache_control(
+    dialect: &ChatDialect,
+    owner: &ProviderId,
+    request: &ModelRequest,
+    model: &str,
+    messages: &mut [JsonValue],
+    meta: &[LoweredMeta],
+) -> Result<(), ProviderError> {
+    if has_wire_cache_control(messages) || !supports_auto_cache_control(model) {
+        return Ok(());
+    }
+    if let Some(count) = request.options.shared_cache_prefix_count.filter(|count| *count > 0) {
+        let Some(prefix_source) = request.messages.get(..count) else {
+            return Ok(());
+        };
+        if is_one_shot_messages(prefix_source, &request.tools) {
+            return Ok(());
+        }
+        let (prefix, prefix_meta) = lower_messages_with_meta(dialect, owner, prefix_source, true)?;
+        if has_wire_cache_control(&prefix) {
+            return Ok(());
+        }
+        for idx in auto_marker_indices(&prefix, &prefix_meta) {
+            if messages.get(idx).is_some_and(|msg| same_role_and_content(msg, &prefix[idx])) {
+                mark_message_content(&mut messages[idx]);
+            }
+        }
+        return Ok(());
+    }
+    if is_one_shot_messages(&request.messages, &request.tools) {
+        return Ok(());
+    }
+    for idx in auto_marker_indices(messages, meta) {
+        mark_message_content(&mut messages[idx]);
+    }
+    Ok(())
+}
+
 /// The request body of one Chat Completions attempt.
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-pub fn build_body(
+pub(super) fn build_body(
     profile: &CompatProfile,
     owner: &ProviderId,
     request: &ModelRequest,
     info: Option<&CompatModelInfo>,
     tools: &[ToolDefinition],
-    cache_control: bool,
+    cache_control: CacheControl,
 ) -> Result<JsonObject, ProviderError> {
     let mut body = JsonObject::new();
     let model = if request.model.is_empty() { profile.default_model } else { request.model.as_str() };
     body.insert("model".into(), model.into());
-    body.insert("messages".into(), JsonValue::Array(lower_messages(&profile.chat, owner, &request.messages, cache_control)?));
+    let (mut messages, meta) = lower_messages_with_meta(&profile.chat, owner, &request.messages, cache_control.forward)?;
+    if cache_control.auto {
+        apply_auto_cache_control(&profile.chat, owner, request, model, &mut messages, &meta)?;
+    }
+    body.insert("messages".into(), JsonValue::Array(messages));
     options::apply_max_tokens(&profile.chat, request, &mut body);
     if !tools.is_empty() {
         body.insert("tools".into(), tools_value(tools));

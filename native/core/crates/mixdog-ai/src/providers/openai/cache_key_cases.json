@@ -159,7 +159,7 @@
    "effort": "xhigh",
    "serviceTier": "priority"
   },
-  "key": "mixdog-codex-811d3893a1a18cdaca"
+  "key": "mixdog-codex-74cbe2e1246ad4a6f0"
  },
  {
   "name": "shared-scope-other-session",
@@ -192,7 +192,7 @@
    "effort": "xhigh",
    "serviceTier": "priority"
   },
-  "key": "mixdog-codex-811d3893a1a18cdaca"
+  "key": "mixdog-codex-74cbe2e1246ad4a6f0"
  },
  {
   "name": "shared-scope-no-session-no-prefix",
@@ -200,7 +200,7 @@
    "promptCacheScope": "shared"
   },
   "prefix": {},
-  "key": "mixdog-codex-424a1e23fc721f4a98"
+  "key": "mixdog-codex-af69c2d2471b52639f"
  },
  {
   "name": "shared-scope-effort-from-options",
@@ -212,7 +212,7 @@
   "prefix": {
    "model": "m"
   },
-  "key": "mixdog-codex-6f3ca43bb3bb5638ff"
+  "key": "mixdog-codex-abb345e2a927239afd"
  },
  {
   "name": "shared-scope-key-named",
@@ -224,7 +224,7 @@
    "model": "m",
    "instructions": "i"
   },
-  "key": "role-explore-6a0aa74d7bc9596344"
+  "key": "role-explore-511585e4e1893b6678"
  },
  {
   "name": "shared-scope-tool-shapes",
@@ -271,7 +271,7 @@
     }
    ]
   },
-  "key": "mixdog-codex-b8d59779d4eeda745e"
+  "key": "mixdog-codex-d78335c2eb6a98b9f0"
  },
  {
   "name": "thread-gate-off-0",
@@ -286,7 +286,7 @@
    "instructions": "i",
    "effort": "high"
   },
-  "key": "mixdog-codex-8fcdb3346bef1b2d15"
+  "key": "mixdog-codex-a2affd813d64ba3561"
  },
  {
   "name": "thread-gate-off-false",
@@ -301,7 +301,7 @@
    "instructions": "i",
    "effort": "high"
   },
-  "key": "mixdog-codex-8fcdb3346bef1b2d15"
+  "key": "mixdog-codex-a2affd813d64ba3561"
  },
  {
   "name": "thread-gate-on-1",
@@ -330,7 +330,7 @@
    "model": "m",
    "instructions": "i"
   },
-  "key": "mine-6a0aa74d7bc9596344"
+  "key": "mine-511585e4e1893b6678"
  },
  {
   "name": "shared-scope-and-shared-key",
@@ -346,7 +346,7 @@
    "model": "m",
    "instructions": "i"
   },
-  "key": "mine-6a0aa74d7bc9596344"
+  "key": "mine-511585e4e1893b6678"
  },
  {
   "name": "named-scope-not-shared",

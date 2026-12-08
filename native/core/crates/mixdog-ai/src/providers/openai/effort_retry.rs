@@ -35,7 +35,7 @@ fn rejects_effort_value(code: Option<&str>, param: Option<&str>, text: &str) -> 
 
 /// Indexes in the frame actually sent, not in the full input from which a
 /// WebSocket delta was derived.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct SentUpdates(Vec<usize>);
 
 impl SentUpdates {

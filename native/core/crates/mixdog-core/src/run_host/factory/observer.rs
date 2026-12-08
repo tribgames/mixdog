@@ -1,5 +1,8 @@
 //! The run observer over progress and the port, the task waits it tracks, and the sensitive failure log.
 
+use crate::run_host::tool_progress::stream_delta_quiet;
+use mixdog_core_run::run_host::progress::RunProgress;
+
 use super::*;
 
 /// The open `task wait` calls, and the call ids that settled before any batch opened them (a streamed call's `EarlyResult`
@@ -62,9 +65,18 @@ impl ChunkReporting {
     }
 
     /// A text or reasoning delta of the current stream: progress of `kind` unless the stream reports by its chunks.
+    #[cfg_attr(not(test), allow(dead_code, reason = "kept for existing unit test; live path uses delta_quiet"))]
     pub(super) fn delta(&self, progress: &ProgressPublisher, kind: StreamKind) {
         if !self.0.load(std::sync::atomic::Ordering::Relaxed) {
             progress.stream_delta(kind);
+        }
+    }
+
+    /// Like [`Self::delta`], updating `progress` via `send_if_modified` so pure streaming deltas do
+    /// not wake `ToolHints` or `TurnLiveness` once the stage is already `streaming`.
+    pub(super) fn delta_quiet(&self, progress: &watch::Sender<RunProgress>, clock: &dyn Clock, kind: StreamKind) {
+        if !self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            stream_delta_quiet(progress, clock, kind);
         }
     }
 }
@@ -78,6 +90,8 @@ pub(super) static SETTLED_HOOKS: std::sync::Mutex<Vec<(String, Arc<tokio::sync::
 pub(super) struct PortObserver {
     pub(super) observed: Arc<Mutex<Observed>>,
     pub(super) progress: Arc<ProgressPublisher>,
+    pub(super) progress_tx: watch::Sender<RunProgress>,
+    pub(super) clock: Arc<dyn Clock>,
     pub(super) out: mpsc::UnboundedSender<Shown>,
     pub(super) streaming: Arc<Mutex<Segments>>,
     /// The Reasoning item the thinking text streams into, until the model moves on to text,
@@ -185,12 +199,16 @@ impl PortObserver {
 
     /// One report of model progress of `kind` (`markSessionStreamDelta`).
     pub(super) fn model_progress(&self, kind: ProgressKind) {
-        self.progress.stream_delta(match kind {
-            ProgressKind::Semantic => StreamKind::Semantic,
-            ProgressKind::Reasoning => StreamKind::Reasoning,
-            ProgressKind::Text => StreamKind::Text,
-            ProgressKind::Tool => StreamKind::Tool,
-        });
+        stream_delta_quiet(
+            &self.progress_tx,
+            self.clock.as_ref(),
+            match kind {
+                ProgressKind::Semantic => StreamKind::Semantic,
+                ProgressKind::Reasoning => StreamKind::Reasoning,
+                ProgressKind::Text => StreamKind::Text,
+                ProgressKind::Tool => StreamKind::Tool,
+            },
+        );
         if kind == ProgressKind::Tool {
             self.settle_text();
         }
@@ -333,7 +351,7 @@ impl RunObserver for PortObserver {
                     let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::ToolPhaseCompleted));
                 }
             }
-            RunEvent::Stage(Stage::WaitingOnProvider) => self.progress.stream_delta(StreamKind::Keepalive),
+            RunEvent::Stage(Stage::WaitingOnProvider) => stream_delta_quiet(&self.progress_tx, self.clock.as_ref(), StreamKind::Keepalive),
             RunEvent::Stage(Stage::ApprovalWait { waiting }) => {
                 if waiting {
                     let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::ToolApproval));
@@ -342,7 +360,7 @@ impl RunObserver for PortObserver {
             }
             RunEvent::TextDelta(text) => {
                 self.end_reasoning();
-                self.chunked.delta(&self.progress, StreamKind::Text);
+                self.chunked.delta_quiet(&self.progress_tx, self.clock.as_ref(), StreamKind::Text);
                 if !text.is_empty() {
                     let mut observed = lock(&self.observed);
                     observed.started = true;
@@ -356,7 +374,7 @@ impl RunObserver for PortObserver {
             // snapshot records).
             RunEvent::ProgressDelta(text) => {
                 self.end_reasoning();
-                self.chunked.delta(&self.progress, StreamKind::Text);
+                self.chunked.delta_quiet(&self.progress_tx, self.clock.as_ref(), StreamKind::Text);
                 if !text.is_empty() {
                     let mut observed = lock(&self.observed);
                     observed.started = true;
@@ -368,7 +386,7 @@ impl RunObserver for PortObserver {
                 self.text(text);
             }
             RunEvent::ReasoningDelta(text) => {
-                self.chunked.delta(&self.progress, StreamKind::Reasoning);
+                self.chunked.delta_quiet(&self.progress_tx, self.clock.as_ref(), StreamKind::Reasoning);
                 if !text.is_empty() {
                     let mut observed = lock(&self.observed);
                     observed.started = true;
@@ -420,7 +438,7 @@ impl RunObserver for PortObserver {
                 }));
             }
             RunEvent::ToolStream(kind) => self.model_progress(kind),
-            RunEvent::Transport => self.progress.stream_delta(StreamKind::Transport),
+            RunEvent::Transport => stream_delta_quiet(&self.progress_tx, self.clock.as_ref(), StreamKind::Transport),
             RunEvent::Boundary { submission, attempt, boundary } => self.progress.boundary(submission, attempt, boundary),
             RunEvent::SubmissionStarted { id } => {
                 // No thinking row spans two attempts: a replay's reasoning is an item of its own.
@@ -433,7 +451,7 @@ impl RunObserver for PortObserver {
                 match kind {
                     Some(kind) => self.model_progress(kind),
                     // A chunk that reports no kind is transport health (`onStreamDelta('transport')`).
-                    None => self.progress.stream_delta(StreamKind::Transport),
+                    None => stream_delta_quiet(&self.progress_tx, self.clock.as_ref(), StreamKind::Transport),
                 }
             }
             // Node's syncContextDisplayFields (context-state.mjs:116): the window the status shows and the compaction trigger, once known (> 0).

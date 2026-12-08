@@ -49,24 +49,6 @@ impl Admit<'_> {
     }
 }
 
-/// `fast` when the Messages body asks for fast-mode speed, else empty (standard).
-fn body_speed(body: &[u8]) -> &'static str {
-    #[derive(serde::Deserialize)]
-    struct Sent {
-        speed: Option<String>,
-    }
-    match serde_json::from_slice::<Sent>(body) {
-        Ok(Sent { speed: Some(speed) }) if speed == "fast" => "fast",
-        _ => "",
-    }
-}
-
-/// What a body's cache layout is read off: the map the encoder sent, or the bytes a refit left.
-enum Layout {
-    Map(serde_json::Map<String, Value>),
-    Sent(Vec<u8>),
-}
-
 use mixdog_core_api::domain::cache_warm::CacheWarmSend;
 use mixdog_core_api::domain::cache_warm::cache_warm_request;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
@@ -130,7 +112,7 @@ use super::codec::Flavor;
 use super::codec::Plain;
 use super::codec::beta_names;
 use super::codec::layer_extra_headers;
-use super::codec::threaded;
+use super::codec::threaded_owned;
 use super::fast_mode;
 use super::fast_mode::CapacityError;
 use super::models::AnthropicModel;
@@ -615,7 +597,7 @@ impl ProviderAdapter for AnthropicAdapter {
         };
         let plain = self.plain(&request).await.map_err(exhausted)?;
         let secret = self.credentials.current().await.map_err(exhausted)?;
-        self.non_streaming(&request, &plain.wire, &secret, plain.manifest.as_ref()).await
+        self.non_streaming(&request, &plain.wire, &secret, plain.manifest.as_ref(), plain.speed).await
     }
 
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
@@ -1647,32 +1629,59 @@ impl AnthropicAdapter {
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     async fn plain(&self, request: &ModelRequest) -> Result<Plain, ProviderError> {
         let request = self.prepare(request);
-        let mut plain = self.codec.encode_plain(&request)?;
-        if let Some(engine) = &self.engine {
-            if let Some(rewriter) = &engine.rewriter {
-                plain.wire = rewriter.rewrite(plain.wire, &request)?;
-            }
+        if let Some(rewriter) = self.engine.as_ref().and_then(|e| e.rewriter.as_ref()) {
+            let mut plain = self.codec.encode_plain(&request)?;
+            plain.wire = rewriter.rewrite(plain.wire, &request)?;
             // No cache owner judges an engine's writes: its body's layout is not read.
-            plain.layout = None;
+            plain.body = None;
+            if let Some(fitter) = &self.images {
+                plain.wire = fitter.fit_wire(&request, plain.wire).await?;
+            }
+            return Ok(plain);
         }
-        let mut refitted = false;
+        let mut built = self.codec.encode_plain_map(&request)?;
         if let Some(fitter) = &self.images {
-            let before = plain.wire.body.len();
-            plain.wire = fitter.fit_wire(&request, plain.wire).await?;
-            refitted = before != plain.wire.body.len();
+            fitter.fit_map(&request, &mut built.map).await?;
         }
-        // The cache layout of what goes out: a body whose images were refitted is described again from its bytes.
-        if let Some(map) = plain.layout.take() {
-            let layout = if refitted { Layout::Sent(plain.wire.body.clone()) } else { Layout::Map(map) };
-            plain.manifest = Some(Arc::new(self.manifest_of(layout).await?));
-        }
-        Ok(plain)
+        let body_bytes = serde_json::to_vec(&built.map).map_err(|e| {
+            let mut err = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent);
+            err.message = format!("request body is not serialisable: {e}");
+            err
+        })?;
+        let need_layout = self.engine.is_none() && request.options.tail_gate.is_some();
+        let need_thread_body = self.codec.thread_scope(&request).is_some();
+        let (manifest, body) = if need_layout {
+            let (manifest, map) = self.manifest_of_map(built.map, need_thread_body).await?;
+            (Some(Arc::new(manifest)), map.map(Value::Object))
+        } else if need_thread_body {
+            (None, Some(Value::Object(built.map)))
+        } else {
+            (None, None)
+        };
+        Ok(Plain {
+            wire: WireRequest {
+                transport: TransportKind::Http1,
+                method: "POST".to_owned(),
+                url: built.url,
+                headers: built.headers,
+                body: body_bytes,
+            },
+            prefix: built.prefix,
+            manifest,
+            body,
+            known_tools: built.known_tools,
+            speed: built.speed,
+        })
     }
 
     /// The cache layout of a body, read on the bulk CPU lane as compression is: hashing a long transcript (about 26 ms for a
     /// 2.3 MB body in a debug build) never runs on the async caller. Dropping the attempt cancels the wait or the job.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-    async fn manifest_of(&self, layout: Layout) -> Result<WireManifest, ProviderError> {
+    async fn manifest_of_map(
+        &self,
+        map: serde_json::Map<String, Value>,
+        keep_map: bool,
+    ) -> Result<(WireManifest, Option<serde_json::Map<String, Value>>), ProviderError> {
         let failure = |cause: &dyn std::fmt::Display| {
             let mut err = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
             err.message = format!("the request's cache layout could not be read: {cause}");
@@ -1683,17 +1692,12 @@ impl AnthropicAdapter {
         let job = self
             .gzip_lane
             .submit_wait(&cancel, move |_| {
-                // A body that cannot be read is not described as one with no transcript: the attempt fails unsent.
-                match layout {
-                    Layout::Map(map) => Ok(crate::cache_tail::manifest::of_body(&map)),
-                    Layout::Sent(bytes) => {
-                        serde_json::from_slice::<Value>(&bytes).map(|body| crate::cache_tail::manifest::anthropic(&body)).map_err(std::io::Error::other)
-                    }
-                }
+                let manifest = crate::cache_tail::manifest::of_body(&map);
+                (manifest, keep_map.then_some(map))
             })
             .await
             .map_err(|e| failure(&e))?;
-        job.await.map_err(|e| failure(&e))?.map_err(|e| failure(&e))
+        job.await.map_err(|e| failure(&e))
     }
 
     /// Compresses with `compressor` instead of the gzip lane (Node's `compress` option of
@@ -1906,9 +1910,9 @@ impl AnthropicAdapter {
     /// the refusal switches fast mode down (`dropFastSpeedAfter`): the same body without `speed`
     /// (the betas stay). `None` for a request that did not ask for fast speed or a refusal that
     /// leaves fast mode alone.
-    fn after_fast_refusal(&self, body: &[u8], rejected: &ErrorResponse) -> Option<Vec<u8>> {
+    fn after_fast_refusal(&self, speed: &'static str, body: &[u8], rejected: &ErrorResponse) -> Option<Vec<u8>> {
         // An engine's refusal is its own to surface: no standard-speed replay, no cooldown recorded.
-        if self.engine.is_some() {
+        if self.engine.is_some() || speed != "fast" {
             return None;
         }
         let mut parsed: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(body).ok()?;
@@ -1960,13 +1964,20 @@ impl AnthropicAdapter {
     /// response, or unthreaded.
     fn plan(&self, request: &ModelRequest, plain: &Plain, secret: &Secret, directive: Option<Directive>) -> Option<Plan> {
         let scope = self.codec.thread_scope(request)?;
-        let body: Value = serde_json::from_slice(&plain.wire.body).ok()?;
+        let parsed;
+        let body: &Value = match &plain.body {
+            Some(body) => body,
+            None => {
+                parsed = serde_json::from_slice(&plain.wire.body).ok()?;
+                &parsed
+            }
+        };
         let config = self.codec.config();
         let provider = self.state_key();
         Some(config.threads.plan(PlanInput {
             provider,
             scope,
-            body: &body,
+            body,
             betas: &beta_names(&plain.wire),
             account: &self.credentials.thread_account(provider, &config.base_url, secret),
             cache_ttls: &self.codec.cache_ttls(request),
@@ -1985,6 +1996,7 @@ impl AnthropicAdapter {
         wire: &WireRequest,
         secret: &Secret,
         manifest: Option<&Arc<WireManifest>>,
+        speed: &'static str,
     ) -> Result<Box<dyn ModelStream>, ProviderError> {
         let mut wire = wire.clone();
         if let Some(body) = super::nonstream::body(&wire.body) {
@@ -2000,7 +2012,7 @@ impl AnthropicAdapter {
         // A real exchange of its own: the driver's recovery attempt, one generation total over head and body.
         let call = self.model_call(request, true);
         // A POST of its own: admitted at its write, on the credential it goes out on.
-        let admit = Admit { request, manifest, secret, purpose: request.options.tail_purpose, announced: Admit::quiet(true), speed: body_speed(&wire.body) };
+        let admit = Admit { request, manifest, secret, purpose: request.options.tail_purpose, announced: Admit::quiet(true), speed };
         let (response, _, tail) = self.post(&call, &wire, &admit).await.map_err(exhausted)?;
         let read = scrub_refusal(response.read_all().await.map_err(exhausted)?, secret);
         if !read.status.is_some_and(|status| (200..300).contains(&status)) {
@@ -2134,7 +2146,7 @@ impl AnthropicAdapter {
         if let Some(preconnect) = &self.preconnect {
             preconnect.warm(ANTHROPIC_ORIGIN);
         }
-        let mut plain = self.plain(&request).await?;
+        let mut next_plain = Some(self.plain(&request).await?);
         let mut secret = self.credentials.current().await?;
         let call = self.model_call(&request, false);
         let mut refreshed = false;
@@ -2145,16 +2157,21 @@ impl AnthropicAdapter {
         let mut shrunk_max_tokens: Option<u64> = None;
         // A threaded request the API refuses over its thread is planned again, as a create or unthreaded.
         'plan: loop {
+            let plain = match next_plain.take() {
+                Some(plain) => plain,
+                None => self.plain(&request).await?,
+            };
             // Diagnostic: per-block prefix hashes of exactly what is sent (`recordAnthropicPrefix(anthropicPrefixSessionId(opts), …)`).
             let options = &request.options;
             let session = options.usage_session_id.as_deref().filter(|s| !s.is_empty()).or(options.session_id.as_deref());
-            if self.engine.is_none() {
-                super::prefix_trace::record(session, plain.prefix.clone());
-            }
             let mut plan = self.plan(&request, &plain, &secret, directive);
+            let Plain { wire: plain_wire, prefix, manifest, known_tools, mut speed, .. } = plain;
+            if self.engine.is_none() {
+                super::prefix_trace::record(session, prefix);
+            }
             let mut wire = match &plan {
-                Some(plan) if plan.mode != Mode::None => threaded(&plain.wire, &plan.body, &plan.betas),
-                _ => plain.wire.clone(),
+                Some(plan) if plan.mode != Mode::None => threaded_owned(plain_wire, &plan.body, &plan.betas),
+                _ => plain_wire,
             };
             if let Some(max) = shrunk_max_tokens
                 && let Some(body) = super::max_tokens::with_max_tokens(&wire.body, max)
@@ -2170,11 +2187,11 @@ impl AnthropicAdapter {
                 // fresh head, first-message and first-output windows, none inherited.
                 let admit = Admit {
                     request: &request,
-                    manifest: plain.manifest.as_ref(),
+                    manifest: manifest.as_ref(),
                     secret: &secret,
                     purpose: request.options.tail_purpose,
                     announced: Admit::quiet(false),
-                    speed: body_speed(&wire.body),
+                    speed,
                 };
                 let (response, attempt, mut tail) = match self.post(&call, &wire, &admit).await {
                     Ok(sent) => sent,
@@ -2189,7 +2206,11 @@ impl AnthropicAdapter {
                 };
                 if (200..300).contains(&response.status) {
                     // The transport mark is the stream's, raised on each body chunk (`anthropic-sse.mjs:275`): health only.
-                    let decoder = self.codec.decoder_with_partial(&request, super::betas::sent_display_updates(&super::codec::beta_names(&wire)));
+                    let decoder = self.codec.decoder_with_partial_and_tools(
+                        &request,
+                        super::betas::sent_display_updates(&super::codec::beta_names(&wire)),
+                        known_tools.clone(),
+                    );
                     let thread = plan.as_mut().and_then(Plan::take_session).map(|session| session.with_decoder(decoder.clone()));
                     let stream = Box::new(
                         AnthropicStream::new(response.body, Box::new(decoder.clone()))
@@ -2219,7 +2240,6 @@ impl AnthropicAdapter {
                         }
                         // A fresh send (`withAnthropicCapabilityFallback`): its thread is planned again, with no directive.
                         directive = None;
-                        plain = self.plain(&request).await?;
                         continue 'plan;
                     }
                     return Ok(Box::new(opened));
@@ -2230,9 +2250,10 @@ impl AnthropicAdapter {
                 // A fast-pool refusal (or "Fast mode is not enabled") says nothing about standard-speed
                 // capacity: the cooldown is recorded, `speed` is dropped and the request replayed once
                 // at once, instead of waiting out a window only the fast pool owns.
-                if !speed_dropped && let Some(standard) = self.after_fast_refusal(&wire.body, &rejected) {
+                if !speed_dropped && let Some(standard) = self.after_fast_refusal(speed, &wire.body, &rejected) {
                     wire.body = standard;
                     speed_dropped = true;
+                    speed = "";
                     continue;
                 }
                 // "input length and `max_tokens` exceed context limit": `max_tokens` shrinks to what the context has room
@@ -2248,7 +2269,6 @@ impl AnthropicAdapter {
                 }
                 if self.floor_rejected(&request, &wire, rejected.status, &String::from_utf8_lossy(&rejected.body), &mut floor_replays) {
                     directive = None;
-                    plain = self.plain(&request).await?;
                     continue 'plan;
                 }
                 let mut err = self.codec.classify(&rejected);
@@ -2291,7 +2311,6 @@ impl AnthropicAdapter {
                 }
                 if let Some(next) = plan.as_ref().and_then(|plan| plan.classify(rejected.status.unwrap_or(0), &refusal)) {
                     directive = Some(next);
-                    plain = self.plain(&request).await?;
                     continue 'plan;
                 }
                 // An unknown model on the subscription route: the catalog is read again and the request replayed once, on
@@ -2322,7 +2341,7 @@ impl AnthropicAdapter {
                 // A gateway that 404s the streaming endpoint but serves non-streaming: one non-streaming re-issue,
                 // nothing having streamed yet (anthropic.mjs:363-368).
                 if self.codec.flavor() == Flavor::ApiKey && rejected.status == Some(404) {
-                    return self.non_streaming(&request, &wire, &secret, plain.manifest.as_ref()).await;
+                    return self.non_streaming(&request, &wire, &secret, manifest.as_ref(), speed).await;
                 }
                 if self.codec.flavor() == Flavor::OAuth && rejected.status == Some(429) {
                     // `anthropicQuotaError(status, headers, scrubTokens(text))` (initial-status.mjs:90): the quota wording

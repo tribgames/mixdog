@@ -148,7 +148,6 @@ fn prefix_key(provider: &str, namespace: &str, options: &RequestOptions, prefix:
         "model": clean(Some(prefix.model)),
         "instructions": clean(Some(prefix.instructions)),
         "tools": summarize_tools(prefix.tools),
-        "effort": clean(prefix.effort.or(options.effort.as_deref())),
         "fast": options.fast,
         "serviceTier": clean(prefix.service_tier),
         "parallelToolCalls": true,
@@ -223,6 +222,64 @@ mod tests {
             };
             let env = |name: &str| case["env"][name].as_str().map(str::to_owned);
             assert_eq!(codex_prompt_cache_key(&options, &env, &prefix), case["key"].as_str().unwrap(), "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn varying_effort_keeps_prompt_cache_key_stable() {
+        fn make_options(scope: Option<&str>, effort: Option<&str>) -> RequestOptions {
+            RequestOptions {
+                session_id: Some("sess_a".into()),
+                prompt_cache_scope: scope.map(str::to_owned),
+                effort: effort.map(str::to_owned),
+                ..RequestOptions::default()
+            }
+        }
+        fn make_prefix<'a>(tools: &'a [Value], effort: Option<&'a str>) -> Prefix<'a> {
+            Prefix {
+                model: "gpt-5.4",
+                instructions: "Be concise.",
+                tools,
+                effort,
+                service_tier: Some("priority"),
+            }
+        }
+
+        let tools = vec![json!({
+            "type": "function",
+            "name": "read",
+            "description": "Read a file",
+            "parameters": { "type": "object", "properties": { "path": { "type": "string" } } }
+        })];
+        let efforts = [None, Some("low"), Some("high"), Some("xhigh")];
+        let empty_env = |_: &str| None;
+        let thread_gate_off = |name: &str| (name == "MIXDOG_OAI_CODEX_THREAD_CACHE_KEY").then(|| "0".to_owned());
+
+        let public_session_base = public_prompt_cache_key(&make_options(None, None), &empty_env, &make_prefix(&tools, None));
+        let public_shared_base = public_prompt_cache_key(&make_options(Some("shared"), None), &empty_env, &make_prefix(&tools, None));
+        let codex_session_base = codex_prompt_cache_key(&make_options(None, None), &empty_env, &make_prefix(&tools, None));
+        let codex_prefix_session_base = codex_prompt_cache_key(&make_options(None, None), &thread_gate_off, &make_prefix(&tools, None));
+        let codex_shared_base = codex_prompt_cache_key(&make_options(Some("shared"), None), &empty_env, &make_prefix(&tools, None));
+
+        assert!(public_session_base.starts_with("mixdog-openai-"));
+        assert!(public_shared_base.starts_with("mixdog-openai-"));
+        assert_ne!(public_session_base, public_shared_base);
+        assert_eq!(codex_session_base, "sess_a");
+        assert!(codex_prefix_session_base.starts_with("mixdog-codex-"));
+        assert!(codex_shared_base.starts_with("mixdog-codex-"));
+        assert_ne!(codex_prefix_session_base, codex_shared_base);
+
+        for opt_effort in efforts {
+            for prefix_effort in efforts {
+                let prefix = make_prefix(&tools, prefix_effort);
+                let session_opts = make_options(None, opt_effort);
+                let shared_opts = make_options(Some("shared"), opt_effort);
+                assert_eq!(public_prompt_cache_key(&session_opts, &empty_env, &prefix), public_session_base);
+                assert_eq!(public_prompt_cache_key(&shared_opts, &empty_env, &prefix), public_shared_base);
+                assert_eq!(codex_prompt_cache_key(&session_opts, &empty_env, &prefix), codex_session_base);
+                assert_eq!(codex_prompt_cache_key(&session_opts, &thread_gate_off, &prefix), codex_prefix_session_base);
+                assert_eq!(codex_prompt_cache_key(&shared_opts, &empty_env, &prefix), codex_shared_base);
+            }
         }
     }
 }

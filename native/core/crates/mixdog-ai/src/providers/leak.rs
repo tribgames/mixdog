@@ -632,18 +632,8 @@ pub enum ToolNames {
     Named,
 }
 
-/// The tool names of the exact request body a codec sends, so a recovered call only names a tool the model was
-/// offered. Encoded again with exclusions discarded: the real encode already reported them.
-pub fn body_tool_names(codec: &dyn WireCodec, request: &ModelRequest, shape: ToolNames) -> HashSet<String> {
-    let mut quiet = request.clone();
-    quiet.options.on_tool_excluded = Some(ToolExclusionSink(std::sync::Arc::new(|_report: ToolExclusionReport| {})));
-    let Ok(wire) = codec.encode(&quiet) else {
-        return HashSet::new();
-    };
-    let Ok(body) = serde_json::from_slice::<Value>(&wire.body) else {
-        return HashSet::new();
-    };
-    let tools = body.get("tools").and_then(Value::as_array).cloned().unwrap_or_default();
+/// Extracts non-empty tool names from an already-encoded wire `tools` array.
+pub(crate) fn tool_names_from_values(tools: &[Value], shape: ToolNames) -> HashSet<String> {
     tools
         .iter()
         .filter_map(|tool| {
@@ -656,6 +646,31 @@ pub fn body_tool_names(codec: &dyn WireCodec, request: &ModelRequest, shape: Too
         .filter(|name| !name.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// Extracts non-empty tool names from an already-built wire JSON body object.
+pub(crate) fn map_tool_names(body: &serde_json::Map<String, Value>, shape: ToolNames) -> HashSet<String> {
+    body.get("tools").and_then(Value::as_array).map(|tools| tool_names_from_values(tools, shape)).unwrap_or_default()
+}
+
+/// The tool names of the exact request body a codec sends, so a recovered call only names a tool the model was
+/// offered. Encoded with empty messages and exclusions discarded: tool acceptance depends on the tools and
+/// options, not conversation history, and the real encode already reported exclusions.
+pub fn body_tool_names(codec: &dyn WireCodec, request: &ModelRequest, shape: ToolNames) -> HashSet<String> {
+    let mut options = request.options.clone();
+    options.on_tool_excluded = Some(ToolExclusionSink(std::sync::Arc::new(|_report: ToolExclusionReport| {})));
+    let quiet = ModelRequest { model: request.model.clone(), messages: Vec::new(), tools: request.tools.clone(), options };
+    let Ok(wire) = codec.encode(&quiet) else {
+        return HashSet::new();
+    };
+    #[derive(serde::Deserialize)]
+    struct BodyTools {
+        tools: Option<Vec<Value>>,
+    }
+    let Ok(BodyTools { tools: Some(tools) }) = serde_json::from_slice::<BodyTools>(&wire.body) else {
+        return HashSet::new();
+    };
+    tool_names_from_values(&tools, shape)
 }
 
 /// The names of the tools a Gemini-shaped request offers (`tools?.map(t => t.name).filter(Boolean)`).
@@ -841,5 +856,94 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "write");
         assert_eq!(calls[0].arguments.get("body").and_then(Value::as_str), Some("chunk > text ".repeat(2000).as_str()));
+    }
+
+    #[test]
+    fn body_tool_names_omits_messages_and_extracts_exact_names() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use mixdog_core_api::domain::keepalive::TransportKind;
+        use mixdog_core_api::domain::provider::{
+            Content, ErrorResponse, Message, ProviderError, RequestOptions, Role, ToolDefinition, WireDecoder, WireRequest,
+        };
+
+        struct RecordingCodec {
+            chat_shape: bool,
+            encode_calls: Arc<AtomicUsize>,
+            saw_empty_messages: Arc<AtomicBool>,
+        }
+
+        impl WireCodec for RecordingCodec {
+            fn transport(&self) -> TransportKind {
+                TransportKind::Http1
+            }
+            fn image_branch(&self, _: &ModelRequest) -> mixdog_image_egress::route::WireBranch {
+                mixdog_image_egress::route::WireBranch::OpenAiResponses
+            }
+            fn encode(&self, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
+                self.encode_calls.fetch_add(1, Ordering::SeqCst);
+                self.saw_empty_messages.store(request.messages.is_empty(), Ordering::SeqCst);
+                let tools: Vec<Value> = request
+                    .tools
+                    .iter()
+                    .map(|tool| {
+                        if self.chat_shape {
+                            serde_json::json!({ "type": "function", "function": { "name": tool.name } })
+                        } else {
+                            serde_json::json!({ "name": tool.name })
+                        }
+                    })
+                    .collect();
+                Ok(WireRequest {
+                    transport: TransportKind::Http1,
+                    method: "POST".into(),
+                    url: "http://example.test".into(),
+                    headers: Vec::new(),
+                    body: serde_json::to_vec(&serde_json::json!({ "tools": tools })).unwrap(),
+                })
+            }
+            fn decoder(&self, _: &ModelRequest) -> Box<dyn WireDecoder> {
+                unreachable!("unused")
+            }
+            fn classify(&self, _: &ErrorResponse) -> ProviderError {
+                unreachable!("unused")
+            }
+        }
+
+        let tool = |name: &str| ToolDefinition {
+            name: name.into(),
+            description: String::new(),
+            input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            defer_loading: false,
+            freeform: None,
+        };
+        let req = ModelRequest {
+            model: "test-model".into(),
+            messages: vec![Message::new(Role::User, Content::Text("large conversation history".into()))],
+            tools: vec![tool("read"), tool(""), tool("write")],
+            options: RequestOptions::default(),
+        };
+
+        for (chat_shape, shape) in [(false, ToolNames::Named), (true, ToolNames::Chat)] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let empty = Arc::new(AtomicBool::new(false));
+            let codec = RecordingCodec { chat_shape, encode_calls: Arc::clone(&calls), saw_empty_messages: Arc::clone(&empty) };
+            let got = body_tool_names(&codec, &req, shape);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert!(empty.load(Ordering::SeqCst), "body_tool_names must not clone/encode conversation messages");
+            assert_eq!(got, ["read".to_owned(), "write".to_owned()].into_iter().collect::<HashSet<_>>());
+        }
+
+        let map: Map<String, Value> = serde_json::from_value(serde_json::json!({
+            "tools": [
+                { "type": "function", "function": { "name": "alpha" } },
+                { "name": "beta" },
+                { "name": "" }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(map_tool_names(&map, ToolNames::Chat), ["alpha".to_owned(), "beta".to_owned()].into_iter().collect::<HashSet<_>>());
+        assert_eq!(map_tool_names(&map, ToolNames::Named), ["beta".to_owned()].into_iter().collect::<HashSet<_>>());
     }
 }

@@ -670,7 +670,7 @@ mod identity_tests {
         assert_eq!(request_of(&thread, &header).session_id, options.session_id);
     }
 
-    /// What creation recorded is what the request carries: a worker's message tail (`1h`), a tool-free one-shot
+    /// What creation recorded is what the request carries: a worker's message tail (`5m`), a tool-free one-shot
     /// maintenance role (`cycle1-agent`) no message tail at all, and a maintenance role whose header exposes tools a `5m`
     /// message tail — both maintenance forms on the shared prompt-cache scope.
     #[test]
@@ -689,7 +689,7 @@ mod identity_tests {
             options
         };
         let worker = options_of("worker", None);
-        assert_eq!(worker.model_parameters.unwrap()["cacheStrategy"]["messages"], "1h");
+        assert_eq!(worker.model_parameters.unwrap()["cacheStrategy"]["messages"], "5m");
         let cycle = options_of("cycle1-agent", None);
         assert_eq!(cycle.model_parameters.unwrap()["cacheStrategy"]["messages"], "none");
         assert_eq!(cycle.prompt_cache_scope.as_deref(), Some("shared"));
@@ -1160,17 +1160,39 @@ impl HostRunParts {
         provider: Arc<dyn mixdog_core_api::domain::provider::ProviderAdapter>,
     ) -> Result<RequestParts, TurnError> {
         let s = &self.services;
-        let seams = &s.seams;
         let (thread, header) = (source.thread, source.header);
         let cwd = cwd_of(header)?;
-        let tool_set = self.run_tools(thread, header, source.surface).await?;
-        let judged = match (&s.settings.first_auto_effort, source.first_send) {
-            (Some(auto), Some(cancel)) => auto.first_request_effort(thread.as_str(), header, source.prior, source.request, source.injected, cancel).await,
-            _ => None,
+        let tools_fut = self.run_tools(thread, header, source.surface);
+        let judged_fut = async {
+            match (&s.settings.first_auto_effort, source.first_send) {
+                (Some(auto), Some(cancel)) => auto.first_request_effort(thread.as_str(), header, source.prior, source.request, source.injected, cancel).await,
+                _ => None,
+            }
         };
+        let (tool_set, judged) = tokio::join!(tools_fut, judged_fut);
+        let tool_set = tool_set?;
+        let base_settings = s.seams.run_settings(thread, header);
+        self.finish_request_parts(source, provider, cwd, tool_set, judged, base_settings)
+    }
+
+    #[allow(
+        clippy::result_large_err,
+        reason = "Preserve the canonical structured core/provider failure by value without boxing or changing this call contract"
+    )]
+    fn finish_request_parts(
+        &self,
+        source: RequestSource<'_>,
+        provider: Arc<dyn mixdog_core_api::domain::provider::ProviderAdapter>,
+        cwd: PathBuf,
+        tool_set: ToolSet,
+        judged: Option<(&'static str, bool)>,
+        base_settings: RunSettings,
+    ) -> Result<RequestParts, TurnError> {
+        let s = &self.services;
+        let (thread, header) = (source.thread, source.header);
         let effort = judged.map(|(effort, _)| effort);
         let settings = super::settings::merge_settings(
-            seams.run_settings(thread, header),
+            base_settings,
             &s.settings,
             &super::settings::TurnFacts {
                 thread,
@@ -1651,6 +1673,11 @@ impl RunParts for HostRunParts {
         Ok(migrated.map(|header| super::factory::system_messages(&header)))
     }
 
+    async fn migrate_exposure_with_pending(&self, thread: &ThreadId, pending_tools: bool) -> Result<Option<Vec<mixdog_agent::message::AgentMessage>>, TurnError> {
+        let migrated = self.services.turn_settings.migrate_exposure_with_pending(thread, pending_tools).await.map_err(refuse)?;
+        Ok(migrated.map(|header| super::factory::system_messages(&header)))
+    }
+
     async fn request_snapshot(
         &self,
         thread: &ThreadId,
@@ -1952,27 +1979,58 @@ impl HostRunParts {
         let header = &header;
         let directory = s.directory.upgrade().ok_or_else(|| refuse("the session directory is closed"))?;
         let provider_id = text(header, "provider");
-        let RequestParts { provider, cwd, tool_set, settings, mut options } = self
-            .request_parts(
-                RequestSource {
-                    thread,
-                    header,
-                    surface: &input.surface,
-                    prior: input.prior,
-                    request: input.request,
-                    injected: input.injected,
-                    first_send: Some(input.cancel),
-                    provider_state: input.port.provider_state().await,
-                    turn: Some(input.turn.clone()),
-                    generation: input.generation,
-                },
-                provider,
-            )
-            .await?;
+        let cwd = cwd_of(header)?;
+        let base_settings = seams.run_settings(thread, header);
+        let (overlay_dir, overlay_thread) = (seams.data_dir(), thread.as_str().to_owned());
+        let provider_state_fut = input.port.provider_state();
+        let tools_fut = self.run_tools(thread, header, &input.surface);
+        let judged_fut = async {
+            match &s.settings.first_auto_effort {
+                Some(auto) => auto.first_request_effort(thread.as_str(), header, input.prior, input.request, input.injected, input.cancel).await,
+                None => None,
+            }
+        };
+        let overlay_fut = async {
+            mixdog_core_base::support::on_lane_wait(s.io.interactive, input.cancel, move |_| {
+                mixdog_core_session::session::image_overlay_store::load(&overlay_dir, &overlay_thread)
+            })
+            .await
+            .map_err(|error| format!("{error:?}"))
+            .and_then(|res| res.map_err(|error| format!("{error:?}")))
+        };
+        let fallbacks_fut = async {
+            if let Some(route) = &route {
+                let _ = route.refresh_has_fallbacks().await;
+            }
+        };
+        let (provider_state, tool_set, judged, image_overlay, ()) =
+            tokio::join!(provider_state_fut, tools_fut, judged_fut, overlay_fut, fallbacks_fut);
+        let tool_set = tool_set?;
+        let RequestParts { provider, cwd, tool_set, settings, mut options } = self.finish_request_parts(
+            RequestSource {
+                thread,
+                header,
+                surface: &input.surface,
+                prior: input.prior,
+                request: input.request,
+                injected: input.injected,
+                first_send: Some(input.cancel),
+                provider_state,
+                turn: Some(input.turn.clone()),
+                generation: input.generation,
+            },
+            provider,
+            cwd,
+            tool_set,
+            judged,
+            base_settings,
+        )?;
         let agent = header.get("agent").and_then(Value::as_str).filter(|a| !a.is_empty());
         let hidden = seams.hidden_agent(agent) || settings.hidden_agent;
         let synced_cache_opts = pin_wire_route(&directory, &input, header, &*provider, &**seams, &mut options).await?;
         let tool_env = self.tool_env(&input, header, &cwd)?;
+        // Run after fallible assembly steps (`run_tools`, `pin_wire_route`, `tool_env`) because
+        // `turn_guards` clears shared todo/ask-user state on the thread.
         let guards = match input.guards.clone() {
             Some(guards) => guards,
             None => self.turn_guards(&input, header, hidden).await,
@@ -2004,11 +2062,8 @@ impl HostRunParts {
         config.text_only = settings.text_only;
         config.attachments = settings.attachments;
         config.file_text = settings.file_text;
-        // The image choices of this session, read afresh for every request (a choice made after a refusal applies to the next send).
-        let (overlay_dir, overlay_thread) = (seams.data_dir(), thread.as_str().to_owned());
-        config.image_overlay = Some(Arc::new(move || {
-            mixdog_core_session::session::image_overlay_store::load(&overlay_dir, &overlay_thread).map_err(|error| format!("{error:?}"))
-        }));
+        // Loaded on the interactive-io lane alongside turn assembly so sending never blocks a Tokio worker.
+        config.image_overlay = Some(Arc::new(move || image_overlay.clone()));
         // `loop-state.mjs`: a compaction between turns parked a one-shot intent; the turn's first send takes it and the record
         // drops it.
         if let Some(intent) = header.get("pendingCacheBreakIntent").and_then(Value::as_str) {
@@ -2055,7 +2110,6 @@ impl HostRunParts {
         }
         let decider: Arc<dyn mixdog_core_api::domain::retry::RetryDecider> = match &route {
             Some(route) => {
-                let _ = route.refresh_has_fallbacks().await;
                 let route = route.clone();
                 Arc::new(FallbackAwareRetryDecider::new(Arc::new(move || route.has_remaining_fallbacks())))
             }

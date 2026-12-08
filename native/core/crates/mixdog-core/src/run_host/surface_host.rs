@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Weak;
 
 use async_trait::async_trait;
 use mixdog_agent::env::Clock;
@@ -79,6 +80,7 @@ use super::tool_availability::Moved;
 use super::tool_availability::missing_definitions;
 use super::tool_availability::stage_connector_availability;
 use super::tool_availability::stage_tool_availability;
+use super::tool_exposure::header_exposure_migration_needed_with;
 use super::tool_exposure::tool_exposure_migration_needed;
 use super::tool_migration::has_unanswered_tool_calls;
 use super::tool_migration::invalidate_for_tool_surface_migration;
@@ -245,6 +247,16 @@ struct Applied {
     settings: String,
 }
 
+/// Cached inputs of the last MCP catalog fold for a thread: holds both the value snapshot matching
+/// Node's `RECONCILE_STATE` and lightweight fast-path metadata so repeated folds with unchanged
+/// header fields and MCP tool set skip `tool_doc` encoding, header cloning, and `header_diff`.
+struct McpFoldState {
+    value: Value,
+    connecting: bool,
+    tool_generation: Option<u64>,
+    live_tools: Vec<Weak<dyn Tool>>,
+}
+
 /// The production [`SurfaceHost`].
 pub struct LeadSurfaceHost {
     mode: &'static str,
@@ -259,7 +271,7 @@ pub struct LeadSurfaceHost {
     /// Thread id to the config revision it is being created against (`NewThreadTools::creating`), until it is seeded.
     creating: std::sync::Mutex<HashMap<String, u64>>,
     /// Thread id to the inputs its last MCP reconcile left (`RECONCILE_STATE`); in this process only, as Node's is.
-    mcp_state: std::sync::Mutex<HashMap<String, Value>>,
+    mcp_state: std::sync::Mutex<HashMap<String, McpFoldState>>,
     /// Thread id to the reconciles under way for it ([`Work`]), while any is. Locked before `applied` and `mcp_state`.
     working: std::sync::Mutex<HashMap<String, Working>>,
 }
@@ -543,8 +555,11 @@ impl LeadSurfaceHost {
         }
         // The prompt is composed first so the deferred surface's own manifest step finds its blocks.
         let surface = ToolSurface { host: s.tool_host.as_ref(), clock: s.clock.as_ref() };
+        let gates = self.gates(&s.feature_denied.denied(Some(header)).await?);
+        let recheck = truthy(header.get("promptSettingsRecheck"));
         let mut prompt = None;
-        if identity.is_some() {
+        let mut pending_request = None;
+        let settings = if identity.is_some() {
             let names = |key: &str| doc_names(session.get(key));
             let has_git_tool = names("tools").iter().chain(names("deferredToolCatalog").iter()).any(|name| name == "git");
             let request = RebuildRequest {
@@ -556,16 +571,28 @@ impl LeadSurfaceHost {
                 model: model.clone(),
                 has_git_tool,
             };
-            let composed = s.prompt.rebuild(request).await?;
-            session["messages"] = Value::Array(composed.blocks.node_messages());
-            prompt = Some(composed);
-        }
+            if let Some(sections) = s.prompt.sections(&request).await? {
+                pending_request = Some(request);
+                sections.record().get("revision").and_then(Value::as_str).unwrap_or_default().to_owned()
+            } else {
+                let composed = s.prompt.rebuild(request).await?;
+                let revision = composed.prompt_settings.get("revision").and_then(Value::as_str).unwrap_or_default().to_owned();
+                prompt = Some(composed);
+                revision
+            }
+        } else {
+            String::new()
+        };
         // `reconcileSession`: a surface already brought to these gates and these prompt settings stays.
-        let gates = self.gates(&s.feature_denied.denied(Some(header)).await?);
-        let settings = prompt.as_ref().and_then(|composed| composed.prompt_settings.get("revision")).and_then(Value::as_str).unwrap_or_default().to_owned();
         let key = Applied { gates, settings };
-        if self.applied_to(thread).as_ref() == Some(&key) && !truthy(header.get("promptSettingsRecheck")) {
+        if self.applied_to(thread).as_ref() == Some(&key) && !recheck {
             return Ok((connectors_only, None));
+        }
+        if let Some(request) = pending_request {
+            prompt = Some(s.prompt.rebuild(request).await?);
+        }
+        if let Some(composed) = &prompt {
+            session["messages"] = Value::Array(composed.blocks.node_messages());
         }
         let options = ApplyOptions { provider: Some(provider), model: None, disallowed: Vec::new() };
         surface.apply(&mut session, deferred_mode(thread_mode(header)), &standalone, &options);
@@ -649,12 +676,6 @@ impl LeadSurfaceHost {
         self.stage(thread, true, None).await
     }
 
-    /// The prompt sections a conversation's settings are compared with, as they stand now
-    /// (`promptSettingsSections`): the prompt composition's own, over the thread's workflow and mode, denials and route.
-    async fn current_prompt(&self, thread: &ThreadId, header: &Header) -> Result<SessionPrompt, String> {
-        self.composed(thread, header).await.map(|(prompt, _)| prompt)
-    }
-
     /// The chooser can already hold the next turn's pick. Compose for the seated route.
     fn seated_route(&self, thread: &ThreadId, header: &Header) -> (String, String) {
         let model = clean(header.get("model"));
@@ -665,9 +686,7 @@ impl LeadSurfaceHost {
         (clean(route.get("provider")), clean(route.get("model")))
     }
 
-    /// The prompt composition over the workflow and orchestration mode the thread's header pins, and the tools that
-    /// workflow and the live gates deny (`liveDeniedTools`), which the prompt was composed without.
-    async fn composed(&self, thread: &ThreadId, header: &Header) -> Result<(SessionPrompt, Vec<String>), String> {
+    async fn rebuild_request(&self, thread: &ThreadId, header: &Header) -> Result<(RebuildRequest, Vec<String>), String> {
         let s = &self.sources;
         let (provider, model) = self.seated_route(thread, header);
         let workflow_id = header.get("workflow").and_then(|workflow| workflow.get("id")).and_then(Value::as_str).unwrap_or_default();
@@ -675,8 +694,15 @@ impl LeadSurfaceHost {
         let denied = self.live_denied(header, &target.summary).await?;
         let allowed = self.honored_allowlist(header);
         let has_git_tool = doc_names(header.get("tools")).iter().chain(doc_names(header.get("deferredToolCatalog")).iter()).any(|name| name == "git");
-        let prompt =
-            s.prompt.rebuild(RebuildRequest { header: header.clone(), target, denied: denied.clone(), allow: allowed, provider, model, has_git_tool }).await?;
+        let request = RebuildRequest { header: header.clone(), target, denied: denied.clone(), allow: allowed, provider, model, has_git_tool };
+        Ok((request, denied))
+    }
+
+    /// The prompt composition over the workflow and orchestration mode the thread's header pins, and the tools that
+    /// workflow and the live gates deny (`liveDeniedTools`), which the prompt was composed without.
+    async fn composed(&self, thread: &ThreadId, header: &Header) -> Result<(SessionPrompt, Vec<String>), String> {
+        let (request, denied) = self.rebuild_request(thread, header).await?;
+        let prompt = self.sources.prompt.rebuild(request).await?;
         Ok((prompt, denied))
     }
 
@@ -685,6 +711,15 @@ impl LeadSurfaceHost {
     /// ([`FoldPoint::Compacted`]), so none is left owed to break the cache the turn has rewarmed since. The header as the
     /// fold leaves it, moved or not; `None` for a turn start that folds nothing.
     async fn fold_prompt(&self, thread: &ThreadId, point: FoldPoint) -> Result<Option<Header>, CoreError> {
+        self.fold_prompt_with(thread, point, None).await
+    }
+
+    async fn fold_prompt_with(
+        &self,
+        thread: &ThreadId,
+        point: FoldPoint,
+        mut precomposed: Option<(Header, SessionPrompt, Vec<String>)>,
+    ) -> Result<Option<Header>, CoreError> {
         let s = &self.sources;
         loop {
             let header = s.threads.header(thread).await.map_err(|error| port(thread, error))?;
@@ -702,7 +737,10 @@ impl LeadSurfaceHost {
                     return Ok(None);
                 }
             }
-            let (composed, denied) = self.composed(thread, &header).await.map_err(|message| failed("tools", message))?;
+            let (composed, denied) = match precomposed.take() {
+                Some((for_header, composed, denied)) if for_header == header => (composed, denied),
+                _ => self.composed(thread, &header).await.map_err(|message| failed("tools", message))?,
+            };
             let (next, _) = self.folded_prompt(thread, &header, &composed, &denied, point).map_err(|message| failed("tools", message))?;
             let change = header_diff(&header, &next);
             // The stored header may already be the folded one (another writer's fold, or this one's after a lost race): the
@@ -891,12 +929,19 @@ impl TurnSettings for LeadSurfaceHost {
         // A conversation with a prompt identity compares the prompt settings as they stand now with what its prompt
         // presents (`reconcileSession`: `applied.gates === gates && applied.settings === settings`); a session without
         // an identity has no sections (`settings` undefined).
-        let (sections, settings) = if identity {
-            let composed = self.current_prompt(thread, &header).await?;
-            let revision = composed.prompt_settings.get("revision").and_then(Value::as_str).unwrap_or_default().to_owned();
-            (Some(composed.sections), revision)
+        let (sections, settings, precomposed) = if identity {
+            let (request, denied) = self.rebuild_request(thread, &header).await?;
+            if let Some(sections) = s.prompt.sections(&request).await? {
+                let revision = sections.record().get("revision").and_then(Value::as_str).unwrap_or_default().to_owned();
+                (Some(sections), revision, None)
+            } else {
+                let composed = s.prompt.rebuild(request).await?;
+                let revision = composed.prompt_settings.get("revision").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let sections = composed.sections.clone();
+                (Some(sections), revision, Some((header.clone(), composed, denied)))
+            }
         } else {
-            (None, String::new())
+            (None, String::new(), None)
         };
         let key = Applied { gates: gates.clone(), settings };
         let unchanged = self.applied_to(thread).as_ref() == Some(&key) && !truthy(header.get("promptSettingsRecheck"));
@@ -904,7 +949,7 @@ impl TurnSettings for LeadSurfaceHost {
         // After the gates: a tool opened since the compaction is in the catalog the fold builds from.
         if identity {
             let point = FoldPoint::TurnStart { core_memory_empty: sections.as_ref().is_some_and(|value| value.core_memory.is_empty()) };
-            self.fold_prompt(thread, point).await.map_err(described)?;
+            self.fold_prompt_with(thread, point, precomposed).await.map_err(described)?;
         }
         self.note_applied(&work, key);
         self.fold_mcp_surface(thread).await.map_err(described)
@@ -953,11 +998,17 @@ impl TurnSettings for LeadSurfaceHost {
     /// The request boundary's `migrateToolExposureAtBoundary`: the migrated header is written once, the thread's own
     /// header read again when it moved meanwhile.
     async fn migrate_exposure(&self, thread: &ThreadId, rows: &[Value]) -> Result<Option<Header>, String> {
+        self.migrate_exposure_with_pending(thread, has_unanswered_tool_calls(rows)).await
+    }
+
+    async fn migrate_exposure_with_pending(&self, thread: &ThreadId, unanswered: bool) -> Result<Option<Header>, String> {
+        if unanswered {
+            return Ok(None);
+        }
         let s = &self.sources;
-        let unanswered = has_unanswered_tool_calls(rows);
         loop {
             let header = s.threads.header(thread).await.map_err(|error| port(thread, error)).map_err(|error| format!("{error:?}"))?;
-            let Some(next) = self.migrate_exposure_of(&header, unanswered)? else {
+            let Some(next) = self.migrate_exposure_of(&header, false)? else {
                 return Ok(None);
             };
             let change = header_diff(&header, &next);
@@ -1028,6 +1079,9 @@ impl LeadSurfaceHost {
         let mut grace_deadline = None;
         loop {
             let header = s.threads.header(thread).await.map_err(|error| port(thread, error))?;
+            if !first_turn && !truthy(header.get("deferredProviderMode")) {
+                return Ok(header);
+            }
             if first_turn
                 && truthy(header.get("deferredInitialRefreshPending"))
                 && (header.get("owner").and_then(Value::as_str) == Some("agent") || header.get("visibility").and_then(Value::as_str) == Some("agent-only"))
@@ -1051,21 +1105,64 @@ impl LeadSurfaceHost {
                 // Fold the current header, not the one held while the scope was starting.
                 continue;
             }
+            let initial = first_turn && truthy(header.get("deferredInitialRefreshPending"));
+            if !initial && !header.get("tools").is_some_and(Value::is_array) {
+                return Ok(header);
+            }
+            let scope = header_scope(&header);
             let cwd = header.get("cwd").and_then(Value::as_str).map_or_else(|| s.cwd.clone(), PathBuf::from);
             // Read before the live tools: a connect that settles in between leaves a list read while it was connecting.
-            let connecting = header_scope(&header).is_some_and(|scope| !s.scopes.first_connect_settled(scope));
-            let live: Vec<Value> = s.mcp.tools(header_scope(&header), &cwd).iter().map(tool_doc).collect();
+            let connecting = scope.is_some_and(|scope| !s.scopes.first_connect_settled(scope));
+            let tool_gen = s.mcp.tool_generation(scope, &cwd);
+            let mut live_arcs: Option<Vec<Arc<dyn Tool>>> = None;
+            if !initial {
+                if tool_gen.is_some() {
+                    let unchanged = self
+                        .mcp_state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(thread.as_str())
+                        .is_some_and(|cached| cached.connecting == connecting && cached.tool_generation == tool_gen && header_matches_mcp_state(&header, &cached.value));
+                    if unchanged {
+                        return Ok(header);
+                    }
+                } else {
+                    let arcs = s.mcp.tools(scope, &cwd);
+                    let unchanged = self
+                        .mcp_state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(thread.as_str())
+                        .is_some_and(|cached| {
+                            cached.connecting == connecting
+                                && cached.tool_generation.is_none()
+                                && same_tool_arcs(&cached.live_tools, &arcs)
+                                && header_matches_mcp_state(&header, &cached.value)
+                        });
+                    if unchanged {
+                        return Ok(header);
+                    }
+                    live_arcs = Some(arcs);
+                }
+            }
+            let live_arcs = live_arcs.unwrap_or_else(|| s.mcp.tools(scope, &cwd));
             // A scope on its first connect has not said what is connected: a tool the session held whose server is still
             // starting is not one that left, so the stored surface stands and the reconcile waits for the boundary after
             // the connect settled. A session that holds nothing of a starting server follows the servers as they arrive.
-            let initial = first_turn && truthy(header.get("deferredInitialRefreshPending"));
             if !initial && connecting {
-                let connected: HashSet<String> = live.iter().map(tool_name).collect();
-                if super::mcp_fold::connected_before(&header).iter().any(|held| !connected.contains(held)) {
+                let connected: HashSet<&str> = live_arcs.iter().map(|tool| tool.spec().name.as_str()).collect();
+                if super::mcp_fold::connected_before(&header).iter().any(|held| !connected.contains(held.as_str())) {
                     return Ok(header);
                 }
             }
+            let live: Vec<Value> = live_arcs.iter().map(tool_doc).collect();
             let (next, state) = self.folded_surface(thread, &header, &live, first_turn).map_err(|message| failed("tools", message))?;
+            let state = state.map(|value| McpFoldState {
+                value,
+                connecting,
+                tool_generation: tool_gen,
+                live_tools: if tool_gen.is_some() { Vec::new() } else { live_arcs.iter().map(Arc::downgrade).collect() },
+            });
             let change = header_diff(&header, &next);
             if change.set.is_empty() && change.unset.is_empty() {
                 self.note_mcp_state(&work, state);
@@ -1110,15 +1207,22 @@ impl LeadSurfaceHost {
         if !session.get("tools").is_some_and(Value::is_array) {
             return None;
         }
-        if self.mcp_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread.as_str()) == Some(&Self::mcp_state_of(session, live)) {
-            return None;
+        let current = Self::mcp_state_of(session, live);
+        if self
+            .mcp_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(thread.as_str())
+            .is_some_and(|cached| cached.value == current)
+        {
+            return Some(current);
         }
         surface.reconcile_mcp_catalog(session, live);
         Some(Self::mcp_state_of(session, live))
     }
 
     /// Remembers the state a landed reconcile left (`RECONCILE_STATE.set`).
-    fn note_mcp_state(&self, work: &Work<'_>, state: Option<Value>) {
+    fn note_mcp_state(&self, work: &Work<'_>, state: Option<McpFoldState>) {
         if let Some(state) = state {
             self.remember(work, || {
                 self.mcp_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(work.thread.as_str().to_owned(), state);
@@ -1128,22 +1232,14 @@ impl LeadSurfaceHost {
 
     fn migrate_exposure_of(&self, header: &Header, unanswered: bool) -> Result<Option<Header>, String> {
         let s = &self.sources;
-        if unanswered {
+        if unanswered || !header_exposure_migration_needed_with(header, None, || load_tool_def(s.tool_host.as_ref())) {
             return Ok(None);
         }
         let mode = header.get("deferredSurfaceMode").and_then(Value::as_str).filter(|mode| !mode.is_empty()).unwrap_or("lead").to_owned();
         let options = ApplyOptions { provider: Some(clean(header.get("provider"))), model: Some(clean(header.get("model"))), disallowed: Vec::new() };
-        let (mut next, migrating) = self.over_system_blocks(header, |surface, session| {
-            // Old bridge guidance is visible only after the system messages have been materialized.
-            if !tool_exposure_migration_needed(session, None, &load_tool_def(s.tool_host.as_ref())) {
-                return false;
-            }
+        let (mut next, ()) = self.over_system_blocks(header, |surface, session| {
             surface.restore(session, &mode, &[], &options);
-            true
         })?;
-        if !migrating {
-            return Ok(None);
-        }
         let invalidated = invalidate_for_tool_surface_migration(s.clock.as_ref());
         for key in invalidated.unset {
             next.shift_remove(&key);
@@ -1450,6 +1546,59 @@ impl LeadSurfaceHost {
         stamp_profile_revisions(&mut seeded, &profile_revision, roster);
         Ok(seeded)
     }
+}
+
+/// Whether every cached `Weak<dyn Tool>` still upgrades to the exact same `Arc` in `live`, in order.
+fn same_tool_arcs(cached: &[Weak<dyn Tool>], live: &[Arc<dyn Tool>]) -> bool {
+    cached.len() == live.len() && cached.iter().zip(live).all(|(prev, curr)| prev.upgrade().is_some_and(|prev| Arc::ptr_eq(&prev, curr)))
+}
+
+/// Compares the header fields `LeadSurfaceHost::mcp_state_of` depends on directly against a stored
+/// state object without cloning any header values.
+fn header_matches_mcp_state(header: &Header, state: &Value) -> bool {
+    let field_eq = |header_key: &str, state_key: &str| match header.get(header_key) {
+        Some(value) => state.get(state_key) == Some(value),
+        None => state.get(state_key) == Some(&Value::Null),
+    };
+    if !field_eq("tools", "tools") || !field_eq("deferredLateToolCatalog", "lateCatalog") {
+        return false;
+    }
+    let disallowed_eq = match header.get("disallowedTools") {
+        Some(value) => state.get("disallowed") == Some(value),
+        None => state.get("disallowed").and_then(Value::as_array).is_some_and(Vec::is_empty),
+    };
+    if !disallowed_eq {
+        return false;
+    }
+    for (header_key, state_key) in [
+        ("mcpScopeId", "scope"),
+        ("cwd", "cwd"),
+        ("deferredSurfaceMode", "mode"),
+        ("deferredProviderMode", "providerMode"),
+        ("toolExposureMode", "exposure"),
+        ("provider", "provider"),
+        ("model", "model"),
+    ] {
+        if state.get(state_key).and_then(Value::as_str) != Some(clean(header.get(header_key)).as_str()) {
+            return false;
+        }
+    }
+    for (header_key, state_key) in [("deferredCallableTools", "callable"), ("deferredDiscoveredTools", "discovered")] {
+        let Some(expected) = state.get(state_key).and_then(Value::as_array) else {
+            return false;
+        };
+        if header.get(header_key).is_none() {
+            if !expected.is_empty() {
+                return false;
+            }
+            continue;
+        }
+        let actual = parse_tool_selection(header.get(header_key));
+        if actual.len() != expected.len() || actual.iter().zip(expected).any(|(a, b)| b.as_str() != Some(a.as_str())) {
+            return false;
+        }
+    }
+    true
 }
 
 /// `messageText` of `workflow-switch-notice.mjs`: a message's text, joined over its parts.

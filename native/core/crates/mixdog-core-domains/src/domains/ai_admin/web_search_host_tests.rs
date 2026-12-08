@@ -131,7 +131,7 @@ struct Unasked;
 
 #[async_trait]
 impl AgentAsk for Unasked {
-    async fn ask(&self, _: &str, _: &str, _: &str) -> Result<AgentAnswer, String> {
+    async fn ask(&self, _: &str, _: Option<&str>, _: &str, _: &str) -> Result<AgentAnswer, String> {
         unreachable!("a hosted search asks no agent")
     }
 }

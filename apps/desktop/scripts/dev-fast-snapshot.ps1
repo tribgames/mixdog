@@ -33,6 +33,8 @@ param(
     [switch]$StopBeforeSwap,
     [string]$ReceiptPath = '',
     [switch]$CleanupOnly,
+    # Exclude one snapshot path when -CleanupOnly runs asynchronously beside a new deploy.
+    [string]$ExceptSnapshotPath = '',
     # Prepare and typecheck the frozen snapshot, write its metadata JSON to -SnapshotInfoPath, and leave it for the caller.
     [switch]$PrepareOnly,
     [string]$SnapshotInfoPath = '',
@@ -433,6 +435,18 @@ function Remove-StaleSnapshots {
     return $result
 }
 
+function Test-PathInSnapshotScope {
+    param([string]$RelativePath, [string[]]$ScopePaths)
+    $norm = $RelativePath.Replace('\', '/').TrimStart('/')
+    foreach ($scope in $ScopePaths) {
+        $s = $scope.Replace('\', '/').Trim('/')
+        if ($norm -ieq $s -or $norm.StartsWith("$s/", [StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+    return $false
+}
+
 if ($RemoveSnapshotPath) {
     if (Remove-SnapshotWorktree $RemoveSnapshotPath) { exit 0 }
     exit 1
@@ -443,7 +457,7 @@ if ($RemoveSnapshotPath) {
 # Sweeping it here keeps the whole flow to one command: there is no separate
 # cleanup step to remember, and no way to reach for the unsafe manual one.
 if ($CleanupOnly) {
-    $swept = Remove-StaleSnapshots
+    $swept = Remove-StaleSnapshots -Except $ExceptSnapshotPath
     Write-Step $(if ($swept.Removed) { "removed $($swept.Removed) snapshot worktree(s)" } else { 'no snapshot worktrees removed' })
     # A skipped snapshot (its links could not be severed) was named above; it is still on disk.
     if ($swept.Skipped) {
@@ -464,10 +478,19 @@ try {
     Push-Location $repoRoot
 
     $stepTimer = [Diagnostics.Stopwatch]::StartNew()
-    $swept = Remove-StaleSnapshots
+    $staleLeftovers = @(Get-SnapshotLeftovers | Where-Object {
+            $_.TrimEnd('\').ToLowerInvariant() -ne $snapshotRoot.TrimEnd('\').ToLowerInvariant()
+        })
+    if ($staleLeftovers.Count -gt 0) {
+        $cleanupRunnerCmd = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+        $cleanupRunnerExe = if ($cleanupRunnerCmd) { $cleanupRunnerCmd.Source } else { (Get-Command powershell.exe -ErrorAction Stop).Source }
+        Start-Process -FilePath $cleanupRunnerExe -ArgumentList @(
+            '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+            '-File', "`"$PSCommandPath`"", '-CleanupOnly', '-ExceptSnapshotPath', "`"$snapshotRoot`""
+        ) -WindowStyle Hidden | Out-Null
+        Write-Step "sweeping $($staleLeftovers.Count) stale snapshot worktree(s) in background"
+    }
     Save-Timing 'staleSnapshotCleanupMs' $stepTimer
-    if ($swept.Removed) { Write-Step "swept $($swept.Removed) snapshot worktree(s) left by an earlier restart" }
-    if ($swept.Skipped) { Write-Host "  kept $($swept.Skipped) snapshot worktree(s) whose links could not be severed" -ForegroundColor Yellow }
 
     $stepTimer = [Diagnostics.Stopwatch]::StartNew()
     Restore-DependencyTree $repoRoot 'root'
@@ -508,15 +531,41 @@ try {
         $snapshot = ''
         $stepTimer = [Diagnostics.Stopwatch]::StartNew()
         try {
-            $env:GIT_INDEX_FILE = $tempIndex
-            & git read-tree HEAD
-            if ($LASTEXITCODE -ne 0) { throw "git read-tree exited with $LASTEXITCODE" }
             $snapshotPaths = @(
                 '.npmignore', 'package.json', 'package-lock.json', 'README.md', 'NOTICE.md',
                 'LICENSE', 'LICENSES', 'scripts', 'bin', 'src', 'changelog',
-                'native/mixdog-browser-import', 'native/mixdog-computer', 'native/mixdog-main-native', 'native/mixdog-secure-desktop', 'native/mixdog-window', 'apps/desktop', 'apps/relay',
-                'native/core', 'rust-toolchain.toml', 'packages', 'apps/mobile', 'CHANGELOG.md'
+                'native/mixdog-browser-import', 'native/mixdog-computer', 'native/mixdog-main-native',
+                'native/mixdog-secure-desktop', 'native/mixdog-window', 'apps/desktop',
+                'rust-toolchain.toml', 'packages', 'CHANGELOG.md'
             )
+            if ($PrepareOnly) {
+                # Shared VPS + local snapshot (deploy-remote.ps1): includes apps/relay and full native/core for Docker relay builds.
+                $snapshotPaths += @('apps/relay', 'native/core')
+            }
+            else {
+                # Local Windows deploy snapshot: exclude apps/mobile, apps/relay, and vendored crates not read inside the snapshot.
+                $snapshotPaths += @(
+                    'native/core/Cargo.toml',
+                    'native/core/Cargo.lock',
+                    'native/core/.cargo',
+                    'native/core/crates',
+                    'native/core/vendor/icu_collator'
+                )
+            }
+            $realIndex = (& git rev-parse --git-path index).Trim()
+            if ($realIndex -and -not [IO.Path]::IsPathRooted($realIndex)) {
+                $realIndex = Join-Path $repoRoot $realIndex
+            }
+            $seededFromRealIndex = $false
+            if (-not $CommittedOnly -and $realIndex -and (Test-Path -LiteralPath $realIndex -PathType Leaf)) {
+                Copy-Item -LiteralPath $realIndex -Destination $tempIndex -Force
+                $seededFromRealIndex = $true
+            }
+            $env:GIT_INDEX_FILE = $tempIndex
+            if (-not $seededFromRealIndex) {
+                & git read-tree HEAD
+                if ($LASTEXITCODE -ne 0) { throw "git read-tree exited with $LASTEXITCODE" }
+            }
             # Optional package roots are not present in every checkout. Keep a path
             # when it exists now or was tracked in HEAD (so deletions still enter the
             # snapshot), and avoid making `git add` fail on an unknown pathspec.
@@ -524,6 +573,30 @@ try {
                     (Test-Path -LiteralPath (Join-Path $repoRoot $_)) -or
                     @(& git ls-files -- $_).Count -gt 0
                 })
+            if ($seededFromRealIndex) {
+                # Keep stat-cache entries from the real index for snapshot paths, while resetting
+                # any staged or unmerged entries outside snapshotPaths back to HEAD so unrelated
+                # staged changes never leak into the snapshot tree.
+                $cachedChanges = @(& git -c core.quotePath=false diff-index --cached --name-only HEAD 2>$null)
+                $unmergedEntries = @(& git -c core.quotePath=false ls-files --unmerged 2>$null | ForEach-Object { ($_ -split "`t", 2)[1] } | Where-Object { $_ })
+                $outsideStaged = @(
+                    @($cachedChanges + $unmergedEntries) |
+                        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+                        Sort-Object -Unique |
+                        Where-Object { -not (Test-PathInSnapshotScope -RelativePath $_ -ScopePaths $snapshotPaths) }
+                )
+                if ($outsideStaged.Count -gt 200) {
+                    & git read-tree HEAD
+                    if ($LASTEXITCODE -ne 0) { throw "git read-tree exited with $LASTEXITCODE" }
+                }
+                elseif ($outsideStaged.Count -gt 0) {
+                    & git reset -q HEAD -- @outsideStaged
+                    if ($LASTEXITCODE -ne 0) {
+                        & git read-tree HEAD
+                        if ($LASTEXITCODE -ne 0) { throw "git read-tree exited with $LASTEXITCODE" }
+                    }
+                }
+            }
             if (-not $CommittedOnly) {
                 & git -c core.safecrlf=false add -A -- @snapshotPaths
                 if ($LASTEXITCODE -ne 0) { throw "git add exited with $LASTEXITCODE" }
@@ -544,8 +617,19 @@ try {
         $stepTimer = [Diagnostics.Stopwatch]::StartNew()
         & git worktree add --detach --no-checkout $snapshotRoot $snapshot | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "git worktree add exited with $LASTEXITCODE" }
-        & git -C $snapshotRoot sparse-checkout set --cone `
-            apps/desktop apps/relay src scripts bin native/mixdog-browser-import native/mixdog-computer native/mixdog-main-native native/mixdog-secure-desktop native/mixdog-window native/core packages apps/mobile LICENSES changelog | Out-Null
+        $sparsePaths = @(
+            'apps/desktop', 'src', 'scripts', 'bin',
+            'native/mixdog-browser-import', 'native/mixdog-computer',
+            'native/mixdog-main-native', 'native/mixdog-secure-desktop', 'native/mixdog-window',
+            'packages', 'LICENSES', 'changelog'
+        )
+        if ($PrepareOnly) {
+            $sparsePaths += @('apps/relay', 'native/core')
+        }
+        else {
+            $sparsePaths += @('native/core/crates', 'native/core/vendor/icu_collator', 'native/core/.cargo')
+        }
+        & git -C $snapshotRoot sparse-checkout set --cone @sparsePaths | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "git sparse-checkout exited with $LASTEXITCODE" }
         # `worktree add --no-checkout` leaves the directory empty. Defining the
         # sparse paths configures the index but does not materialize HEAD on every
@@ -561,29 +645,66 @@ try {
         New-DirectoryLink (Join-Path $snapshotRoot 'node_modules') (Join-Path $repoRoot 'node_modules')
         New-DirectoryLink (Join-Path $snapshotRoot 'apps\desktop\node_modules') (Join-Path $desktopDir 'node_modules')
         New-DirectoryLink (Join-Path $snapshotRoot 'apps\desktop\.cache') $realDesktopCache
-        $realRelayDir = Join-Path $repoRoot 'apps\relay'
-        if (Test-Path -LiteralPath $realRelayDir -PathType Container) {
-            New-DirectoryLink (Join-Path $snapshotRoot 'apps\relay\node_modules') (Join-Path $realRelayDir 'node_modules')
-            $realRelayPrecompress = Join-Path $realRelayDir '.web-precompress'
-            New-Item -ItemType Directory -Path $realRelayPrecompress -Force | Out-Null
-            New-DirectoryLink (Join-Path $snapshotRoot 'apps\relay\.web-precompress') $realRelayPrecompress
+        if ($PrepareOnly) {
+            $realRelayDir = Join-Path $repoRoot 'apps\relay'
+            if (Test-Path -LiteralPath $realRelayDir -PathType Container) {
+                New-DirectoryLink (Join-Path $snapshotRoot 'apps\relay\node_modules') (Join-Path $realRelayDir 'node_modules')
+                $realRelayPrecompress = Join-Path $realRelayDir '.web-precompress'
+                New-Item -ItemType Directory -Path $realRelayPrecompress -Force | Out-Null
+                New-DirectoryLink (Join-Path $snapshotRoot 'apps\relay\.web-precompress') $realRelayPrecompress
+            }
         }
         Save-Timing 'linkMs' $stepTimer
         # `out/` is deliberately NOT linked here. electron-builder collects the app
         # files itself and walks past a junction without descending into it, so a
         # linked build directory produced an app.asar with no out/main/index.js in
-        # it. The snapshot starts with no build output at all, and the deploy's own
-        # missing-artifact rule (dev-update-windows.ps1) rebuilds whatever the
-        # incremental plan would otherwise have skipped.
+        # it. The snapshot starts with no build output at all; unchanged Electron
+        # targets are seeded as real files from `.cache\dev-fast-direct-out` inside
+        # dev-update-windows.ps1 when their source hashes match.
 
         Write-Step 'checking the frozen copy compiles'
         $stepTimer = [Diagnostics.Stopwatch]::StartNew()
+        $tscCacheDir = Join-Path $realDesktopCache 'tsc'
+        $cachedBuildInfo = Join-Path $tscCacheDir 'node-snapshot.tsbuildinfo'
+        $compiles = $false
+        $typecheckOutput = @()
+        # Place tsbuildinfo in a local directory inside the snapshot (not through the .cache
+        # junction) so relative paths to src/main, src/preload, src/shared remain stable across
+        # mxsnap-<8hex> checkouts instead of invalidating incremental state every run, while
+        # still running tsc every deploy so node_modules declaration changes are always checked.
+        $localTscDir = Join-Path $snapshotRoot 'apps\desktop\.snap-tsc'
+        $localBuildInfo = Join-Path $localTscDir 'node.tsbuildinfo'
+        New-Item -ItemType Directory -Path $localTscDir -Force | Out-Null
+        if (Test-Path -LiteralPath $cachedBuildInfo -PathType Leaf) {
+            Copy-Item -LiteralPath $cachedBuildInfo -Destination $localBuildInfo -Force -ErrorAction SilentlyContinue
+        }
         Push-Location (Join-Path $snapshotRoot 'apps\desktop')
         try {
-            $typecheckOutput = @(& npm.cmd run typecheck:node 2>&1)
+            $tscBin = @(
+                (Join-Path $snapshotRoot 'apps\desktop\node_modules\.bin\tsc.cmd'),
+                (Join-Path $snapshotRoot 'node_modules\.bin\tsc.cmd')
+            ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+            if ($tscBin) {
+                $typecheckOutput = @(& $tscBin --noEmit --incremental --tsBuildInfoFile '.snap-tsc/node.tsbuildinfo' -p tsconfig.node.json 2>&1)
+            }
+            else {
+                $typecheckOutput = @(& npm.cmd run typecheck:node 2>&1)
+            }
             $compiles = $LASTEXITCODE -eq 0
         }
         finally { Pop-Location }
+        if ($compiles) {
+            try {
+                New-Item -ItemType Directory -Path $tscCacheDir -Force | Out-Null
+                if (Test-Path -LiteralPath $localBuildInfo -PathType Leaf) {
+                    $tmpBuildInfo = "$cachedBuildInfo.$PID.tmp"
+                    Copy-Item -LiteralPath $localBuildInfo -Destination $tmpBuildInfo -Force
+                    Move-Item -LiteralPath $tmpBuildInfo -Destination $cachedBuildInfo -Force
+                }
+            }
+            catch {}
+        }
+        Remove-Item -LiteralPath $localTscDir -Recurse -Force -ErrorAction SilentlyContinue
         Save-Timing 'snapshotTypecheckMs' $stepTimer
         if ($compiles) { break }
         if ($attempt -ge 3) {

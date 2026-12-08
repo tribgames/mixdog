@@ -81,6 +81,8 @@ struct Session {
     servers: Value,
     /// The `_meta` the session was opened or reopened with.
     meta: Value,
+    /// Optional cut-short `stopReason` repeated on subsequent `[mixdog-runtime]` recovery prompts (`remaining` more times).
+    remaining_stop: Option<(String, usize)>,
 }
 
 #[derive(Default)]
@@ -574,11 +576,22 @@ impl Agent {
                 self.say("stopping");
                 answer(&id, json!({ "stopReason": "cancelled", "usage": { "inputTokens": 33, "outputTokens": 7 } }));
             }
-            // Closes prompt with a cut-short stopReason while leaving a tool call open.
+            // Closes prompt with a cut-short stopReason while leaving a tool call open (and repeats the stopReason on
+            // subsequent recovery prompts so exhausted-recovery behavior can be asserted).
             "stopreason" => {
-                let reason = rest.trim();
+                let reason = rest.trim().to_owned();
+                self.session().remaining_stop = Some((reason.clone(), usize::MAX));
                 self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "sr1", "title": "Open work", "kind": "execute", "status": "in_progress" }));
                 self.say("partial");
+                answer(&id, json!({ "stopReason": reason }));
+            }
+            // Closes prompt with a cut-short stopReason `count` times, then completes normally with "recovered".
+            "stopreason_n" => {
+                let mut parts = rest.split_whitespace();
+                let count: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+                let reason = parts.next().unwrap_or("max_tokens").to_owned();
+                self.session().remaining_stop = Some((reason.clone(), count.saturating_sub(1)));
+                self.say("part1");
                 answer(&id, json!({ "stopReason": reason }));
             }
             // Permission request offering only allow_once and reject_always (no reject_once).
@@ -1171,8 +1184,24 @@ impl Agent {
                 log("canceldrain-sent");
                 self.session().muted = Some(id);
             }
-            // Mid-turn continuation prompt sent by Mixdog on a fresh session after rollover (or after a failed compaction).
+            // Mid-turn continuation prompt sent by Mixdog on a fresh session after rollover (or after a failed compaction),
+            // or a cut-short recovery prompt (`max_tokens` / `refusal`).
             "[mixdog-runtime]" | "<system-reminder>" if word == "[mixdog-runtime]" || text.contains("<active-turn-continuation>") => {
+                if word == "[mixdog-runtime]"
+                    && let Some((reason, remaining)) = self.session().remaining_stop.clone()
+                {
+                    if remaining > 0 {
+                        let next_remaining = if remaining == usize::MAX { usize::MAX } else { remaining - 1 };
+                        self.session().remaining_stop = Some((reason.clone(), next_remaining));
+                        self.say("partial");
+                        answer(&id, json!({ "stopReason": reason }));
+                    } else {
+                        self.session().remaining_stop = None;
+                        self.say("recovered");
+                        self.end(&id);
+                    }
+                    return;
+                }
                 let should_recompact = setting("FAKE_AGENT_RECOMPACT").filter(|recompact| {
                     if recompact.split_whitespace().count() == 2 {
                         return true;

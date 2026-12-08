@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -39,6 +39,19 @@ const MAX_ENTRIES: usize = 24;
 const DEFAULT_MAX_MB: f64 = 80.0;
 /// The debounce before a staged graph is written (`_scheduleDiskCodeGraphCacheFlush`).
 pub(super) const FLUSH_DELAY: Duration = Duration::from_millis(250);
+/// Default freshness window during which a warm verified root skips `try_fast_verify` unless a
+/// write notice invalidates it (`MIXDOG_CODE_GRAPH_FRESHNESS_MS`, 0 disables).
+pub(super) const DEFAULT_FRESHNESS_WINDOW: Duration = Duration::from_millis(1_500);
+/// Error string returned when an in-flight graph operation observes cooperative cancellation.
+pub(super) const CANCELLED_ERR: &str = "code_graph: cancelled";
+
+pub(super) fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+pub(super) fn check_cancelled(cancel: Option<&AtomicBool>) -> Result<(), String> {
+    if is_cancelled(cancel) { Err(CANCELLED_ERR.to_owned()) } else { Ok(()) }
+}
 /// A temp file younger than this may belong to a live writer (`ORPHAN_TMP_MIN_AGE_MS`).
 const ORPHAN_TMP_MIN_AGE: Duration = Duration::from_millis(120_000);
 
@@ -519,6 +532,13 @@ pub fn change_identities(paths: &[String]) -> Vec<Option<String>> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+struct VerifiedStamp {
+    instant: Instant,
+    #[cfg(test)]
+    clock_ms: Option<u64>,
+}
+
 pub struct GraphCache {
     catalog: DiskCatalog,
     max_bytes: u64,
@@ -527,6 +547,10 @@ pub struct GraphCache {
     /// `graph_heap_max_bytes` of real heap. A generation stays until a newer one of its root replaces it or the budget
     /// evicts it.
     graphs: Arc<Mutex<Vec<Held>>>,
+    /// Per held key, when it was last verified against disk; cleared immediately by write notices,
+    /// eviction, or `forget`.
+    verified_at: Mutex<HashMap<String, VerifiedStamp>>,
+    freshness_window: Duration,
     /// One single-flight coordinator per root: overlapping callers adopt the leader's published
     /// generation instead of reconciling sequentially, while different roots proceed independently.
     roots: Mutex<HashMap<String, Arc<RootFlight>>>,
@@ -960,6 +984,16 @@ fn env_count(name: &str, fallback: f64, min: f64) -> f64 {
     let parsed = std::env::var(name).ok().map(|raw| mixdog_js::string_to_number(&raw)).filter(|n| *n != 0.0 && !n.is_nan()).unwrap_or(fallback);
     parsed.max(min)
 }
+fn default_freshness_window() -> Duration {
+    match std::env::var("MIXDOG_CODE_GRAPH_FRESHNESS_MS") {
+        Ok(raw) => match raw.trim().parse::<u64>() {
+            Ok(ms) => Duration::from_millis(ms),
+            Err(_) => DEFAULT_FRESHNESS_WINDOW,
+        },
+        Err(_) => DEFAULT_FRESHNESS_WINDOW,
+    }
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
@@ -972,6 +1006,8 @@ impl GraphCache {
             max_bytes: ((mb * 1024.0 * 1024.0).floor() as u64).max(1024 * 1024),
             pending: Mutex::default(),
             graphs: Arc::default(),
+            verified_at: Mutex::default(),
+            freshness_window: default_freshness_window(),
             roots: Mutex::default(),
             ledger: Arc::new(Ledger::new()),
             generations: AtomicU64::new(0),
@@ -1036,7 +1072,8 @@ impl GraphCache {
             if total <= self.graph_heap_max_bytes && all.len() <= self.resident_max_entries {
                 break;
             }
-            all.remove(0);
+            let evicted = all.remove(0);
+            self.verified_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&evicted.key);
         }
     }
 
@@ -1053,12 +1090,29 @@ impl GraphCache {
         bytes + self.retired_bytes(all) <= self.graph_heap_max_bytes
     }
 
+    /// Wakes single-flight waiters so cancelled callers exit promptly instead of waiting for the
+    /// in-flight leader to finish.
+    pub(super) fn wake_waiters(&self) {
+        let flights: Vec<Arc<RootFlight>> =
+            self.roots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().cloned().collect();
+        for flight in flights {
+            let _state = flight.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            flight.cv.notify_all();
+        }
+    }
+
     /// Runs `work` under single-flight coordination for `flight`: at most one leader reconciles the
     /// root at a time, while concurrent callers sleep on `flight.cv` and directly adopt the leader's
     /// published generation whenever no newer ledger revision arrived after the leader took its
     /// snapshot. If a write arrived after the leader's snapshot, the waiter loops to lead a fresh
     /// reconcile so no write is ever missed.
-    fn single_flight(&self, flight: &Arc<RootFlight>, mut work: impl FnMut() -> (u64, Result<Arc<Graph>, String>, bool, u64)) -> Result<Arc<Graph>, String> {
+    fn single_flight(
+        &self,
+        flight: &Arc<RootFlight>,
+        cancel: Option<&AtomicBool>,
+        mut work: impl FnMut() -> (u64, Result<Arc<Graph>, String>, bool, u64),
+    ) -> Result<Arc<Graph>, String> {
+        check_cancelled(cancel)?;
         struct LeaderGuard<'a> {
             flight: &'a RootFlight,
             armed: bool,
@@ -1078,18 +1132,33 @@ impl GraphCache {
 
         let mut arrival_rev = self.ledger.revision();
         loop {
+            check_cancelled(cancel)?;
             let mut state = flight.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.in_flight {
+                if is_cancelled(cancel) {
+                    return Err(CANCELLED_ERR.to_owned());
+                }
                 let target = state.completed_flight + 1;
                 state.waiters += 1;
                 #[cfg(test)]
                 flight.cv.notify_all();
                 let waited = Instant::now();
+                let mut cancelled_while_waiting = false;
                 while state.completed_flight < target {
+                    if is_cancelled(cancel) {
+                        cancelled_while_waiting = true;
+                        break;
+                    }
                     state = flight.cv.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
                 note(|t| t.root_wait_ms += elapsed_ms(waited));
                 state.waiters -= 1;
+                if cancelled_while_waiting {
+                    if state.waiters == 0 {
+                        state.last = None;
+                    }
+                    return Err(CANCELLED_ERR.to_owned());
+                }
                 let adopted = state
                     .last
                     .as_ref()
@@ -1120,6 +1189,9 @@ impl GraphCache {
             let mut guard = LeaderGuard { flight, armed: true };
             let _turn = flight.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             note(|t| t.root_wait_ms += elapsed_ms(waited));
+            if is_cancelled(cancel) {
+                return Err(CANCELLED_ERR.to_owned());
+            }
             let (ledger_rev, result, retained, generation) = work();
             drop(_turn);
 
@@ -1127,7 +1199,7 @@ impl GraphCache {
             guard.armed = false;
             state.in_flight = false;
             state.completed_flight += 1;
-            if state.waiters > 0 {
+            if state.waiters > 0 && !(result.is_err() && is_cancelled(cancel)) {
                 state.last = Some(FlightOutcome { ledger_rev, result: result.clone(), retained, generation });
             } else {
                 state.last = None;
@@ -1144,26 +1216,42 @@ impl GraphCache {
     /// single-flight per root with waiter adoption (callers arriving during a reconcile adopt the generation the leader
     /// publishes instead of reconciling again sequentially); other roots proceed independently, and persistence happens
     /// after the call, outside this turn.
+    #[cfg(test)]
     pub(super) fn graph(&self, root: &Path, excluded: &[PathBuf]) -> Result<Lease, String> {
+        self.graph_with_cancel(root, excluded, None)
+    }
+
+    pub(super) fn graph_with_cancel(&self, root: &Path, excluded: &[PathBuf], cancel: Option<&AtomicBool>) -> Result<Lease, String> {
+        check_cancelled(cancel)?;
         let key = identity_key(root)?;
         if !excluded.is_empty() {
             let held = scoped_key(&key, excluded);
             let flight = self.root_flight(&held);
-            return self.single_flight(&flight, || self.reconcile_scoped(root, &key, &held, excluded)).map(|graph| Lease { graph });
+            return self.single_flight(&flight, cancel, || self.reconcile_scoped(root, &key, &held, excluded, cancel)).map(|graph| Lease { graph });
         }
         let flight = self.root_flight(&key);
-        self.single_flight(&flight, || self.reconcile(root, &key)).map(|graph| Lease { graph })
+        self.single_flight(&flight, cancel, || self.reconcile(root, &key, cancel)).map(|graph| Lease { graph })
     }
 
     /// Re-parses only `rels` (and/or re-links manifests when `force_relink` is set) against the
     /// current generation, without walking the project tree or hashing untouched files.
-    pub(super) fn reparse_files(&self, root: &Path, excluded: &[PathBuf], from: &Arc<Graph>, rels: &[String], force_relink: bool) -> Result<Lease, String> {
+    pub(super) fn reparse_files(
+        &self,
+        root: &Path,
+        excluded: &[PathBuf],
+        from: &Arc<Graph>,
+        rels: &[String],
+        force_relink: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Lease, String> {
+        check_cancelled(cancel)?;
         let key = identity_key(root)?;
         let held = if excluded.is_empty() { key.clone() } else { scoped_key(&key, excluded) };
         let flight = self.root_flight(&held);
         let waited = Instant::now();
         let _turn = flight.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         note(|t| t.root_wait_ms += elapsed_ms(waited));
+        check_cancelled(cancel)?;
         let hints = self.ledger.snapshot(&key);
         let base = self.current(&held).unwrap_or_else(|| from.clone());
         let base_key = key.trim_end_matches('/');
@@ -1179,8 +1267,10 @@ impl GraphCache {
             note(|t| t.retained = Some(true));
             return Ok(Lease { graph: base });
         }
-        let (graph, delta) = base.reparse_subset(&key, rels, &hints, force_relink, excluded.is_empty().then_some(self))?;
+        let (graph, delta) = base.reparse_subset(&key, rels, &hints, force_relink, excluded.is_empty().then_some(self), cancel)?;
+        check_cancelled(cancel)?;
         drop(base);
+        self.verified_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&held);
         let generation = if excluded.is_empty() { self.generations.fetch_add(1, Ordering::SeqCst) + 1 } else { 0 };
         let admitting = Instant::now();
         let kept = self.hold_with(held, graph.clone(), excluded.is_empty());
@@ -1238,17 +1328,94 @@ impl GraphCache {
         (Ok(graph), kept, generation)
     }
 
-    /// Attempts fast synchronous directory verification on an existing in-memory `base` graph.
-    /// Returns `Some(Ok(rels_to_reparse, resolver_ok))` when structure and ignore rules are
-    /// unchanged (avoiding a full `ignore::WalkBuilder` walk), or `None` when a full walk is needed.
-    fn try_fast_verify(&self, base: &Graph, key: &str, hints: &Receipts) -> Option<(Vec<String>, bool)> {
-        if base.incomplete() || base.source_stale() {
-            return None;
+    /// Overrides how long a warm root may skip directory re-verification between queries when no
+    /// write notice has arrived. `Duration::ZERO` disables the freshness window.
+    #[cfg(test)]
+    pub fn with_freshness_window(mut self, window: Duration) -> Self {
+        self.freshness_window = window;
+        self
+    }
+
+    fn now_stamp(&self) -> VerifiedStamp {
+        VerifiedStamp {
+            instant: Instant::now(),
+            #[cfg(test)]
+            clock_ms: self.clock_ms.as_ref().map(|clock| clock.load(Ordering::SeqCst)),
         }
-        let mut to_reparse = match base.verify_dir_snapshot()? {
-            FastVerify::Unchanged => Vec::new(),
-            FastVerify::Modified(rels) => rels,
-            FastVerify::FallbackFullWalk => return None,
+    }
+
+    fn stamp_elapsed(&self, stamp: VerifiedStamp) -> Duration {
+        #[cfg(test)]
+        if let (Some(clock), Some(then)) = (&self.clock_ms, stamp.clock_ms) {
+            return Duration::from_millis(clock.load(Ordering::SeqCst).saturating_sub(then));
+        }
+        stamp.instant.elapsed()
+    }
+
+    /// True when `base` for `held_key` was verified within [`Self::freshness_window`], is complete
+    /// and not source-stale, and already acknowledges every hint in `hints`.
+    fn is_within_freshness_window(&self, held_key: &str, base: &Graph, hints: &Receipts) -> bool {
+        if self.freshness_window.is_zero() || base.incomplete() || base.source_stale() {
+            return false;
+        }
+        if !hints.iter().all(|(identity, rev)| base.receipts.get(identity) == Some(rev)) {
+            return false;
+        }
+        let verified = self.verified_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        verified.get(held_key).is_some_and(|&stamp| self.stamp_elapsed(stamp) < self.freshness_window)
+    }
+
+    /// Records that `held_key` was verified against disk at `started` for `ledger_rev`, unless a
+    /// newer write notice arrived in the ledger meanwhile.
+    fn record_verified(&self, held_key: &str, started: VerifiedStamp, ledger_rev: u64) {
+        if self.freshness_window.is_zero() {
+            return;
+        }
+        let mut verified = self.verified_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.ledger.revision() == ledger_rev {
+            verified.insert(held_key.to_owned(), started);
+        }
+    }
+
+    /// Immediately clears the freshness timestamp for any root (and its scoped builds) affected by
+    /// `identity`, including nested roots when an ancestor directory file (e.g. `.gitignore` or a
+    /// workspace manifest) changes.
+    fn invalidate_freshness(&self, identity: &str) {
+        let mut verified = self.verified_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if identity == Ledger::UNKNOWN {
+            verified.clear();
+            return;
+        }
+        let parent = identity.rsplit_once('/').map(|(dir, _)| dir);
+        verified.retain(|held_key, _| {
+            let root_key = held_key.split('\u{0}').next().unwrap_or(held_key);
+            let root = root_key.trim_end_matches('/');
+            let inside_root = identity == root || identity.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'));
+            let ancestor_of_root = parent.is_some_and(|dir| {
+                if dir.is_empty() {
+                    identity.starts_with('/') && root.starts_with('/')
+                } else {
+                    root.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'))
+                }
+            });
+            !(inside_root || ancestor_of_root)
+        });
+    }
+
+    /// Attempts fast synchronous directory verification on an existing in-memory `base` graph.
+    /// Returns `Ok(Some((rels_to_reparse, resolver_ok)))` when structure and ignore rules are
+    /// unchanged (avoiding a full `ignore::WalkBuilder` walk), `Ok(None)` when a full walk is
+    /// needed, or `Err` when cancelled.
+    fn try_fast_verify(&self, base: &Graph, key: &str, hints: &Receipts, cancel: Option<&AtomicBool>) -> Result<Option<(Vec<String>, bool)>, String> {
+        check_cancelled(cancel)?;
+        if base.incomplete() || base.source_stale() {
+            return Ok(None);
+        }
+        let mut to_reparse = match base.verify_dir_snapshot(cancel) {
+            None | Some(FastVerify::FallbackFullWalk) => return Ok(None),
+            Some(FastVerify::Cancelled) => return Err(CANCELLED_ERR.to_owned()),
+            Some(FastVerify::Unchanged) => Vec::new(),
+            Some(FastVerify::Modified(rels)) => rels,
         };
         let base_key = key.trim_end_matches('/');
         for (identity, rev) in hints {
@@ -1256,43 +1423,65 @@ impl GraphCache {
                 continue;
             }
             if identity == Ledger::UNKNOWN {
-                return None;
+                return Ok(None);
             }
-            let rel = base.rel_for_identity(base_key, identity)?;
+            let Some(rel) = base.rel_for_identity(base_key, identity) else {
+                return Ok(None);
+            };
             if !to_reparse.iter().any(|r| r == rel) {
                 to_reparse.push(rel.to_owned());
             }
         }
+        check_cancelled(cancel)?;
         let resolver_ok = base.resolver_inputs_current();
-        Some((to_reparse, resolver_ok))
+        Ok(Some((to_reparse, resolver_ok)))
     }
 
     /// One refresh, inside the root's turn: the inventory of the tree, the base chosen once, the generation made over it
     /// and published. Returns `(ledger_rev, result, retained, generation)`.
-    fn reconcile(&self, root: &Path, key: &str) -> (u64, Result<Arc<Graph>, String>, bool, u64) {
+    fn reconcile(&self, root: &Path, key: &str, cancel: Option<&AtomicBool>) -> (u64, Result<Arc<Graph>, String>, bool, u64) {
         #[cfg(test)]
         self.reconciles.fetch_add(1, Ordering::SeqCst);
         // The hints before the inventory: a write noted after this snapshot is not acknowledged by this refresh, and one
         // noted before it has its bytes in the inventory that follows.
         let (ledger_rev, hints) = self.ledger.snapshot_with_rev(key);
-        if let Some(base) = self.current(key)
-            && let Some((to_reparse, resolver_ok)) = self.try_fast_verify(&base, key, &hints)
-        {
-            if to_reparse.is_empty() && resolver_ok {
+        if is_cancelled(cancel) {
+            return (ledger_rev, Err(CANCELLED_ERR.to_owned()), false, 0);
+        }
+        let started = self.now_stamp();
+        if let Some(base) = self.current(key) {
+            if self.is_within_freshness_window(key, &base, &hints) {
                 note(|t| t.retained = Some(true));
                 return (ledger_rev, Ok(base), true, 0);
             }
-            #[cfg(test)]
-            self.builds.fetch_add(1, Ordering::SeqCst);
-            let built = base.reparse_subset(key, &to_reparse, &hints, !resolver_ok, Some(self)).map(|(g, d)| (g, Some(d)));
-            let (res, retained, generation) = self.publish_whole(root, key, Some(base), built);
-            return (ledger_rev, res, retained, generation);
+            match self.try_fast_verify(&base, key, &hints, cancel) {
+                Err(err) => return (ledger_rev, Err(err), false, 0),
+                Ok(Some((to_reparse, resolver_ok))) => {
+                    if to_reparse.is_empty() && resolver_ok {
+                        self.record_verified(key, started, ledger_rev);
+                        note(|t| t.retained = Some(true));
+                        return (ledger_rev, Ok(base), true, 0);
+                    }
+                    #[cfg(test)]
+                    self.builds.fetch_add(1, Ordering::SeqCst);
+                    let built = base.reparse_subset(key, &to_reparse, &hints, !resolver_ok, Some(self), cancel).map(|(g, d)| (g, Some(d)));
+                    let (res, retained, generation) = self.publish_whole(root, key, Some(base), built);
+                    if retained && res.as_ref().is_ok_and(|g| !g.incomplete()) {
+                        self.record_verified(key, started, ledger_rev);
+                    }
+                    return (ledger_rev, res, retained, generation);
+                }
+                Ok(None) => {}
+            }
         }
-        let (entries, dir_snapshot) = match Graph::inventory_with_snapshot(root, key, &[]) {
+        let (entries, dir_snapshot) = match Graph::inventory_with_snapshot(root, key, &[], cancel) {
             Ok(pair) => pair,
             Err(err) => return (ledger_rev, Err(err), false, 0),
         };
-        let (res, retained, generation) = self.reconcile_over_meta(root, key, hints, entries, dir_snapshot);
+        let (res, retained, generation) = self.reconcile_over_meta(root, key, hints, entries, dir_snapshot, cancel);
+        if retained && res.as_ref().is_ok_and(|g| !g.incomplete()) {
+            self.record_verified(key, started, ledger_rev);
+        }
         (ledger_rev, res, retained, generation)
     }
 
@@ -1304,7 +1493,11 @@ impl GraphCache {
         hints: Receipts,
         entries: Vec<super::graph::Entry>,
         dir_snapshot: Option<Arc<DirSnapshot>>,
+        cancel: Option<&AtomicBool>,
     ) -> (Result<Arc<Graph>, String>, bool, u64) {
+        if is_cancelled(cancel) {
+            return (Err(CANCELLED_ERR.to_owned()), false, 0);
+        }
         let signature = inventory_signature(&entries);
         let base = self.current(key);
         if let Some(base) = &base
@@ -1319,8 +1512,8 @@ impl GraphCache {
         #[cfg(test)]
         self.builds.fetch_add(1, Ordering::SeqCst);
         let built = match &base {
-            Some(base) => base.refreshed(key, &entries, &hints, self, dir_snapshot),
-            None => Graph::first(root, key, &entries, &hints, self, dir_snapshot),
+            Some(base) => base.refreshed(key, &entries, &hints, self, dir_snapshot, cancel),
+            None => Graph::first(root, key, &entries, &hints, self, dir_snapshot, cancel),
         };
         self.publish_whole(root, key, base, built)
     }
@@ -1329,32 +1522,58 @@ impl GraphCache {
     /// under `held` and never written to the disk (the disk copy is the whole root's): the next call over the same scope
     /// refreshes it as a whole root's generation is refreshed, by the same fingerprints, hints and resolver inputs, instead
     /// of parsing every file again.
-    fn reconcile_scoped(&self, root: &Path, key: &str, held: &str, excluded: &[PathBuf]) -> (u64, Result<Arc<Graph>, String>, bool, u64) {
+    fn reconcile_scoped(
+        &self,
+        root: &Path,
+        key: &str,
+        held: &str,
+        excluded: &[PathBuf],
+        cancel: Option<&AtomicBool>,
+    ) -> (u64, Result<Arc<Graph>, String>, bool, u64) {
         #[cfg(test)]
         self.reconciles.fetch_add(1, Ordering::SeqCst);
         let (ledger_rev, hints) = self.ledger.snapshot_with_rev(key);
-        if let Some(base) = self.current(held)
-            && let Some((to_reparse, resolver_ok)) = self.try_fast_verify(&base, key, &hints)
-        {
-            if to_reparse.is_empty() && resolver_ok {
+        if is_cancelled(cancel) {
+            return (ledger_rev, Err(CANCELLED_ERR.to_owned()), false, 0);
+        }
+        let started = self.now_stamp();
+        if let Some(base) = self.current(held) {
+            if self.is_within_freshness_window(held, &base, &hints) {
                 note(|t| t.retained = Some(true));
                 return (ledger_rev, Ok(base), true, 0);
             }
-            #[cfg(test)]
-            self.builds.fetch_add(1, Ordering::SeqCst);
-            let graph = match base.reparse_subset(key, &to_reparse, &hints, !resolver_ok, None) {
-                Ok((g, _)) => g,
+            match self.try_fast_verify(&base, key, &hints, cancel) {
                 Err(err) => return (ledger_rev, Err(err), false, 0),
-            };
-            drop(base);
-            let kept = self.hold_with(held.to_owned(), graph.clone(), false);
-            note(|t| t.retained = Some(kept));
-            return (ledger_rev, Ok(graph), kept, 0);
+                Ok(Some((to_reparse, resolver_ok))) => {
+                    if to_reparse.is_empty() && resolver_ok {
+                        self.record_verified(held, started, ledger_rev);
+                        note(|t| t.retained = Some(true));
+                        return (ledger_rev, Ok(base), true, 0);
+                    }
+                    #[cfg(test)]
+                    self.builds.fetch_add(1, Ordering::SeqCst);
+                    let graph = match base.reparse_subset(key, &to_reparse, &hints, !resolver_ok, None, cancel) {
+                        Ok((g, _)) => g,
+                        Err(err) => return (ledger_rev, Err(err), false, 0),
+                    };
+                    drop(base);
+                    let kept = self.hold_with(held.to_owned(), graph.clone(), false);
+                    if kept && !graph.incomplete() {
+                        self.record_verified(held, started, ledger_rev);
+                    }
+                    note(|t| t.retained = Some(kept));
+                    return (ledger_rev, Ok(graph), kept, 0);
+                }
+                Ok(None) => {}
+            }
         }
-        let (entries, dir_snapshot) = match Graph::inventory_with_snapshot(root, key, excluded) {
+        let (entries, dir_snapshot) = match Graph::inventory_with_snapshot(root, key, excluded, cancel) {
             Ok(pair) => pair,
             Err(err) => return (ledger_rev, Err(err), false, 0),
         };
+        if is_cancelled(cancel) {
+            return (ledger_rev, Err(CANCELLED_ERR.to_owned()), false, 0);
+        }
         let signature = inventory_signature(&entries);
         let base = self.current(held);
         if let Some(base) = &base
@@ -1363,23 +1582,27 @@ impl GraphCache {
             && base.is_fresh()
         {
             base.adopt_dir_snapshot(dir_snapshot);
+            self.record_verified(held, started, ledger_rev);
             note(|t| t.retained = Some(true));
             return (ledger_rev, Ok(base.clone()), true, 0);
         }
         #[cfg(test)]
         self.builds.fetch_add(1, Ordering::SeqCst);
         let graph = match &base {
-            Some(base) => match base.refreshed(key, &entries, &hints, self, dir_snapshot) {
+            Some(base) => match base.refreshed(key, &entries, &hints, self, dir_snapshot, cancel) {
                 Ok((g, _)) => g,
                 Err(err) => return (ledger_rev, Err(err), false, 0),
             },
-            None => match Graph::scoped(root, key, &entries, dir_snapshot) {
+            None => match Graph::scoped(root, key, &entries, dir_snapshot, cancel) {
                 Ok(g) => g,
                 Err(err) => return (ledger_rev, Err(err), false, 0),
             },
         };
         drop(base);
         let kept = self.hold_with(held.to_owned(), graph.clone(), false);
+        if kept && !graph.incomplete() {
+            self.record_verified(held, started, ledger_rev);
+        }
         note(|t| t.retained = Some(kept));
         (ledger_rev, Ok(graph), kept, 0)
     }
@@ -1396,18 +1619,36 @@ impl GraphCache {
     /// What the rule needs is a graph's weight, which only a built graph has: the note of the root's last build
     /// (kept across restarts) gives it for the files the root has now, and no note for the current files means no
     /// speculative work: the first foreground query builds and records.
+    #[cfg(test)]
     pub(super) fn prewarm(&self, root: &Path) {
+        self.prewarm_with_cancel(root, None);
+    }
+
+    pub(super) fn prewarm_with_cancel(&self, root: &Path, cancel: Option<&AtomicBool>) {
+        if is_cancelled(cancel) {
+            return;
+        }
         let Ok(key) = identity_key(root) else { return };
         // The hints before the inventory, as a refresh takes them: the warm's refresh is made over this inventory, not a second walk.
-        let hints = self.ledger.snapshot(&key);
-        let Ok((entries, dir_snapshot)) = Graph::inventory_with_snapshot(root, &key, &[]) else { return };
+        let (ledger_rev, hints) = self.ledger.snapshot_with_rev(&key);
+        let started = self.now_stamp();
+        let Ok((entries, dir_snapshot)) = Graph::inventory_with_snapshot(root, &key, &[], cancel) else { return };
+        if is_cancelled(cancel) {
+            return;
+        }
         let signature = inventory_signature(&entries);
         let Some((noted, bytes)) = self.heap_note(&key) else { return };
         let admitted = noted == signature && self.admits(bytes, &self.graphs.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         if admitted {
             let flight = self.root_flight(&key);
             let _turn = flight.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _ = self.reconcile_over_meta(root, &key, hints, entries, dir_snapshot);
+            if is_cancelled(cancel) {
+                return;
+            }
+            let (res, retained, _) = self.reconcile_over_meta(root, &key, hints, entries, dir_snapshot, cancel);
+            if retained && res.as_ref().is_ok_and(|g| !g.incomplete()) {
+                self.record_verified(&key, started, ledger_rev);
+            }
         }
     }
 
@@ -1447,10 +1688,13 @@ impl GraphCache {
     }
 
     /// Write notices resolved when they were made ([`change_identities`]), in their order: a new revision of each identity,
-    /// and of [`Ledger::UNKNOWN`] for each without one.
+    /// and of [`Ledger::UNKNOWN`] for each without one. Clears affected freshness timestamps immediately so the next query
+    /// always verifies against disk.
     pub(super) fn note_identities<'a>(&self, identities: impl IntoIterator<Item = Option<&'a str>>) {
         for identity in identities {
-            self.ledger.note(identity.unwrap_or(Ledger::UNKNOWN));
+            let id = identity.unwrap_or(Ledger::UNKNOWN);
+            self.ledger.note(id);
+            self.invalidate_freshness(id);
         }
     }
 
@@ -1462,9 +1706,11 @@ impl GraphCache {
             match identity_key(Path::new(path)) {
                 Ok(identity) => {
                     self.ledger.note(&identity);
+                    self.invalidate_freshness(&identity);
                 }
                 Err(why) => {
                     self.ledger.note(Ledger::UNKNOWN);
+                    self.invalidate_freshness(Ledger::UNKNOWN);
                     unresolved.push((path.clone(), why));
                 }
             }
@@ -1550,6 +1796,7 @@ impl GraphCache {
     #[cfg(test)]
     pub(super) fn evict_all(&self) {
         self.graphs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        self.verified_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
     /// Takes a root's refresh turn, as a refresh in progress would.
@@ -1981,6 +2228,7 @@ impl GraphCache {
         }
         // The root's scoped builds go with it.
         self.graphs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|h| h.key != key && !h.key.starts_with(&scoped));
+        self.verified_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|held, _| held != key && !held.starts_with(&scoped));
         self.declined.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|held, _| held != key && !held.starts_with(&scoped));
         if self.heap_note(key).is_some() {
             let mut notes = self.heap_notes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

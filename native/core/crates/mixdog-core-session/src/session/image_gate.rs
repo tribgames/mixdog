@@ -108,6 +108,7 @@ pub fn covered(overlay: &ImageOverlay, ids: &[String], place: &Place) -> bool {
 #[derive(Default)]
 pub struct ImageGate {
     state: Mutex<GateState>,
+    pending: std::sync::atomic::AtomicBool,
     changed: tokio::sync::Notify,
 }
 
@@ -128,7 +129,22 @@ impl ImageGate {
     /// Close sending until [`Self::finish`]. Until the history has been read for its images the gate is `Checking` with no
     /// total ([`Self::scanned`]).
     pub fn begin(&self) {
+        self.pending.store(false, std::sync::atomic::Ordering::SeqCst);
         self.set(GateState::Checking { done: 0, total: 0 });
+    }
+
+    /// Close sending without starting the scan yet (a non-use open): promoted to a real scan on first use.
+    pub fn mark_pending(&self) {
+        self.pending.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.set(GateState::Checking { done: 0, total: 0 });
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.pending.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn take_pending(&self) -> bool {
+        self.pending.swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn progress(&self, progress: Progress) {

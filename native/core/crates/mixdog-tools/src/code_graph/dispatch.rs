@@ -3,9 +3,10 @@
 #![allow(clippy::disallowed_methods, reason = "blocking filesystem reads; the whole call runs on the graph helper's build thread (engine::GraphEngine::query)")]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use super::args::Args;
-use super::cache::{GraphCache, Lease};
+use super::cache::{GraphCache, Lease, check_cancelled, is_cancelled};
 use super::federation::{TrustSnapshot, drop_cwd_anchors, plan_federation, run_federation};
 use super::graph::Graph;
 use super::modes::{self, Ctx};
@@ -62,6 +63,7 @@ pub(super) struct Env<'a> {
     pub trust: &'a TrustSnapshot,
     pub cache: &'a GraphCache,
     pub session_cwd: &'a Path,
+    pub cancel: Option<&'a AtomicBool>,
 }
 
 pub(super) fn run(args: &Args, default_cwd: &Path, env: &Env<'_>) -> Result<Answer, String> {
@@ -69,6 +71,7 @@ pub(super) fn run(args: &Args, default_cwd: &Path, env: &Env<'_>) -> Result<Answ
 }
 
 /// `runCodeGraphWork`: `symbols[]` and `files[]` fan out into `# <mode> <item>` sections.
+#[allow(clippy::too_many_arguments, reason = "internal section fanout dispatcher")]
 fn answer_sections(
     mode: &str,
     args: &Args,
@@ -77,11 +80,16 @@ fn answer_sections(
     root: &PathBuf,
     graph: &Lease,
     needs_full_graph: Option<&std::cell::Cell<bool>>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Section, String> {
+    check_cancelled(cancel)?;
     let mode = if mode == "symbols" && args.body == Some(true) && !args.symbol_list().is_empty() { "find_symbol" } else { mode };
     let batch_mode = if mode == "search" { "symbol_search" } else { mode };
     // A mode's failure fails the call; inside a fan-out it is that section's `Error:` body (`_fanoutSections`).
-    let raw = |a: &Args| -> Result<Section, String> { answer(mode, a, base, default_cwd, root, graph, needs_full_graph).map(Section::whole) };
+    let raw = |a: &Args| -> Result<Section, String> {
+        check_cancelled(cancel)?;
+        answer(mode, a, base, default_cwd, root, graph, needs_full_graph).map(Section::whole)
+    };
     let caught = |section: Result<Section, String>| section.unwrap_or_else(|e| Section::whole(format!("Error: {e}")));
     // `files` scopes the symbol modes: one entry becomes the anchor, several fan out per file.
     let scope_files = if BATCHABLE.contains(&batch_mode) && args.file.as_deref().is_none_or(|f| f.trim().is_empty()) { args.file_list() } else { Vec::new() };
@@ -89,7 +97,7 @@ fn answer_sections(
         match scope_files.as_slice() {
             [] => raw(a),
             [only] => raw(&a.with_file(only)),
-            many => Ok(fanout(many, |f| format!("file {f}"), |f| caught(raw(&a.with_file(f))))),
+            many => fanout(many, cancel, |f| format!("file {f}"), |f| caught(raw(&a.with_file(f)))),
         }
     };
     if BATCHABLE.contains(&batch_mode) {
@@ -98,7 +106,7 @@ fn answer_sections(
             [] => {}
             [only] if args.symbol.as_deref() == Some(only.as_str()) => {}
             [only] => return one(&args.with_symbol(only)),
-            many => return Ok(fanout(many, |s| format!("{batch_mode} {s}"), |s| caught(one(&args.with_symbol(s))))),
+            many => return fanout(many, cancel, |s| format!("{batch_mode} {s}"), |s| caught(one(&args.with_symbol(s)))),
         }
     }
     if FILE_BATCHABLE.contains(&batch_mode) {
@@ -107,7 +115,7 @@ fn answer_sections(
             [] => {}
             [only] if args.file.as_deref() == Some(only.as_str()) => {}
             [only] => return one(&args.with_file(only)),
-            many => return Ok(fanout(many, |f| format!("{batch_mode} {f}"), |f| caught(one(&args.with_file(f))))),
+            many => return fanout(many, cancel, |f| format!("{batch_mode} {f}"), |f| caught(one(&args.with_file(f)))),
         }
     }
     one(args)
@@ -122,14 +130,17 @@ fn load_project_graph(
     anchors: &[String],
     base: &Path,
     reparsed: &mut std::collections::HashSet<String>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Lease, String> {
-    let mut graph = cache.graph(root, excluded)?;
+    check_cancelled(cancel)?;
+    let mut graph = cache.graph_with_cancel(root, excluded, cancel)?;
+    check_cancelled(cancel)?;
     if !anchors.is_empty() {
         let anchor_rels: Vec<String> = anchors.iter().map(|a| abs_from(base, a)).filter(|p| !p.is_dir()).map(|p| display_rel(&p, root)).collect();
         if !graph.verify_nodes(&anchor_rels) {
             let stale = graph.stale_files();
             reparsed.extend(stale.iter().cloned());
-            graph = cache.reparse_files(root, excluded, &graph.graph, &stale, false)?;
+            graph = cache.reparse_files(root, excluded, &graph.graph, &stale, false, cancel)?;
         }
     }
     Ok(graph)
@@ -137,6 +148,7 @@ fn load_project_graph(
 
 /// One call. `excluded` are nested project roots a federated child must not re-index.
 pub(super) fn run_scoped(args: &Args, default_cwd: &Path, env: &Env<'_>, excluded: &[PathBuf]) -> Result<Answer, String> {
+    check_cancelled(env.cancel)?;
     let base = match &args.cwd {
         Some(c) => abs_from(default_cwd, c),
         None => default_cwd.to_path_buf(),
@@ -171,6 +183,7 @@ pub(super) fn run_scoped(args: &Args, default_cwd: &Path, env: &Env<'_>, exclude
     if plan.active
         && let Some(federated) = run_federation(&plan, &args, &base, env, &dependency_roots)
     {
+        check_cancelled(env.cancel)?;
         return Ok(federated);
     }
     let mut root = base.clone();
@@ -242,12 +255,12 @@ pub(super) fn run_scoped(args: &Args, default_cwd: &Path, env: &Env<'_>, exclude
     let mut relinked = false;
 
     let built = match scoped_files.as_deref() {
-        Some(files) => Graph::build_files(&root, files)?,
+        Some(files) => Graph::build_files(&root, files, env.cancel)?,
         None => None,
     };
     let (mut graph, mut file_only) = match built {
         Some(g) => (Lease::alone(std::sync::Arc::new(g)), true),
-        None => (load_project_graph(env.cache, &root, excluded, &anchors, &base, &mut reparsed)?, false),
+        None => (load_project_graph(env.cache, &root, excluded, &anchors, &base, &mut reparsed, env.cancel)?, false),
     };
 
     // Structural state machine per call:
@@ -257,8 +270,10 @@ pub(super) fn run_scoped(args: &Args, default_cwd: &Path, env: &Env<'_>, exclude
     // - A file-only graph transitions at most once to the full project graph if the answer needs
     //   project-wide facts (outside-scope declarations, full node count, or casing hints).
     let (_graph, section, warnings) = loop {
+        check_cancelled(env.cancel)?;
         let needs_full_graph = std::cell::Cell::new(false);
-        let section = answer_sections(mode, &args, &base, default_cwd, &root, &graph, file_only.then_some(&needs_full_graph))?;
+        let section = answer_sections(mode, &args, &base, default_cwd, &root, &graph, file_only.then_some(&needs_full_graph), env.cancel)?;
+        check_cancelled(env.cancel)?;
         let stale = if graph.source_stale() { graph.stale_files() } else { Vec::new() };
         let stale_manifests = if !file_only { graph.stale_resolver_inputs() } else { Vec::new() };
 
@@ -279,9 +294,9 @@ pub(super) fn run_scoped(args: &Args, default_cwd: &Path, env: &Env<'_>, exclude
         if !to_reparse.is_empty() || do_relink || newly_dropped {
             if !to_reparse.is_empty() || do_relink {
                 graph = if file_only {
-                    Lease::alone(graph.reparse_subset_standalone(&to_reparse)?)
+                    Lease::alone(graph.reparse_subset_standalone(&to_reparse, env.cancel)?)
                 } else {
-                    env.cache.reparse_files(&root, excluded, &graph.graph, &to_reparse, do_relink)?
+                    env.cache.reparse_files(&root, excluded, &graph.graph, &to_reparse, do_relink, env.cancel)?
                 };
             }
             if !dropped.is_empty() {
@@ -295,7 +310,7 @@ pub(super) fn run_scoped(args: &Args, default_cwd: &Path, env: &Env<'_>, exclude
             reparsed.clear();
             dropped.clear();
             relinked = false;
-            graph = load_project_graph(env.cache, &root, excluded, &anchors, &base, &mut reparsed)?;
+            graph = load_project_graph(env.cache, &root, excluded, &anchors, &base, &mut reparsed, env.cancel)?;
             continue;
         }
 
@@ -367,11 +382,15 @@ fn split_disclaimer(body: &str) -> (Option<&str>, &str) {
 
 /// One `# header` section per item, joined by a blank line (`_fanoutSections`): a section that
 /// is an error body, or itself incomplete, makes the whole answer incomplete.
-fn fanout<T>(items: &[T], header: impl Fn(&T) -> String, run: impl Fn(&T) -> Section) -> Section {
+fn fanout<T>(items: &[T], cancel: Option<&AtomicBool>, header: impl Fn(&T) -> String, run: impl Fn(&T) -> Section) -> Result<Section, String> {
     let mut complete = true;
     let mut parts: Vec<(String, String)> = Vec::new();
     for item in items {
+        check_cancelled(cancel)?;
         let part = run(item);
+        if is_cancelled(cancel) {
+            return Err(super::cache::CANCELLED_ERR.to_owned());
+        }
         complete &= part.complete && !is_error_body(&part.text);
         parts.push((header(item), part.text));
     }
@@ -403,7 +422,7 @@ fn fanout<T>(items: &[T], header: impl Fn(&T) -> String, run: impl Fn(&T) -> Sec
         Some(disc) => format!("{disc}\n\n{joined}"),
         None => joined,
     };
-    Section { text, complete }
+    Ok(Section { text, complete })
 }
 
 fn answer(

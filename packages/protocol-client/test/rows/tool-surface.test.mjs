@@ -35,7 +35,9 @@ test('git batches aggregate without falling through to unknown tools', () => {
 });
 
 test('agent spawn and terminal result use distinct lifecycle labels', () => {
+  assert.equal(formatToolActionHeader('agent', { action: 'spawn', tag: 'review' }), 'Called 1 agent');
   assert.equal(formatToolActionHeader('agent', { type: 'spawn', tag: 'review' }), 'Called 1 agent');
+  assert.equal(formatToolActionHeader('agent', { action: 'status', tag: 'review' }), 'Checked 1 agent');
   assert.equal(
     formatToolActionHeader('agent', { type: 'result', status: 'completed', task_id: 'task-agent-1' }),
     'Completed 1 agent'

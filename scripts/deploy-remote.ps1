@@ -18,9 +18,10 @@
       the artifact is kept; without such a run only the renderer is deployed and
       exact manual steps are printed
     - fresh local renderer output is reused
-    - FastDirect completes every local build from the frozen snapshot BEFORE any
-      VPS upload or swap starts, so a failed build never leaves phone and desktop
-      on different builds
+    - FastDirect overlaps dev-VPS preparation (manifest, delta, archive, staging
+      upload) with local builds, and waits for every local build and pre-swap check
+      to succeed BEFORE swapping the dev VPS, so a failed build never leaves phone
+      and desktop on different builds
   The FastDirect swap stays LAST and returns immediately at detached worker
   hand-off (before the app and daemon restart); the detached worker owns receipt
   completion and frozen snapshot clean-up.
@@ -54,19 +55,49 @@ $desktopDir = Join-Path $repo 'apps\desktop'
 $relayDir = Join-Path $repo 'apps\relay'
 $pwshExe = Join-Path $PSHOME 'pwsh.exe'
 $deployStatePath = Join-Path $relayDir '.cache\deploy-dev-state.json'
-$deployPlanPath = Join-Path $relayDir '.cache\deploy-dev-plan.json'
+$deployPlanPath = Join-Path $relayDir ('.cache\deploy-dev-plan-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
 $deployReceiptHelper = Join-Path $desktopDir 'scripts\deploy-receipt.mjs'
 $snapshotScript = Join-Path $desktopDir 'scripts\dev-fast-snapshot.ps1'
 $resolvedReceiptPath = if ($ReceiptPath) { $ReceiptPath } else { Join-Path $env:USERPROFILE '.mixdog\data\dev-fast-deploy.json' }
 
-function Resolve-CargoGate {
-    if ($env:MIXDOG_CARGO_GATE) { return $env:MIXDOG_CARGO_GATE }
-    # A build drive apart from the system drive comes first.
-    foreach ($drive in ([IO.DriveInfo]::GetDrives() | Where-Object DriveType -eq 'Fixed' | ForEach-Object Name | Sort-Object -Descending)) {
-        $candidate = Join-Path $drive 'mixdog-build\tools\cargo-gate.ps1'
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+function Assert-DevRelayTarget([object]$Target) {
+    $domain = [string]$Target.domain
+    $port = [int]$Target.port
+    $installDir = [string]$Target.installDir
+    $dataDir = [string]$Target.dataDir
+    $serviceName = [string]$Target.serviceName
+    if ([string]::Equals($domain, '192-255-139-161.sslip.io', [StringComparison]::OrdinalIgnoreCase) -or
+        ($env:RELAY_DOMAIN -and [string]::Equals($domain, $env:RELAY_DOMAIN.Trim(), [StringComparison]::OrdinalIgnoreCase)) -or
+        $port -eq 443 -or
+        $installDir -eq '/opt/mixdog-relay' -or
+        $dataDir -eq '/var/lib/mixdog-relay' -or
+        $serviceName -eq 'mixdog-relay') {
+        throw "Refusing to target production relay ($domain`:$port / $installDir); production is published only by release CI."
     }
-    return ''
+}
+
+function Invoke-ProcessAsync {
+    param(
+        [string]$FilePath,
+        [string[]]$ArgumentList,
+        [string]$WorkingDirectory
+    )
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $FilePath
+    $psi.WorkingDirectory = $WorkingDirectory
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    foreach ($arg in $ArgumentList) { [void]$psi.ArgumentList.Add($arg) }
+    $proc = [System.Diagnostics.Process]::new()
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    return [pscustomobject]@{
+        Process    = $proc
+        StdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        StderrTask = $proc.StandardError.ReadToEndAsync()
+    }
 }
 
 function Invoke-ReceiptHelper {
@@ -101,31 +132,115 @@ $relaySources = @('native/core/crates/mixdog-relay', 'native/core/crates/mixdog-
     'native/core/vendor/icu_collator', 'native/core/Cargo.toml', 'native/core/Cargo.lock')
 function Get-RelayBinaryDir([string]$cacheDir, [string]$gitRepo = $repo) {
     $sources = $relaySources
-    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { return $null }
+    $ghCmd = Get-Command gh -ErrorAction SilentlyContinue
+    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+    if (-not $ghCmd -or -not $gitCmd) { return $null }
     Push-Location $gitRepo
     try {
         if (git ls-files --others --exclude-standard -- @sources) { return $null }
-        git fetch --quiet origin main 2>$null
-        $runs = @()
-        foreach ($workflow in 'mixdogd-build.yml', 'deploy.yml', 'linux-desktop-verify.yml') {
-            $runs += @(& gh run list --workflow $workflow --status success --limit 15 `
-                    --json 'databaseId,headSha,createdAt,workflowName' 2>$null | ConvertFrom-Json)
-        }
-        foreach ($run in ($runs | Sort-Object { [datetime]$_.createdAt } -Descending)) {
-            $target = Join-Path $cacheDir "relay-binary-$($run.databaseId)"
-            $buildInfo = Join-Path $target 'relay-build.json'
-            if (-not (Test-Path -LiteralPath (Join-Path $target 'mixdog-relay'))) {
-                & gh run download $run.databaseId --name mixdog-relay-x86_64-unknown-linux-gnu --dir $target 2>$null
-                if ($LASTEXITCODE -ne 0) { continue }
+        $workflows = @('mixdogd-build.yml', 'deploy.yml', 'linux-desktop-verify.yml')
+        $handles = [ordered]@{}
+        $fetchHandle = $null
+        $runsById = @{}
+        try {
+            # Run git fetch and all 3 gh run list workflow queries concurrently.
+            $fetchHandle = Invoke-ProcessAsync -FilePath $gitCmd.Source `
+                -ArgumentList @('fetch', '--quiet', 'origin', 'main') -WorkingDirectory $gitRepo
+            foreach ($workflow in $workflows) {
+                $handles[$workflow] = Invoke-ProcessAsync -FilePath $ghCmd.Source `
+                    -ArgumentList @('run', 'list', '--workflow', $workflow, '--status', 'success', '--limit', '15',
+                        '--json', 'databaseId,headSha,createdAt,workflowName') `
+                    -WorkingDirectory $gitRepo
             }
-            if (-not (Test-Path -LiteralPath $buildInfo)) { continue }
-            $builtSha = & node (Join-Path $PSScriptRoot 'relay-artifact.mjs') verify $target x86_64-unknown-linux-gnu 2>$null
-            if ($LASTEXITCODE -ne 0 -or -not $builtSha) { continue }
+            $fetchHandle.Process.WaitForExit()
+            [void]$fetchHandle.StdoutTask.GetAwaiter().GetResult()
+            [void]$fetchHandle.StderrTask.GetAwaiter().GetResult()
+            foreach ($workflow in $workflows) {
+                $handle = $handles[$workflow]
+                $handle.Process.WaitForExit()
+                $stdout = $handle.StdoutTask.GetAwaiter().GetResult()
+                [void]$handle.StderrTask.GetAwaiter().GetResult()
+                if ($handle.Process.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($stdout)) { continue }
+                try {
+                    foreach ($item in @($stdout | ConvertFrom-Json)) {
+                        if (-not $item -or -not $item.databaseId) { continue }
+                        $idKey = [string]$item.databaseId
+                        if ($runsById.ContainsKey($idKey)) { continue }
+                        $runsById[$idKey] = [pscustomobject]@{
+                            databaseId   = $item.databaseId
+                            headSha      = [string]$item.headSha
+                            createdAt    = [datetime]$item.createdAt
+                            workflowName = [string]$item.workflowName
+                            workflow     = $workflow
+                        }
+                    }
+                }
+                catch {}
+            }
+        }
+        finally {
+            if ($fetchHandle -and $fetchHandle.Process) { $fetchHandle.Process.Dispose() }
+            foreach ($handle in $handles.Values) {
+                if ($handle -and $handle.Process) { $handle.Process.Dispose() }
+            }
+        }
+        if ($runsById.Count -eq 0) { return $null }
+
+        $sortedRuns = @($runsById.Values | Sort-Object createdAt -Descending)
+        $artifactTool = Join-Path $PSScriptRoot 'relay-artifact.mjs'
+        $verifyCandidate = {
+            param([string]$targetDir)
+            if (-not (Test-Path -LiteralPath (Join-Path $targetDir 'relay-build.json') -PathType Leaf)) { return $false }
+            $builtSha = & node $artifactTool verify $targetDir x86_64-unknown-linux-gnu 2>$null
+            if ($LASTEXITCODE -ne 0 -or -not $builtSha) { return $false }
             git cat-file -e "$builtSha^{commit}" 2>$null
-            if ($LASTEXITCODE -ne 0) { continue }
+            if ($LASTEXITCODE -ne 0) { return $false }
             git diff --quiet $builtSha -- @sources
+            return ($LASTEXITCODE -eq 0)
+        }
+
+        # Pre-filter and rank candidates before downloading:
+        # 1. Already cached locally (zero network)
+        # 2. headSha matches local relay sources via git diff --quiet
+        # 3. Fallback for workflows whose built provenance can differ from headSha
+        #    (mixdogd-build.yml -f ref=..., deploy.yml version bump commits, or unknown headSha)
+        $shaStatus = @{}
+        $headMatchRuns = [System.Collections.Generic.List[object]]::new()
+        $fallbackRuns = [System.Collections.Generic.List[object]]::new()
+        foreach ($run in $sortedRuns) {
+            $target = Join-Path $cacheDir "relay-binary-$($run.databaseId)"
+            if (Test-Path -LiteralPath (Join-Path $target 'mixdog-relay') -PathType Leaf) {
+                if (& $verifyCandidate $target) { return $target }
+                continue
+            }
+            $headSha = $run.headSha
+            $status = 'missing'
+            if ($headSha) {
+                if (-not $shaStatus.ContainsKey($headSha)) {
+                    git cat-file -e "$headSha^{commit}" 2>$null
+                    if ($LASTEXITCODE -ne 0) {
+                        $shaStatus[$headSha] = 'missing'
+                    }
+                    else {
+                        git diff --quiet $headSha -- @sources
+                        $shaStatus[$headSha] = if ($LASTEXITCODE -eq 0) { 'match' } else { 'diff' }
+                    }
+                }
+                $status = $shaStatus[$headSha]
+            }
+            if ($status -eq 'match') {
+                $headMatchRuns.Add($run)
+            }
+            elseif ($status -eq 'missing' -or $run.workflow -in @('mixdogd-build.yml', 'deploy.yml')) {
+                $fallbackRuns.Add($run)
+            }
+        }
+
+        foreach ($run in (@($headMatchRuns) + @($fallbackRuns))) {
+            $target = Join-Path $cacheDir "relay-binary-$($run.databaseId)"
+            & gh run download $run.databaseId --name mixdog-relay-x86_64-unknown-linux-gnu --dir $target 2>$null
             if ($LASTEXITCODE -ne 0) { continue }
-            return $target
+            if (& $verifyCandidate $target) { return $target }
         }
     }
     finally {
@@ -243,23 +358,19 @@ $rootDeployPlanner = Join-Path $relayDir 'scripts\deploy-plan.mjs'
 $devTargetOutput = & node $rootDeployPlanner --action=dev-target
 if ($LASTEXITCODE -ne 0) { throw "dev relay target guard refused deployment (exit $LASTEXITCODE)" }
 $devTarget = $devTargetOutput | Out-String | ConvertFrom-Json
-if ([string]::Equals([string]$devTarget.domain, '192-255-139-161.sslip.io', [StringComparison]::OrdinalIgnoreCase) -or
-    ($env:RELAY_DOMAIN -and [string]::Equals([string]$devTarget.domain, $env:RELAY_DOMAIN.Trim(), [StringComparison]::OrdinalIgnoreCase)) -or
-    [int]$devTarget.port -eq 443 -or
-    [string]$devTarget.installDir -eq '/opt/mixdog-relay' -or
-    [string]$devTarget.dataDir -eq '/var/lib/mixdog-relay' -or
-    [string]$devTarget.serviceName -eq 'mixdog-relay') {
-    throw "Refusing to target production relay ($($devTarget.domain):$($devTarget.port) / $($devTarget.installDir)); production is published only by release CI."
-}
+Assert-DevRelayTarget $devTarget
 Step "dev relay target: $($devTarget.origin) (service $($devTarget.serviceName), dir $($devTarget.installDir))"
 
-$cargoGate = Resolve-CargoGate
 $snapshotRoot = ''
 $snapshotInfoPath = ''
 $snapshotTimings = $null
 $snapshotHandedOff = $false
 $earlyCoreBuild = $null
-$vpsTimingsPath = Join-Path $env:TEMP ("mxvps-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
+$vpsPrepPs = $null
+$vpsPrepAsync = $null
+$remoteNeedsCleanup = $false
+$localArchive = ''
+$remoteStageRoot = ''
 $vpsSteps = [ordered]@{}
 $vpsSummary = [ordered]@{
     deployed        = $false
@@ -392,13 +503,32 @@ try {
         $vpsSummary['relayChanged'] = $false
     }
 
-    if ($deployPlan.rendererBuild) {
+    $needsMinifiedRendererRebuild = [bool]$deployPlan.rendererBuild
+    if (-not $needsMinifiedRendererRebuild -and $deployPlan.rendererChanged) {
+        $rendererModeMarker = Join-Path $workDesktopDir 'out\.renderer-build-mode.json'
+        $reusableMinified = $false
+        if (Test-Path -LiteralPath $rendererModeMarker -PathType Leaf) {
+            try {
+                $marker = Get-Content -LiteralPath $rendererModeMarker -Raw | ConvertFrom-Json
+                $reusableMinified = ($marker.minified -eq $true)
+            }
+            catch {}
+        }
+        if (-not $reusableMinified) {
+            Step 'existing desktop renderer output lacks minified provenance; rebuilding minified renderer'
+            $needsMinifiedRendererRebuild = $true
+        }
+    }
+
+    if ($needsMinifiedRendererRebuild) {
         Step 'building changed desktop renderer only'
         $rendererSw = [Diagnostics.Stopwatch]::StartNew()
         Push-Location $workDesktopDir
         try {
             $previousTargets = $env:MIXDOG_ELECTRON_BUILD_TARGETS
+            $previousUnminified = $env:MIXDOG_DEV_UNMINIFIED
             $env:MIXDOG_ELECTRON_BUILD_TARGETS = 'renderer'
+            Remove-Item Env:MIXDOG_DEV_UNMINIFIED -ErrorAction SilentlyContinue
             & npx.cmd electron-vite build
             if ($LASTEXITCODE -ne 0) { throw "renderer build exited with $LASTEXITCODE" }
         }
@@ -408,6 +538,12 @@ try {
             }
             else {
                 $env:MIXDOG_ELECTRON_BUILD_TARGETS = $previousTargets
+            }
+            if ($null -eq $previousUnminified) {
+                Remove-Item Env:MIXDOG_DEV_UNMINIFIED -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:MIXDOG_DEV_UNMINIFIED = $previousUnminified
             }
             Pop-Location
         }
@@ -422,8 +558,22 @@ try {
     if ($deployPlan.stageRenderer) {
         Step 'staging changed web renderer beside the relay'
         $stageSw = [Diagnostics.Stopwatch]::StartNew()
-        npm run stage:web --prefix $workRelayDir
-        if ($LASTEXITCODE -ne 0) { throw "stage:web exited with $LASTEXITCODE" }
+        $previousFastBrotli = $env:MIXDOG_DEV_VPS_FAST_BROTLI
+        try {
+            if ([string]::IsNullOrWhiteSpace($previousFastBrotli)) {
+                $env:MIXDOG_DEV_VPS_FAST_BROTLI = '1'
+            }
+            npm run stage:web --prefix $workRelayDir
+            if ($LASTEXITCODE -ne 0) { throw "stage:web exited with $LASTEXITCODE" }
+        }
+        finally {
+            if ($null -eq $previousFastBrotli) {
+                Remove-Item Env:MIXDOG_DEV_VPS_FAST_BROTLI -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:MIXDOG_DEV_VPS_FAST_BROTLI = $previousFastBrotli
+            }
+        }
         $stageSw.Stop()
         $vpsSteps['stageWebMs'] = [math]::Round($stageSw.Elapsed.TotalMilliseconds)
     }
@@ -439,18 +589,20 @@ try {
             })
     }
 
-    $vpsDeployScript = {
-        param($relayDir, $SshHost, $devTarget, $version, $includeRenderer, $desktopVersion, $relayBinaryDir, $uploadRelay, $nativeDir, $planOnly, $cargoGate, $pwshExe, $timingsOutPath)
+    # Stage 1: prepare renderer delta, package upload archive, and SCP to an isolated
+    # per-deploy remote staging root only. Never touches the live dev VPS install dir,
+    # systemd service, or any other concurrent deploy's staging files, so it can overlap
+    # safely with FastDirect -BuildOnly.
+    $vpsPrepScript = {
+        param($relayDir, $SshHost, $devTarget, $version, $includeRenderer, $desktopVersion, $relayBinaryDir, $uploadRelay, $planOnly, $localArchive, $remoteStageRoot)
         $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $false
         $domain = [string]$devTarget.domain
         $port = [int]$devTarget.port
         $origin = [string]$devTarget.origin
         $installDir = [string]$devTarget.installDir
         $dataDir = [string]$devTarget.dataDir
         $serviceName = [string]$devTarget.serviceName
-        $uploadDir = [string]$devTarget.uploadDir
-        $uploadArchive = [string]$devTarget.uploadArchive
-        $remoteToolPath = [string]$devTarget.remoteTool
         $deployScriptRel = [string]$devTarget.deployScript
         if ([string]::Equals($domain, '192-255-139-161.sslip.io', [StringComparison]::OrdinalIgnoreCase) -or
             ($env:RELAY_DOMAIN -and [string]::Equals($domain, $env:RELAY_DOMAIN.Trim(), [StringComparison]::OrdinalIgnoreCase)) -or
@@ -458,12 +610,18 @@ try {
             $installDir -eq '/opt/mixdog-relay' -or $dataDir -eq '/var/lib/mixdog-relay' -or $serviceName -eq 'mixdog-relay') {
             throw "Refusing to write to production relay ($domain`:$port / $installDir); local deploys target only the dev relay."
         }
-        $tgz = Join-Path $env:TEMP 'mixdog-relay-dev-upload.tgz'
+        if ([string]$remoteStageRoot -notmatch '^/tmp/mixdog-relay-dev-stage-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$') {
+            throw "Refusing unexpected remote staging path: '$remoteStageRoot'"
+        }
+        $uploadDir = "$remoteStageRoot/upload"
+        $uploadArchive = "$remoteStageRoot/upload.tar"
+        $remoteToolPath = "$remoteStageRoot/mixdog-relay-tool"
         $jobTimings = [ordered]@{}
-        # The uploaded renderer is installed as an ADDITIONAL release on the dev relay
-        # named by the real desktop version; a relay-only deploy uploads no renderer.
+        $logs = [System.Collections.Generic.List[string]]::new()
+        $remoteTouched = $false
+        $remoteStageDirCreated = $false
         $releaseDesktopVersion = if ($includeRenderer) { $desktopVersion } else { '' }
-        Remove-Item -LiteralPath $tgz -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $localArchive -Force -ErrorAction SilentlyContinue
         try {
             $entries = @('deploy')
             if ($includeRenderer) {
@@ -471,174 +629,275 @@ try {
                 $baseManifest = Join-Path $cacheDir 'renderer-base-manifest.json'
                 $targetManifest = Join-Path $cacheDir 'renderer-manifest.json'
                 $deltaDir = Join-Path $cacheDir 'renderer-delta'
+                $deltaScript = Join-Path $relayDir 'deploy\renderer-delta.mjs'
                 New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
-                # Build the local renderer-delta binary BEFORE uploading anything to the VPS so a
-                # failed native/core build never leaves an uploaded tool or partial state on the box.
-                $canComputeDelta = $false
-                $hasInstalledRemoteTool = $false
                 if ($planOnly) {
-                    # The installed manifest comes from the box (and the delta from a cargo build): neither belongs to a plan.
-                    Write-Host '[plan] renderer delta skipped (needs the box); the archive carries the whole renderer'
-                }
-                elseif ($relayBinaryDir) {
-                    $canComputeDelta = $true
+                    $logs.Add('[plan] renderer delta skipped (needs the box); the archive carries the whole renderer')
+                    $entries += @('renderer')
                 }
                 else {
-                    ssh -o BatchMode=yes $SshHost "test -x '$installDir/mixdog-relay'"
-                    if ($LASTEXITCODE -eq 0) {
-                        $canComputeDelta = $true
-                        $hasInstalledRemoteTool = $true
+                    if (-not (Test-Path -LiteralPath $deltaScript -PathType Leaf)) {
+                        throw "renderer delta script missing: $deltaScript"
                     }
-                }
-                if ($canComputeDelta) {
-                    $deltaBuildSw = [Diagnostics.Stopwatch]::StartNew()
-                    $deltaExe = ''
-                    if ($cargoGate -and (Test-Path -LiteralPath $cargoGate -PathType Leaf)) {
-                        # Run in the real checkout's native/core without --manifest-path so cargo-gate
-                        # shares the build gate's pool target and its per-target mutex with any core build.
-                        Push-Location -LiteralPath $nativeDir
-                        $prevTargetDir = $env:CARGO_TARGET_DIR
-                        try {
-                            Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
-                            $placementRaw = & $pwshExe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $cargoGate `
-                                --placement build --release -p mixdog-relay --bin mixdog-relay 2>&1
-                            if ($LASTEXITCODE -ne 0) { throw "cargo-gate --placement failed (exit $LASTEXITCODE): $($placementRaw | Out-String)" }
-                            $placementTarget = [string](($placementRaw | Out-String | ConvertFrom-Json).Target)
-                            if ([string]::IsNullOrWhiteSpace($placementTarget)) { throw 'cargo-gate --placement returned no Target for mixdog-relay' }
-                            & $pwshExe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $cargoGate `
-                                build --release --quiet -p mixdog-relay --bin mixdog-relay | Out-Host
-                            if ($LASTEXITCODE -ne 0) { throw "renderer delta tool build exited with $LASTEXITCODE" }
-                            $deltaExe = Join-Path $placementTarget 'release\mixdog-relay.exe'
-                        }
-                        finally {
-                            if ($null -eq $prevTargetDir) { Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue }
-                            else { $env:CARGO_TARGET_DIR = $prevTargetDir }
-                            Pop-Location
-                        }
-                    }
-                    else {
-                        & cargo build --release --quiet --manifest-path (Join-Path $nativeDir 'Cargo.toml') `
-                            -p mixdog-relay --bin mixdog-relay | Out-Host
-                        if ($LASTEXITCODE -ne 0) { throw "renderer delta tool build exited with $LASTEXITCODE" }
-                        $deltaExe = Join-Path $nativeDir 'target\release\mixdog-relay.exe'
-                    }
-                    if (-not (Test-Path -LiteralPath $deltaExe -PathType Leaf)) {
-                        throw "renderer delta tool build did not produce $deltaExe"
-                    }
-                    $deltaBuildSw.Stop()
-                    $jobTimings['rendererDeltaBuildMs'] = [math]::Round($deltaBuildSw.Elapsed.TotalMilliseconds)
-
+                    # Connectivity + isolated staging dir creation + binary existence + remote manifest in one SSH call.
                     $manifestSw = [Diagnostics.Stopwatch]::StartNew()
-                    if ($relayBinaryDir) {
-                        scp -o BatchMode=yes -q (Join-Path $relayBinaryDir 'mixdog-relay') "${SshHost}:${remoteToolPath}"
+                    $manifestCmd = "mkdir -m 0700 '$remoteStageRoot' || exit 43; if [ -x '$installDir/mixdog-relay' ]; then '$installDir/mixdog-relay' renderer-delta --action=manifest '--root=$installDir/renderer'; else exit 42; fi"
+                    $remoteManifest = & ssh -o BatchMode=yes $SshHost $manifestCmd
+                    $manifestExit = $LASTEXITCODE
+                    if ($manifestExit -eq 43) {
+                        throw "remote staging directory creation failed ($remoteStageRoot)"
+                    }
+                    if ($manifestExit -ne 255) {
+                        $remoteStageDirCreated = $true
+                        $remoteTouched = $true
+                    }
+                    if ($manifestExit -ne 0 -and $manifestExit -ne 255 -and $relayBinaryDir) {
+                        # Installed binary missing or incompatible: upload the new relay binary
+                        # into this deploy's isolated staging dir and run chmod + manifest in one SSH call.
+                        & scp -o BatchMode=yes -q -C (Join-Path $relayBinaryDir 'mixdog-relay') "${SshHost}:${remoteToolPath}" | Out-Null
                         if ($LASTEXITCODE -ne 0) { throw "renderer manifest tool upload exited with $LASTEXITCODE" }
-                        ssh -o BatchMode=yes $SshHost "chmod 0755 '$remoteToolPath'"
-                        if ($LASTEXITCODE -ne 0) { throw "renderer manifest tool chmod exited with $LASTEXITCODE" }
-                        $remoteTool = $remoteToolPath
+                        $remoteManifest = & ssh -o BatchMode=yes $SshHost `
+                            "chmod 0755 '$remoteToolPath' && '$remoteToolPath' renderer-delta --action=manifest '--root=$installDir/renderer'"
+                        $manifestExit = $LASTEXITCODE
                     }
-                    elseif ($hasInstalledRemoteTool) {
-                        $remoteTool = "$installDir/mixdog-relay"
-                    }
-                    $remoteManifest = & ssh -o BatchMode=yes $SshHost `
-                        "'$remoteTool' renderer-delta --action=manifest '--root=$installDir/renderer'"
-                    if ($LASTEXITCODE -ne 0) { throw "remote renderer manifest exited with $LASTEXITCODE" }
-                    [IO.File]::WriteAllText(
-                        $baseManifest,
-                        (($remoteManifest -join "`n") + "`n"),
-                        [Text.UTF8Encoding]::new($false)
-                    )
                     $manifestSw.Stop()
                     $jobTimings['remoteManifestMs'] = [math]::Round($manifestSw.Elapsed.TotalMilliseconds)
 
-                    $deltaSw = [Diagnostics.Stopwatch]::StartNew()
-                    $deltaRoot = Join-Path $relayDir 'renderer'
-                    $deltaResult = & $deltaExe renderer-delta --action=create "--root=$deltaRoot" "--base=$baseManifest" `
-                        "--delta=$deltaDir" "--manifest=$targetManifest"
-                    if ($LASTEXITCODE -ne 0) { throw "renderer delta creation exited with $LASTEXITCODE" }
-                    $deltaSw.Stop()
-                    $jobTimings['rendererDeltaMs'] = [math]::Round($deltaSw.Elapsed.TotalMilliseconds)
-                    Write-Host "renderer delta: $($deltaResult -join '')"
-                    $entries += @('.cache/renderer-delta', '.cache/renderer-manifest.json')
-                }
-                else {
-                    # Nothing on the box can compute the installed manifest: the whole
-                    # renderer goes up and deploy-dev-release.sh installs it in full.
-                    $entries += @('renderer')
+                    if ($manifestExit -eq 0) {
+                        [IO.File]::WriteAllText(
+                            $baseManifest,
+                            (($remoteManifest -join "`n") + "`n"),
+                            [Text.UTF8Encoding]::new($false)
+                        )
+                        # deploy/renderer-delta.mjs is byte-for-byte compatible with the Rust
+                        # renderer-delta subcommand on the VPS, avoiding any local cargo build.
+                        $deltaSw = [Diagnostics.Stopwatch]::StartNew()
+                        $deltaRoot = Join-Path $relayDir 'renderer'
+                        $deltaResult = & node $deltaScript --action=create "--root=$deltaRoot" "--base=$baseManifest" `
+                            "--delta=$deltaDir" "--manifest=$targetManifest"
+                        if ($LASTEXITCODE -ne 0) { throw "renderer delta creation exited with $LASTEXITCODE" }
+                        $deltaSw.Stop()
+                        $jobTimings['rendererDeltaMs'] = [math]::Round($deltaSw.Elapsed.TotalMilliseconds)
+                        $logs.Add("renderer delta: $($deltaResult -join '')")
+                        $entries += @('.cache/renderer-delta', '.cache/renderer-manifest.json')
+                    }
+                    elseif ($manifestExit -eq 42) {
+                        # Nothing on the box can compute the installed manifest: the whole
+                        # renderer goes up and deploy-dev-release.sh installs it in full.
+                        $entries += @('renderer')
+                    }
+                    else {
+                        throw "remote renderer manifest exited with $manifestExit"
+                    }
                 }
             }
             $tarSw = [Diagnostics.Stopwatch]::StartNew()
-            $tarArguments = @('-czf', $tgz, '-C', $relayDir) + $entries
+            # Uncompressed tar avoids re-compressing precompressed .br renderer assets.
+            $tarArguments = @('-cf', $localArchive, '-C', $relayDir) + $entries
             if ($uploadRelay) { $tarArguments += @('-C', $relayBinaryDir, 'mixdog-relay') }
-            & tar @tarArguments
+            & tar @tarArguments | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "tar exited with $LASTEXITCODE" }
+            $archiveSha256 = (Get-FileHash -LiteralPath $localArchive -Algorithm SHA256).Hash.ToLowerInvariant()
             $tarSw.Stop()
             $jobTimings['tarMs'] = [math]::Round($tarSw.Elapsed.TotalMilliseconds)
             if ($planOnly) {
-                $listing = @(& tar -tzf $tgz)
+                $listing = @(& tar -tf $localArchive)
                 $top = $listing | ForEach-Object { ($_ -split '/')[0] } | Group-Object | ForEach-Object { "$($_.Name) ($($_.Count) entries)" }
-                Write-Host "[plan] dev relay target: $origin ($serviceName, $installDir)"
-                Write-Host "[plan] archive $([math]::Round((Get-Item $tgz).Length / 1MB, 2)) MB: $($top -join ', ')"
-                Write-Host "[plan] would scp it to ${SshHost}:${uploadArchive} and run:"
-                Write-Host "[plan]   bash $uploadDir/$deployScriptRel $domain $port v$version $releaseDesktopVersion"
-                Write-Host "[plan] relay binary in the archive: $([bool]$uploadRelay)"
-                return
+                $logs.Add("[plan] dev relay target: $origin ($serviceName, $installDir)")
+                $logs.Add("[plan] archive $([math]::Round((Get-Item $localArchive).Length / 1MB, 2)) MB (sha256 $archiveSha256): $($top -join ', ')")
+                $logs.Add("[plan] would scp it to ${SshHost}:${uploadArchive} and run:")
+                $logs.Add("[plan]   bash $uploadDir/$deployScriptRel $domain $port v$version $releaseDesktopVersion")
+                $logs.Add("[plan] relay binary in the archive: $([bool]$uploadRelay)")
+                return [ordered]@{
+                    timings       = $jobTimings
+                    logs          = @($logs)
+                    remoteTouched = $false
+                    archiveSha256 = $archiveSha256
+                }
             }
             $uploadSw = [Diagnostics.Stopwatch]::StartNew()
-            scp -o BatchMode=yes -q $tgz "${SshHost}:${uploadArchive}"
+            if (-not $remoteStageDirCreated) {
+                $remoteTouched = $true
+                & ssh -o BatchMode=yes $SshHost "mkdir -m 0700 '$remoteStageRoot'" | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "remote staging directory creation exited with $LASTEXITCODE" }
+                $remoteStageDirCreated = $true
+            }
+            $remoteTouched = $true
+            $scpArgs = @('-o', 'BatchMode=yes', '-q')
+            if ($uploadRelay) { $scpArgs += '-C' }
+            $scpArgs += @($localArchive, "${SshHost}:${uploadArchive}")
+            & scp @scpArgs | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "scp exited with $LASTEXITCODE" }
             $uploadSw.Stop()
             $jobTimings['uploadMs'] = [math]::Round($uploadSw.Elapsed.TotalMilliseconds)
-
-            $swapSw = [Diagnostics.Stopwatch]::StartNew()
-            ssh -o BatchMode=yes $SshHost ("rm -rf '$uploadDir' && mkdir -p '$uploadDir'" `
-                    + " && tar -xzf '$uploadArchive' -C '$uploadDir'" `
-                    + " && bash '$uploadDir/$deployScriptRel' '$domain' '$port' 'v$version' '$releaseDesktopVersion'")
-            if ($LASTEXITCODE -ne 0) { throw "VPS dev relay swap exited with $LASTEXITCODE" }
-            $swapSw.Stop()
-            $jobTimings['remoteSwapMs'] = [math]::Round($swapSw.Elapsed.TotalMilliseconds)
+            return [ordered]@{
+                timings       = $jobTimings
+                logs          = @($logs)
+                remoteTouched = $remoteTouched
+                archiveSha256 = $archiveSha256
+            }
         }
         finally {
-            if (-not $planOnly) {
-                & ssh -o BatchMode=yes -o ConnectTimeout=10 $SshHost `
-                    "rm -rf -- '$uploadDir' '$uploadArchive' '$remoteToolPath'" 2>$null
-            }
-            Remove-Item -LiteralPath $tgz -Force -ErrorAction SilentlyContinue
-            if ($timingsOutPath) {
-                try {
-                    [IO.File]::WriteAllText($timingsOutPath, ($jobTimings | ConvertTo-Json -Depth 4 -Compress), [Text.UTF8Encoding]::new($false))
-                }
-                catch {}
+            Remove-Item -LiteralPath $localArchive -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    function Invoke-VpsSwapAndHealthCheck {
+        param(
+            [string]$SshHost,
+            [object]$DevTarget,
+            [string]$Version,
+            [bool]$IncludeRenderer,
+            [string]$DesktopVersion,
+            [string]$RemoteStageRoot,
+            [string]$ArchiveSha256,
+            [System.Collections.IDictionary]$Timings
+        )
+        Assert-DevRelayTarget $DevTarget
+        if ($RemoteStageRoot -notmatch '^/tmp/mixdog-relay-dev-stage-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$') {
+            throw "Refusing unexpected remote staging path: '$RemoteStageRoot'"
+        }
+        if ($ArchiveSha256 -notmatch '^[0-9a-f]{64}$') {
+            throw "Invalid uploaded archive SHA-256 digest: '$ArchiveSha256'"
+        }
+        $domain = [string]$DevTarget.domain
+        $port = [int]$DevTarget.port
+        $origin = [string]$DevTarget.origin
+        $deployScriptRel = [string]$DevTarget.deployScript
+        $releaseDesktopVersion = if ($IncludeRenderer) { $DesktopVersion } else { '' }
+
+        $swapSw = [Diagnostics.Stopwatch]::StartNew()
+        # Verify the uploaded archive digest, extract inside this deploy's unique staging dir,
+        # run the atomic swap (which acquires the global deploy flock), and remove ONLY this
+        # deploy's staging root in one SSH session.
+        $remoteSwapCmd = "UROOT='$RemoteStageRoot'; UDIR=`"`$UROOT/upload`"; UARC=`"`$UROOT/upload.tar`";" `
+            + " trap 'rm -rf -- `"`$UROOT`"' EXIT;" `
+            + " test -f `"`$UARC`" && printf '%s  %s\n' '$ArchiveSha256' `"`$UARC`" | sha256sum -c - >/dev/null" `
+            + " && rm -rf -- `"`$UDIR`" && mkdir -p `"`$UDIR`"" `
+            + " && tar -xf `"`$UARC`" -C `"`$UDIR`"" `
+            + " && bash `"`$UDIR/$deployScriptRel`" '$domain' '$port' 'v$Version' '$releaseDesktopVersion'"
+        & ssh -o BatchMode=yes $SshHost $remoteSwapCmd
+        $swapExit = $LASTEXITCODE
+        $swapSw.Stop()
+        $Timings['remoteSwapMs'] = [math]::Round($swapSw.Elapsed.TotalMilliseconds)
+        if ($swapExit -ne 0) {
+            return [ordered]@{
+                ok            = $false
+                remoteCleaned = ($swapExit -ne 255)
+                errorMessage  = "VPS dev relay swap exited with $swapExit"
             }
         }
+
+        $previousEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        $healthSw = [Diagnostics.Stopwatch]::StartNew()
-        $health = 'no response'
-        foreach ($attempt in 1..10) {
-            $code = & curl.exe -s -o NUL -w '%{http_code}' --max-time 5 "$origin/healthz" 2>$null
-            if ($code) { $health = "HTTP $code" }
-            if ($code -eq '200') { break }
-            Start-Sleep -Seconds 2
-        }
-        $healthSw.Stop()
-        $jobTimings['healthCheckMs'] = [math]::Round($healthSw.Elapsed.TotalMilliseconds)
-        if ($timingsOutPath) {
-            try {
-                [IO.File]::WriteAllText($timingsOutPath, ($jobTimings | ConvertTo-Json -Depth 4 -Compress), [Text.UTF8Encoding]::new($false))
+        try {
+            $healthSw = [Diagnostics.Stopwatch]::StartNew()
+            $health = 'no response'
+            $code = ''
+            foreach ($attempt in 1..10) {
+                $code = & curl.exe -s -o NUL -w '%{http_code}' --max-time 5 "$origin/healthz" 2>$null
+                if ($code) { $health = "HTTP $code" }
+                if ($code -eq '200') { break }
+                Start-Sleep -Seconds 2
             }
-            catch {}
+            $healthSw.Stop()
+            $Timings['healthCheckMs'] = [math]::Round($healthSw.Elapsed.TotalMilliseconds)
+            Write-Host "[health] $origin/healthz -> $health"
+            if ($code -ne '200') {
+                return [ordered]@{
+                    ok            = $false
+                    remoteCleaned = $true
+                    errorMessage  = "dev VPS health check failed: $health"
+                }
+            }
         }
-        "[health] $origin/healthz -> $health"
-        if ($code -ne '200') { throw "dev VPS health check failed: $health" }
+        finally {
+            $ErrorActionPreference = $previousEap
+        }
+        return [ordered]@{
+            ok            = $true
+            remoteCleaned = $true
+            errorMessage  = ''
+        }
+    }
+
+    function Stop-VpsPrepRunspace {
+        if ($script:vpsPrepPs) {
+            try { $script:vpsPrepPs.Stop() } catch {}
+            try { $script:vpsPrepPs.Dispose() } catch {}
+            $script:vpsPrepPs = $null
+            $script:vpsPrepAsync = $null
+        }
+    }
+
+    function Merge-VpsPrepResult([object]$PrepResult) {
+        if (-not $PrepResult) { return }
+        if ($PrepResult.logs) {
+            foreach ($line in @($PrepResult.logs)) { Write-Host $line }
+        }
+        if ($PrepResult.timings) {
+            foreach ($key in $PrepResult.timings.Keys) {
+                $vpsSteps[$key] = $PrepResult.timings[$key]
+            }
+        }
     }
 
     $vpsTotalSw.Stop()
+
+    $relayVersion = if ($deployPlan.deploy) {
+        [string]((Get-Content (Join-Path $workRelayDir 'package.json') -Raw | ConvertFrom-Json).version)
+    }
+    else { '' }
+    $remoteStageRoot = ''
+    $vpsPrepResult = $null
+    if ($deployPlan.deploy) {
+        $deployNonce = $deployStartedAtUtc.ToString('yyyyMMddTHHmmssZ') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+        $localArchive = Join-Path $env:TEMP ("mixdog-relay-dev-upload-$deployNonce.tar")
+        $remoteStageRoot = "/tmp/mixdog-relay-dev-stage-$deployNonce"
+    }
 
     $devUpdate = Join-Path $workDesktopDir 'scripts\dev-update-windows.ps1'
     $fastPlanPath = Join-Path $desktopDir '.cache\dev-fast-direct-plan.json'
     $fastStatePath = Join-Path $desktopDir '.cache\dev-fast-direct-state.json'
     $fastArtifactDir = Join-Path $desktopDir '.cache\dev-fast-direct-artifact'
+    $vpsPrepRunspaceScript = {
+        param($prepScriptText, $prepArgs)
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $false
+        try {
+            $prepScript = [scriptblock]::Create($prepScriptText)
+            $prepResult = (& $prepScript @prepArgs) | Select-Object -Last 1
+            [pscustomobject]@{
+                Ok     = $true
+                Result = $prepResult
+                Error  = ''
+            }
+        }
+        catch {
+            [pscustomobject]@{
+                Ok     = $false
+                Result = $null
+                Error  = ($_ | Out-String).Trim()
+            }
+        }
+    }
+
     if ($FastDirect) {
-        Step 'FastDirect staging from frozen snapshot (must succeed before VPS upload/swap)'
+        if ($deployPlan.deploy) {
+            Step 'starting dev VPS prep (manifest + delta + archive + staging upload) in parallel with FastDirect build'
+            $remoteNeedsCleanup = $true
+            $vpsPrepArgs = @(
+                $workRelayDir, $SshHost, $devTarget, $relayVersion, ([bool]$deployPlan.rendererChanged),
+                $desktopVersion, $relayBinaryDir, ([bool]$deployPlan.relayChanged), [bool]$PlanOnly, $localArchive, $remoteStageRoot
+            )
+            $vpsPrepPs = [PowerShell]::Create()
+            [void]$vpsPrepPs.AddScript($vpsPrepRunspaceScript.ToString())
+            [void]$vpsPrepPs.AddArgument($vpsPrepScript.ToString())
+            [void]$vpsPrepPs.AddArgument($vpsPrepArgs)
+            $vpsPrepAsync = $vpsPrepPs.BeginInvoke()
+        }
+
+        Step 'FastDirect staging from frozen snapshot (must succeed before dev VPS swap)'
         $buildArgs = @(
             '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $devUpdate,
             '-FastDirect', '-BuildOnly', '-DeployMode', 'deploy-fast',
@@ -664,11 +923,12 @@ try {
         Stop-EarlyCoreProcess $earlyCoreBuild
         $earlyCoreBuild = $null
         if ($fastBuildExitCode -ne 0) {
+            Stop-VpsPrepRunspace
             $vpsSteps['totalMs'] = [math]::Round($vpsTotalSw.Elapsed.TotalMilliseconds)
             Invoke-ReceiptHelper -Action 'update' -Payload ([ordered]@{
                     mode             = 'deploy-fast'
                     status           = 'failed'
-                    detail           = "FastDirect build stage exited with $fastBuildExitCode (VPS upload/swap skipped)"
+                    detail           = "FastDirect build stage exited with $fastBuildExitCode (VPS swap skipped)"
                     pid              = $PID
                     startedAt        = $deployStartedAtUtc.ToString('o')
                     continuePrevious = $true
@@ -677,6 +937,53 @@ try {
             $recordedFailure = $true
             exit $fastBuildExitCode
         }
+        if ($deployPlan.deploy -and $vpsPrepPs) {
+            $vpsTotalSw.Start()
+            $waitPrepSw = [Diagnostics.Stopwatch]::StartNew()
+            $nonFatalDiagnostics = [System.Collections.Generic.List[string]]::new()
+            $prepOutcome = $null
+            try {
+                $invokeOutput = $vpsPrepPs.EndInvoke($vpsPrepAsync)
+                foreach ($warnRecord in $vpsPrepPs.Streams.Warning) {
+                    $text = $warnRecord.ToString().Trim()
+                    if ($text) { $nonFatalDiagnostics.Add($text) }
+                }
+                foreach ($errRecord in $vpsPrepPs.Streams.Error) {
+                    $text = $errRecord.ToString().Trim()
+                    if ($text) { $nonFatalDiagnostics.Add($text) }
+                }
+                $prepOutcome = $invokeOutput | Select-Object -Last 1
+            }
+            catch {
+                if ($_.Exception.InnerException) { throw $_.Exception.InnerException }
+                throw
+            }
+            finally {
+                try { $vpsPrepPs.Dispose() } catch {}
+                $vpsPrepPs = $null
+                $vpsPrepAsync = $null
+            }
+            $waitPrepSw.Stop()
+            $vpsTotalSw.Stop()
+            $vpsSteps['vpsPrepWaitMs'] = [math]::Round($waitPrepSw.Elapsed.TotalMilliseconds)
+            foreach ($diag in $nonFatalDiagnostics) {
+                Write-Host "[vps-prep] $diag" -ForegroundColor DarkYellow
+            }
+            if ($null -eq $prepOutcome -or $prepOutcome.Ok -ne $true) {
+                $prepErr = if ($prepOutcome -and -not [string]::IsNullOrWhiteSpace([string]$prepOutcome.Error)) {
+                    [string]$prepOutcome.Error
+                }
+                else {
+                    'dev VPS prep runspace returned no successful outcome'
+                }
+                throw $prepErr
+            }
+            $vpsPrepResult = $prepOutcome.Result
+            Merge-VpsPrepResult $vpsPrepResult
+            $remoteNeedsCleanup = [bool]$vpsPrepResult.remoteTouched
+        }
+        # Run the authoritative upstream + plan currency + control core check AFTER both local
+        # build and VPS upload prep complete, immediately before the first swap.
         Step 'running FastDirect pre-swap checks (upstream + plan currency) before dev VPS swap'
         & $pwshExe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $devUpdate -FastDirect -SkipBuild -PreSwapCheckOnly `
             -DeployMode 'deploy-fast' -Version $desktopVersion -SetRelayEnv ([string]$devTarget.wsUrl) -InstallDir $InstallDir `
@@ -684,11 +991,12 @@ try {
             -CoreBuildRoot $repo -ReceiptPath $resolvedReceiptPath
         $preSwapExitCode = $LASTEXITCODE
         if ($preSwapExitCode -ne 0) {
+            Stop-VpsPrepRunspace
             $vpsSteps['totalMs'] = [math]::Round($vpsTotalSw.Elapsed.TotalMilliseconds)
             Invoke-ReceiptHelper -Action 'update' -Payload ([ordered]@{
                     mode             = 'deploy-fast'
                     status           = 'failed'
-                    detail           = "FastDirect pre-swap checks exited with $preSwapExitCode (VPS upload/swap skipped)"
+                    detail           = "FastDirect pre-swap checks exited with $preSwapExitCode (VPS swap skipped)"
                     pid              = $PID
                     startedAt        = $deployStartedAtUtc.ToString('o')
                     continuePrevious = $true
@@ -702,15 +1010,24 @@ try {
     $vpsDeploySucceeded = $false
     $vpsTotalSw.Start()
     if ($deployPlan.deploy) {
-        $version = (Get-Content (Join-Path $workRelayDir 'package.json') -Raw | ConvertFrom-Json).version
-        $vpsDeployArgs = @(
-            $workRelayDir, $SshHost, $devTarget, $version, ([bool]$deployPlan.rendererChanged), $desktopVersion,
-            $relayBinaryDir, ([bool]$deployPlan.relayChanged), (Join-Path $repo 'native\core'), [bool]$PlanOnly,
-            $cargoGate, $pwshExe, $vpsTimingsPath
-        )
-        Step 'pack + upload + atomic dev VPS swap'
-        & $vpsDeployScript @vpsDeployArgs
-        $vpsDeploySucceeded = $true
+        if (-not $FastDirect) {
+            Step $(if ($PlanOnly) { 'staging dev VPS upload archive (plan only)' } else { 'manifest + delta + archive + staging upload' })
+            if (-not $PlanOnly) { $remoteNeedsCleanup = $true }
+            $vpsPrepResult = & $vpsPrepScript $workRelayDir $SshHost $devTarget $relayVersion ([bool]$deployPlan.rendererChanged) `
+                $desktopVersion $relayBinaryDir ([bool]$deployPlan.relayChanged) ([bool]$PlanOnly) $localArchive $remoteStageRoot
+            Merge-VpsPrepResult $vpsPrepResult
+            if (-not $PlanOnly) { $remoteNeedsCleanup = [bool]$vpsPrepResult.remoteTouched }
+        }
+
+        if (-not $PlanOnly) {
+            Step 'atomic dev VPS swap + health check'
+            $swapResult = Invoke-VpsSwapAndHealthCheck -SshHost $SshHost -DevTarget $devTarget -Version $relayVersion `
+                -IncludeRenderer ([bool]$deployPlan.rendererChanged) -DesktopVersion $desktopVersion `
+                -RemoteStageRoot $remoteStageRoot -ArchiveSha256 ([string]$vpsPrepResult.archiveSha256) -Timings $vpsSteps
+            $remoteNeedsCleanup = -not [bool]$swapResult.remoteCleaned
+            if (-not $swapResult.ok) { throw $swapResult.errorMessage }
+            $vpsDeploySucceeded = $true
+        }
     }
     else {
         Step 'VPS inputs unchanged; skipping renderer build, stage, and upload'
@@ -720,16 +1037,6 @@ try {
         $vpsTotalSw.Stop()
         Step 'plan only: nothing was sent, no server was contacted, no deploy state was recorded'
         exit 0
-    }
-
-    if (Test-Path -LiteralPath $vpsTimingsPath -PathType Leaf) {
-        try {
-            $jobTimingsObj = Get-Content -LiteralPath $vpsTimingsPath -Raw | ConvertFrom-Json
-            foreach ($prop in $jobTimingsObj.PSObject.Properties) {
-                $vpsSteps[$prop.Name] = $prop.Value
-            }
-        }
-        catch {}
     }
 
     if ($vpsDeploySucceeded) {
@@ -827,15 +1134,6 @@ try {
 catch {
     $failureMessage = $_.Exception.Message
     if (-not $PlanOnly -and -not $recordedFailure) {
-        if (Test-Path -LiteralPath $vpsTimingsPath -PathType Leaf) {
-            try {
-                $jobTimingsObj = Get-Content -LiteralPath $vpsTimingsPath -Raw | ConvertFrom-Json
-                foreach ($prop in $jobTimingsObj.PSObject.Properties) {
-                    $vpsSteps[$prop.Name] = $prop.Value
-                }
-            }
-            catch {}
-        }
         if ($vpsTotalSw.IsRunning) {
             $vpsTotalSw.Stop()
             $vpsSteps['totalMs'] = [math]::Round($vpsTotalSw.Elapsed.TotalMilliseconds)
@@ -865,6 +1163,18 @@ catch {
     throw
 }
 finally {
+    if ($vpsPrepPs) {
+        try { $vpsPrepPs.Stop() } catch {}
+        try { $vpsPrepPs.Dispose() } catch {}
+        $vpsPrepPs = $null
+        $vpsPrepAsync = $null
+    }
+    if ($remoteNeedsCleanup -and -not $PlanOnly -and $remoteStageRoot -match '^/tmp/mixdog-relay-dev-stage-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$') {
+        & ssh -o BatchMode=yes -o ConnectTimeout=10 $SshHost `
+            "rm -rf -- '$remoteStageRoot'" 2>$null
+    }
+    if ($localArchive) { Remove-Item -LiteralPath $localArchive -Force -ErrorAction SilentlyContinue }
+    if ($deployPlanPath) { Remove-Item -LiteralPath $deployPlanPath -Force -ErrorAction SilentlyContinue }
     Stop-EarlyCoreProcess $earlyCoreBuild
     if ($snapshotRoot -and -not $snapshotHandedOff) {
         Step 'removing the frozen snapshot worktree'
@@ -874,5 +1184,4 @@ finally {
         catch {}
     }
     if ($snapshotInfoPath) { Remove-Item -LiteralPath $snapshotInfoPath -Force -ErrorAction SilentlyContinue }
-    if ($vpsTimingsPath) { Remove-Item -LiteralPath $vpsTimingsPath -Force -ErrorAction SilentlyContinue }
 }

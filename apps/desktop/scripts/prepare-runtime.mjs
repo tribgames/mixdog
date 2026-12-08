@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { access, chmod, cp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -198,6 +199,66 @@ const mainNativeBuiltFileName = {
   linux: 'libmixdog_main_native.so',
 }[embeddingTarget.platform];
 
+const explicitCargoTargetDir = String(process.env.CARGO_TARGET_DIR ?? '').trim();
+
+/** Persistent per-tool Cargo target directory so snapshot builds reuse compiled dependencies
+ *  and independent helper crates can compile concurrently without sharing a Cargo target lock. */
+function nativeToolCargoTargetDir(toolName) {
+  if (explicitCargoTargetDir) return resolve(explicitCargoTargetDir);
+  const persistentRoot =
+    process.platform === 'win32' && existsSync('D:\\mixdog-build')
+      ? 'D:\\mixdog-build\\pool\\mixdog-tools-target'
+      : join(desktopDir, '.cache', 'native-cargo-target');
+  return join(persistentRoot, toolName);
+}
+
+let rustToolchainReadyPromise = null;
+function ensureRustToolchainReady() {
+  if (!rustToolchainReadyPromise) {
+    // Warm rust-toolchain.toml lazily on the first actual Cargo miss so cache-hit runs never
+    // trigger a rustup download while parallel builds never race installing the toolchain.
+    rustToolchainReadyPromise = execFileAsync('rustc', ['--version'], { cwd: rootDir }).catch(() => {});
+  }
+  return rustToolchainReadyPromise;
+}
+
+const rustTargetSetup = new Map();
+function ensureRustTargetInstalled(triple) {
+  let pending = rustTargetSetup.get(triple);
+  if (!pending) {
+    pending = (async () => {
+      await ensureRustToolchainReady();
+      const { stdout } = await execFileAsync('rustc', ['-vV'], { cwd: rootDir });
+      const hostTriple = /^host:\s*(\S+)/m.exec(stdout)?.[1];
+      if (hostTriple !== triple) await execFileAsync('rustup', ['target', 'add', triple], { cwd: rootDir });
+    })();
+    rustTargetSetup.set(triple, pending);
+  }
+  return pending;
+}
+
+async function runWithConcurrency(tasks, concurrency) {
+  let next = 0;
+  let hasError = false;
+  let firstError;
+  const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
+    while (!hasError && next < tasks.length) {
+      const index = next++;
+      try {
+        await tasks[index]();
+      } catch (error) {
+        if (!hasError) {
+          hasError = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  });
+  await Promise.allSettled(workers);
+  if (hasError) throw firstError;
+}
+
 async function prepareMainNative() {
   const sourceHashes = [];
   for (const root of mainNativeSourceRoots) sourceHashes.push(await sourceTreeHash(join(rootDir, root)));
@@ -233,16 +294,15 @@ async function prepareMainNative() {
     if (error?.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
   }
   const crateRoot = join(rootDir, 'native', 'mixdog-main-native');
-  const { stdout } = await execFileAsync('rustc', ['-vV'], { cwd: rootDir });
-  const hostTriple = /^host:\s*(\S+)/m.exec(stdout)?.[1];
-  if (hostTriple !== triple) await execFileAsync('rustup', ['target', 'add', triple], { cwd: rootDir });
+  await ensureRustTargetInstalled(triple);
+  const targetRoot = nativeToolCargoTargetDir('main-native');
   // The crate's own folder is the working directory: its .cargo/config.toml sets the Windows linker and static CRT.
   await execFileAsync('cargo', ['build', '--locked', '--release', '--target', triple], {
     cwd: crateRoot,
+    env: { ...process.env, CARGO_TARGET_DIR: targetRoot },
     maxBuffer: 64 * 1024 * 1024,
   });
   await mkdir(outputDirectory, { recursive: true });
-  const targetRoot = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(crateRoot, 'target');
   await cp(join(targetRoot, triple, 'release', mainNativeBuiltFileName), output);
   await writeFile(
     cacheMarker,
@@ -276,17 +336,14 @@ async function prepareComputerNative() {
   } catch (error) {
     if (error?.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
   }
-  const { stdout } = await execFileAsync('rustc', ['-vV'], { cwd: rootDir });
-  const hostTriple = /^host:\s*(\S+)/m.exec(stdout)?.[1];
-  if (hostTriple !== triple) await execFileAsync('rustup', ['target', 'add', triple], { cwd: rootDir });
+  await ensureRustTargetInstalled(triple);
+  const targetRoot = nativeToolCargoTargetDir('computer-native');
   await execFileAsync(
     'cargo',
     ['build', '--locked', '--release', '--target', triple, '--manifest-path', join(sourceRoot, 'Cargo.toml')],
-    { cwd: rootDir, maxBuffer: 64 * 1024 * 1024 }
+    { cwd: rootDir, env: { ...process.env, CARGO_TARGET_DIR: targetRoot }, maxBuffer: 64 * 1024 * 1024 }
   );
   await mkdir(outputDirectory, { recursive: true });
-  // CARGO_TARGET_DIR moves the build output off the checkout's drive; cargo (above) already honors it.
-  const targetRoot = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(sourceRoot, 'target');
   await cp(join(targetRoot, triple, 'release', computerNativeFileName), output);
   await writeFile(cacheMarker, `${JSON.stringify(identity, null, 2)}\n`);
   return { binary: output, identity };
@@ -374,7 +431,9 @@ async function buildWindowsNativeCrate({ crate, cacheName, label, schemaVersion,
   } catch (error) {
     if (error?.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
   }
+  await ensureRustToolchainReady();
   const buildScript = join(sourceRoot, 'build.ps1');
+  const targetRoot = nativeToolCargoTargetDir(cacheName);
   await execFileAsync(
     'pwsh',
     [
@@ -393,6 +452,7 @@ async function buildWindowsNativeCrate({ crate, cacheName, label, schemaVersion,
     ],
     {
       cwd: rootDir,
+      env: { ...process.env, CARGO_TARGET_DIR: targetRoot },
       windowsHide: true,
       maxBuffer: 16 * 1024 * 1024,
     }
@@ -818,22 +878,40 @@ async function acquireRuntimeLock() {
 const preparationStartedAt = performance.now();
 const releaseRuntimeLock = await timed('preparation-lock', () => acquireRuntimeLock());
 try {
-  browserImportNativeSourceDir = await timed('browser-import-native', () => prepareBrowserImportNativeSource());
-  browserImportInputIdentity = await timed('browser-import-identity', () => resolveBrowserImportInputIdentity());
-  secureDesktopNativeSourceDir = await timed('secure-desktop-native', () => prepareSecureDesktopNativeSource());
-  secureDesktopInputIdentity = secureDesktopNativeSourceDir
-    ? await nativeFilesIdentity(secureDesktopNativeSourceDir, secureDesktopNativeFileNames)
-    : null;
-  windowLibrarySourceDir = await timed('window-library-native', () => prepareWindowLibrarySource());
-  windowLibraryInputIdentity = windowLibrarySourceDir
-    ? await nativeFilesIdentity(windowLibrarySourceDir, windowLibraryFileNames)
-    : null;
-  ({ binary: computerNativeBinary, identity: computerInputIdentity } = await timed('computer-native', () =>
-    prepareComputerNative()
-  ));
-  ({ binary: mainNativeBinary, identity: mainNativeInputIdentity } = await timed('main-native', () =>
-    prepareMainNative()
-  ));
+  // With per-tool persistent target dirs, independent native helper builds run with bounded
+  // concurrency; if an external CARGO_TARGET_DIR was provided, serialize to avoid lock contention.
+  const nativeBuildConcurrency = explicitCargoTargetDir ? 1 : 3;
+  await runWithConcurrency(
+    [
+      async () => {
+        browserImportNativeSourceDir = await timed('browser-import-native', () => prepareBrowserImportNativeSource());
+        browserImportInputIdentity = await timed('browser-import-identity', () => resolveBrowserImportInputIdentity());
+      },
+      async () => {
+        secureDesktopNativeSourceDir = await timed('secure-desktop-native', () => prepareSecureDesktopNativeSource());
+        secureDesktopInputIdentity = secureDesktopNativeSourceDir
+          ? await nativeFilesIdentity(secureDesktopNativeSourceDir, secureDesktopNativeFileNames)
+          : null;
+      },
+      async () => {
+        windowLibrarySourceDir = await timed('window-library-native', () => prepareWindowLibrarySource());
+        windowLibraryInputIdentity = windowLibrarySourceDir
+          ? await nativeFilesIdentity(windowLibrarySourceDir, windowLibraryFileNames)
+          : null;
+      },
+      async () => {
+        ({ binary: computerNativeBinary, identity: computerInputIdentity } = await timed('computer-native', () =>
+          prepareComputerNative()
+        ));
+      },
+      async () => {
+        ({ binary: mainNativeBinary, identity: mainNativeInputIdentity } = await timed('main-native', () =>
+          prepareMainNative()
+        ));
+      },
+    ],
+    nativeBuildConcurrency
+  );
   const manifest = await timed('package-manifest', () => resolveRuntimePackageManifest());
   const fingerprint = await timed('input-fingerprint', () => runtimeInputFingerprint(manifest));
   if (await timed('prepared-runtime-check', () => canReusePreparedRuntime(fingerprint))) {

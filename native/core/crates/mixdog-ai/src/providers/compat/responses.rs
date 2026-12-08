@@ -29,8 +29,6 @@ use super::profile::{CompatProfile, EffortDialect, ResponsesShape, ToolChoiceSup
 use super::schema::SchemaMemo;
 use super::schema::report_exclusion;
 use super::xai_cache::{LaneBook, Routing};
-use crate::providers::leak::ToolNames;
-use crate::providers::leak::body_tool_names;
 
 const MUSE_SPARK_MAX_OUTPUT: u32 = 131_072;
 const MUSE_FIVE_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
@@ -49,13 +47,14 @@ pub(crate) fn normalize_cache_key(value: &str) -> String {
     format!("pc_{}", &hex[..32])
 }
 
-/// The per-request capability wins over provider config; absent both, only
-/// custom endpoints send the key. On shared calls the named key wins.
-pub(crate) fn session_cache_key(options: &RequestOptions, configured: Option<bool>, custom: bool) -> String {
+/// The per-request capability wins over provider config; absent both,
+/// `default_enabled` decides (true for profiles that enable it and custom
+/// Responses routes). On shared calls the named key wins.
+pub(crate) fn session_cache_key(options: &RequestOptions, configured: Option<bool>, default_enabled: bool) -> String {
     let parameter = |name| options.model_parameters.as_ref().and_then(|p| p.get(name));
     let enabled = match parameter("responsesPromptCacheKey").filter(|v| !v.is_null()) {
-        Some(value) => value.as_bool().unwrap_or(custom),
-        None => configured.unwrap_or(custom),
+        Some(value) => value.as_bool().unwrap_or(default_enabled),
+        None => configured.unwrap_or(default_enabled),
     };
     if !enabled {
         return String::new();
@@ -387,7 +386,7 @@ impl WireCodec for CompatResponsesCodec {
         // Custom routes apply this with their session headers. xAI and Muse
         // retain their own key policies.
         if self.profile.responses == ResponsesShape::Gateway && !self.profile.id.starts_with("custom-") {
-            let key = session_cache_key(&request.options, self.prompt_cache_key, false);
+            let key = session_cache_key(&request.options, self.prompt_cache_key, self.profile.responses_prompt_cache_key);
             if !key.is_empty() {
                 built.body.insert("prompt_cache_key".into(), key.into());
             }
@@ -435,13 +434,23 @@ impl CompatResponsesCodec {
 
     /// The neutral Responses decoder of this wire.
     pub(crate) fn responses_decoder(&self, request: &ModelRequest) -> ResponsesDecoder {
-        let framing = if self.is_socket() { Framing::WebSocket } else { Framing::Sse };
         let info = self.config.models.get(&request.model);
         let profile = self.responses_profile(request, info.as_deref());
+        let known = profile.known_tools(request, Some(&self.schemas));
+        self.responses_decoder_with_profile(request, &profile, known)
+    }
+
+    pub(crate) fn responses_decoder_with_tools(&self, request: &ModelRequest, known: std::collections::HashSet<String>) -> ResponsesDecoder {
+        let info = self.config.models.get(&request.model);
+        let profile = self.responses_profile(request, info.as_deref());
+        self.responses_decoder_with_profile(request, &profile, known)
+    }
+
+    fn responses_decoder_with_profile(&self, request: &ModelRequest, profile: &ResponsesProfile, known: std::collections::HashSet<String>) -> ResponsesDecoder {
+        let framing = if self.is_socket() { Framing::WebSocket } else { Framing::Sse };
         // `streamCompatResponses`: `<provider>:responses` over HTTP/SSE; the socket is the xAI WebSocket (`_wsErrLabel`).
         let label = if self.is_socket() { "xAI WS".to_owned() } else { format!("{}:responses", self.profile.id) };
-        let decoder =
-            profile.decoder_for(request, framing, Arc::new(ClockOnly)).with_label(label).with_known_tools(body_tool_names(self, request, ToolNames::Named));
+        let decoder = profile.decoder_for(request, framing, Arc::new(ClockOnly)).with_label(label).with_known_tools(known);
         // Over HTTP/SSE a compatible route is folded by Node's compatible events collector; its socket by the WebSocket one.
         if self.is_socket() { decoder } else { decoder.compat_events() }
     }

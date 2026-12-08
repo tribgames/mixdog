@@ -13,19 +13,21 @@ const unit = (name, args) => {
 
 test('agent cards are call, check or response, never decided by result content', () => {
   const envelope = 'agent task: t\nstatus: completed\nagent: reviewer\n\n### finding';
+  assert.equal(C('agent', { action: 'status', tag: 'review-x' }, envelope).labelText, 'Status Reviewer (review-x)');
+  assert.equal(C('agent', { action: 'read', tag: 'review-x' }, envelope).labelText, 'Read Reviewer (review-x)');
+  assert.equal(C('agent', { action: 'list' }, 'agents: 1\n- a').labelText, 'Agent status');
   assert.equal(C('agent', { type: 'status', tag: 'review-x' }, envelope).labelText, 'Status Reviewer (review-x)');
-  assert.equal(C('agent', { type: 'read', tag: 'review-x' }, envelope).labelText, 'Read Reviewer (review-x)');
-  assert.equal(C('agent', { type: 'list' }, 'agents: 1\n- a').labelText, 'Agent status');
   const diagnostic = 'agent task: t\nstatus: running\nworker_stage: reading\n\nworker_stage: reading';
-  assert.equal(C('agent', { type: 'status', tag: 'x', agent: 'worker' }, diagnostic).labelText, 'Status Worker (x)');
-  for (const [type, verb] of [
+  assert.equal(C('agent', { action: 'status', tag: 'x', agent: 'worker' }, diagnostic).labelText, 'Status Worker (x)');
+  for (const [action, verb] of [
     ['spawn', 'Spawn'],
     ['send', 'Send'],
     ['close', 'Close'],
     ['cancel', 'Cancel'],
     ['cleanup', 'Cleanup'],
   ]) {
-    assert.equal(C('agent', { type, agent: 'worker', prompt: 'p' }, 'queued reply text').labelText, `${verb} Worker`);
+    assert.equal(C('agent', { action, agent: 'worker', prompt: 'p' }, 'queued reply text').labelText, `${verb} Worker`);
+    assert.equal(C('agent', { type: action, agent: 'worker', prompt: 'p' }, 'queued reply text').labelText, `${verb} Worker`);
   }
   const notification =
     '<task-notification>\n<task-id>t</task-id>\n<tag>x</tag>\n<status>completed</status>\n<summary>Agent "x" completed</summary>\n<result>\nall good\n</result>\n</task-notification>';

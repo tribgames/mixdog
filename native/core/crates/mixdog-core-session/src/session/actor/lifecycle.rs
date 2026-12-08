@@ -178,7 +178,7 @@ impl SessionActor {
             || self.goal_checking
             || self.goal_scheduled
             || self.compactions > 0
-            || ((self.starts_gated() || self.core_hold() == StartHold::Open) && self.queue_holds_work())
+            || (!self.restored_queue && (self.starts_gated() || self.core_hold() == StartHold::Open) && self.queue_holds_work())
     }
 
     /// The session's hold on the core follows [`Self::core_busy`], after every step.
@@ -197,10 +197,14 @@ impl SessionActor {
     }
 
     /// `evictable` (`retention.mjs`): unwatched with nothing live ([`Self::quiet`]) and not busy ([`Self::session_busy`]), with no
-    /// in-core start waiting out the core's hold on it (`ControlCell::deferring`). The background work `sessionBusy` also counts is
-    /// read apart, off the actor ([`Self::on_idle_evict`]).
+    /// in-core start waiting out the core's hold on it (`ControlCell::deferring`) or `turn_start` waiting on pre-admission gates.
+    /// The background work `sessionBusy` also counts is read apart, off the actor ([`Self::on_idle_evict`]).
     fn evictable(&self) -> bool {
-        self.quiet() && !self.session_busy() && self.cell.deferring.load(SeqCst) == 0 && !self.cell.retention.held()
+        self.quiet()
+            && !self.session_busy()
+            && self.cell.deferring.load(SeqCst) == 0
+            && self.cell.starting_turns.load(SeqCst) == 0
+            && !self.cell.retention.held()
     }
 
     /// Work that ends by itself is still under way: a delete, a turn's settle, a start, a Goal check, the run, a Project move
@@ -237,7 +241,7 @@ impl SessionActor {
             || self.cell.attached() != 0
             || self.run.is_some()
             || !self.sending_steers.is_empty()
-            || self.queue_holds_work()
+            || (!self.restored_queue && self.queue_holds_work())
             || !self.projected.approvals.is_empty())
     }
 
@@ -324,18 +328,20 @@ impl SessionActor {
     /// The idle deadline's background-work read answered. A clock armed again meanwhile
     /// (the thread went quiet once more, a client resumed it) is the newer one.
     pub(super) fn idle_checked(&mut self, working: bool) {
-        // A release waiting for this decision ([`Inbox::IdleRelease`]) takes it now: a clock the thread's own steps armed again
-        // meanwhile (its open's Goal check, a busy change that ended) does not put it off; a thread no longer evictable stays.
-        if self.idle_evict_at.is_some() && self.idle_acks.is_empty() {
+        let cold_only = !self.cold_acks.is_empty() && self.idle_acks.is_empty();
+        // A release waiting for this decision ([`Inbox::IdleRelease`]/[`Inbox::ColdRelease`]) takes it now: a clock the thread's
+        // own steps armed again meanwhile (its open's Goal check, a busy change that ended) does not put it off; a thread no
+        // longer evictable (or promoted to `for_use` during a cold release) stays.
+        if self.idle_evict_at.is_some() && self.idle_acks.is_empty() && self.cold_acks.is_empty() {
             self.answer_idle();
             return;
         }
-        if working || !self.evictable() {
+        if working || !self.evictable() || (cold_only && self.cell.opened_for_use.load(SeqCst)) {
             tracing::debug!(thread = %self.id, working, held_by = ?self.held_by(), "an idle thread stays loaded");
             self.arm_idle_evict();
             self.answer_idle();
         } else {
-            self.unload();
+            self.unload_with(cold_only);
         }
     }
 
@@ -350,7 +356,7 @@ impl SessionActor {
             (self.cell.attached() != 0, "attached"),
             (self.run.is_some(), "run"),
             (!self.sending_steers.is_empty(), "sending-steers"),
-            (self.queue_holds_work(), "queued"),
+            (!self.restored_queue && self.queue_holds_work(), "queued"),
             (!self.projected.approvals.is_empty(), "approvals"),
             (self.turn_busy(), "turn-busy"),
             (self.pending_undo_blocking(), "pending-undo"),
@@ -358,6 +364,7 @@ impl SessionActor {
             (self.compactions > 0, "compacting"),
             (self.compaction_held(), "compaction-held"),
             (self.cell.deferring.load(SeqCst) != 0, "deferring"),
+            (self.cell.starting_turns.load(SeqCst) != 0, "turn-starting"),
             (self.cell.retention.held(), "archive-retention"),
         ]
         .into_iter()
@@ -370,6 +377,9 @@ impl SessionActor {
         for ack in self.idle_acks.drain(..) {
             let _ = ack.send(());
         }
+        for ack in self.cold_acks.drain(..) {
+            let _ = ack.send(());
+        }
     }
 
     /// The close of a quiet session (`closeSession`'s teardown, the idle clock). It completes only once
@@ -378,6 +388,10 @@ impl SessionActor {
     /// the runtime whose close barrier did not land (`session-close.mjs` `finishClose`). So an unloaded session leaves nothing
     /// to write behind a reopen.
     pub(super) fn unload(&mut self) {
+        self.unload_with(false);
+    }
+
+    fn unload_with(&mut self, only_unused: bool) {
         if self.end_prunes() {
             tracing::debug!(thread = %self.id, "the unload waits for the prunes it ends");
             self.unload_due = true;
@@ -415,8 +429,8 @@ impl SessionActor {
             self.answer_idle();
             return;
         };
-        // Left, or a subscriber came back and it stays: either way a close has its answer.
-        let stopped = directory.unload(&self.id, &self.cell, self.close_work("other"));
+        // Left, or a subscriber / `for_use` open came back and it stays: either way a close has its answer.
+        let stopped = directory.unload(&self.id, &self.cell, self.close_work("other"), only_unused);
         tracing::debug!(thread = %self.id, unloaded = stopped.is_some(), "an idle thread's unload");
         if let Some(stopped) = stopped {
             self.unload_stopped = Some(stopped);
@@ -434,6 +448,8 @@ impl SessionActor {
             // Its book is on disk (committed above): it is no longer open, released here while no other load of the thread
             // can have begun, and is read back from the header on the next use.
             self.deps.cache_tail.release(self.id.as_str());
+        } else if only_unused {
+            self.arm_idle_evict();
         }
         self.answer_closes();
         self.answer_idle();

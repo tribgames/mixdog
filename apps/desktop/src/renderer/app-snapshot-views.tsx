@@ -52,6 +52,8 @@ import { agentIdOfHomeSession } from '../shared/core-src/runtime/agent/orchestra
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import { ComposerRoutineReadout } from './composer-routine-readout';
 import { ComposerUsageReadout, liveTokensPerSecond } from './composer-usage-readout';
+import { prefetchContextStatus } from './session-rail-info';
+import { useSessionRailOpen } from './session-rail-layout';
 import { TranscriptAssistantRow, type TranscriptAssistantRowProps } from './TranscriptAssistantRow';
 
 /** The Search / Source Control / Pull Requests / Bots dock chunk. Once loaded
@@ -242,6 +244,11 @@ export const PaneConversation = memo(function PaneConversation({
     read: requestSessionRead,
   });
   const mobileSurface = useMobileRemoteSurface();
+  const railOpen = useSessionRailOpen(props.paneLeafId ?? '');
+  useLayoutEffect(() => {
+    if (hidden || mobileSurface || !railOpen || !sessionId || roomIdOfSession(sessionId)) return undefined;
+    return prefetchContextStatus(sessionId);
+  }, [hidden, mobileSurface, railOpen, sessionId]);
   const holdsList = mobileSurface && !presentation.preparing && !hidden && sessionId !== '' && lane === null;
   const listHeld = useTranscriptListGate(sessionId, holdsList);
   const coverIdRef = useRef(sessionId || 'draft');

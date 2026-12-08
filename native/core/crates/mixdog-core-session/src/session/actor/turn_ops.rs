@@ -61,18 +61,31 @@ impl Drop for CompactionEnding {
 pub(super) struct SideAsks {
     /// Questions of the user's still asked.
     user: u32,
-    /// The one a client asked on its own, with the requests that asked for the same meanwhile.
-    background: Option<Vec<(Option<OpId>, Waiter)>>,
+    /// Turn generation bound to background suggestion coalescing and late completions.
+    generation: u64,
+    /// The one a client asked on its own: `(generation, waiters)` for the in-flight background job.
+    background: Option<(u64, Vec<(Option<OpId>, Waiter)>)>,
     /// The answer to the last one, until the next turn starts: a surface that asks again gets it without another call.
     answered: Option<Value>,
+    /// Whether the most recently settled turn completed normally (`None` before a turn settles or while one runs).
+    last_turn_completed: Option<bool>,
 }
 
 impl SideAsks {
-    /// A turn starts: the answer kept is of the conversation before it. Whether the side run, if there is one, is the
-    /// client's own question, which ends with it.
-    pub(super) fn turn_starts(&mut self) -> bool {
+    /// A turn starts: advances generation, clears cached state, and takes any pending background waiters so the actor
+    /// immediately replies empty to them. Returns `(cancel_side, stale_waiters)`.
+    pub(super) fn turn_starts(&mut self) -> (bool, Vec<(Option<OpId>, Waiter)>) {
+        self.generation = self.generation.wrapping_add(1);
         self.answered = None;
-        self.background.is_some() && self.user == 0
+        self.last_turn_completed = None;
+        let taken = self.background.take();
+        let cancel = taken.is_some() && self.user == 0;
+        let waiters = taken.map_or_else(Vec::new, |(_, waiters)| waiters);
+        (cancel, waiters)
+    }
+
+    pub(super) fn turn_ended(&mut self, completed: bool) {
+        self.last_turn_completed = Some(completed);
     }
 }
 
@@ -104,20 +117,26 @@ impl SessionActor {
                     Err(error) => return Err((error, tx)),
                 };
                 let background = params.background == Some(true);
+                let generation = self.side_asks.generation;
                 if background {
-                    // One runs per session, and every surface that asked meanwhile gets its answer.
-                    if let Some(waiting) = &mut self.side_asks.background {
+                    // The session's one side run is the user's question: it is not ended for a guess. A turn under way has
+                    // moved on from the conversation the guess is of, and a failed or interrupted turn skips suggestions.
+                    if self.side_asks.user > 0 || self.turn_busy() || self.side_asks.last_turn_completed == Some(false) {
+                        self.effect_done(Effect::Reply { op: req.op, tx: Some(tx), value: json!({ "text": "" }) });
+                        return Ok(());
+                    }
+                    // One runs per session for the current turn generation, and every surface that asked meanwhile gets its answer.
+                    if let Some((in_flight_gen, waiting)) = &mut self.side_asks.background
+                        && *in_flight_gen == generation
+                    {
                         waiting.push((req.op.clone(), tx));
                         return Ok(());
                     }
-                    // The session's one side run is the user's question: it is not ended for a guess. A turn under way has
-                    // moved on from the conversation the guess is of.
-                    let refused = (self.side_asks.user > 0 || self.turn_busy()).then(|| json!({ "text": "" }));
-                    if let Some(value) = refused.or_else(|| self.side_asks.answered.clone()) {
+                    if let Some(value) = self.side_asks.answered.clone() {
                         self.effect_done(Effect::Reply { op: req.op, tx: Some(tx), value });
                         return Ok(());
                     }
-                    self.side_asks.background = Some(Vec::new());
+                    self.side_asks.background = Some((generation, Vec::new()));
                 } else {
                     self.side_asks.user += 1;
                 }
@@ -131,7 +150,7 @@ impl SessionActor {
                         super::super::turn_ops::ask_side_question(side.as_ref(), &thread, &params.question, idle).await
                     };
                     let result = answer.map(|text| json!({ "text": text }));
-                    let _ = jobs.send(JobDone::SideAnswered { background, op, tx, result });
+                    let _ = jobs.send(JobDone::SideAnswered { background, generation, op, tx, result });
                 });
                 return Ok(());
             }
@@ -230,14 +249,25 @@ impl SessionActor {
 
     /// A side question's answer from its job. One the client asked on its own answers every request that waited for
     /// it: the text, or none where it failed or a question of the user's took its place.
-    pub(super) fn side_answered(&mut self, background: bool, op: Option<OpId>, tx: Waiter, result: Result<Value, CoreError>) {
+    pub(super) fn side_answered(&mut self, background: bool, generation: u64, op: Option<OpId>, tx: Waiter, result: Result<Value, CoreError>) {
         if !background {
             self.side_asks.user -= 1;
             return self.replied(op, tx, result);
         }
+        if generation != self.side_asks.generation {
+            self.replied(op, tx, Ok(json!({ "text": "" })));
+            return;
+        }
         self.side_asks.answered = result.as_ref().ok().cloned();
         let shared = result.as_ref().map_or_else(|_| json!({ "text": "" }), Value::clone);
-        for (op, tx) in self.side_asks.background.take().unwrap_or_default() {
+        let waiters = match self.side_asks.background.take() {
+            Some((bg_gen, waiters)) if bg_gen == generation => waiters,
+            other => {
+                self.side_asks.background = other;
+                Vec::new()
+            }
+        };
+        for (op, tx) in waiters {
             self.effect_done(Effect::Reply { op, tx: Some(tx), value: shared.clone() });
         }
         self.replied(op, tx, result);

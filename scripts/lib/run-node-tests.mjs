@@ -272,10 +272,14 @@ async function readSpawnLedger(path) {
   return [...spawns.values()];
 }
 
+export function shouldReapLeftovers({ cleanExit, recordedCount }) {
+  return !cleanExit || recordedCount > 0;
+}
+
 // A process a test leaves running must not outlive its batch: it can hold a
 // port, a database, or files in the scratch root the run removes at the end.
 // `batch` is the batch's own anchor, its exit already seen.
-async function reapLeftovers(child, { batch, ledger, scratchDir }) {
+async function reapLeftovers(child, { batch, ledger, scratchDir, cleanExit = false }) {
   // The batch itself has exited: only its process group can remain.
   if (process.platform !== 'win32' && child.pid) {
     try {
@@ -284,8 +288,11 @@ async function reapLeftovers(child, { batch, ledger, scratchDir }) {
       /* the group is empty */
     }
   }
-  const anchors = [...(child.pid ? [batch] : []), ...(await readSpawnLedger(ledger))];
+  const recorded = await readSpawnLedger(ledger);
+  if (!shouldReapLeftovers({ cleanExit, recordedCount: recorded.length })) return false;
+  const anchors = [...(child.pid ? [batch] : []), ...recorded];
   await killOwned(anchors, { scratchDir });
+  return true;
 }
 
 async function killOwned(anchors, { scratchDir }) {
@@ -335,8 +342,9 @@ function spawnBatch(args, env, { files, ledger, scratchDir, timeoutMs }) {
       const batch = { pid: child.pid, before, since, exited: Date.now() };
       clearTimeout(watchdog);
       for (const signal of signals) process.off(signal, forward);
-      await reapLeftovers(child, { batch, ledger, scratchDir });
-      resolve({ code: hung ? 1 : code, hung, pid: child.pid });
+      const cleanExit = !hung && code === 0;
+      const reaped = await reapLeftovers(child, { batch, ledger, scratchDir, cleanExit });
+      resolve({ code: hung ? 1 : code, hung, pid: child.pid, batch, reaped });
     };
     child.on('error', (error) => {
       console.error(error);
@@ -349,12 +357,18 @@ function spawnBatch(args, env, { files, ledger, scratchDir, timeoutMs }) {
 // rm's own maxRetries re-walks the tree on every nested retry, so one held
 // file a few directories down multiplied its delay into hours. Each pass here
 // is a single bounded walk.
-async function removeTempDir(dir) {
+async function removeTempDir(dir, { onBusy } = {}) {
+  let reapedOnBusy = false;
   for (let attempt = 1; ; attempt += 1) {
     try {
       await rm(dir, { recursive: true, force: true });
       return;
     } catch (error) {
+      if (!reapedOnBusy && onBusy && (error.code === 'EBUSY' || error.code === 'EPERM')) {
+        reapedOnBusy = true;
+        await onBusy();
+        continue;
+      }
       if (attempt === 5) {
         console.error(`Test temp dir left behind (${error.code}): ${dir}`);
         return;
@@ -388,14 +402,17 @@ export async function runNodeTests(nodeArgs, fileArgs, options = {}) {
   const failureDir = await mkdtemp(join(tmpdir(), TEST_FAILURES_PREFIX));
   // macOS aliases /var to /private/var, and child tools report the resolved cwd.
   const scratchDir = await realpath(await mkdtemp(join(tmpdir(), TEST_SCRATCH_PREFIX)));
+  const batchAnchors = [];
   let status = 1;
   try {
-    status = await executeRun(nodeArgs, fileArgs, options, { logPath, failureDir, scratchDir });
+    status = await executeRun(nodeArgs, fileArgs, options, { logPath, failureDir, scratchDir, batchAnchors });
   } finally {
     await removeTempDir(failureDir);
-    // Leftover processes are already killed; what a process outside the run
-    // still holds stays behind.
-    await removeTempDir(scratchDir);
+    // Leftover processes are already killed when tracked; if a clean batch still
+    // left a handle in scratchDir, sweep before retrying removal.
+    await removeTempDir(scratchDir, {
+      onBusy: () => killOwned(batchAnchors, { scratchDir }),
+    });
     // A throw keeps the log too: the run did not pass.
     if (status === 0) await removeTempDir(outputDir);
   }
@@ -437,7 +454,17 @@ function planBatches(nodeArgs, fileArgs, { argBudget, testTimeoutMs }, logPath) 
 }
 
 // Re-runs the files that failed, up to `rerunFailed` times, merging each attempt's log into the run's.
-async function rerunFailures({ failures, rerunFailed, runArgs, childEnv, batchOptions, logPath, failureDir, hung }) {
+async function rerunFailures({
+  failures,
+  rerunFailed,
+  runArgs,
+  childEnv,
+  batchOptions,
+  logPath,
+  failureDir,
+  hung,
+  batchAnchors,
+}) {
   const attempts = [];
   let lastAttemptStatus = 0;
   let pending = failures;
@@ -451,6 +478,7 @@ async function rerunFailures({ failures, rerunFailed, runArgs, childEnv, batchOp
       childEnv(attemptFailures),
       batchOptions(files, attemptFailures)
     );
+    if (outcome.batch?.pid) batchAnchors.push(outcome.batch);
     lastAttemptStatus = outcome.code;
     if (outcome.hung) hung.push(outcome.hung);
     await appendFile(logPath, await readFile(attemptLog));
@@ -464,7 +492,7 @@ async function rerunFailures({ failures, rerunFailed, runArgs, childEnv, batchOp
 // Runs the batches side by side and merges their logs and failure records in batch order.
 async function runBatches(
   { batches, overlapped, batchRunArgs },
-  { childEnv, batchOptions, logPath, failureDir, scratchDir }
+  { childEnv, batchOptions, logPath, failureDir, scratchDir, batchAnchors }
 ) {
   let status = 0;
   const failures = [];
@@ -480,8 +508,11 @@ async function runBatches(
       )
     )
   );
-  // Peers were still running while each batch exited, so the scratch root is swept once, here.
-  if (overlapped) await killOwned([], { scratchDir });
+  for (const outcome of outcomes) {
+    if (outcome.batch?.pid) batchAnchors.push(outcome.batch);
+  }
+  // Peers were still running while each batch exited, so the scratch root is swept once here if any batch needed reaping.
+  if (overlapped && outcomes.some((outcome) => outcome.reaped)) await killOwned([], { scratchDir });
   for (const [index, outcome] of outcomes.entries()) {
     const batchLog = batchLogOf(index);
     if (outcome.hung) hung.push(outcome.hung);
@@ -520,7 +551,7 @@ async function executeRun(
   nodeArgs,
   fileArgs,
   { argBudget = ARG_BUDGET, coverage = false, rerunFailed = 0, testTimeoutMs = DEFAULT_TEST_TIMEOUT_MS },
-  { logPath, failureDir, scratchDir }
+  { logPath, failureDir, scratchDir, batchAnchors }
 ) {
   const { runArgs, batches, overlapped, batchRunArgs } = planBatches(
     nodeArgs,
@@ -537,7 +568,7 @@ async function executeRun(
     status: batchStatus,
   } = await runBatches(
     { batches, overlapped, batchRunArgs },
-    { childEnv, batchOptions, logPath, failureDir, scratchDir }
+    { childEnv, batchOptions, logPath, failureDir, scratchDir, batchAnchors }
   );
   let status = batchStatus;
 
@@ -550,6 +581,7 @@ async function executeRun(
     logPath,
     failureDir,
     hung,
+    batchAnchors,
   });
   const { failed, flaky } = classifyRerunOutcomes(failures, attempts);
   if (

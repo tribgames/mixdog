@@ -85,16 +85,16 @@ const AGENT_ACTION_VERBS = new Map([
 // A response is a completion notification (envelope or explicit result type);
 // status/read checks never become one, whatever text their result carries.
 export function isAgentResponseResult(args, resultText) {
-  if (String(args?.type || args?.action || '').toLowerCase() === 'result') return true;
+  if (String(args?.action || args?.type || '').toLowerCase() === 'result') return true;
   return Boolean(parseTaskNotification(String(resultText || '').trim()));
 }
 
 export function agentActionTitle(args, resultText = '') {
   const name = agentDisplayName(args, resultText);
-  // Runtime treats an omitted type/action as "spawn" (see agent-tool.mjs default),
+  // Runtime treats an omitted action/type on spawn payloads as "spawn",
   // so mirror that contract here instead of falling through to the generic
   // "Called agent" status copy.
-  const action = String(args?.type || args?.action || 'spawn').toLowerCase();
+  const action = String(args?.action || args?.type || 'spawn').toLowerCase();
   if (action === 'list') return 'Agent status';
   // Fixed action verbs regardless of running/completed status. No generic
   // "Agent" fallback for the agent: when the agent is unknown render the action
@@ -110,7 +110,7 @@ export function agentActionSummary(args, summary) {
   if (name && text === name) return '';
   let rest = name && text.startsWith(`${name} · `) ? text.slice(name.length + 3).trim() : text;
   // The action word is already the header verb (Status, Read, Send, …).
-  const action = String(args?.type || args?.action || '').trim();
+  const action = String(args?.action || args?.type || '').trim();
   if (action && rest === action) return '';
   if (action && rest.startsWith(`${action} · `)) rest = rest.slice(action.length + 3).trim();
   const model = agentModelLabel(args);

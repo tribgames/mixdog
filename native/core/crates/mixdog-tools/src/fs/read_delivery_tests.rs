@@ -611,3 +611,122 @@ async fn public_read_accepts_per_entry_pages_and_rejects_unknown_legacy_argument
         assert!(is_error && text.contains("does not accept argument"), "{bad} -> {text}");
     }
 }
+
+struct BarrierFileService {
+    inner: Arc<dyn FileService>,
+    barrier: Arc<tokio::sync::Barrier>,
+}
+
+#[async_trait::async_trait]
+impl FileService for BarrierFileService {
+    async fn stat(&self, lane: mixdog_rt::InteractiveIo, path: AbsPath) -> Result<mixdog_core_api::domain::fs::FileStat, FsError> {
+        self.inner.stat(lane, path).await
+    }
+    async fn read(
+        &self,
+        lane: mixdog_rt::InteractiveIo,
+        path: AbsPath,
+        range: mixdog_core_api::domain::fs::ReadRange,
+    ) -> Result<mixdog_core_api::domain::fs::FileBytes, FsError> {
+        self.barrier.wait().await;
+        self.inner.read(lane, path, range).await
+    }
+    async fn list_dir(&self, lane: mixdog_rt::InteractiveIo, path: AbsPath) -> Result<Vec<DirEntry>, FsError> {
+        self.inner.list_dir(lane, path).await
+    }
+    async fn write(&self, lane: mixdog_rt::DurabilityIo, request: WriteRequest) -> Result<mixdog_core_api::domain::fs::FileStat, FsError> {
+        self.inner.write(lane, request).await
+    }
+    async fn write_batch(&self, lane: mixdog_rt::DurabilityIo, requests: Vec<WriteRequest>) -> Result<Vec<mixdog_core_api::domain::fs::FileStat>, FsError> {
+        self.inner.write_batch(lane, requests).await
+    }
+    async fn create_dir(&self, lane: mixdog_rt::DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), FsError> {
+        self.inner.create_dir(lane, path, recursive).await
+    }
+    async fn rename(&self, lane: mixdog_rt::DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), FsError> {
+        self.inner.rename(lane, from, to, overwrite).await
+    }
+    async fn copy(&self, lane: mixdog_rt::DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), FsError> {
+        self.inner.copy(lane, from, to, overwrite).await
+    }
+    async fn remove(&self, lane: mixdog_rt::DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), FsError> {
+        self.inner.remove(lane, path, recursive).await
+    }
+    fn walk(
+        &self,
+        lane: mixdog_rt::MaintenanceIo,
+        request: mixdog_core_api::domain::fs::WalkRequest,
+    ) -> Box<dyn mixdog_core_api::domain::common::EventSource<Result<DirEntry, FsError>>> {
+        self.inner.walk(lane, request)
+    }
+    fn search_text(
+        &self,
+        lane: mixdog_rt::MaintenanceIo,
+        request: mixdog_core_api::domain::fs::SearchRequest,
+    ) -> Box<dyn mixdog_core_api::domain::common::EventSource<Result<mixdog_core_api::domain::fs::SearchMatch, FsError>>> {
+        self.inner.search_text(lane, request)
+    }
+}
+
+#[tokio::test]
+async fn batch_read_runs_concurrently_and_does_not_reread_over_budget_files() {
+    // Part 1: over-budget trimming re-slices retained content in memory without re-reading disk.
+    let (_dir, root) = small_dir();
+    let control = Arc::new(StatControl { reads: Some(std::sync::Mutex::default()), ..StatControl::default() });
+    let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
+    let body = lines(400, |i| format!("row{i}-{}", "x".repeat(50)));
+    let seeds = (1..=4).map(|i| (format!("f{i}.txt"), body.clone())).collect();
+    let ctx = context_seeded_local(&root, files, seeds);
+    let tool = ReadTool::new(None, None);
+    let out = run(&tool, &ctx, serde_json::json!({ "file_path": ["f1.txt", "f2.txt", "f3.txt", "f4.txt"] })).await;
+    let p1 = out.find("f1.txt [ok]").expect("f1");
+    let p2 = out.find("f2.txt [ok]").expect("f2");
+    let p3 = out.find("f3.txt [ok]").expect("f3");
+    let p4 = out.find("f4.txt [ok]").expect("f4");
+    assert!(p1 < p2 && p2 < p3 && p3 < p4, "batch output must preserve deterministic order:\n{out}");
+    assert!(out.contains("output capped"), "batch exceeded 50 KiB budget and must be trimmed:\n{out}");
+    let read_count = control.reads.as_ref().unwrap().lock().unwrap().len();
+    assert_eq!(read_count, 4, "over-budget batch must read each file from disk once, not re-read during Pass 2");
+
+    // Part 2: batch entries execute concurrently (a 3-way barrier inside read() would deadlock sequentially).
+    let (_dir2, root2) = small_dir();
+    let barrier_files = Arc::new(BarrierFileService { inner: local_ctx_files(), barrier: Arc::new(tokio::sync::Barrier::new(3)) });
+    let ctx2 = context_seeded_local(
+        &root2,
+        barrier_files,
+        vec![("c1.txt".into(), b"one\n".to_vec()), ("c2.txt".into(), b"two\n".to_vec()), ("c3.txt".into(), b"three\n".to_vec())],
+    );
+    let concurrent = mixdog_rt::time::timeout(
+        std::time::Duration::from_secs(5),
+        run(&tool, &ctx2, serde_json::json!({ "file_path": ["c1.txt", "c2.txt", "c3.txt"] })),
+    )
+    .await
+    .expect("batch read must run entries concurrently");
+    let c1 = concurrent.find("c1.txt [ok]").expect("c1");
+    let c2 = concurrent.find("c2.txt [ok]").expect("c2");
+    let c3 = concurrent.find("c3.txt [ok]").expect("c3");
+    assert!(c1 < c2 && c2 < c3, "concurrent batch must preserve entry order:\n{concurrent}");
+}
+
+#[tokio::test]
+async fn read_one_windowed_output_matches_exact_lines_and_metadata() {
+    let small = lines(20, |i| format!("r{i}"));
+    // >128 KiB to exercise the streamed-window path inside off-worker decoding.
+    let large = lines(2_000, |i| format!("big{i}-{}", "a".repeat(70)));
+    let (_dir, ctx) = workspace(vec![("small.txt", small), ("large.txt", large)]).await;
+    let tool = ReadTool::new(None, None);
+
+    let window = run(&tool, &ctx, serde_json::json!({ "file_path": "small.txt", "offset": 5, "limit": 3 })).await;
+    assert!(window.starts_with("[lines 5-7]\nr5\nr6\nr7\n"), "{window}");
+    assert!(window.contains("of 20; offset:8 for more"), "{window}");
+    assert!(!has_row(&window, "r4") && !has_row(&window, "r8"), "{window}");
+
+    let tail = run(&tool, &ctx, serde_json::json!({ "file_path": "small.txt", "tail": 3 })).await;
+    assert_eq!(tail, "[lines 18-20]\nr18\nr19\nr20");
+
+    let streamed = run(&tool, &ctx, serde_json::json!({ "file_path": "large.txt", "offset": 1000, "limit": 3 })).await;
+    assert!(streamed.contains(&format!("big1000-{}", "a".repeat(70))), "{streamed}");
+    assert!(streamed.contains(&format!("big1001-{}", "a".repeat(70))), "{streamed}");
+    assert!(streamed.contains(&format!("big1002-{}", "a".repeat(70))), "{streamed}");
+    assert!(!streamed.contains("big999-") && !streamed.contains("big1003-"), "{streamed}");
+}

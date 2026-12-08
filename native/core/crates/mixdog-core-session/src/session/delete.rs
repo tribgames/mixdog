@@ -369,30 +369,46 @@ pub(crate) async fn delete_session_if_idle(
         return refuse("busy");
     }
     // A session that is not there has no archive mark.
-    let Some(handle) = directory.delete_target(&thread).await? else {
+    let Some((handle, opened_cold)) = directory.delete_target(&thread).await? else {
         return refuse("not-archived");
     };
+    async fn release_if_cold(directory: &super::directory::DirInner, handle: &super::SessionHandle, opened_cold: bool) {
+        if opened_cold {
+            directory.release_cold_handle(handle).await;
+        }
+    }
     let header = handle.cell.header.load_full();
     let archive = deps.archive.resolve(id, header.get("archivedAt"));
     if !archive.archived() {
+        release_if_cold(directory, &handle, opened_cold).await;
         return refuse("not-archived");
     }
     // A header's stamp after the archive entries were lost may be a restore the user made: never deleted on it.
     if !archive.trusted() {
+        release_if_cold(directory, &handle, opened_cold).await;
         return refuse("archive-state-lost");
     }
     if sidebar_flag(&header, "favoriteAt") {
+        release_if_cold(directory, &handle, opened_cold).await;
         return refuse("favorite");
     }
     #[cfg(any(test, feature = "test-support"))]
     judged_hold(id).await;
-    let meta = match idle_refusal(directory, &thread, expected).await? {
-        Ok(meta) => meta,
-        Err(reason) => return refuse(reason),
+    let meta = match idle_refusal(directory, &thread, expected).await {
+        Ok(Ok(meta)) => meta,
+        Ok(Err(reason)) => {
+            release_if_cold(directory, &handle, opened_cold).await;
+            return refuse(reason);
+        }
+        Err(error) => {
+            release_if_cold(directory, &handle, opened_cold).await;
+            return Err(error);
+        }
     };
     // Admitted against the entry judged above, held to the end of the delete: a restore committed since refuses it, and one
     // after it fails whole.
     let Some(_claim) = deps.archive.claim_delete(id, archive.entry) else {
+        release_if_cold(directory, &handle, opened_cold).await;
         return refuse("changed");
     };
     let abort = mixdog_agent::cancel::Abort::close_session(id, AUTO_DELETE_REASON);
@@ -408,12 +424,19 @@ pub(crate) async fn delete_session_if_idle(
     // A close that could not be carried out (the thread is closing) landed nothing: `close-failed`.
     let hold = match directory.close_for_delete(&thread, &abort, true, guard).await {
         Ok(Ok(hold)) => hold,
-        Ok(Err(refusal)) => return refuse(refusal),
+        Ok(Err(refusal)) => {
+            release_if_cold(directory, &handle, opened_cold).await;
+            return refuse(refusal);
+        }
         Err(CoreError::ThreadClosing { .. }) => return refuse("close-failed"),
-        Err(error) => return Err(error),
+        Err(error) => {
+            release_if_cold(directory, &handle, opened_cold).await;
+            return Err(error);
+        }
     };
     let closed = Closed { reason: AUTO_DELETE_REASON, header: hold.header(), at_ms: deps.clock.now_ms() };
     if !remove(directory, &thread, meta.cwds, hold, closed).await {
+        release_if_cold(directory, &handle, opened_cold).await;
         return refuse("delete-failed");
     }
     deps.deletion.release_session_work(id, AUTO_DELETE_REASON).await;

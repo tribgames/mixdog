@@ -3,6 +3,8 @@
 
 #![allow(clippy::result_large_err, reason = "the frozen provider error type is returned unboxed")]
 
+use std::collections::HashSet;
+
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::ErrorResponse;
 use mixdog_core_api::domain::provider::ModelRequest;
@@ -30,9 +32,10 @@ use super::decoder::Framing;
 use super::decoder::ResponsesDecoder;
 use super::delta;
 use super::effort::EffortProjection;
+use super::effort_retry::SentUpdates;
 use super::error::classify_http;
 use crate::providers::leak::ToolNames;
-use crate::providers::leak::body_tool_names;
+use crate::providers::leak::map_tool_names;
 
 #[derive(Clone)]
 pub struct OpenAiCodec {
@@ -123,17 +126,17 @@ impl WireCodec for OpenAiCodec {
 
 impl OpenAiCodec {
     pub(super) fn responses_decoder(&self, request: &ModelRequest) -> ResponsesDecoder {
+        self.responses_decoder_with_tools(super::body::known_tool_names(&self.config, request))
+    }
+
+    pub(super) fn responses_decoder_with_tools(&self, known: HashSet<String>) -> ResponsesDecoder {
         let framing = if self.transport == TransportKind::WebSocket { Framing::WebSocket } else { Framing::Sse };
         // `_wsErrLabel(traceProvider)` / `httpLabel(auth)`: the route decides the label, the transport the kind.
         let label = match framing {
             Framing::WebSocket => self.ws_label(),
             Framing::Sse => self.http_label(),
         };
-        ResponsesDecoder::new(framing, self.config.context.clone(), ProviderId::from(REPLAY_OWNER)).with_label(label).with_known_tools(body_tool_names(
-            self,
-            request,
-            ToolNames::Named,
-        ))
+        ResponsesDecoder::new(framing, self.config.context.clone(), ProviderId::from(REPLAY_OWNER)).with_label(label).with_known_tools(known)
     }
 
     pub fn route(&self) -> Route {
@@ -219,6 +222,7 @@ impl OpenAiCodec {
         let route = self.config.route();
         let (mut body, tier) = self.ws_body(request, effort);
         body.shift_remove("background");
+        let known_tools = map_tool_names(&body, ToolNames::Named);
         let handshake = WireRequest {
             transport: TransportKind::WebSocket,
             method: "GET".into(),
@@ -226,7 +230,27 @@ impl OpenAiCodec {
             headers: self.headers(request, tier, None),
             body: Vec::new(),
         };
-        WsEncoded { handshake, body: std::sync::Arc::new(body) }
+        WsEncoded { handshake, body: std::sync::Arc::new(body), service_tier: tier, known_tools }
+    }
+
+    /// HTTP/SSE wire request plus encoded metadata (`service_tier`, tool names, effort update indices)
+    /// so the adapter never re-parses the serialized request body or re-encodes for decoder construction.
+    pub(super) fn encode_http_with(&self, request: &ModelRequest, effort: Option<&EffortProjection>) -> Result<HttpEncoded, ProviderError> {
+        let route = self.config.route();
+        let built = build_with(&self.config, request, effort);
+        let known_tools = map_tool_names(&built.map, ToolNames::Named);
+        let tool_names = map_rejection_tool_names(&built.map);
+        let sent_updates =
+            if request.options.effort_projection.is_some() { SentUpdates::of(built.map.get("input")) } else { SentUpdates::default() };
+        let body = serde_json::to_vec(&Value::Object(built.map)).expect("a JSON object with string keys always serializes");
+        let wire = WireRequest {
+            transport: TransportKind::Http1,
+            method: "POST".into(),
+            url: route.http_url().into(),
+            headers: self.headers(request, built.service_tier, built.cache_key.as_deref()),
+            body,
+        };
+        Ok(HttpEncoded { wire, service_tier: built.service_tier, known_tools, tool_names, sent_updates })
     }
 
     /// [`WireCodec::encode`] with the conversation's mid-turn effort updates.
@@ -252,7 +276,22 @@ impl OpenAiCodec {
     }
 }
 
+pub(super) fn map_rejection_tool_names(body: &Map<String, Value>) -> Vec<Option<String>> {
+    let name = |tool: &Value| tool.get("name").or_else(|| tool.pointer("/function/name")).and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_owned);
+    body.get("tools").and_then(Value::as_array).map_or_else(Vec::new, |tools| tools.iter().map(name).collect())
+}
+
+pub(super) struct HttpEncoded {
+    pub(super) wire: WireRequest,
+    pub(super) service_tier: Option<&'static str>,
+    pub(super) known_tools: HashSet<String>,
+    pub(super) tool_names: Vec<Option<String>>,
+    pub(super) sent_updates: SentUpdates,
+}
+
 pub(super) struct WsEncoded {
     pub(super) handshake: WireRequest,
     pub(super) body: std::sync::Arc<Map<String, Value>>,
+    pub(super) service_tier: Option<&'static str>,
+    pub(super) known_tools: HashSet<String>,
 }

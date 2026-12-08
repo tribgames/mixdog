@@ -148,23 +148,24 @@ pub struct RegisteredPlugin {
     pub enabled: bool,
 }
 
+pub(crate) fn parse_registered_plugins(plugins: &[Value]) -> Vec<RegisteredPlugin> {
+    plugins
+        .iter()
+        .filter_map(|entry| {
+            let root = PathBuf::from(entry.get("root")?.as_str()?);
+            let id = ["id", "name"].iter().find_map(|k| entry.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty())).unwrap_or_default().to_owned();
+            Some(RegisteredPlugin { id, root, enabled: entry.get("enabled").and_then(Value::as_bool) != Some(false) })
+        })
+        .collect()
+}
+
 /// `<data>/plugins/registry.json`; entries whose root is missing are skipped.
 #[allow(clippy::disallowed_methods, reason = "runs as a maintenance-lane job (InLane proof)")]
 pub fn read_registry(lane: &InLane<MaintenanceIo>, data_dir: &Path) -> Vec<RegisteredPlugin> {
     let Ok(plugins) = crate::plugin_admin::read_registry_entries(lane, &data_dir.join("plugins").join("registry.json")) else {
         return Vec::new();
     };
-    plugins
-        .iter()
-        .filter_map(|entry| {
-            let root = PathBuf::from(entry.get("root")?.as_str()?);
-            if !root.exists() {
-                return None;
-            }
-            let id = ["id", "name"].iter().find_map(|k| entry.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty())).unwrap_or_default().to_owned();
-            Some(RegisteredPlugin { id, root, enabled: entry.get("enabled").and_then(Value::as_bool) != Some(false) })
-        })
-        .collect()
+    parse_registered_plugins(&plugins).into_iter().filter(|plugin| plugin.root.exists()).collect()
 }
 
 #[derive(Clone, PartialEq, Debug)]

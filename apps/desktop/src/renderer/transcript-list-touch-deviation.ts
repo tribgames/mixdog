@@ -109,16 +109,21 @@ export function createTouchScrollDeviation({
     markProgrammaticScroll(landed, target);
     return true;
   };
-  /** A wheel ramp resting at native 0 with history held above it: no scroll is left there for a write to cancel, and no
-   *  scroll event will come to end the hold, so the history could never be reached while the wheel keeps turning. */
-  const wheelAtTop = (): boolean => {
+  /** A wheel ramp blocked by a native scroll edge with held offset beyond it:
+   *  no native travel remains in that direction, so land immediately. A positive
+   *  hold at the bottom already aligns the visual end via negative marginBottom
+   *  and waits for the wheel ramp to settle. */
+  const wheelAtEdge = (): boolean => {
     const element = getViewport();
-    return amount > 0 && !clampAtEdge() && element !== null && element.scrollTop <= TOP_EDGE_PX;
+    if (!element || clampAtEdge()) return false;
+    if (amount > 0) return element.scrollTop <= TOP_EDGE_PX;
+    if (amount < 0) return element.scrollTop >= element.scrollHeight - element.clientHeight - TOP_EDGE_PX;
+    return false;
   };
   const settle = () => {
     frame = 0;
     if (!amount) return;
-    if ((hasTouchScroll() && !wheelAtTop()) || !land()) frame = window.requestAnimationFrame(settle);
+    if ((hasTouchScroll() && !wheelAtEdge()) || !land()) frame = window.requestAnimationFrame(settle);
   };
   return {
     amount: () => amount,
@@ -128,16 +133,20 @@ export function createTouchScrollDeviation({
       const native = element.scrollTop;
       if (clampAtEdge() && atTopEdge(target)) return false;
       const next = target - native;
-      amount = Math.abs(next) < 0.5 ? 0 : next;
+      amount = Math.abs(next) < 0.5 ? 0 : quantizeToDevicePixel(next);
       paint();
       if (amount && !frame) frame = window.requestAnimationFrame(settle);
       return true;
     },
     landAtEdge() {
-      if (!amount || !clampAtEdge()) return;
+      if (!amount) return;
       const element = getViewport();
       if (!element) return;
-      if (atTopEdge(element.scrollTop + amount)) land();
+      if (clampAtEdge()) {
+        if (atTopEdge(element.scrollTop + amount)) land();
+      } else if (wheelAtEdge()) {
+        land();
+      }
     },
     landForTouch() {
       if (amount <= 0) return;

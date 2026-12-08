@@ -559,7 +559,7 @@ export function createBlockParking(): BlockParking {
       // IntersectionObserver is missing only in test DOMs.
       const parks = enabled && typeof IntersectionObserver !== 'undefined';
       const row = parks && element ? element.closest('.transcript-virtual-row') : null;
-      scroller = row && element ? scrollerOf(element) : null;
+      scroller = row && element ? (row.closest<HTMLElement>('.transcript') ?? scrollerOf(element)) : null;
       growing = grows;
       blocks.place(element, scroller, growing);
       for (const [part, holder] of inner) part.place(holder, scroller, growing);

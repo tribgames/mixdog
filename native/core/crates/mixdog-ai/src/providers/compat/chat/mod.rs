@@ -9,10 +9,11 @@ pub use options::openrouter_provider;
 pub use options::openrouter_reasoning;
 pub(crate) mod reasoning;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use mixdog_core_api::domain::keepalive::TransportKind;
-use mixdog_core_api::domain::provider::{ErrorResponse, ModelRequest, ProviderError, WireCodec, WireDecoder, WireRequest};
+use mixdog_core_api::domain::provider::{ErrorResponse, ModelRequest, ProviderError, ToolDefinition, WireCodec, WireDecoder, WireRequest};
 use mixdog_protocol::ProviderId;
 
 pub use super::profile::CostField;
@@ -21,11 +22,10 @@ pub(crate) use encode::system_texts;
 
 use super::error;
 use super::models::ModelTable;
-use super::profile::CompatProfile;
+use super::profile::{CompatProfile, ToolChoiceSupport};
 use super::schema::{Rule, SchemaMemo, report_exclusion};
 use crate::providers::google::tool_accept::gemini_accepted_tools;
 use crate::providers::google::traits::is_gemini_family_model;
-use crate::providers::leak::{ToolNames, body_tool_names};
 
 /// Whether a request's model replays its reasoning (a custom provider's model row and the turn's effort).
 #[derive(Clone)]
@@ -91,14 +91,24 @@ pub struct CompatChatCodec {
     config: CompatConfig,
     schemas: Arc<SchemaMemo>,
     cache_control: bool,
+    auto_cache_control: bool,
 }
 impl CompatChatCodec {
     pub fn new(profile: CompatProfile, config: CompatConfig) -> Self {
-        Self { schemas: Arc::new(SchemaMemo::default()), provider: ProviderId::from(profile.id), cache_control: profile.id == "openrouter", profile, config }
+        let openrouter = profile.id == "openrouter";
+        Self {
+            schemas: Arc::new(SchemaMemo::default()),
+            provider: ProviderId::from(profile.id),
+            cache_control: openrouter,
+            auto_cache_control: openrouter,
+            profile,
+            config,
+        }
     }
 
-    pub(crate) fn with_cache_control(mut self, enabled: Option<bool>) -> Self {
+    pub fn with_cache_control(mut self, enabled: Option<bool>) -> Self {
         self.cache_control = enabled.unwrap_or(self.cache_control);
+        self.auto_cache_control = self.cache_control && self.profile.id == "openrouter";
         self
     }
 
@@ -166,6 +176,30 @@ impl CompatChatCodec {
         headers.extend(super::session_header(&self.profile, request));
         Ok(headers)
     }
+    fn accepted_tools_for_model(&self, model: &str, request: &ModelRequest, report: bool) -> Vec<ToolDefinition> {
+        let mut sink = |e| {
+            if report {
+                report_exclusion(&request.options, e);
+            }
+        };
+        if is_gemini_family_model(model) {
+            gemini_accepted_tools(&request.tools, &mut sink)
+        } else {
+            let source = format!("[{}] tool", self.profile.id);
+            self.schemas.accepted_wire_tools(&request.tools, Rule::OpenAi, &source, &mut sink)
+        }
+    }
+
+    pub(crate) fn known_tools_for_model(&self, model: &str, request: &ModelRequest) -> HashSet<String> {
+        if self.profile.chat.tool_choice == ToolChoiceSupport::AutoOnly && request.options.tool_choice.as_deref().map(str::trim) == Some("none") {
+            return HashSet::new();
+        }
+        self.accepted_tools_for_model(model, request, false).into_iter().filter(|t| !t.name.is_empty()).map(|t| t.name).collect()
+    }
+
+    pub(crate) fn known_tools(&self, request: &ModelRequest) -> HashSet<String> {
+        self.known_tools_for_model(&request.model, request)
+    }
 }
 impl WireCodec for CompatChatCodec {
     fn transport(&self) -> TransportKind {
@@ -177,13 +211,9 @@ impl WireCodec for CompatChatCodec {
 
     fn encode(&self, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
         let info = self.config.models.get(&request.model);
-        let tools = if is_gemini_family_model(&request.model) {
-            gemini_accepted_tools(&request.tools, &mut |e| report_exclusion(&request.options, e))
-        } else {
-            let source = format!("[{}] tool", self.profile.id);
-            self.schemas.accepted_wire_tools(&request.tools, Rule::OpenAi, &source, &mut |e| report_exclusion(&request.options, e))
-        };
-        let body = encode::build_body(&self.request_profile(request), &self.provider, request, info.as_deref(), &tools, self.cache_control)?;
+        let tools = self.accepted_tools_for_model(&request.model, request, true);
+        let cache = encode::CacheControl { forward: self.cache_control, auto: self.auto_cache_control };
+        let body = encode::build_body(&self.request_profile(request), &self.provider, request, info.as_deref(), &tools, cache)?;
         Ok(WireRequest {
             transport: TransportKind::Http1,
             method: "POST".into(),
@@ -195,7 +225,7 @@ impl WireCodec for CompatChatCodec {
     }
 
     fn decoder(&self, request: &ModelRequest) -> Box<dyn WireDecoder> {
-        let known = body_tool_names(self, request, ToolNames::Chat);
+        let known = self.known_tools(request);
         Box::new(ChatDecoder::new(self.request_profile(request).into_owned(), self.provider.clone()).with_known_tools(known))
     }
 

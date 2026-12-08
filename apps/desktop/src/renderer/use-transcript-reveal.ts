@@ -1,13 +1,13 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import { transcriptDockInset } from './transcript-list-dock-inset';
+import { measureDockInset, transcriptDockInset } from './transcript-list-dock-inset';
 import { ceilRowHeight, transcriptThreadInset } from './transcript-list-geometry';
 import { TRANSCRIPT_BOTTOM_SPACER, TRANSCRIPT_RELEARN_ATTRIBUTE } from './transcript-virtual-cache';
 import { transcriptScrollPosition } from './use-transcript-follow';
 
-// The island slot easing its height: a transition, which ends by itself. A slot that keeps room for a segment still
-// reading (`data-reserved`) is not waited for: the read is the core's to answer, and may never be.
-const DOCK_MOTION = '.composer-island-slot[data-motion]';
+// The island slot easing its height: a transition or WAAPI animation, which ends by itself.
+const DOCK_SLOT = '.composer-island-slot';
+const DOCKED_VIEWPORT = '.conversation > .transcript-shell > .transcript';
 // A turn's changes read never blocks session reveal (desktop or phone): frame 1 draws from `turndone.changes` or the
 // turn's own records, and a late read never resizes or swaps a visible row.
 const BODY_PENDING = '[data-transcript-pending]:not([data-transcript-pending="read"])';
@@ -18,19 +18,25 @@ const STREAMING = '.message.streaming';
 const OFFSET_SLACK_PX = 0.01;
 
 /** Whether dock chrome under `scope` is still to settle: a module loading (`entry`), or the island slot easing its
- *  height. A slot marked as moving whose height transition is not running (it started none: a slot not rendered, a
- *  height that does not change) has no end to come and is not waited for; where the engine cannot say, the mark is
- *  taken as it is. */
+ *  height. */
 function chromeUnsettled(scope: Element | null | undefined, entry: boolean): boolean {
   if (!scope) return false;
   if (entry && scope.querySelector('[data-entry-pending]')) return true;
-  for (const slot of scope.querySelectorAll<HTMLElement>(DOCK_MOTION)) {
-    // An engine that runs transitions knows them (CSSTransition); a document with none cannot say.
+  for (const slot of scope.querySelectorAll<HTMLElement>(DOCK_SLOT)) {
+    const hasMark = slot.hasAttribute('data-motion');
     const engine = slot.ownerDocument.defaultView as (Window & { CSSTransition?: unknown }) | null;
-    if (typeof slot.getAnimations !== 'function' || typeof engine?.CSSTransition !== 'function') return true;
+    if (typeof slot.getAnimations !== 'function' || typeof engine?.CSSTransition !== 'function') {
+      if (hasMark) return true;
+      continue;
+    }
     const moving = slot
       .getAnimations()
-      .some((animation) => (animation as CSSTransition).transitionProperty === '--island-slot-height');
+      .some(
+        (animation) =>
+          animation.playState === 'running' ||
+          (hasMark && animation.playState === 'paused') ||
+          (animation as CSSTransition).transitionProperty === '--island-slot-height'
+      );
     if (moving) return true;
   }
   return false;
@@ -156,42 +162,60 @@ export function useTranscriptReveal({
         : placedRef.current();
     const measure = (root: HTMLDivElement, space: HTMLDivElement) => {
       const position = transcriptScrollPosition(root);
-      // Row offsets are spacer-relative; the scroll offset includes the
-      // thread's top padding (the list's `scrollInset`), so the viewport's
-      // interval is moved into spacer coordinates before rows are selected.
-      const inset = space.parentElement ? transcriptThreadInset(space.parentElement) : 0;
+      // Row offsets are spacer-relative; `space.offsetTop` includes both `.thread`
+      // top padding and any leading sibling notice above the virtual space.
+      const inset = space.offsetTop || (space.parentElement ? transcriptThreadInset(space.parentElement) : 0);
       const top = position.top - inset;
       const bottom = top + position.viewportHeight;
-      const total = Number.parseFloat(space.style.height) || 0;
-      const rows = space.querySelectorAll<HTMLElement>('.transcript-virtual-row');
+      const explicitTotal = Number.parseFloat(space.style.height) || 0;
+      const rows = space.querySelectorAll<HTMLElement>('.transcript-virtual-row:not([data-pinned-outside="true"])');
       // The boxes that settle: the rows in view that are not streaming. A streaming reply, and with it the list's
       // extent, changes for as long as it streams.
       const signature: number[] = [position.viewportHeight];
       // The list's own end padding: the spacer below the last row, and the dock's height floating over it.
       const endPadding = TRANSCRIPT_BOTTOM_SPACER + transcriptDockInset(root);
+      const spaceBox = space.getBoundingClientRect();
       let visible = 0;
       const visibleRows: HTMLElement[] = [];
       const visibleRowSet = new Set<HTMLElement>();
       const closedEnds: number[] = [];
+      const absoluteMode = explicitTotal > 0 && rows[0]?.style.top !== '';
       rows.forEach((row, index) => {
-        const start = Number.parseFloat(row.style.top) || 0;
-        const next = rows[index + 1];
-        const end = next ? Number.parseFloat(next.style.top) || 0 : total;
-        if (end <= top || start >= bottom) return;
-        visible++;
-        visibleRows.push(row);
-        visibleRowSet.add(row);
-        closedEnds.push(next ? end : end - endPadding);
+        let start: number;
+        let end: number;
+        if (absoluteMode) {
+          start = Number.parseFloat(row.style.top) || 0;
+          const next = rows[index + 1];
+          end = next ? Number.parseFloat(next.style.top) || 0 : explicitTotal;
+          if (end <= top || start >= bottom) return;
+          visible++;
+          visibleRows.push(row);
+          visibleRowSet.add(row);
+          closedEnds.push(next ? end : end - endPadding);
+        } else {
+          const rect = row.getBoundingClientRect();
+          const height = ceilRowHeight(rect.height);
+          start = rect.width > 0 || rect.height > 0 ? rect.top - spaceBox.top : row.offsetTop;
+          end = start + height;
+          if (end <= top || start >= bottom) return;
+          visible++;
+          visibleRows.push(row);
+          visibleRowSet.add(row);
+          closedEnds.push(end);
+        }
         if (row.querySelector(STREAMING)) return;
-        signature.push(Number(row.dataset.index), start, end);
+        signature.push(Number(row.dataset.index), Math.round(start * 4) / 4, Math.round(end * 4) / 4);
       });
       const rowsPending = settlingPending(space, visibleRowSet);
+      const flowLayoutPending = space.getAttribute('data-flow-layout') === 'pending';
       return {
         position,
         visible,
         visibleRows,
         closedEnds,
+        absoluteMode,
         rowsPending,
+        flowLayoutPending,
         current: JSON.stringify(signature),
       };
     };
@@ -207,19 +231,25 @@ export function useTranscriptReveal({
       measured.visible > 0 &&
       set &&
       !measured.rowsPending &&
-      isExact(root, measured.visibleRows, measured.closedEnds);
+      !measured.flowLayoutPending &&
+      isExact(root, measured.visibleRows, measured.closedEnds, measured.absoluteMode);
     const sample = () => {
       const root = viewport.current;
       const space = content.current;
       if (!root || !space) return;
       const measured = measure(root, space);
-      const { position, visible, rowsPending, current } = measured;
+      const { position, visible, rowsPending, flowLayoutPending, current } = measured;
       if (olderPageOut(position)) {
         previous = '';
         return;
       }
       const chromePending = chromePendingNow();
-      const pending = rowsPending || chromePending || document.fonts?.status === 'loading' || unfilledAsking(position);
+      const pending =
+        rowsPending ||
+        flowLayoutPending ||
+        chromePending ||
+        document.fonts?.status === 'loading' ||
+        unfilledAsking(position);
       const readerOwnsPosition = hasScrollGesture();
       const set = readerSet(root, position) || readerOwnsPosition;
       const settled = visible > 0 && !pending && set && current === previous;
@@ -227,7 +257,7 @@ export function useTranscriptReveal({
         reveal();
         return;
       }
-      if (!chromePending && (settled || readerOwnsPosition)) {
+      if (!chromePending && !flowLayoutPending && (settled || readerOwnsPosition)) {
         reveal();
         return;
       }
@@ -239,7 +269,8 @@ export function useTranscriptReveal({
       const space = content.current;
       if (cancelled || !root || !space) return;
       const measured = measure(root, space);
-      const { position, visible, visibleRows, closedEnds, rowsPending, current } = measured;
+      const { position, visible, visibleRows, closedEnds, absoluteMode, rowsPending, flowLayoutPending, current } =
+        measured;
       if (eagerReady(root, measured, readerSet(root, position))) {
         cancelled = true;
         cancelAnimationFrame(frame);
@@ -248,15 +279,17 @@ export function useTranscriptReveal({
       }
       const pending =
         rowsPending ||
+        flowLayoutPending ||
         chromePendingNow() ||
         document.fonts?.status === 'loading' ||
         olderPageOut(position) ||
         unfilledAsking(position);
       if (
         !pending &&
+        (warm || absoluteMode) &&
         visible > 0 &&
         readerSet(root, position) &&
-        isExact(root, visibleRows, closedEnds) &&
+        isExact(root, visibleRows, closedEnds, absoluteMode) &&
         !hasScrollGesture()
       ) {
         cancelled = true;
@@ -289,12 +322,28 @@ export function useTranscriptReveal({
   return draft || !enabled || revealedVisit === visitKey;
 }
 
-/** Every given visible row, read back from layout, is exactly the extent the
- *  virtualizer gave it (up to the next row's offset), and no estimate relearn
- *  waits for its frame. The height read back is taken as the list takes it
- *  (`ceilRowHeight`); the slack only absorbs the float sums of the offsets. */
-function isExact(root: HTMLElement, rows: readonly HTMLElement[], ends: readonly number[]): boolean {
-  if (root.hasAttribute(TRANSCRIPT_RELEARN_ATTRIBUTE)) return false;
+/** In Normal-Flow mode every row sits natively at its real layout box, so rows
+ *  are exact once no estimate relearn is queued. In legacy absolute mode each
+ *  row's box must match the virtualizer's slot extent. */
+function isExact(
+  root: HTMLElement,
+  rows: readonly HTMLElement[],
+  ends: readonly number[],
+  absoluteMode = true
+): boolean {
+  if (root.hasAttribute(TRANSCRIPT_RELEARN_ATTRIBUTE)) {
+    return false;
+  }
+  if (!absoluteMode) {
+    const shell = root.parentElement;
+    if (shell && root.matches(DOCKED_VIEWPORT)) {
+      const expected = measureDockInset(root, shell);
+      if (expected >= 0 && Math.abs(transcriptDockInset(root) - expected) >= 1) {
+        return false;
+      }
+    }
+    return true;
+  }
   return rows.every(
     (row, index) =>
       Math.abs(

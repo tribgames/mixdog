@@ -172,24 +172,29 @@ fn clean_hook_id(value: &str) -> String {
 /// Projects the user approved to run executable handlers from their own `.mixdog/hooks.json`:
 /// `trustedProjects` (or `hooks.trustedProjects`) in `config.json` / `settings.json`. A
 /// malformed file contributes nothing: the project stays untrusted.
-#[allow(clippy::disallowed_methods, reason = "runs as a maintenance-lane job (InLane proof)")]
 pub fn read_trusted_projects(_lane: &InLane<MaintenanceIo>, data_dir: &Path) -> HashSet<String> {
     let mut out = HashSet::new();
     for name in ["config.json", "settings.json"] {
-        let Ok(text) = std::fs::read_to_string(data_dir.join(name)) else { continue };
-        let Ok(parsed) = serde_json::from_str::<Value>(&text) else { continue };
-        let list = parsed.get("trustedProjects").filter(|v| !v.is_null()).or_else(|| parsed.pointer("/hooks/trustedProjects"));
-        for item in list.and_then(Value::as_array).into_iter().flatten() {
-            let raw = js_trim(item.as_str().unwrap_or_default());
-            if raw.is_empty() {
-                continue;
-            }
-            if let Ok(absolute) = std::path::absolute(raw) {
-                out.insert(path_key(&absolute));
-            }
+        if let Ok(Some(bytes)) = mixdog_statefile::read_content(&data_dir.join(name)) {
+            collect_trusted_projects_bytes(&bytes, &mut out);
         }
     }
     out
+}
+
+pub(crate) fn collect_trusted_projects_bytes(bytes: &[u8], out: &mut HashSet<String>) {
+    let Ok(text) = std::str::from_utf8(bytes) else { return };
+    let Ok(parsed) = serde_json::from_str::<Value>(text) else { return };
+    let list = parsed.get("trustedProjects").filter(|v| !v.is_null()).or_else(|| parsed.pointer("/hooks/trustedProjects"));
+    for item in list.and_then(Value::as_array).into_iter().flatten() {
+        let raw = js_trim(item.as_str().unwrap_or_default());
+        if raw.is_empty() {
+            continue;
+        }
+        if let Ok(absolute) = std::path::absolute(raw) {
+            out.insert(path_key(&absolute));
+        }
+    }
 }
 
 /// The hooks files a plugin root is loaded from (`hook-bus/config.mjs`), relative to the root; the

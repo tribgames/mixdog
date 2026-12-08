@@ -99,6 +99,12 @@ pub trait TurnSettings: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// [`Self::migrate_exposure`] when the caller has already computed whether the latest assistant tool calls
+    /// still await results (`pending_tools`), avoiding full transcript row encoding.
+    async fn migrate_exposure_with_pending(&self, _thread: &ThreadId, _pending_tools: bool) -> Result<Option<Header>, String> {
+        Ok(None)
+    }
+
     /// The prompt fold a compaction of the running turn owes, applied for the request that follows it: the thread's
     /// header once its prompt is rebuilt from current sources, moved or not; `None` when the thread's prompt is never
     /// rebuilt.
@@ -149,6 +155,13 @@ impl TurnSettings for LateTurnSettings {
     async fn migrate_exposure(&self, thread: &ThreadId, rows: &[serde_json::Value]) -> Result<Option<Header>, String> {
         match self.0.get() {
             Some(host) => host.migrate_exposure(thread, rows).await,
+            None => Err("the turn settings are not bound yet".to_owned()),
+        }
+    }
+
+    async fn migrate_exposure_with_pending(&self, thread: &ThreadId, pending_tools: bool) -> Result<Option<Header>, String> {
+        match self.0.get() {
+            Some(host) => host.migrate_exposure_with_pending(thread, pending_tools).await,
             None => Err("the turn settings are not bound yet".to_owned()),
         }
     }

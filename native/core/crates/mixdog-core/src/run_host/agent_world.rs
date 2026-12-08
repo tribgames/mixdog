@@ -15,9 +15,10 @@ use async_trait::async_trait;
 use mixdog_agent::cancel::Cancel;
 use mixdog_agent::env::Clock;
 use mixdog_ai::catalog::{CatalogService, ProviderReadiness};
-use mixdog_ai::service::admin_route::{jnum, resolve_route_context_state, truthy};
+use mixdog_ai::service::admin_route::{jnum, number, resolve_route_context_state, truthy};
 use mixdog_core_config::config::Config;
 use mixdog_core_config::config::hidden_agents::hidden_agent;
+use mixdog_core_ports::ports::route_facts::RouteFacts;
 use serde_json::{Map, Value};
 
 use super::agent_dispatch::{DispatchWorld, HostWorld};
@@ -78,6 +79,21 @@ pub struct CatalogWindows(pub Arc<CatalogService>);
 impl RouteWindows for CatalogWindows {
     fn window_meta(&self, provider: &str, model: &str) -> Option<Value> {
         self.0.cached_windows(provider, model).and_then(|windows| serde_json::to_value(windows).ok())
+    }
+}
+
+fn has_window(meta: &Value) -> bool {
+    number(meta.get("contextWindow")) > 0.0 || number(meta.get("maxContextWindow")) > 0.0
+}
+
+/// Route windows resolved through [`RouteFacts`]: answers ACP agent routes from the agent's reported window and
+/// provider routes from the catalog, matching primary sessions.
+pub struct RouteFactsWindows(pub Arc<dyn RouteFacts>);
+
+impl RouteWindows for RouteFactsWindows {
+    fn window_meta(&self, provider: &str, model: &str) -> Option<Value> {
+        let meta = self.0.model_meta(provider, model);
+        self.0.window_meta(provider, model, &meta).filter(has_window)
     }
 }
 
@@ -293,5 +309,47 @@ mod tests {
         let host = AgentHost::new(readiness);
         host.prepare_providers(&Cancel::new()).await.expect("effective providers initialize the registry");
         assert!(registry.registered("opencode-go-oauth").is_some());
+    }
+
+    #[test]
+    fn route_facts_windows_resolves_acp_windows_and_ignores_windowless_placeholders() {
+        struct StubFacts;
+        #[async_trait]
+        impl RouteFacts for StubFacts {
+            fn is_known(&self, _: &str, _: &Map<String, Value>) -> bool {
+                true
+            }
+            async fn ensure_ready(&self, _: &Map<String, Value>, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn model_meta(&self, provider: &str, model: &str) -> Value {
+                serde_json::json!({ "id": model, "provider": provider })
+            }
+            fn window_meta(&self, provider: &str, model: &str, meta: &Value) -> Option<Value> {
+                match (provider, model) {
+                    ("acp-agent", "m") => Some(serde_json::json!({ "contextWindow": 250_000, "maxContextWindow": 250_000 })),
+                    ("acp-agent", "unreported") => None,
+                    _ => Some(meta.clone()),
+                }
+            }
+            fn catalog_knows(&self, _: &str, _: &str) -> bool {
+                false
+            }
+            fn fast_capable(&self, _: &str, _: &Value, _: Option<&str>, _: &Value) -> bool {
+                false
+            }
+            fn ultrafast_capable(&self, _: &str, _: &Value) -> bool {
+                false
+            }
+        }
+
+        let windows = RouteFactsWindows(Arc::new(StubFacts));
+        assert_eq!(windows.window_meta("acp-agent", "m"), Some(serde_json::json!({ "contextWindow": 250_000, "maxContextWindow": 250_000 })));
+        assert_eq!(windows.window_meta("acp-agent", "unreported"), None);
+        assert_eq!(windows.window_meta("other", "m"), None, "windowless placeholder rows must not be treated as a known window");
+
+        let chosen = context_selection(&serde_json::json!({ "provider": "acp-agent", "model": "m", "contextPercent": 50 }), &windows);
+        assert_eq!(chosen.get("selectedContextWindow"), Some(&serde_json::json!(125_000)));
+        assert_eq!(chosen.get("contextPercent"), Some(&serde_json::json!(50)));
     }
 }

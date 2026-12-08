@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { glob } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { glob, stat } from 'node:fs/promises';
+import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beginReceipt, childrenOf, finishReceipt } from './ci/receipt.mjs';
 import { DEFAULT_TEST_TIMEOUT_MS, LONG_TEST_TIMEOUT_MS, runNodeTests } from './lib/run-node-tests.mjs';
@@ -98,6 +99,21 @@ const matchesPath = (file, paths) => paths.some((path) => file === path || file.
 const underExcludedPath = (file) => matchesPath(file, PATHS_NEEDING_BUILT_CORE);
 const inPackageRoots = (file) =>
   ROOTS.some((root) => (root === '.' ? !file.includes('/') : file.startsWith(`${root}/`)));
+const TEST_FILE_SUFFIX = /(\.test|-test)\.mjs$/;
+const PACKAGES_TEST_FILE_SUFFIX = /((\.test|-test)\.mjs|\.test\.ts)$/;
+const GLOB_META = /[*?[\]{}]/;
+const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
+
+function isDiscoverableLiteralPath(file) {
+  if (!file || GLOB_META.test(file)) return false;
+  if (file.startsWith('/') || file.startsWith('./') || file.startsWith('../') || /^[A-Za-z]:/.test(file)) return false;
+  const segments = file.split('/');
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return false;
+  if (!inPackageRoots(file)) return false;
+  if (inExcludedDir(file) || underExcludedPath(file)) return false;
+  const suffix = file.startsWith('packages/') ? PACKAGES_TEST_FILE_SUFFIX : TEST_FILE_SUFFIX;
+  return suffix.test(file);
+}
 
 export function laneOf(file) {
   if (/\.live\.test\.mjs$/.test(file)) return 'live';
@@ -225,6 +241,45 @@ export async function discoverTestFiles(cwd = process.cwd()) {
     if (!underExcludedPath(file)) files.add(file);
   }
   return [...files].sort();
+}
+
+export async function resolveLiteralTestFiles(options, cwd = process.cwd()) {
+  if (hasChangeSelection(options) || options.filters.length === 0) return null;
+  const excludedLanes = new Set(options.excludeLanes ?? []);
+  const excludePaths = options.excludePaths ?? [];
+  const unique = [...new Set(options.filters)];
+  for (const filter of unique) {
+    if (!isDiscoverableLiteralPath(filter)) return null;
+    const lane = laneOf(filter);
+    if (!laneSelected(options.lane, lane) || excludedLanes.has(lane)) return null;
+    if (matchesPath(filter, excludePaths)) return null;
+  }
+  let realCwd = null;
+  if (CASE_INSENSITIVE_FS) {
+    try {
+      realCwd = realpathSync.native(cwd);
+    } catch {
+      return null;
+    }
+  }
+  const verified = await Promise.all(
+    unique.map(async (filter) => {
+      const fullPath = resolve(cwd, filter);
+      try {
+        const info = await stat(fullPath);
+        if (!info.isFile()) return false;
+        if (realCwd !== null) {
+          const realFile = realpathSync.native(fullPath);
+          if (relative(realCwd, realFile).replaceAll('\\', '/') !== filter) return false;
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    })
+  );
+  if (verified.some((ok) => !ok)) return null;
+  return unique.sort();
 }
 
 export function laneSelected(lane, fileLane) {
@@ -372,8 +427,9 @@ async function run(options) {
   const changes = hasChangeSelection(options) ? await import('./lib/changed-tests.mjs') : null;
   const changed = changes ? resolveChangedFiles(changes, options) : null;
   // No tests or unreached paths can be reported when there are no changes.
-  const discovered = changed?.length === 0 ? [] : await discoverTestFiles();
-  let files = selectTestFiles(discovered, options);
+  const literalFiles = changes ? null : await resolveLiteralTestFiles(options);
+  const discovered = literalFiles ? null : changed?.length === 0 ? [] : await discoverTestFiles();
+  let files = literalFiles ?? selectTestFiles(discovered, options);
   if (changes) {
     const preloads = changes.extractImportPreloads([...rootLoader, ...options.nodeArgs]);
     files = narrowToChanged(changes, changed, discovered, files, options, preloads);

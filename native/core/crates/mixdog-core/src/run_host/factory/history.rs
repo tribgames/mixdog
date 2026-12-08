@@ -121,8 +121,8 @@ impl mixdog_agent::env::McpCatalog for ThreadMcp {
     }
 
     async fn migrate(&self, messages: &[AgentMessage]) -> Result<Option<Vec<AgentMessage>>, String> {
-        let rows = messages.iter().map(super::super::message_row::row_of).collect();
-        self.parts.migrate_exposure(&self.thread, rows).await.map_err(|error| error.message)
+        let pending_tools = super::super::tool_migration::has_unanswered_tool_calls_messages(messages);
+        self.parts.migrate_exposure_with_pending(&self.thread, pending_tools).await.map_err(|error| error.message)
     }
 }
 

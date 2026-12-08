@@ -46,8 +46,6 @@ use super::serving::Wire;
 use super::serving::env_location;
 use super::traits::ModelTraits;
 use crate::providers::anthropic::CapsLookup;
-use crate::providers::leak::ToolNames;
-use crate::providers::leak::body_tool_names;
 use crate::providers::leak::request_tool_names;
 use crate::registry::keys::Environment;
 
@@ -547,7 +545,8 @@ impl GoogleCodec {
         if let Some(model) = self.claude_model(&request.model) {
             // The location only prices the answer; a request that cannot be placed was never sent.
             let location = self.partner_location(request, &model, global).map(|(location, _)| location).unwrap_or_default();
-            return Box::new(claude::decoder(&model, &location, body_tool_names(self, request, ToolNames::Named)));
+            let known = crate::providers::anthropic::known_tool_names(request, "vertex-ai");
+            return Box::new(claude::decoder(&model, &location, known));
         }
         Box::new(self.gemini_decoder(request))
     }

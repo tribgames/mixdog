@@ -346,12 +346,24 @@ impl SessionActor {
                 self.transcript_rewritten = true;
                 self.deps.side.forget(&self.id, crate::session::turn_ops::SideEnd::Transcript);
                 let notes: Vec<Note> = note.into_iter().collect();
+                let mut trailing: Vec<Record> = Vec::new();
                 // The provider continuation described the rows that left.
-                match self.provider_state_change(None) {
-                    None => self.accept_record(record, Class::Normal, Display::None, notes, vec![Effect::ItemAck(ack)]),
-                    Some(reset) => {
-                        self.accept_record(record, Class::Normal, Display::None, notes, Vec::new());
-                        self.accept_record(reset, Class::Normal, Display::None, Vec::new(), vec![Effect::ItemAck(ack)]);
+                if let Some(reset) = self.provider_state_change(None) {
+                    trailing.push(reset);
+                }
+                // An external agent's session may already hold the rewound prompt.
+                if let Some(reset) = self.agent_session_reset() {
+                    trailing.push(reset);
+                }
+                if trailing.is_empty() {
+                    self.accept_record(record, Class::Normal, Display::None, notes, vec![Effect::ItemAck(ack)]);
+                } else {
+                    self.accept_record(record, Class::Normal, Display::None, notes, Vec::new());
+                    let last = trailing.len() - 1;
+                    let mut ack = Some(ack);
+                    for (idx, reset) in trailing.into_iter().enumerate() {
+                        let effects = if idx == last { ack.take().map(Effect::ItemAck).into_iter().collect() } else { Vec::new() };
+                        self.accept_record(reset, Class::Normal, Display::None, Vec::new(), effects);
                     }
                 }
             }

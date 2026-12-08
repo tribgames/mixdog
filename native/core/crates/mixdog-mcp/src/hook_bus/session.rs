@@ -55,7 +55,7 @@ impl SessionPostTool {
     /// `PostToolUse`: what the hooks decided (see [`HookBus::post_tool`]).
     pub async fn tool(&self, call: &PostCall<'_>) -> Dispatched {
         let common = (self.common)(call.session_id);
-        self.bus.post_tool(&Self::call(call, &common), &Value::String(call.result.to_owned())).await
+        self.bus.post_tool_text(&Self::call(call, &common), call.result).await
     }
 
     /// `PostToolUseFailure`.

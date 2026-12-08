@@ -37,6 +37,7 @@ use crate::scopes::ExtensionScopes;
 use crate::server::McpIo;
 use crate::server::McpServer;
 use crate::server::ServerState;
+use crate::server::ToolCatalog;
 use crate::server::ToolEntry;
 use crate::sign_in_notice::NoticingAuthorizer;
 use crate::sign_in_notice::SignInNotices;
@@ -142,6 +143,14 @@ pub struct McpHub {
     /// `_sharedStdio` (mcp/client.mjs:80-87): the one connection of each stdio server configuration ([`shares_process`]),
     /// which every scope connecting that server with that configuration holds; it closes when no scope holds it.
     shared: Mutex<Vec<Arc<McpServer>>>,
+    /// Cached `McpTool` wrappers per `(server_ptr, scope)` keyed to the server's current `Arc<ToolCatalog>`,
+    /// avoiding repeated deep clones of `ToolEntry::input_schema` across catalog reads and tool lookups.
+    tools_cache: Mutex<HashMap<(usize, String), CachedServerTools>>,
+}
+
+struct CachedServerTools {
+    catalog: Arc<ToolCatalog>,
+    tools: Vec<Arc<dyn Tool>>,
 }
 
 /// The server a prefixed tool name refers to, and its catalog entry when it lists the tool. A
@@ -169,6 +178,7 @@ impl McpHub {
             runtime_scope: uuid::Uuid::new_v4().to_string(),
             scope_roots: Mutex::new(HashMap::new()),
             shared: Mutex::new(Vec::new()),
+            tools_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -466,6 +476,13 @@ impl McpHub {
             }
             registry
         });
+        if !retired.is_empty() {
+            let retired_ptrs: HashSet<usize> = retired.iter().map(|server| Arc::as_ptr(server) as usize).collect();
+            self.tools_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|(ptr, cached_scope), _| !(cached_scope == &scope && retired_ptrs.contains(ptr)));
+        }
         let closing = unheld(&mut shared, &self.servers.load(), &scope, retired);
         let closing = closing
             .into_iter()
@@ -614,9 +631,7 @@ impl McpHub {
                 let Some(catalog) = server.catalog() else { continue };
                 published.push((server.name().to_owned(), catalog.entries.iter().map(|entry| entry.qualified.clone()).collect()));
                 if *key == scope && scopes.mcp_server_allowed_for_cwd(server.name(), server.config().plugin_id.as_deref(), cwd) {
-                    tools.extend(
-                        catalog.entries.iter().map(|entry| Arc::new(McpTool::in_scope(Arc::clone(server), Arc::clone(entry), &scope)) as Arc<dyn Tool>),
-                    );
+                    tools.extend(self.cached_server_tools(server, &catalog, &scope));
                 }
             }
         }
@@ -652,6 +667,25 @@ impl McpHub {
         Accounts { accounts, servers }
     }
 
+    fn cached_server_tools(&self, server: &Arc<McpServer>, catalog: &Arc<ToolCatalog>, scope: &str) -> Vec<Arc<dyn Tool>> {
+        let key = (Arc::as_ptr(server) as usize, scope.to_owned());
+        {
+            let cache = self.tools_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cache.get(&key)
+                && Arc::ptr_eq(&entry.catalog, catalog)
+            {
+                return entry.tools.clone();
+            }
+        }
+        let built: Vec<Arc<dyn Tool>> =
+            catalog.entries.iter().map(|entry| Arc::new(McpTool::in_scope(Arc::clone(server), Arc::clone(entry), scope)) as Arc<dyn Tool>).collect();
+        if self.servers.load().get(scope).is_some_and(|servers| servers.iter().any(|live| Arc::ptr_eq(live, server))) {
+            let mut cache = self.tools_cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.insert(key, CachedServerTools { catalog: Arc::clone(catalog), tools: built.clone() });
+        }
+        built
+    }
+
     /// The tools of the servers [`McpServer::catalog`] lists: the ready ones, and those whose connection ended by itself
     /// (`getMcpTools` does not look at liveness), whose call reconnects them.
     fn ready_tools(&self, scope: &str, keep: impl Fn(&McpServer) -> bool) -> Vec<Arc<dyn Tool>> {
@@ -659,7 +693,7 @@ impl McpHub {
         let mut out: Vec<Arc<dyn Tool>> = Vec::new();
         for server in self.in_scope(&scope).iter().filter(|server| keep(server)) {
             if let Some(catalog) = server.catalog() {
-                out.extend(catalog.entries.iter().map(|entry| Arc::new(McpTool::in_scope(Arc::clone(server), Arc::clone(entry), &scope)) as Arc<dyn Tool>));
+                out.extend(self.cached_server_tools(server, &catalog, &scope));
             }
         }
         out
@@ -673,8 +707,14 @@ impl McpHub {
 
     /// [`tool`](Self::tool) among the servers of `scope`.
     pub fn tool_in(&self, scope: &str, qualified: &str) -> Option<Arc<dyn Tool>> {
-        let (server, entry) = self.resolve_in(scope, qualified)?;
-        Some(Arc::new(McpTool::in_scope(server, entry, &normalize_scope(Some(scope)))))
+        let scope = normalize_scope(Some(scope));
+        for server in self.in_scope(&scope) {
+            let Some(catalog) = server.catalog() else { continue };
+            if let Some(pos) = catalog.entries.iter().position(|e| e.qualified == qualified) {
+                return self.cached_server_tools(&server, &catalog, &scope).get(pos).cloned();
+            }
+        }
+        None
     }
 
     /// The server and entry a qualified tool name was published for in the default scope.
@@ -786,6 +826,7 @@ impl McpHub {
             live
         });
         self.scope_roots.lock().unwrap_or_else(|e| e.into_inner()).remove(&scope);
+        self.tools_cache.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, cached_scope), _| cached_scope != &scope);
         drop(lives);
         closing
     }
@@ -812,6 +853,7 @@ impl McpHub {
         let all = {
             let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             shared.clear();
+            self.tools_cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
             self.servers.swap(Arc::new(Registry::new()))
         };
         // A connection the scopes share sits in each holder's list: it closes once.

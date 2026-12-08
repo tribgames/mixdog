@@ -46,7 +46,7 @@ fn ask(cwd: &Path, input: Value) -> Result<Answer, String> {
     let cache_dir = tempfile::tempdir().unwrap();
     let cache = super::GraphCache::new(cache_dir.path().join("cache"));
     let trust = TrustSnapshot::default();
-    let env = Env { trust: &trust, cache: &cache, session_cwd: cwd };
+    let env = Env { trust: &trust, cache: &cache, session_cwd: cwd, cancel: None };
     dispatch::run(&Args::parse(&input), cwd, &env)
 }
 

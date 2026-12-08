@@ -588,7 +588,7 @@ fn shell_unit(a: &Value) -> WorkUnit {
 }
 
 fn agent_unit(a: &Value) -> WorkUnit {
-    let kind = picked_lower(a, &["type", "action"]);
+    let kind = picked_lower(a, &["action", "type"]);
     let status = picked_lower(a, &["status"]);
     let count = counted(a, &["agents", "roles", "role", "tag", "task_id", "sessionId"]);
     let agent = |active: &str, done: &str, effect: bool| {

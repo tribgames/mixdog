@@ -134,12 +134,12 @@ pub(crate) fn effective_compaction_trigger(conversation: &dyn Conversation, effe
     conversation.auto_compaction_trigger(effective_window).map(|trigger| trigger.max(1))
 }
 
-/// Token headroom reserved for one next ACP tool round before the session reaches `trigger`, derived from the agent's
-/// shared inline batch budget (`tool_history_budget(effective_window)`). Rolling over once projected occupancy plus
-/// this reserve reaches `trigger` lets Mixdog compact at the last quiet point before the next round could cross the
-/// external agent's own checkpoint ceiling.
+/// Token headroom reserved for one next ACP tool round before the session reaches `trigger`, derived from compaction's
+/// execution-tail tool-history budget (`tool_history_budget(effective_window)`). Rolling over once projected occupancy
+/// plus this reserve reaches `trigger` lets Mixdog compact at the last quiet point before the next round could cross
+/// the external agent's own checkpoint ceiling.
 pub(crate) fn next_round_reserve(effective_window: u64, trigger: u64) -> u64 {
-    crate::mcp::batch_inline_token_budget(effective_window).min(trigger.saturating_sub(1))
+    mixdog_agent::compact::execution_tail::tool_history_budget(effective_window).min(trigger.saturating_sub(1))
 }
 
 /// Resolves the agent's effective context window once across preset quirks, reported/header windows, and user-selected
@@ -709,6 +709,8 @@ fn clone_turn_context(base: &TurnContext, record: Option<HeaderChange>, mid_turn
         output_produced: base.output_produced.clone(),
         mid_turn_compaction,
         defer_final: base.defer_final.clone(),
+        defer_cut_short_notice: base.defer_cut_short_notice,
+        tail_reminder: base.tail_reminder.clone(),
         fit: base.fit.clone(),
     }
 }
@@ -797,6 +799,18 @@ fn failed_compaction_continuation_prompt(withheld: Vec<crate::turn::WithheldTool
     )
 }
 
+const MAX_OUTPUT_RECOVERY_LIMIT: u32 = 3;
+const MAX_OUTPUT_RESUME_PROMPT: &str = "[mixdog-runtime] Output token limit hit. Resume directly — no apology, no recap. Pick up exactly where you left off, and break the remaining work into smaller pieces.";
+const REFUSAL_RECOVERY_PROMPT: &str = "[mixdog-runtime] The previous completion was refused by the provider safety classifier (stopReason=refusal). Do not repeat it. Complete your assigned output within policy by omitting or reframing disallowed content; if no compliant output is possible, briefly state the refusal.";
+
+fn recovery_prompt(instruction: &str, tail_reminder: Option<&str>) -> Vec<Value> {
+    let text = match tail_reminder.filter(|t| !t.is_empty()) {
+        Some(tail) => format!("{instruction}\n\n{tail}"),
+        None => instruction.to_owned(),
+    };
+    vec![json!({ "type": "text", "text": text })]
+}
+
 fn withdrawn_compaction_continuation_prompt(withheld: Vec<crate::turn::WithheldToolResult>) -> Vec<Value> {
     same_session_continuation_prompt(
         withheld,
@@ -820,6 +834,9 @@ async fn serve_with_refusal(
     let mut context = context;
     if context.attachments.is_none() {
         context.attachments = Some(request.attachments.clone());
+    }
+    if context.tail_reminder.is_none() {
+        context.tail_reminder = request.input.pointer("/meta/tailReminder").and_then(Value::as_str).map(str::to_owned);
     }
     if is_wake(&request.input) {
         // The reply is in the session that asked for this turn. One opened since has none of it, a prompt's turn that ran
@@ -854,6 +871,9 @@ async fn serve_with_refusal(
         };
     let model = context.model.clone();
     let mut accumulated_tool_calls: u64 = 0;
+    let mut accumulated_text = String::new();
+    let mut max_output_recovery_count: u32 = 0;
+    let mut refusal_retry_used = false;
     let mut after_rollover = rolled_over;
     // The tool calls the agent's current session ran in this turn: none after a rollover is a fresh session.
     let mut calls_since_open: u64 = 0;
@@ -867,6 +887,7 @@ async fn serve_with_refusal(
         let compaction = (!compaction_failed).then(|| mid_turn_compaction_for(&conversation, after_rollover, &left_behind));
         let mut segment_context = clone_turn_context(&context, record.take(), compaction);
         segment_context.defer_final = Some(defer_slot.clone());
+        segment_context.defer_cut_short_notice = true;
         segment_context.prompt_permit = prompt_permit.take();
         let segment_end = crate::turn::run(&session, surface.clone(), Ask::Prompt(prompt), segment_context).await;
         // Only a window the agent reported in this turn is the turn's model's.
@@ -884,6 +905,7 @@ async fn serve_with_refusal(
                 calls_since_open += tool_calls;
                 needs_settle = true;
                 if context.cancel.is_cancelled() {
+                    left_behind.store(true, std::sync::atomic::Ordering::SeqCst);
                     break TurnEnd::Interrupted;
                 }
                 Rollover::Threshold { due, effective_window, withheld_tool_results }
@@ -893,6 +915,7 @@ async fn serve_with_refusal(
                 calls_since_open += tool_calls;
                 needs_settle = true;
                 if context.cancel.is_cancelled() {
+                    left_behind.store(true, std::sync::atomic::Ordering::SeqCst);
                     break TurnEnd::Interrupted;
                 }
                 // A session that holds only the handoff and still overflows is not helped by another summary.
@@ -916,14 +939,47 @@ async fn serve_with_refusal(
                 calls_since_open += tool_calls;
                 needs_settle = true;
                 if context.cancel.is_cancelled() {
+                    left_behind.store(true, std::sync::atomic::Ordering::SeqCst);
                     break TurnEnd::Interrupted;
                 }
                 prompt = withdrawn_compaction_continuation_prompt(withheld_tool_results);
                 continue;
             }
             TurnEnd::Completed { text, stop_reason, tool_calls } => {
+                if stop_reason.as_deref() == Some("max_tokens") && !context.cancel.is_cancelled() && max_output_recovery_count < MAX_OUTPUT_RECOVERY_LIMIT {
+                    accumulated_tool_calls += tool_calls;
+                    calls_since_open += tool_calls;
+                    if !text.is_empty() {
+                        accumulated_text.push_str(&text);
+                    }
+                    max_output_recovery_count += 1;
+                    prompt = recovery_prompt(MAX_OUTPUT_RESUME_PROMPT, context.tail_reminder.as_deref());
+                    continue;
+                }
+                if stop_reason.as_deref() == Some("refusal") && !context.cancel.is_cancelled() && !refusal_retry_used {
+                    accumulated_tool_calls += tool_calls;
+                    calls_since_open += tool_calls;
+                    refusal_retry_used = true;
+                    prompt = recovery_prompt(REFUSAL_RECOVERY_PROMPT, context.tail_reminder.as_deref());
+                    continue;
+                }
+                if matches!(stop_reason.as_deref(), Some("max_tokens" | "refusal"))
+                    && !context.cancel.is_cancelled()
+                    && let Some(why) = crate::turn::cut_short(stop_reason.as_deref())
+                {
+                    let payload = mixdog_agent::env::NoticePayload::new("acp-stopped-early")
+                        .param("agent", preset.label.as_str())
+                        .param("reason", stop_reason.as_deref().unwrap_or_default());
+                    let _ = surface.coded_notice(format!("{} stopped early: {why}.", preset.label), true, payload).await;
+                }
+                let final_text = if accumulated_text.is_empty() {
+                    text
+                } else {
+                    accumulated_text.push_str(&text);
+                    accumulated_text
+                };
                 needs_settle = false;
-                break TurnEnd::Completed { text, stop_reason, tool_calls: accumulated_tool_calls + tool_calls };
+                break TurnEnd::Completed { text: final_text, stop_reason, tool_calls: accumulated_tool_calls + tool_calls };
             }
             other => {
                 needs_settle = false;
@@ -950,6 +1006,7 @@ async fn serve_with_refusal(
             biased;
             () = context.cancel.cancelled() => {
                 compact_task.abort();
+                left_behind.store(true, std::sync::atomic::Ordering::SeqCst);
                 drop(session_use.take());
                 if preset.scope == ProcessScope::Shared {
                     agents.abandon_shared(preset, &session.session_id);
@@ -985,6 +1042,7 @@ async fn serve_with_refusal(
             }
             Ok(None) => {
                 if context.cancel.is_cancelled() {
+                    left_behind.store(true, std::sync::atomic::Ordering::SeqCst);
                     drop(session_use.take());
                     if preset.scope == ProcessScope::Shared {
                         agents.abandon_shared(preset, &session.session_id);
@@ -1014,6 +1072,7 @@ async fn serve_with_refusal(
             }
             Err(why) => {
                 if context.cancel.is_cancelled() {
+                    left_behind.store(true, std::sync::atomic::Ordering::SeqCst);
                     drop(session_use.take());
                     if preset.scope == ProcessScope::Shared {
                         agents.abandon_shared(preset, &session.session_id);
@@ -1071,6 +1130,7 @@ async fn serve_with_refusal(
                 }
             }
         };
+        left_behind.store(true, std::sync::atomic::Ordering::SeqCst);
         after_rollover = true;
         calls_since_open = 0;
         attachment_blocks.extend(session.take_steered_attachments());
@@ -1139,13 +1199,16 @@ async fn serve_with_refusal(
         }
         let archive_accessible = session_can_read_archive(&new_session, context.calls.as_deref());
         let lead = summary.render_lead(archive_accessible);
-        let continuation = mixdog_agent::compact::fresh::active_turn_continuation_text(archive_accessible);
+        let continuation = match context.tail_reminder.as_deref().filter(|t| !t.is_empty()) {
+            Some(tail) => format!("{}\n\n{tail}", mixdog_agent::compact::fresh::active_turn_continuation_text(archive_accessible)),
+            None => mixdog_agent::compact::fresh::active_turn_continuation_text(archive_accessible).to_owned(),
+        };
         let mut next_prompt: Vec<Value> =
             new_session.take_unsent_prompt().into_iter().chain([lead]).map(|text| json!({ "type": "text", "text": text })).collect();
         next_prompt.extend(attachment_blocks.iter().cloned());
         next_prompt.push(json!({ "type": "text", "text": continuation }));
         let next_record = {
-            let value = json!({ "agent": preset.id, "sessionId": new_session.session_id, "prompt": new_session.prompt });
+            let value = json!({ "agent": preset.id, "sessionId": new_session.session_id, "prompt": new_session.prompt, "images": new_session.images });
             HeaderChange { set: std::iter::once((SESSION_KEY.to_owned(), value)).collect(), unset: Vec::new(), patch: Default::default() }
         };
         session = new_session;
@@ -1410,9 +1473,24 @@ async fn begin(
                 }
             }
             Ok(None) => {
+                if context.cancel.is_cancelled() {
+                    agents.end_process(&thread);
+                    return Err((TurnEnd::Interrupted, false));
+                }
+                tracing::warn!(
+                    "[acp] {}'s context reached the compaction trigger ({} of {} tokens) with nothing to compact; continuing in the current session",
+                    preset.id,
+                    due.used,
+                    due.trigger
+                );
+                let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::NoChange)).await;
                 compaction_failed = true;
             }
             Err(why) => {
+                if context.cancel.is_cancelled() {
+                    agents.end_process(&thread);
+                    return Err((TurnEnd::Interrupted, false));
+                }
                 tracing::warn!(
                     "[acp] {}'s context reached the compaction trigger ({} of {} tokens) and was not summarized: {why}",
                     preset.id,
@@ -1420,6 +1498,19 @@ async fn begin(
                     due.trigger
                 );
                 let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Failed)).await;
+                let reason = mixdog_core_session::session::failure_record::classify_notice_reason(&why);
+                let text = match mixdog_core_session::session::failure_record::notice_reason_english(reason) {
+                    Some(short) => format!(
+                        "Mixdog could not summarize the conversation before the turn for {} ({short}); continuing in the current session.",
+                        preset.label
+                    ),
+                    None => format!("Mixdog could not summarize the conversation before the turn for {}; continuing in the current session.", preset.label),
+                };
+                let payload = mixdog_agent::env::NoticePayload::new("acp-pre-turn-summary-failed")
+                    .param("agent", preset.label.as_str())
+                    .param("reason", reason)
+                    .detail(why);
+                let _ = surface.coded_notice(text, true, payload).await;
                 compaction_failed = true;
             }
         }
@@ -1661,7 +1752,7 @@ async fn begin(
     // Saved by the turn once the prompt is written: a session is never recorded as holding a summary or a prompt the
     // turn was stopped before sending.
     let record = (fresh || stored.as_ref().and_then(|stored| stored.prompt.as_deref()) != session.prompt.as_deref()).then(|| {
-        let record = json!({ "agent": preset.id, "sessionId": session.session_id, "prompt": session.prompt });
+        let record = json!({ "agent": preset.id, "sessionId": session.session_id, "prompt": session.prompt, "images": session.images });
         HeaderChange { set: std::iter::once((SESSION_KEY.to_owned(), record)).collect(), unset: Vec::new(), patch: Default::default() }
     });
     if context.model != DEFAULT_MODEL {
@@ -1802,6 +1893,7 @@ pub async fn drive(agents: &Arc<Agents>, preset: &AgentPreset, now_ms: Arc<dyn F
     };
     let clock = now_ms.clone();
     let selected_window = header.get("selectedContextWindow").and_then(Value::as_u64).filter(|window| *window > 0);
+    let tail_reminder = request.input.pointer("/meta/tailReminder").and_then(Value::as_str).map(str::to_owned);
     let context = TurnContext {
         turn,
         model: model.clone(),
@@ -1822,6 +1914,8 @@ pub async fn drive(agents: &Arc<Agents>, preset: &AgentPreset, now_ms: Arc<dyn F
         output_produced,
         mid_turn_compaction: None,
         defer_final,
+        defer_cut_short_notice: false,
+        tail_reminder,
         fit: agents.parts.fit.clone(),
     };
     let stop = context.cancel.clone();
@@ -2027,6 +2121,8 @@ pub async fn ask_once<'a>(
             output_produced: None,
             mid_turn_compaction: None,
             defer_final: None,
+            defer_cut_short_notice: false,
+            tail_reminder: None,
             fit: agents.parts.fit.clone(),
         };
         let end = crate::turn::run(&session, Arc::new(surface.clone()), Ask::Prompt(blocks), context).await;

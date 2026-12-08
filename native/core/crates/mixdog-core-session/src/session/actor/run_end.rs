@@ -175,6 +175,7 @@ impl SessionActor {
         self.deps.snapshots.turn_settled(&self.id);
         // `upsertLeadSession`: the workspace released, the lead's pool row goes idle; a worker's row takes the turn's end.
         self.deps.turn_starts.turn_settled(&self.id);
+        self.side_asks.turn_ended(matches!(outcome, RunOutcome::Completed(_)));
         // `completeTurn`'s `setSession(mgr.getSession(...))` (`turn-settle.mjs:38`) re-installs the session through
         // `adoptSession`, whose `syncSessionCompaction` drops the resolved buffer the pre-send checks wrote and
         // follows the saved settings: a completed turn only.

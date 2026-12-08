@@ -610,7 +610,10 @@ impl SpawnFlowImpl {
             return Err(ABORTED.into());
         }
         let mut spawn_args = args.clone();
-        spawn_args["type"] = Value::String("spawn".into());
+        if let Some(map) = spawn_args.as_object_mut() {
+            map.insert("action".into(), Value::String("spawn".into()));
+            map.shift_remove("type");
+        }
         let job = self.start_deferred_spawn_job(&spawn_args, caller_cwd, context, context, SpawnOptions::default()).await?;
         let task = job.task_id().to_owned();
         let row = tokio::select! {

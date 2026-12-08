@@ -204,14 +204,22 @@ fn server_fallback(cfg: &BodyConfig<'_>, model: &str, parameters: Option<&Value>
         && (cfg.flavor == Flavor::OAuth || cfg.beta_headers)
 }
 
+pub(crate) struct BuiltBodyMap {
+    pub map: Map<String, Value>,
+    /// The body's diagnostic prefix fingerprint (`anthropicPrefixFingerprint(params)`).
+    pub prefix: super::prefix_trace::Fingerprint,
+    pub betas: BetaFeatures,
+    pub known_tools: HashSet<String>,
+    pub speed: &'static str,
+}
+
 pub(crate) struct BuiltBody {
     pub bytes: Vec<u8>,
     /// The body's diagnostic prefix fingerprint (`anthropicPrefixFingerprint(params)`).
     pub prefix: super::prefix_trace::Fingerprint,
-    /// The body as sent, for a request whose transcript a cache owner judges: its cache layout is read off it on the bulk
-    /// CPU lane (hashing a long transcript takes tens of milliseconds), not on the encoder's caller.
-    pub layout: Option<serde_json::Map<String, Value>>,
     pub betas: BetaFeatures,
+    pub known_tools: HashSet<String>,
+    pub speed: &'static str,
 }
 
 fn local_error(message: impl Into<String>) -> ProviderError {
@@ -263,7 +271,8 @@ fn system_items(request: &ModelRequest) -> Result<Vec<(String, Tier)>, ProviderE
 
 fn system_blocks(flavor: Flavor, items: &[(String, Tier)], cache: &CacheStrategy) -> Vec<Value> {
     let mut blocks: Vec<Value> = Vec::new();
-    let mut breakpoints = 0;
+    let mut last_system: Option<usize> = None;
+    let mut last_tier3: Option<usize> = None;
     if flavor == Flavor::OAuth {
         blocks.push(json!({ "type": "text", "text": OAUTH_SYSTEM_PREFIX }));
     }
@@ -278,19 +287,22 @@ fn system_blocks(flavor: Flavor, items: &[(String, Tier)], cache: &CacheStrategy
         // Anthropic joins system blocks with no separator: every block after
         // the first opens with a paragraph break.
         let text = if blocks.is_empty() { body.to_owned() } else { format!("\n\n{body}") };
-        let mut block = json!({ "type": "text", "text": text });
-        let ttl = match tier {
-            Tier::Tier3 => cache.tier3,
-            Tier::Env => None,
-            Tier::System => cache.system,
-        };
-        if let Some(ttl) = ttl
+        let block_index = blocks.len();
+        blocks.push(json!({ "type": "text", "text": text }));
+        match tier {
+            Tier::System => last_system = Some(block_index),
+            Tier::Tier3 => last_tier3 = Some(block_index),
+            Tier::Env => {}
+        }
+    }
+    let mut breakpoints = 0;
+    for (block_index, ttl) in [(last_system, cache.system), (last_tier3, cache.tier3)] {
+        if let (Some(block_index), Some(ttl)) = (block_index, ttl)
             && breakpoints < MAX_CACHE_BREAKPOINTS
         {
-            block["cache_control"] = ttl.control();
+            blocks[block_index]["cache_control"] = ttl.control();
             breakpoints += 1;
         }
-        blocks.push(block);
     }
     blocks
 }
@@ -313,16 +325,30 @@ fn last_eligible_block(content: &WireContent) -> Option<usize> {
     }
 }
 
+/// Up to `budget` distinct messages at the tail (newest first) that have an eligible block.
 /// A turn-scoped system message rejects `cache_control`, and an effort control has no block to mark.
-fn last_markable_message(messages: &[WireMessage]) -> Option<usize> {
-    messages.iter().rposition(|m| m.role != "system" && last_eligible_block(&m.content).is_some())
+fn tail_markable_messages(messages: &[WireMessage], budget: usize) -> Vec<(usize, usize)> {
+    if budget == 0 {
+        return Vec::new();
+    }
+    let mut found = Vec::with_capacity(budget);
+    for (index, message) in messages.iter().enumerate().rev() {
+        if message.role == "system" {
+            continue;
+        }
+        if let Some(block_index) = last_eligible_block(&message.content) {
+            found.push((index, block_index));
+            if found.len() == budget {
+                break;
+            }
+        }
+    }
+    found
 }
 
-/// The breakpoint on the last message that has an eligible block.
-fn mark_message_tail(messages: &mut [WireMessage], ttl: CacheTtl) {
-    if let Some(index) = last_markable_message(messages)
-        && let Some(block_index) = last_eligible_block(&messages[index].content)
-    {
+/// Breakpoints on up to `budget` distinct messages at the tail that have an eligible block.
+fn mark_message_tail(messages: &mut [WireMessage], ttl: CacheTtl, budget: usize) {
+    for (index, block_index) in tail_markable_messages(messages, budget) {
         mark_block(&mut messages[index], block_index, ttl);
     }
 }
@@ -335,30 +361,26 @@ fn block_key(content: &WireContent, block_index: usize) -> Option<Value> {
     }
 }
 
-/// A cache-sharing fork keeps its one message breakpoint on the block the
-/// saved request marked: the last markable block of its first `count`
-/// messages, lowered as the request lowers them. The fork reads that cache
-/// entry and writes none for its own suffix. `lowered_prefix` is that
-/// lowering; a prefix that is not part of the request (or lowers to nothing)
-/// leaves the request without a message breakpoint.
-fn mark_shared_prefix(messages: &mut [WireMessage], lowered_prefix: Option<Vec<WireMessage>>, ttl: CacheTtl) {
+/// A cache-sharing fork keeps its message breakpoints on the blocks the
+/// saved request marked: up to `budget` last markable messages of its first
+/// `count` messages, lowered as the request lowers them. The fork reads
+/// those cache entries and writes none for its own suffix. `lowered_prefix`
+/// is that lowering; a prefix that is not part of the request (or lowers
+/// to nothing) leaves the request without a message breakpoint.
+fn mark_shared_prefix(messages: &mut [WireMessage], lowered_prefix: Option<Vec<WireMessage>>, ttl: CacheTtl, budget: usize) {
     let Some(prefix) = lowered_prefix else {
         return;
     };
-    let Some(index) = last_markable_message(&prefix) else {
-        return;
-    };
-    let Some(block_index) = last_eligible_block(&prefix[index].content) else {
-        return;
-    };
-    let Some(key) = block_key(&prefix[index].content, block_index) else {
-        return;
-    };
-    let Some(message) = messages.get_mut(index) else {
-        return;
-    };
-    if block_key(&message.content, block_index) == Some(key) {
-        mark_block(message, block_index, ttl);
+    for (index, block_index) in tail_markable_messages(&prefix, budget) {
+        let Some(key) = block_key(&prefix[index].content, block_index) else {
+            continue;
+        };
+        let Some(message) = messages.get_mut(index) else {
+            continue;
+        };
+        if block_key(&message.content, block_index) == Some(key) {
+            mark_block(message, block_index, ttl);
+        }
     }
 }
 
@@ -499,6 +521,22 @@ pub(super) fn native_provider(provider: &str) -> bool {
 /// when it is sent. Reports nothing.
 pub fn anthropic_tool_exclusion(tool: &ToolDefinition, provider: &str) -> Option<ToolExclusion> {
     input_schema(tool, native_provider(provider)).err().map(|problem| exclusion(&tool.name, 0, problem, &format!("[{provider}] tool")))
+}
+
+/// The exact set of tool names that [`build_body_map`] puts in the wire `tools` array, without lowering messages
+/// or serializing JSON.
+pub(crate) fn known_tool_names(request: &ModelRequest, provider_name: &str) -> HashSet<String> {
+    let mut names = crate::providers::leak::tool_names_from_values(
+        &crate::providers::hosted::anthropic_tools(&request.options),
+        crate::providers::leak::ToolNames::Named,
+    );
+    let native = native_provider(provider_name);
+    for tool in &request.tools {
+        if !tool.name.is_empty() && input_schema(tool, native).is_ok() {
+            names.insert(tool.name.clone());
+        }
+    }
+    names
 }
 
 /// A Messages endpoint rejects the whole request for one invalid `input_schema`, so a tool that is
@@ -651,6 +689,23 @@ fn manual_budget(request: &ModelRequest) -> Option<u64> {
     request.options.model_parameters.as_ref().and_then(|p| p.get("thinkingBudgetTokens")).and_then(Value::as_u64).filter(|b| *b > 0)
 }
 
+/// Whether [`build_body_map`] asks for thinking display progress updates (`thinking-display-updates` beta) for
+/// `request`, without lowering messages or encoding the body.
+pub(crate) fn relays_display_updates(cfg: &BodyConfig<'_>, request: &ModelRequest) -> bool {
+    if cfg.custom_reasoning.is_some() || cfg.gateway_effort == Some("none") {
+        return false;
+    }
+    let Some(caps) = cfg.caps else {
+        return false;
+    };
+    if manual_budget(request).is_some() || !(caps.adaptive_thinking && caps.supports_effort()) {
+        return false;
+    }
+    (cfg.flavor == Flavor::OAuth || cfg.beta_headers)
+        && caps.thinking_display_updates
+        && claude_floors::enabled(claude_floors::Feature::ProgressUpdates, cfg.floors, &request.model)
+}
+
 /// `effort` is the turn's effort: the request's, or the projection's initial
 /// one when updates carry the changes after it.
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
@@ -712,15 +767,16 @@ fn lower_conversation(
         if turn_scoped { with_turn_reminders(lowered) } else { lowered }
     };
     let mut messages = lower(history);
+    let message_budget = MAX_CACHE_BREAKPOINTS.saturating_sub(reserved).min(2);
     if let Some(ttl) = cache.messages
-        && reserved < MAX_CACHE_BREAKPOINTS
+        && message_budget > 0
         && message_slots_allow_tail(cfg.message_slots.as_deref())
     {
         match request.options.shared_cache_prefix_count.filter(|count| *count > 0) {
-            None => mark_message_tail(&mut messages, ttl),
+            None => mark_message_tail(&mut messages, ttl, message_budget),
             Some(count) => {
                 let prefix = history.get(..count).map(lower);
-                mark_shared_prefix(&mut messages, prefix, ttl);
+                mark_shared_prefix(&mut messages, prefix, ttl, message_budget);
             }
         }
     }
@@ -728,7 +784,7 @@ fn lower_conversation(
 }
 
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-pub(crate) fn build_body(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Result<BuiltBody, ProviderError> {
+pub(crate) fn build_body_map(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Result<BuiltBodyMap, ProviderError> {
     let parameters = request.options.model_parameters.as_ref();
     let cache = cfg.cache.with_overrides(parameters).ordered();
     let system = system_blocks(cfg.flavor, &system_items(request)?, &cache);
@@ -796,6 +852,7 @@ pub(crate) fn build_body(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Result
             }
         }
     }
+    let known_tools = crate::providers::leak::tool_names_from_values(&tools, crate::providers::leak::ToolNames::Named);
     if !tools.is_empty() {
         body.insert("tools".into(), Value::Array(tools));
     }
@@ -810,20 +867,21 @@ pub(crate) fn build_body(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Result
     for (key, value) in placed.into_iter().flatten() {
         body.insert(key.into(), value);
     }
-    if fast {
+    let speed = if fast {
         body.insert("speed".into(), json!("fast"));
-    }
+        "fast"
+    } else {
+        ""
+    };
     if cfg.flavor == Flavor::ApiKey {
         body.insert("stream".into(), Value::Bool(true));
     }
     let prefix = super::prefix_trace::fingerprint(&body);
-    let bytes = serde_json::to_vec(&body).map_err(|e| local_error(format!("request body is not serialisable: {e}")))?;
-    // The map being sent is kept, only for a request a cache owner judges: its cache layout is read off it later.
-    let layout = request.options.tail_gate.is_some().then_some(body);
-    Ok(BuiltBody {
-        bytes,
+    Ok(BuiltBodyMap {
+        map: body,
         prefix,
-        layout,
+        known_tools,
+        speed,
         betas: BetaFeatures {
             fast_mode: fast,
             tool_search: request.tools.iter().any(|t| t.defer_loading),
@@ -834,6 +892,13 @@ pub(crate) fn build_body(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Result
             mid_conversation_effort: updates.is_some(),
         },
     })
+}
+
+#[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
+pub(crate) fn build_body(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Result<BuiltBody, ProviderError> {
+    let built = build_body_map(cfg, request)?;
+    let bytes = serde_json::to_vec(&built.map).map_err(|e| local_error(format!("request body is not serialisable: {e}")))?;
+    Ok(BuiltBody { bytes, prefix: built.prefix, betas: built.betas, known_tools: built.known_tools, speed: built.speed })
 }
 
 #[cfg(test)]

@@ -919,9 +919,17 @@ test('release-gate.yml: the Postgres-backed tests run from the core-build archiv
     profiles.map((step) => step.env.MIXDOG_SLOT),
     ['services-pg', 'pg']
   );
+  const macExtract = stepsOf(mac).find((step) => step.id === 'ignored-audit');
+  assert.match(macExtract?.run ?? '', /--archive-file core-tests\.tar\.zst --extract-to "\$RUNNER_TEMP\/core-extract"/);
+  assert.doesNotMatch(macExtract?.run ?? '', /rm -rf "\$RUNNER_TEMP\/core-extract"/);
+  const macCleanup = stepsOf(mac).find((step) => step.name === 'Remove the extracted archive');
+  assert.equal(macCleanup?.if, 'always()');
+  assert.match(macCleanup?.run ?? '', /rm -rf "\$RUNNER_TEMP\/core-extract"/);
+  const reusedExtract =
+    /--binaries-metadata "\$RUNNER_TEMP\/core-extract\/target\/nextest\/binaries-metadata\.json"[\s\S]*--cargo-metadata "\$RUNNER_TEMP\/core-extract\/target\/nextest\/cargo-metadata\.json"[\s\S]*--target-dir-remap "\$RUNNER_TEMP\/core-extract\/target" --workspace-remap native\/core/;
   for (const step of profiles) {
     assert.match(step.run, new RegExp(`--profile ${step.env.MIXDOG_SLOT} `));
-    assert.match(step.run, /--archive-file core-tests\.tar\.zst --workspace-remap native\/core/);
+    assert.match(step.run, reusedExtract);
     assert.match(step.run, /--no-tests=fail/);
   }
   assert.match(runOf(mac), /node scripts\/ci\/provision-pg-runtime\.mjs/);
@@ -1521,13 +1529,15 @@ test('release-gate.yml: every system lists its archive unfiltered for the reconc
   const plan = JSON.parse(read('scripts/ci/coverage/plan.json'));
   const handoffSet = String.raw`package\(mixdog-entry\) & \(binary\(handoff\) \| \(binary\(node_free\) & test\(\/\^exec_\/\)\)\)`;
   const handoffFilter = new RegExp(`-E '${handoffSet}' -- --run-ignored only --no-tests=fail`);
-  // Linux and macOS run them from their archive; Windows from the build its one job made, named by its two metadata files
+  // Linux runs from its archive; macOS reuses the archive extracted once in `ignored-audit`; Windows runs from the build its one job made, named by its two metadata files
   const archived = /--archive-file core-tests\.tar\.zst --workspace-remap native\/core/;
+  const macExtracted =
+    /--binaries-metadata "\$RUNNER_TEMP\/core-extract\/target\/nextest\/binaries-metadata\.json"[\s\S]*--cargo-metadata "\$RUNNER_TEMP\/core-extract\/target\/nextest\/cargo-metadata\.json"[\s\S]*--target-dir-remap "\$RUNNER_TEMP\/core-extract\/target" --workspace-remap native\/core/;
   const builtHere =
     /--binaries-metadata native\/core\/target\/nextest\/binaries-metadata\.json --cargo-metadata native\/core\/target\/nextest\/cargo-metadata\.json/;
   for (const [os, job, leg, source] of [
     ['linux', 'core-entry', 'linux/core-entry/1of1', archived],
-    ['macos', 'core-pg-macos', 'macos/core-pg/1of1', archived],
+    ['macos', 'core-pg-macos', 'macos/core-pg/1of1', macExtracted],
     ['windows', 'core-tests-windows', 'windows/core-tests/1of1', builtHere],
   ]) {
     const handoff = stepsOf(gate.jobs[job]).find((step) => step.env?.MIXDOG_SLOT === 'handoff');
@@ -2113,8 +2123,16 @@ test('release-gate.yml: the format check runs in changes before downstream fan-o
   assert.doesNotMatch(runOf(gate.jobs['core-lint']), /cargo fmt|rustfmt --check/);
 });
 
-test('release-gate.yml: every full run boots the shipping profile, and the source inventory runs on every run', () => {
-  assert.equal(gate.jobs['core-real'].env.SHIPPING, "${{ inputs.ref != '' || needs.changes.outputs.full == 'true' }}");
+test('release-gate.yml: release/caller and explicit full_gate dispatches boot the shipping profile while regular pushes run dev verification, and the source inventory runs on every run', () => {
+  assert.equal(
+    gate.jobs['core-real'].env.SHIPPING,
+    "${{ inputs.ref != '' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}"
+  );
+  const devBuild = stepsOf(gate.jobs['core-real']).find((step) => step.name === 'Build mixdogd (dev, non-shipping)');
+  assert.ok(devBuild, 'core-real builds a fast non-shipping dev mixdogd on regular pushes');
+  assert.match(devBuild.if, /env\.SHIPPING != 'true'/);
+  assert.match(devBuild.if, /env\.SHIPPED_BUILD != 'true'/);
+  assert.doesNotMatch(devBuild.run, /--release/);
   assert.equal(gate.jobs.inventory.if, "needs.changes.outputs.source_inventory == 'true'");
   assert.equal(gate.jobs.changes.outputs.source_inventory, "${{ steps.paths.outputs.release_commit != 'true' }}");
 });

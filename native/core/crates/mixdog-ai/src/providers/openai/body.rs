@@ -58,6 +58,14 @@ fn service_tier(facts: &ModelFacts, request: &ModelRequest, route: Route) -> Opt
     fast.then_some("priority")
 }
 
+pub(super) fn known_tool_names(config: &OpenAiConfig, request: &ModelRequest) -> std::collections::HashSet<String> {
+    let route = config.route();
+    let facts = config.facts.facts(&request.model);
+    let caps = Capabilities::resolve(route, &facts);
+    let lowering = if caps.native_tool_search { ToolLowering::NativeClient } else { ToolLowering::Function };
+    super::profile::known_tool_names(request, lowering, true, "[openai] tool", None)
+}
+
 pub fn build(config: &OpenAiConfig, request: &ModelRequest) -> BuiltBody {
     build_with(config, request, None)
 }

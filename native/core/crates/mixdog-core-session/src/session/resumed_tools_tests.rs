@@ -1178,3 +1178,142 @@ async fn resumed_tools_cwd_change_during_refresh_discards_old_cwd_scope_and_adop
     runtime.release(id.as_str());
     hub.close_all().await;
 }
+
+/// Regression: cold header patches through `SessionThreads` (such as terminal-reap tombstone writes)
+/// must open for record alone (no resumed-tools MCP refresh, no eager image-gate scan) and release
+/// the cold thread immediately afterwards, while a later use open still promotes both cleanly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn record_header_patch_skips_resumed_tools_and_image_gate_and_releases_cold_session() {
+    use mixdog_core_ports::ports::threads::ThreadState;
+
+    let rig = Rig::new();
+    let first = SessionDirectory::new(rig.deps());
+    let created = start_thread(&first).await;
+    let id = created.id.clone();
+    first.shutdown().await;
+
+    let seen_header: Arc<Mutex<Option<Header>>> = Arc::new(Mutex::new(None));
+    let seen_for_run = seen_header.clone();
+    rig.set_script(Arc::new(move |run| {
+        let seen = seen_for_run.clone();
+        Box::pin(async move {
+            *lock(&seen) = Some(run.header.clone());
+            run.port.input_durable().await.expect("input durable");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+
+    let refreshed = json!({
+        "mcpScopeId": "scope-after-record",
+        "toolSpec": "mcp-after-record",
+    });
+    let gated = Arc::new(GatedResumedTools::new(HeaderChange { set: refreshed.as_object().unwrap().clone(), unset: Vec::new(), patch: Default::default() }));
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.resumed_tools = gated.clone();
+    let second = Arc::new(SessionDirectory::new(Arc::new(deps)));
+    let threads = super::thread_state::SessionThreads::new(second.clone());
+
+    let mut set = serde_json::Map::new();
+    set.insert("worker".to_owned(), json!({ "tombstone": { "reapedAt": "2026-12-08T18:32:54.645Z" } }));
+    threads.patch_header(&id, set, Vec::new()).await.expect("cold record patch");
+
+    assert_eq!(gated.calls.load(Ordering::SeqCst), 0, "record header patch must not trigger resumed_tools refresh");
+    assert!(second.handle(&id).is_none(), "cold-opened session must be released after record header patch");
+    let stored = second.stored_header(&id).await.expect("stored header");
+    assert_eq!(
+        stored.get("worker").and_then(|w| w.get("tombstone")).and_then(|t| t.get("reapedAt")),
+        Some(&json!("2026-12-08T18:32:54.645Z")),
+        "patched field persisted to store"
+    );
+
+    // A later use open promotes both image-gate and resumed_tools and runs a turn cleanly.
+    let opened = second.open_handle(&id, &CallContext::internal("test")).await.expect("open for use");
+    assert!(!opened.image_gate.is_pending(), "use open must start image-gate scan");
+    mixdog_rt::time::timeout(Duration::from_secs(5), gated.entered.notified()).await.expect("use open entered resumed_tools");
+    gated.gate.notify_one();
+    let _ = turn(&opened, "hello after record patch", "op-after-rec-1").await;
+    let header = lock(&seen_header).clone().expect("run captured header");
+    assert_eq!(header.get("mcpScopeId"), Some(&json!("scope-after-record")));
+
+    second.shutdown().await;
+}
+
+/// Regression: a cold record release (or idle release) finishing while a concurrent `for_use` open
+/// is awaiting pre-admission gates (`resume-tools`) inside `turn_start` must not unload the thread
+/// underneath the in-flight start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cold_record_release_does_not_unload_concurrent_use_open_waiting_in_turn_start() {
+    let rig = Rig::new();
+    let first = SessionDirectory::new(rig.deps());
+    let created = start_thread(&first).await;
+    let id = created.id.clone();
+    first.shutdown().await;
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    let ran_for_script = ran.clone();
+    rig.set_script(Arc::new(move |run| {
+        let ran = ran_for_script.clone();
+        Box::pin(async move {
+            ran.fetch_add(1, Ordering::SeqCst);
+            run.port.input_durable().await.expect("input durable");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+
+    let gated = Arc::new(GatedResumedTools::new(HeaderChange {
+        set: json!({ "toolSpec": "concurrent-use" }).as_object().unwrap().clone(),
+        unset: Vec::new(),
+        patch: Default::default(),
+    }));
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.resumed_tools = gated.clone();
+    let second = Arc::new(SessionDirectory::new(Arc::new(deps)));
+
+    // Cold record open loads the thread without promoting it to `for_use`.
+    let (cold_handle, opened_cold) = second.open_for_record(&id, &CallContext::internal("ports")).await.expect("cold open");
+    assert!(opened_cold);
+
+    // Concurrent use-open promotes the same handle and starts a turn that blocks in `resume-tools`.
+    let use_handle = second.open_handle(&id, &CallContext::internal("agent")).await.expect("use open");
+    assert!(Arc::ptr_eq(&cold_handle, &use_handle));
+    mixdog_rt::time::timeout(Duration::from_secs(5), gated.entered.notified()).await.expect("resumed_tools entered");
+
+    let start_handle = use_handle.clone();
+    let start_id = id.clone();
+    let starting = tokio::spawn(async move {
+        start_handle
+            .request(CoreRequest {
+                method: Method("turn/start"),
+                params: json!({ "threadId": start_id.as_str(), "opId": "op-race-1", "input": { "prompt": "hi" } }),
+                op: Some(mixdog_core_api::ids::OpId::from("op-race-1".to_owned())),
+                ctx: CallContext::internal("agent"),
+            })
+            .await
+    });
+    // Wait until `turn_start` has entered its pre-admission wait.
+    mixdog_rt::time::timeout(Duration::from_secs(5), async {
+        while use_handle.cell.starting_turns.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("turn_start entered");
+
+    // Both the cold record release and an explicit idle release must keep the promoted, starting thread loaded.
+    second.release_cold(&cold_handle).await;
+    second.release(&id).await;
+    assert!(second.handle(&id).is_some(), "thread must remain loaded while promoted and waiting in turn_start");
+
+    gated.gate.notify_one();
+    let reply = mixdog_rt::time::timeout(Duration::from_secs(5), starting).await.expect("turn_start joined").expect("task ok");
+    assert!(reply.is_ok(), "turn_start must succeed without ThreadClosing: {reply:?}");
+    mixdog_rt::time::timeout(Duration::from_secs(5), async {
+        while ran.load(Ordering::SeqCst) == 0 {
+            use_handle.cell.stepped.notified().await;
+        }
+    })
+    .await
+    .expect("turn ran");
+
+    second.shutdown().await;
+}

@@ -1301,6 +1301,8 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     let observer = Arc::new(PortObserver {
         observed: observed.clone(),
         progress: progress_pub.clone(),
+        progress_tx: progress.clone(),
+        clock: clock.clone(),
         out: shown_tx,
         streaming,
         reasoning: Mutex::new(None),

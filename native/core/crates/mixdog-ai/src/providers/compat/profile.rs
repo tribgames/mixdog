@@ -325,6 +325,8 @@ pub struct CompatProfile {
     pub default_wire: Wire,
     /// The Responses request shape, for models served on that wire.
     pub responses: ResponsesShape,
+    /// Whether `prompt_cache_key` defaults on for `ResponsesShape::Gateway` sends.
+    pub responses_prompt_cache_key: bool,
     /// Which wires the gateway serves and how a model's wire is chosen.
     pub wires: WireOffer,
     pub headers: &'static [(&'static str, &'static str)],
@@ -474,6 +476,7 @@ impl CompatProfile {
             default_model: "grok-4.5",
             default_wire: Wire::Responses,
             responses: ResponsesShape::Xai,
+            responses_prompt_cache_key: false,
             wires: WireOffer { offered: &[Wire::Responses, Wire::Chat], ..WireOffer::CHAT_ONLY },
             headers: &[],
             chat: ChatDialect {
@@ -501,6 +504,7 @@ impl CompatProfile {
             default_model: "deepseek-v4-pro",
             default_wire: Wire::Chat,
             responses: ResponsesShape::Gateway,
+            responses_prompt_cache_key: false,
             wires: WireOffer { offered: &[Wire::Chat, Wire::Messages], families: DEEPSEEK_FAMILIES, ..WireOffer::CHAT_ONLY },
             headers: &[],
             chat: ChatDialect {
@@ -524,6 +528,7 @@ impl CompatProfile {
             default_model: "openrouter/auto",
             default_wire: Wire::Chat,
             responses: ResponsesShape::Gateway,
+            responses_prompt_cache_key: true,
             wires: WireOffer { offered: &[Wire::Chat, Wire::Messages, Wire::Responses], families: OPENROUTER_FAMILIES, ..WireOffer::CHAT_ONLY },
             headers: &[("HTTP-Referer", "https://github.com/tribgames/mixdog"), ("X-OpenRouter-Title", "mixdog")],
             chat: ChatDialect {
@@ -548,6 +553,7 @@ impl CompatProfile {
             default_model: "step-5",
             default_wire: Wire::Chat,
             responses: ResponsesShape::Gateway,
+            responses_prompt_cache_key: false,
             wires: WireOffer::CHAT_ONLY,
             headers: &[],
             chat: ChatDialect { reasoning_shape: Some(ReasoningShape::ReadOnly), effort: EffortDialect::Declared, ..ChatDialect::PLAIN },
@@ -566,6 +572,7 @@ impl CompatProfile {
             default_model: "mimo-v2.6-pro",
             default_wire: Wire::Chat,
             responses: ResponsesShape::Gateway,
+            responses_prompt_cache_key: false,
             wires: WireOffer::CHAT_ONLY,
             headers: &[("X-Mimo-Source", "mimocode-cli"), ("Accept", "application/json")],
             chat: ChatDialect {
@@ -607,6 +614,7 @@ impl CompatProfile {
             default_model: "deepseek/deepseek-v4-flash",
             default_wire: Wire::Chat,
             responses: ResponsesShape::Gateway,
+            responses_prompt_cache_key: false,
             wires: WireOffer {
                 offered: &[Wire::Chat, Wire::Messages, Wire::Responses],
                 preference: &[Wire::Chat, Wire::Messages, Wire::Responses],
@@ -636,6 +644,7 @@ impl CompatProfile {
             default_model: "muse-spark-1.3",
             default_wire: Wire::Responses,
             responses: ResponsesShape::Muse,
+            responses_prompt_cache_key: false,
             // The endpoint is reached over Responses only.
             wires: WireOffer { offered: &[Wire::Responses], ..WireOffer::CHAT_ONLY },
             headers: &[("x-api-version", "1.0.0")],
@@ -659,6 +668,7 @@ impl CompatProfile {
             default_model: "",
             default_wire: Wire::Chat,
             responses: ResponsesShape::Gateway,
+            responses_prompt_cache_key: false,
             wires: WireOffer {
                 offered: &[Wire::Chat, Wire::Responses, Wire::Messages, Wire::Gemini],
                 preference: &[],
@@ -699,6 +709,7 @@ impl CompatProfile {
             default_model: "default",
             default_wire: Wire::Chat,
             responses: ResponsesShape::Gateway,
+            responses_prompt_cache_key: false,
             wires: WireOffer::CHAT_ONLY,
             headers: &[],
             chat: ChatDialect::PLAIN,

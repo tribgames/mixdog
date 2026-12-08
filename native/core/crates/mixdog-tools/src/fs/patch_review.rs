@@ -334,14 +334,11 @@ pub(super) async fn unit_committed(state: Option<&ReadState>, paths: &[&AbsPath]
 /// only when the session had read exactly the bytes the patch started from.
 fn note_patch(ctx: &ToolContext, state: &ReadState, before: &[Snapshot], after: &[Snapshot], announce: bool) {
     let scope = ctx.thread_id.to_string();
+    let mut deleted = Vec::new();
     for snap in after {
         let key = state_key(&snap.path);
         if snap.bytes().is_none() && snap.version().is_none() {
-            if announce {
-                state.forget_path(&key);
-            } else {
-                state.sweep_path(&key);
-            }
+            deleted.push(key);
             continue;
         }
         if announce {
@@ -364,6 +361,14 @@ fn note_patch(ctx: &ToolContext, state: &ReadState, before: &[Snapshot], after: 
             ..SnapshotMeta::new("apply_patch_native")
         };
         state.record(Some(&scope), &key, Some(version), meta);
+    }
+    if !deleted.is_empty() {
+        let refs: Vec<&str> = deleted.iter().map(String::as_str).collect();
+        if announce {
+            state.forget_paths(&refs);
+        } else {
+            state.sweep_paths(&refs);
+        }
     }
 }
 

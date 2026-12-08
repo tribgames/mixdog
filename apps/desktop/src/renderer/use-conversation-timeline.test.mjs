@@ -9,7 +9,7 @@ import { PaneKeyContext } from './pane-key-context';
 import {
   openReaderPlace,
   readerPlace,
-  useReaderPlace,
+  useFlowReaderPlace,
   useSessionEntry,
   voidReaderPlace,
 } from './transcript-list-reader-place';
@@ -891,25 +891,30 @@ test('a coding session whose tool runs fold into rows that do not fill the pane 
         return el;
       })
     );
-    const virtualizerRef = React.useRef({
-      scrollOffset: 0,
-      scrollAdjustments: 0,
-      options: { anchorTo: 'end' },
-      getSize: () => 600,
-    });
-    virtualizerRef.current.measurementsCache = measurements;
-    virtualizerRef.current.getTotalSize = () => total;
-    useReaderPlace({
+    const hostRef = React.useRef(null);
+    hostRef.current = {
+      isFollowing: () => true,
+      getViewportHeight: () => 600,
+      getScrollInset: () => 0,
+      getTotalExtent: () => total,
+      getRowStart: (index) => measurements[index]?.start ?? 0,
+      getRowSize: (index) => measurements[index]?.size ?? 0,
+      findRowEndingAfter: (y) => {
+        const idx = measurements.findIndex((m) => m.end > y);
+        return idx >= 0 ? idx : Math.max(0, measurements.length - 1);
+      },
+      landReaderPlace: (_index, _key, top) => (typeof top === 'number' ? top : 0),
+    };
+    const { landPendingPlace } = useFlowReaderPlace({
       sessionKey: 'tool-tail',
       viewport: view.viewport,
       rowsRef,
-      virtualizerRef,
-      scrollInset: React.useRef(0),
+      hostRef,
       deviation: { amount: () => 0 },
-      anchorHold: React.useRef(null),
-      restoreReadingAnchor() {},
-      flushDeferredResizes() {},
-      syncDockInset() {},
+      syncDockInset: () => false,
+    });
+    React.useLayoutEffect(() => {
+      landPendingPlace();
     });
     latestTimeline = timeline;
     return null;
@@ -1301,35 +1306,37 @@ test('reportReader in an unfilled bot pane always reports the real reader positi
         return el;
       })
     );
-    const virtualizerRef = React.useRef({
-      measurementsCache: [],
-      scrollRect: { height: 600 },
-      scrollOffset: 0,
-      scrollAdjustments: 0,
-      options: { anchorTo: 'start' },
-      getSize: () => 600,
-      getTotalSize: () => 200,
-    });
-    virtualizerRef.current.measurementsCache = timeline.transcriptRows.map((row, index) => ({
+    const measurements = timeline.transcriptRows.map((row, index) => ({
       key: String(row.key),
       index,
       start: index * 50,
       end: (index + 1) * 50,
       size: 50,
     }));
-    const scrollInset = React.useRef(0);
-    const anchorHold = React.useRef(null);
-    useReaderPlace({
+    const hostRef = React.useRef(null);
+    hostRef.current = {
+      isFollowing: () => false,
+      getViewportHeight: () => 600,
+      getScrollInset: () => 0,
+      getTotalExtent: () => 200,
+      getRowStart: (index) => measurements[index]?.start ?? 0,
+      getRowSize: (index) => measurements[index]?.size ?? 0,
+      findRowEndingAfter: (y) => {
+        const idx = measurements.findIndex((m) => m.end > y);
+        return idx >= 0 ? idx : Math.max(0, measurements.length - 1);
+      },
+      landReaderPlace: (_index, _key, top) => (typeof top === 'number' ? top : 0),
+    };
+    const { landPendingPlace } = useFlowReaderPlace({
       sessionKey: 'bot-detached',
       viewport: view.viewport,
       rowsRef,
-      virtualizerRef,
-      scrollInset,
+      hostRef,
       deviation: { amount: () => 0 },
-      anchorHold,
-      restoreReadingAnchor() {},
-      flushDeferredResizes() {},
-      syncDockInset() {},
+      syncDockInset: () => false,
+    });
+    React.useLayoutEffect(() => {
+      landPendingPlace();
     });
     latestTimeline = timeline;
     return null;

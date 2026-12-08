@@ -156,8 +156,8 @@ impl RouteSender {
 /// The agent a route is served by, asked one question outside every conversation.
 #[async_trait]
 pub trait AgentAsk: Send + Sync {
-    /// Asks `prompt` under the instructions `system`, on the route's `model`. `Err` tells why no answer was made.
-    async fn ask(&self, model: &str, system: &str, prompt: &str) -> Result<AgentAnswer, String>;
+    /// Asks `prompt` under the instructions `system`, on the route's `model` and `effort`. `Err` tells why no answer was made.
+    async fn ask(&self, model: &str, effort: Option<&str>, system: &str, prompt: &str) -> Result<AgentAnswer, String>;
 }
 
 /// An agent's answer to one question.

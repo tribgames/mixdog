@@ -914,8 +914,13 @@ impl AgentRuntime {
     async fn run(&self, args: &Value, caller: &Caller, cancel: &CancellationToken) -> Result<AgentReply, String> {
         // A tool call reads every legacy tombstone with its owner.
         self.deps.registry.resolve_tombstone_owners().await;
-        let kind = clean(args.get("type"));
-        let kind = if kind.is_empty() { "spawn".to_owned() } else { kind };
+        let raw_action = clean(args.get("action"));
+        let kind = if !raw_action.is_empty() {
+            raw_action
+        } else {
+            let raw_type = clean(args.get("type"));
+            if raw_type.is_empty() { "spawn".to_owned() } else { raw_type }
+        };
         let scope = Scope::of(args, &caller.scope);
         // Rebuild tag ownership from canonical records even if a daemon crash happened before
         // the auxiliary worker row was flushed.
@@ -945,7 +950,7 @@ impl AgentRuntime {
             "send" => self.send(args, caller, &scope).await,
             "spawn" => self.spawn(args, caller, &scope, cancel).await,
             "integrate" => self.integrate(args, caller, cancel).await,
-            other => Err(format!("agent: unknown type \"{other}\"")),
+            other => Err(format!("agent: unknown action \"{other}\"")),
         }
     }
 
@@ -1197,7 +1202,8 @@ impl AgentRuntime {
         }
         let mut spawn_args = args.clone();
         if let Some(map) = spawn_args.as_object_mut() {
-            map.insert("type".into(), "spawn".into());
+            map.insert("action".into(), "spawn".into());
+            map.shift_remove("type");
             map.insert("tag".into(), tag.into());
             map.insert("prompt".into(), prompt.into());
             map.shift_remove("message");

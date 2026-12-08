@@ -223,11 +223,19 @@ pub trait SideQuestions: Send + Sync {
     /// transport scope, one provider call, no tools executed; logs the usage as `side-question`. `idle`: no turn or
     /// compaction of the session is running, so a cold transcript may be compacted before the question is asked.
     async fn send(&self, thread: &ThreadId, prompt: &str, tool_stub: &str, idle: bool, cancel: &CancellationToken) -> Result<SideReply, SideFailure>;
+    /// Sends a background fork strictly on a settled, uncompacted, still-warm saved snapshot without rebuilding or compacting.
+    async fn send_background(&self, thread: &ThreadId, prompt: &str, tool_stub: &str, cancel: &CancellationToken) -> Result<SideReply, SideFailure> {
+        self.send(thread, prompt, tool_stub, false, cancel).await
+    }
     /// Why the session takes no side question at all, in words for the user; `None` for a session that takes one.
     /// A session whose turns an external agent runs takes none: the question forks the session's own request, and
     /// the conversation such a session would fork is in the agent's session, which is not Mixdog's to copy.
     async fn refusal(&self, _thread: &ThreadId) -> Option<String> {
         None
+    }
+    /// Whether the session's saved request supports prompt caching for a background side question.
+    fn background_cache_eligible(&self, _thread: &ThreadId) -> bool {
+        true
     }
 }
 
@@ -420,7 +428,7 @@ pub async fn ask_side_question(side: &dyn SideQuestions, thread: &ThreadId, ques
     let text = mixdog_js::js_trim(question);
     validate_side_question(side, thread, text).await?;
     let run = side.begin(thread);
-    let reply = send_side_question(side, thread, &side_question_prompt(text), idle, run).await?;
+    let reply = send_side_question(side, thread, &side_question_prompt(text), idle, false, run).await?;
     if reply.tool_call {
         return Ok(SIDE_QUESTION_TOOL_ATTEMPT.to_owned());
     }
@@ -428,32 +436,63 @@ pub async fn ask_side_question(side: &dyn SideQuestions, thread: &ThreadId, ques
     Ok(if answer.is_empty() { SIDE_QUESTION_EMPTY_ANSWER } else { answer }.to_owned())
 }
 
+const BACKGROUND_SIDE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// A question the client asks on its own (`ThreadAskSideParams::background`): `prompt` goes to the fork as written, the
 /// session is never compacted to make room for it, it never takes the side run from a question in flight, and a reply
 /// that is no answer (a tool call, nothing, no run to ask it on) is the empty text instead of words for the user.
 pub async fn ask_in_background(side: &dyn SideQuestions, thread: &ThreadId, prompt: &str) -> Result<String, CoreError> {
     let text = mixdog_js::js_trim(prompt);
-    validate_side_question(side, thread, text).await?;
+    validate_side_prompt(side, thread, text).await?;
+    if !side.background_cache_eligible(thread) {
+        return Ok(String::new());
+    }
+    if !side.has_request(thread).await {
+        return Err(failure(SIDE_QUESTION_NO_REQUEST));
+    }
     let Some(run) = side.begin_free(thread) else { return Ok(String::new()) };
-    let reply = send_side_question(side, thread, text, false, run).await?;
+    let cancel = run.cancel.clone();
+    let reply = match tokio::time::timeout(BACKGROUND_SIDE_TIMEOUT, send_side_question(side, thread, text, false, true, run)).await {
+        Ok(result) => result?,
+        Err(_) => {
+            cancel.cancel();
+            return Ok(String::new());
+        }
+    };
     Ok(if reply.tool_call { String::new() } else { mixdog_js::js_trim(&reply.content).to_owned() })
 }
 
-async fn validate_side_question(side: &dyn SideQuestions, thread: &ThreadId, question: &str) -> Result<(), CoreError> {
+async fn validate_side_prompt(side: &dyn SideQuestions, thread: &ThreadId, question: &str) -> Result<(), CoreError> {
     if question.is_empty() {
         return Err(failure("Side question is empty."));
     }
     if let Some(refusal) = side.refusal(thread).await {
         return Err(failure(&refusal));
     }
+    Ok(())
+}
+
+async fn validate_side_question(side: &dyn SideQuestions, thread: &ThreadId, question: &str) -> Result<(), CoreError> {
+    validate_side_prompt(side, thread, question).await?;
     if !side.has_request(thread).await {
         return Err(failure(SIDE_QUESTION_NO_REQUEST));
     }
     Ok(())
 }
 
-async fn send_side_question(side: &dyn SideQuestions, thread: &ThreadId, prompt: &str, idle: bool, run: SideRun) -> Result<SideReply, CoreError> {
-    let sent = side.send(thread, prompt, SIDE_QUESTION_TOOL_STUB, idle, &run.cancel).await;
+async fn send_side_question(
+    side: &dyn SideQuestions,
+    thread: &ThreadId,
+    prompt: &str,
+    idle: bool,
+    background: bool,
+    run: SideRun,
+) -> Result<SideReply, CoreError> {
+    let sent = if background {
+        side.send_background(thread, prompt, SIDE_QUESTION_TOOL_STUB, &run.cancel).await
+    } else {
+        side.send(thread, prompt, SIDE_QUESTION_TOOL_STUB, idle, &run.cancel).await
+    };
     // A cancel that raced the reply wins over it (`if (run.signal.aborted) throw ...`).
     if run.cancel.is_cancelled() || matches!(sent, Err(SideFailure::Aborted)) {
         return Err(failure(SIDE_QUESTION_CANCELED));

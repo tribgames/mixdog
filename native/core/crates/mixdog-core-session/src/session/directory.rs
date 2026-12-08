@@ -412,8 +412,9 @@ const NEW_TASK_SHUTDOWN_BOUND: std::time::Duration = std::time::Duration::from_m
 /// slot another create or open put under the same id since is never taken.
 enum Slot_ {
     Loaded(Arc<SessionHandle>),
-    /// An open in flight; only that open publishes or drops it.
-    Loading(Arc<watch::Receiver<Option<Loaded>>>),
+    /// An open in flight; only that open publishes or drops it. The bool records whether any
+    /// caller joining this open asked for `for_use = true`.
+    Loading(Arc<watch::Receiver<Option<Loaded>>>, Arc<std::sync::atomic::AtomicBool>),
     /// A control `thread/start` before its create ([`Starting`]); its liveness is the identity, and the created thread's.
     Starting(Arc<Liveness>),
 }
@@ -926,11 +927,20 @@ impl DirInner {
 
     /// What an open loaded enters the directory through the open's own `Loading` slot, and only with an actor that still
     /// runs. A handle that is not published (its actor ended while it opened, or the slot was let go at shutdown) takes no work.
-    fn publish_opened(&self, id: &ThreadId, opening: &Arc<watch::Receiver<Option<Loaded>>>, result: Loaded) -> Loaded {
+    fn publish_opened(
+        &self,
+        id: &ThreadId,
+        opening: &Arc<watch::Receiver<Option<Loaded>>>,
+        loading_for_use: &std::sync::atomic::AtomicBool,
+        result: Loaded,
+    ) -> Loaded {
         let mut shard = lock(self.shard(id));
-        let ours = matches!(shard.get(id), Some(Slot_::Loading(slot)) if Arc::ptr_eq(slot, opening));
+        let ours = matches!(shard.get(id), Some(Slot_::Loading(slot, _)) if Arc::ptr_eq(slot, opening));
         match result {
             Ok(handle) if ours && !handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst) => {
+                if loading_for_use.load(std::sync::atomic::Ordering::SeqCst) {
+                    handle.cell.opened_for_use.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 shard.insert(id.clone(), Slot_::Loaded(handle.clone()));
                 self.deps.store.retain(id);
                 Ok(handle)
@@ -961,12 +971,21 @@ impl DirInner {
     /// Drops the loaded thread whose cell is `cell` when it still has no subscriber, and
     /// closes the cell under the shard lock. `None` when a subscriber came back meanwhile.
     /// The actor signals its own disposal before the close work runs; a reopen waits for both.
-    pub(crate) fn unload(&self, id: &ThreadId, cell: &Arc<ControlCell>, teardown: futures::future::BoxFuture<'static, ()>) -> Option<oneshot::Sender<()>> {
+    pub(crate) fn unload(
+        &self,
+        id: &ThreadId,
+        cell: &Arc<ControlCell>,
+        teardown: futures::future::BoxFuture<'static, ()>,
+        only_unused: bool,
+    ) -> Option<oneshot::Sender<()>> {
         let mut shard = lock(self.shard(id));
         let refresh = match shard.get(id) {
             Some(Slot_::Loaded(h)) if Arc::ptr_eq(&h.cell, cell) => h.resumed_tools.clone(),
             _ => return None,
         };
+        if only_unused && cell.opened_for_use.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
         // The check and the close are one transition of the admission word: an attach that
         // comes after it fails, one before it makes the close fail.
         if !cell.close_unattached() {
@@ -1268,7 +1287,7 @@ impl DirInner {
         idle: bool,
         mut guard: Option<super::control::DeleteGuard>,
     ) -> Result<Result<DeleteHold, &'static str>, CoreError> {
-        let Some(handle) = self.delete_target(id).await? else {
+        let Some((handle, opened_cold)) = self.delete_target(id).await? else {
             return Ok(Err("missing"));
         };
         // The tree's stored activity is read after the target is open (its own open is not a
@@ -1276,6 +1295,9 @@ impl DirInner {
         if let Some(guard) = guard.as_mut()
             && self.peers_moved(guard).await
         {
+            if opened_cold {
+                self.release_cold_handle(&handle).await;
+            }
             return Ok(Err("changed"));
         }
         let (closed, closed_rx) = oneshot::channel();
@@ -1289,18 +1311,33 @@ impl DirInner {
                 handle.resumed_tools.cancel();
                 Ok(Ok(DeleteHold { handle, mark, marked }))
             }
-            Err(refusal) => Ok(Err(refusal)),
+            Err(refusal) => {
+                if opened_cold {
+                    self.release_cold_handle(&handle).await;
+                }
+                Ok(Err(refusal))
+            }
         }
     }
 
-    /// The thread a delete acts on: loaded, else opened for it; `None`
-    /// when there is no such thread.
-    pub(crate) async fn delete_target(&self, id: &ThreadId) -> Result<Option<Arc<SessionHandle>>, CoreError> {
+    pub(crate) async fn release_cold_handle(&self, handle: &SessionHandle) {
+        if handle.cell.opened_for_use.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let (ack, decided) = tokio::sync::oneshot::channel();
+        if handle.inbox.send(super::actor::Inbox::ColdRelease(ack)).await.is_ok() {
+            let _ = decided.await;
+        }
+    }
+
+    /// The thread a delete acts on: loaded, else opened for it (`.1` is `true` when loaded cold);
+    /// `None` when there is no such thread.
+    pub(crate) async fn delete_target(&self, id: &ThreadId) -> Result<Option<(Arc<SessionHandle>, bool)>, CoreError> {
         if let Some(handle) = self.loaded(id) {
-            return Ok(Some(handle));
+            return Ok(Some((handle, false)));
         }
         match self.open_with(id, &CallContext::internal("thread-delete"), false).await {
-            Ok(handle) => Ok(Some(handle)),
+            Ok(handle) => Ok(Some((handle, true))),
             Err(CoreError::ThreadNotFound { .. }) => Ok(None),
             Err(error) => Err(error),
         }
@@ -1334,27 +1371,40 @@ impl DirInner {
             match shard.get(id) {
                 Some(Slot_::Loaded(handle)) => {
                     let handle = handle.clone();
+                    if for_use {
+                        handle.cell.opened_for_use.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
                     drop(shard);
                     if for_use {
                         self.ensure_resumed_for_use(&handle);
                     }
                     return Ok(handle);
                 }
-                Some(Slot_::Loading(rx)) => (**rx).clone(),
+                Some(Slot_::Loading(rx, loading_for_use)) => {
+                    if for_use {
+                        loading_for_use.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    (**rx).clone()
+                }
                 // A control start's minted id has no thread yet.
                 Some(Slot_::Starting(_)) => return Err(CoreError::ThreadNotFound { thread_id: id.clone() }),
                 None => {
                     let (tx, rx) = watch::channel(None);
                     self.opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let opening = Arc::new(rx.clone());
-                    shard.insert(id.clone(), Slot_::Loading(opening.clone()));
+                    let loading_for_use = Arc::new(std::sync::atomic::AtomicBool::new(for_use));
+                    shard.insert(id.clone(), Slot_::Loading(opening.clone(), loading_for_use.clone()));
                     let me = self.me.upgrade().expect("the directory is alive while used");
                     let thread = id.clone();
                     mixdog_rt::spawn("session-open", TaskClass::Work, async move {
                         let result = me.load_for_open(&thread, for_use).await;
-                        let result = me.publish_opened(&thread, &opening, result);
-                        if for_use && let Ok(handle) = &result {
-                            me.spawn_resumed_tools(handle.clone());
+                        let result = me.publish_opened(&thread, &opening, &loading_for_use, result);
+                        if let Ok(handle) = &result {
+                            if for_use {
+                                me.spawn_resumed_tools(handle.clone());
+                            } else if loading_for_use.load(std::sync::atomic::Ordering::SeqCst) {
+                                me.ensure_resumed_for_use(handle);
+                            }
                         }
                         tx.send_replace(Some(result));
                     });
@@ -1387,6 +1437,10 @@ impl DirInner {
     }
 
     fn ensure_resumed_for_use(&self, handle: &Arc<SessionHandle>) {
+        handle.cell.opened_for_use.store(true, std::sync::atomic::Ordering::SeqCst);
+        if !handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst) && handle.image_gate.take_pending() {
+            drop(mixdog_rt::spawn("image-gate", TaskClass::Work, image_gate_run(self.deps.clone(), handle.id.clone(), handle.image_gate.clone())));
+        }
         if !handle.resumed_tools.try_promote(&handle.cell.closed) {
             return;
         }
@@ -1655,10 +1709,15 @@ impl DirInner {
             Init::Open { fenced, ready },
             opened.seeded_tail,
             if for_use { ResumedToolsMode::Armed } else { ResumedToolsMode::PendingOpen },
+            for_use,
         );
-        // The gate shuts before the actor can take a send; the history's images are imported in the background and it opens
-        // when each has a verdict.
-        handle.image_gate.begin();
+        // The gate shuts before the actor can take a send; for a use open, the history's images are imported in the
+        // background and it opens when each has a verdict. A non-use open defers the scan until first use.
+        if for_use {
+            handle.image_gate.begin();
+        } else {
+            handle.image_gate.mark_pending();
+        }
         launch();
         // Node recovers an interrupted turn before the session is returned (`turn-checkpoint-recovery.mjs:131`):
         // the first read sees the recovered conversation. A dropped actor ends the wait too.
@@ -1677,7 +1736,9 @@ impl DirInner {
             );
         }
         // The history is read for its images once the recovery has settled it, never beside the recovery's own read.
-        drop(mixdog_rt::spawn("image-gate", mixdog_rt::TaskClass::Work, image_gate_run(deps.clone(), id.clone(), handle.image_gate.clone())));
+        if for_use {
+            drop(mixdog_rt::spawn("image-gate", mixdog_rt::TaskClass::Work, image_gate_run(deps.clone(), id.clone(), handle.image_gate.clone())));
+        }
         Ok(handle)
     }
 
@@ -1719,6 +1780,7 @@ impl DirInner {
         init: Init,
         seeded_tail: Option<SeededTail>,
         resumed_tools_mode: ResumedToolsMode,
+        opened_for_use: bool,
     ) -> (Arc<SessionHandle>, impl FnOnce() + use<>) {
         let deps = &self.deps;
         let limits = deps.limits;
@@ -1740,7 +1802,7 @@ impl DirInner {
         let view = self.first_view(&id, &feed_id, &state);
         let feed = deps.feeds.thread_feed(feed_id, epoch.clone(), view.clone());
         let surface = watch::Sender::new(Arc::new(deps.surfaces.surface(&id, &state.header)));
-        let cell = self.control_cell(&id, liveness, &state, view, surface.subscribe(), ctl_tx);
+        let cell = self.control_cell(&id, liveness, &state, view, surface.subscribe(), ctl_tx, opened_for_use);
         let inbox = inbox_tx.downgrade();
         let resumed_tools = Arc::new(super::handle::ResumedToolsGate::default());
         match resumed_tools_mode {
@@ -1836,6 +1898,7 @@ impl DirInner {
         view: Arc<SessionView>,
         surface: watch::Receiver<Arc<mixdog_tools::policy::SessionSurface>>,
         ctl_tx: mpsc::Sender<Ctl>,
+        opened_for_use: bool,
     ) -> Arc<ControlCell> {
         let deps = &self.deps;
         Arc::new(ControlCell {
@@ -1881,6 +1944,8 @@ impl DirInner {
             pending_compact: Default::default(),
             gated: Default::default(),
             deferring: Default::default(),
+            starting_turns: Default::default(),
+            opened_for_use: std::sync::atomic::AtomicBool::new(opened_for_use),
             retention: Default::default(),
             stepped: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -2014,6 +2079,7 @@ impl DirInner {
                 Init::Create { session, tx: Some(tx), value: json!({}), seed: spec.seed, settings: spec.settings, kept: spec.method.as_str() == "thread/fork" },
                 None,
                 ResumedToolsMode::None,
+                true,
             );
             shard.insert(id.clone(), Slot_::Loaded(handle.clone()));
             self.deps.store.retain(&id);
@@ -3016,7 +3082,7 @@ impl SessionDirectory {
                         Slot_::Loaded(handle) if handle.control && !handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst) => {
                             Some((id.clone(), handle.cell.liveness.clone()))
                         }
-                        Slot_::Loaded(_) | Slot_::Loading(_) => None,
+                        Slot_::Loaded(_) | Slot_::Loading(_, _) => None,
                     })
                     .collect::<Vec<_>>()
             })
@@ -3035,13 +3101,15 @@ impl SessionDirectory {
         }
     }
 
+    /// Releases a handle loaded cold for a record operation unless a `for_use` open has promoted it.
+    pub(crate) async fn release_cold(&self, handle: &SessionHandle) {
+        self.inner.release_cold_handle(handle).await;
+    }
+
     /// The thread for an archive preparation: loaded, else opened for it (not for use: no tool surface, no route); `None` when
     /// there is no such thread. `.1`: this call loaded it.
     pub(crate) async fn retain(&self, id: &ThreadId) -> Result<Option<(Arc<SessionHandle>, bool)>, CoreError> {
-        if let Some(handle) = self.handle(id) {
-            return Ok(Some((handle, false)));
-        }
-        Ok(self.inner.delete_target(id).await?.map(|handle| (handle, true)))
+        self.inner.delete_target(id).await
     }
 
     /// How many creates have begun ([`DirInner::created`]).
@@ -3485,7 +3553,7 @@ impl SessionDirectory {
                             *mark.ending() = true;
                             None
                         }
-                        Slot_::Loading(_) => None,
+                        Slot_::Loading(_, _) => None,
                     })
                     .collect::<Vec<_>>()
             })
@@ -3554,6 +3622,16 @@ impl SessionDirectory {
     /// Opens (single-flight) and returns the concrete handle.
     pub async fn open_handle(&self, id: &ThreadId, ctx: &CallContext) -> Result<Arc<SessionHandle>, CoreError> {
         self.inner.open(id, ctx).await
+    }
+
+    /// Opens a thread solely to read or update its record (not for use: no tool surface, no route, no image scan).
+    /// `.1` is `true` when this call loaded a thread that was not already in memory.
+    pub(crate) async fn open_for_record(&self, id: &ThreadId, ctx: &CallContext) -> Result<(Arc<SessionHandle>, bool), CoreError> {
+        if let Some(handle) = self.inner.loaded(id) {
+            return Ok((handle, false));
+        }
+        let handle = self.inner.open_with(id, ctx, false).await?;
+        Ok((handle, true))
     }
 
     /// Durably updates stored `TurnEnd.changes` for `checkpoint_id` on thread `id` (opening it if not

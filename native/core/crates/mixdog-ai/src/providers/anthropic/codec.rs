@@ -6,9 +6,12 @@
 type CapabilityModelLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 type GatewayEffortLookup = dyn Fn(&ModelRequest) -> Option<String> + Send + Sync;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use mixdog_core_api::domain::keepalive::TransportKind;
+use mixdog_core_api::domain::provider::DeliveryState;
+use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ErrorResponse;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::ProviderError;
@@ -16,16 +19,16 @@ use mixdog_core_api::domain::provider::WireCodec;
 use mixdog_core_api::domain::provider::WireDecoder;
 use mixdog_core_api::domain::provider::WireRequest;
 use mixdog_protocol::ProviderId;
+use serde_json::Map;
 use serde_json::Value;
 
 use crate::catalog::ListingLookup;
-use crate::providers::leak::ToolNames;
-use crate::providers::leak::body_tool_names;
 
 use super::betas::beta_header;
 use super::body::BodyConfig;
 use super::body::CacheStrategy;
 use super::body::build_body;
+use super::body::build_body_map;
 use super::body::turn_scoped_model;
 use super::caps::CapsLookup;
 use super::decoder::AnthropicDecoder;
@@ -222,7 +225,11 @@ impl AnthropicCodec {
     /// The decoder of a request's stream, shared with the stream so a cut turn can be asked for its blocks.
     /// `relays_updates`: the request was sent asking for progress updates ([`super::betas::sent_display_updates`]).
     pub(super) fn decoder_with_partial(&self, request: &ModelRequest, relays_updates: bool) -> super::decoder::Shared {
-        let known = body_tool_names(self, request, ToolNames::Named);
+        let known = super::body::known_tool_names(request, self.flavor.provider_name());
+        self.decoder_with_partial_and_tools(request, relays_updates, known)
+    }
+
+    pub(super) fn decoder_with_partial_and_tools(&self, request: &ModelRequest, relays_updates: bool, known: HashSet<String>) -> super::decoder::Shared {
         super::decoder::Shared::new(AnthropicDecoder::for_model(self.owner.clone(), &request.model).with_known_tools(known).relaying_updates(relays_updates))
     }
 
@@ -241,12 +248,23 @@ impl WireCodec for AnthropicCodec {
 
     /// The request a conversation's first send puts on the wire: its thread create form when it threads.
     fn encode(&self, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
-        let plain = self.encode_plain(request)?;
-        Ok(self.create_form(request, plain))
+        let mut built = self.encode_plain_map(request)?;
+        if self.thread_scope(request).is_some() {
+            let current = header_beta_names(&built.headers);
+            if let Some(betas) = threads::create_form_map(&mut built.map, &current) {
+                set_beta_header(&mut built.headers, &betas);
+            }
+        }
+        let body = serde_json::to_vec(&built.map).map_err(|e| {
+            let mut err = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent);
+            err.message = format!("request body is not serialisable: {e}");
+            err
+        })?;
+        Ok(WireRequest { transport: TransportKind::Http1, method: "POST".to_owned(), url: built.url, headers: built.headers, body })
     }
 
     fn decoder(&self, request: &ModelRequest) -> Box<dyn WireDecoder> {
-        let relays_updates = self.encode(request).is_ok_and(|wire| super::betas::sent_display_updates(&beta_names(&wire)));
+        let relays_updates = self.relays_display_updates(request);
         Box::new(self.decoder_with_partial(request, relays_updates))
     }
 
@@ -290,30 +308,37 @@ pub(crate) fn vertex_body(
         custom_endpoint: false,
         message_slots: std::env::var("ANTHROPIC_MSG_SLOTS").ok(),
     };
-    let built = build_body(&cfg, &sent)?;
-    let body = serde_json::from_slice(&built.bytes).expect("a built body is a JSON object");
-    Ok((body, built.betas.tool_search))
+    let built = build_body_map(&cfg, &sent)?;
+    Ok((built.map, built.betas.tool_search))
 }
 
-/// The wire request with its body and beta names replaced by a thread plan's.
-pub(super) fn threaded(wire: &WireRequest, body: &Value, betas: &[String]) -> WireRequest {
-    let mut request = wire.clone();
-    request.body = serde_json::to_vec(body).expect("a JSON value serialises");
+fn set_beta_header(headers: &mut Vec<(String, String)>, betas: &[String]) {
     // The thread field never goes out without its beta (`'anthropic-beta': thread.betas.join(',')`, anthropic.mjs:261).
-    match request.headers.iter_mut().find(|h| h.0 == "anthropic-beta") {
+    match headers.iter_mut().find(|h| h.0 == "anthropic-beta") {
         Some(header) => header.1 = betas.join(","),
-        None => request.headers.push(("anthropic-beta".to_owned(), betas.join(","))),
+        None => headers.push(("anthropic-beta".to_owned(), betas.join(","))),
     }
+}
+
+fn header_beta_names(headers: &[(String, String)]) -> Vec<String> {
+    headers
+        .iter()
+        .find(|h| h.0 == "anthropic-beta")
+        .map(|h| h.1.split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+/// The wire request with its body and beta names replaced by a thread plan's, reusing `request` without cloning its
+/// headers or URL.
+pub(super) fn threaded_owned(mut request: WireRequest, body: &Value, betas: &[String]) -> WireRequest {
+    request.body = serde_json::to_vec(body).expect("a JSON value serialises");
+    set_beta_header(&mut request.headers, betas);
     request
 }
 
 /// The `anthropic-beta` names a wire request sends.
 pub(super) fn beta_names(wire: &WireRequest) -> Vec<String> {
-    wire.headers
-        .iter()
-        .find(|h| h.0 == "anthropic-beta")
-        .map(|h| h.1.split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_owned).collect())
-        .unwrap_or_default()
+    header_beta_names(&wire.headers)
 }
 
 /// A request built for one attempt, before any thread plan.
@@ -321,10 +346,25 @@ pub(super) struct Plain {
     pub wire: WireRequest,
     /// The body's prefix fingerprint, recorded when the request is sent.
     pub prefix: super::prefix_trace::Fingerprint,
-    /// The body's cache layout, for a request whose transcript a cache owner judges, once read ([`Plain::layout`]).
+    /// The body's cache layout, for a request whose transcript a cache owner judges.
     pub manifest: Option<std::sync::Arc<mixdog_core_api::domain::cache_tail::WireManifest>>,
-    /// The body map the layout is still to be read off (the adapter reads it on the bulk CPU lane).
-    pub layout: Option<serde_json::Map<String, Value>>,
+    /// The already-built body JSON kept for thread planning when threading is enabled, avoiding a re-parse.
+    pub body: Option<Value>,
+    /// The exact tool names offered by this request, for stream leak recovery without re-encoding.
+    pub known_tools: HashSet<String>,
+    /// `"fast"` when the body asks for fast-mode speed, else `""`.
+    pub speed: &'static str,
+}
+
+/// A built Messages request before JSON serialization so image fitting and thread create-form shaping can mutate
+/// `map` in place and serialize once.
+pub(super) struct PlainMap {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub map: Map<String, Value>,
+    pub prefix: super::prefix_trace::Fingerprint,
+    pub known_tools: HashSet<String>,
+    pub speed: &'static str,
 }
 
 impl AnthropicCodec {
@@ -357,15 +397,64 @@ impl AnthropicCodec {
         format!("{:?}|{}", self.config.cache, overrides.map_or(String::new(), Value::to_string))
     }
 
-    fn create_form(&self, request: &ModelRequest, plain: Plain) -> WireRequest {
-        if self.thread_scope(request).is_none() {
-            return plain.wire;
-        }
-        let Ok(body) = serde_json::from_slice::<Value>(&plain.wire.body) else { return plain.wire };
-        match threads::create_form(&body, &beta_names(&plain.wire)) {
-            Some((wire, betas)) => threaded(&plain.wire, &wire, &betas),
-            None => plain.wire,
-        }
+    fn relays_display_updates(&self, request: &ModelRequest) -> bool {
+        let capability = self.config.capability_model.as_ref().and_then(|map| map(&request.model));
+        let caps = (self.config.caps)(capability.as_deref().unwrap_or(&request.model));
+        let gateway_effort = self.config.gateway_effort.as_ref().and_then(|control| control(request));
+        let custom_reasoning = self.config.custom_reasoning.as_ref().map(|resolve| resolve(request));
+        let cfg = BodyConfig {
+            gateway_effort: gateway_effort.as_deref(),
+            custom_reasoning: custom_reasoning.as_ref(),
+            custom_endpoint: self.config.custom_endpoint,
+            flavor: self.flavor,
+            provider_name: self.flavor.provider_name(),
+            floors: self.floors(),
+            owner: &self.owner,
+            caps: caps.as_ref(),
+            cache: self.config.cache,
+            max_output_tokens: self.config.max_output_tokens,
+            first_party: first_party_route(self.floors(), (self.flavor != Flavor::OAuth).then_some(&self.config)),
+            beta_headers: !self.config.disable_beta_headers,
+            fast_mode: &self.config.fast_mode,
+            message_slots: None,
+        };
+        super::body::relays_display_updates(&cfg, request)
+    }
+
+    /// The full request map before JSON serialization, unthreaded.
+    #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
+    pub(super) fn encode_plain_map(&self, request: &ModelRequest) -> Result<PlainMap, ProviderError> {
+        // A gateway's capabilities are read from the Claude id its slug stands for; the wire names the slug.
+        let capability = self.config.capability_model.as_ref().and_then(|map| map(&request.model));
+        let caps = (self.config.caps)(capability.as_deref().unwrap_or(&request.model));
+        let gateway_effort = self.config.gateway_effort.as_ref().and_then(|control| control(request));
+        let custom_reasoning = self.config.custom_reasoning.as_ref().map(|resolve| resolve(request));
+        let cfg = BodyConfig {
+            gateway_effort: gateway_effort.as_deref(),
+            custom_reasoning: custom_reasoning.as_ref(),
+            custom_endpoint: self.config.custom_endpoint,
+            flavor: self.flavor,
+            provider_name: self.flavor.provider_name(),
+            floors: self.floors(),
+            owner: &self.owner,
+            caps: caps.as_ref(),
+            cache: self.config.cache,
+            max_output_tokens: self.config.max_output_tokens,
+            first_party: first_party_route(self.floors(), (self.flavor != Flavor::OAuth).then_some(&self.config)),
+            beta_headers: !self.config.disable_beta_headers,
+            fast_mode: &self.config.fast_mode,
+            message_slots: std::env::var("ANTHROPIC_MSG_SLOTS").ok(),
+        };
+        let built = build_body_map(&cfg, request)?;
+        let beta = if self.config.custom_endpoint { super::betas::custom_beta_header(built.betas) } else { beta_header(self.flavor, built.betas) };
+        Ok(PlainMap {
+            url: self.config.messages_url(),
+            headers: self.request_headers(beta),
+            map: built.map,
+            prefix: built.prefix,
+            known_tools: built.known_tools,
+            speed: built.speed,
+        })
     }
 
     /// The full request, unthreaded: what Node's request builder makes and a cache warm sends.
@@ -404,7 +493,9 @@ impl AnthropicCodec {
             },
             prefix: built.prefix,
             manifest: None,
-            layout: built.layout,
+            body: None,
+            known_tools: built.known_tools,
+            speed: built.speed,
         })
     }
 

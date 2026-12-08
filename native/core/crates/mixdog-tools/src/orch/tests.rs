@@ -237,7 +237,7 @@ mod agent_calls {
                 session_id: Some("sess_a".into()),
                 ..TaskView::default()
             };
-            Ok(match request.args["type"].as_str().unwrap_or("spawn") {
+            Ok(match request.args["action"].as_str().unwrap_or("spawn") {
                 "spawn" => AgentReply::Task { view: TaskView { agent: Some("coder".into()), ..task("running") }, diagnostics: false },
                 "status" => AgentReply::Task {
                     view: TaskView {
@@ -278,38 +278,31 @@ mod agent_calls {
     }
 
     #[tokio::test]
-    async fn an_agent_call_without_a_type_does_not_spawn() {
+    async fn an_agent_call_without_an_action_spawns_only_on_unambiguous_spawn_payload() {
         let tool = AgentTool::new(Arc::new(Scripted), Arc::new(Stub), Arc::new(Facts));
-        let error = tool.call(&ctx(), json!({"agent":"coder","prompt":"do it"})).await.expect_err("no implicit spawn");
-        assert!(matches!(error.code, ToolErrorCode::InvalidArgs { field, .. } if field == "type"));
+        assert_eq!(
+            text_of_call(json!({"agent":"coder","prompt":"do it"})).await,
+            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nnotification: completion will be delivered; end the turn."
+        );
+        for malformed in [
+            json!({}),
+            json!({"tag":"worker-a"}),
+            json!({"agent":"coder"}),
+            json!({"action":"","agent":"coder","prompt":"do it"}),
+            json!({"action":"bogus","agent":"coder","prompt":"do it"}),
+            json!({"type":"","agent":"coder","prompt":"do it"}),
+        ] {
+            let error = tool.call(&ctx(), malformed.clone()).await.expect_err(&format!("expected invalid action for {malformed}"));
+            assert!(matches!(error.code, ToolErrorCode::InvalidArgs { ref field, .. } if field == "action"), "malformed={malformed} err={error:?}");
+        }
     }
 
     #[tokio::test]
-    async fn a_spawn_reads_as_its_task_text() {
+    async fn legacy_type_argument_still_resolves_for_resumed_sessions() {
         assert_eq!(
             text_of_call(json!({"type":"spawn","agent":"coder","prompt":"do it"})).await,
             "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nnotification: completion will be delivered; end the turn."
         );
-    }
-
-    #[tokio::test]
-    async fn a_status_reads_as_its_task_text_with_diagnostics() {
-        assert_eq!(
-            text_of_call(json!({"type":"status","tag":"worker-a"})).await,
-            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nagent: coder\nmodel: p/m\nworker: running/streaming\nnotification: completion will be delivered; end the turn."
-        );
-    }
-
-    #[tokio::test]
-    async fn a_read_reads_as_the_final_answer() {
-        assert_eq!(
-            text_of_call(json!({"type":"read","tag":"worker-a"})).await,
-            "agent task: job_1\nstatus: completed\ntype: spawn\ntarget: worker-a sess_a\n\nThe answer is 42."
-        );
-    }
-
-    #[tokio::test]
-    async fn a_list_reads_as_the_roster() {
         assert_eq!(
             text_of_call(json!({"type":"list"})).await,
             "agents: 1 · tasks: 1\n- idle/closed agents: 1 (latest 1; pass tag=<text> to find one)\n- worker-a  idle\n- finished tasks: 1 (latest 1; pass tag=<text> to find one)\n- job_1  spawn  completed  worker-a"
@@ -317,8 +310,40 @@ mod agent_calls {
     }
 
     #[tokio::test]
+    async fn a_spawn_reads_as_its_task_text() {
+        assert_eq!(
+            text_of_call(json!({"action":"spawn","agent":"coder","prompt":"do it"})).await,
+            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nnotification: completion will be delivered; end the turn."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_status_reads_as_its_task_text_with_diagnostics() {
+        assert_eq!(
+            text_of_call(json!({"action":"status","tag":"worker-a"})).await,
+            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nagent: coder\nmodel: p/m\nworker: running/streaming\nnotification: completion will be delivered; end the turn."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_reads_as_the_final_answer() {
+        assert_eq!(
+            text_of_call(json!({"action":"read","tag":"worker-a"})).await,
+            "agent task: job_1\nstatus: completed\ntype: spawn\ntarget: worker-a sess_a\n\nThe answer is 42."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_reads_as_the_roster() {
+        assert_eq!(
+            text_of_call(json!({"action":"list"})).await,
+            "agents: 1 · tasks: 1\n- idle/closed agents: 1 (latest 1; pass tag=<text> to find one)\n- worker-a  idle\n- finished tasks: 1 (latest 1; pass tag=<text> to find one)\n- job_1  spawn  completed  worker-a"
+        );
+    }
+
+    #[tokio::test]
     async fn a_close_reads_as_its_receipt() {
-        assert_eq!(text_of_call(json!({"type":"close","tag":"worker-a"})).await, "agent close: ok\ntag: worker-a\nsessionId: sess_a");
+        assert_eq!(text_of_call(json!({"action":"close","tag":"worker-a"})).await, "agent close: ok\ntag: worker-a\nsessionId: sess_a");
     }
 
     #[tokio::test]
@@ -336,7 +361,7 @@ mod agent_calls {
         tool.call(
             &ctx(),
             json!({
-                "type": "list",
+                "action": "list",
                 "scope": "all",
                 "terminal": "global",
                 "term": "all",
@@ -368,7 +393,7 @@ mod agent_calls {
         for surface in [SurfaceKind::Agent, SurfaceKind::Bot, SurfaceKind::Readonly] {
             let mut c = ctx();
             c.surface = surface;
-            let err = tool.call(&c, json!({ "type": "integrate", "tag": "w1" })).await.expect_err("non-Lead integrate must fail");
+            let err = tool.call(&c, json!({ "action": "integrate", "tag": "w1" })).await.expect_err("non-Lead integrate must fail");
             assert!(matches!(err.code, ToolErrorCode::DeniedByPolicy { ref rule } if rule == "lead-only"), "surface={surface:?} err={err:?}");
         }
         assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
@@ -385,7 +410,7 @@ mod agent_calls {
             async fn execute(&self, request: AgentRequest<'_>) -> Result<AgentReply, PortError> {
                 self.entered.notify_one();
                 self.release.notified().await;
-                let kind = request.args.get("type").and_then(Value::as_str).unwrap_or_default();
+                let kind = request.args.get("action").and_then(Value::as_str).unwrap_or_default();
                 if kind == "integrate" {
                     Ok(AgentReply::Integrated(IntegrateView {
                         worker_id: "iso_1".into(),
@@ -404,7 +429,7 @@ mod agent_calls {
             }
         }
 
-        for args in [json!({ "type": "integrate", "tag": "w1" }), json!({ "type": "spawn", "agent": "worker", "prompt": "edit", "isolation": "worktree" })] {
+        for args in [json!({ "action": "integrate", "tag": "w1" }), json!({ "action": "spawn", "agent": "worker", "prompt": "edit", "isolation": "worktree" })] {
             // Pre-cancelled fails immediately before reaching port.
             let pre = ctx();
             pre.cancel.cancel();

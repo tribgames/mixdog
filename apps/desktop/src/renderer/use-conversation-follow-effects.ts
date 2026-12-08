@@ -74,7 +74,9 @@ export function useConversationFollowEffects({
       overflowCheck.current = 0;
       const element = viewport.current;
       if (latest.current.following || !element) return;
-      if (element.scrollHeight - element.clientHeight > 1) return;
+      if (element.querySelector('.transcript-virtual-space[data-flow-layout="pending"]')) return;
+      const clientHeight = element.clientHeight;
+      if (clientHeight <= 0 || element.scrollHeight - clientHeight > 1) return;
       latest.current.armFollow();
     });
   }, [armFollow, following, transcriptRows, viewport]);

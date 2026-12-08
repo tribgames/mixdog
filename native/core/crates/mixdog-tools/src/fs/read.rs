@@ -70,6 +70,9 @@ const MAX_WINDOW: i64 = 100_000;
 /// The most lines a from-the-end read of a file past the in-memory cap serves (`TAIL_MODE_LINES_MAX`).
 const TAIL_MODE_LINES_MAX: u64 = 2000;
 const PUBLIC_BATCH_LIMIT: usize = 10;
+const BATCH_READ_CONCURRENCY: usize = 12;
+/// Shared cap on decoded/raw bytes retained across a batch `read` and its nested glob surveys.
+const MAX_RETAINED_BATCH_BYTES: usize = 32 * 1024 * 1024;
 /// A file over this many bytes is streamed, not buffered (`READ_STREAM_RANGE_MIN_BYTES`).
 const READ_STREAM_RANGE_MIN_BYTES: u64 = 128 * 1024;
 /// A glob survey shares this many output bytes.
@@ -105,6 +108,7 @@ impl ReadTool {
     }
 }
 
+#[derive(Clone)]
 struct Entry {
     path: String,
     offset: u64,
@@ -126,6 +130,104 @@ struct Observed {
     meta: SnapshotMeta,
 }
 
+/// Shared byte budget capping retained text/bytes across a batch `read` and nested glob surveys.
+#[derive(Clone)]
+struct RetainBudget {
+    used: Arc<std::sync::atomic::AtomicUsize>,
+    cap: usize,
+}
+
+struct RetainedAllocation {
+    budget: RetainBudget,
+    bytes: usize,
+}
+
+impl Drop for RetainedAllocation {
+    fn drop(&mut self) {
+        self.budget.used.fetch_sub(self.bytes, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+impl RetainBudget {
+    fn new() -> Self {
+        Self::with_cap(MAX_RETAINED_BATCH_BYTES)
+    }
+
+    fn with_cap(cap: usize) -> Self {
+        Self { used: Arc::new(std::sync::atomic::AtomicUsize::new(0)), cap }
+    }
+
+    fn try_reserve(&self, bytes: usize) -> Option<RetainedAllocation> {
+        let mut current = self.used.load(std::sync::atomic::Ordering::Relaxed);
+        loop {
+            let next = current.checked_add(bytes)?;
+            if next > self.cap {
+                return None;
+            }
+            match self.used.compare_exchange_weak(
+                current,
+                next,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(RetainedAllocation { budget: self.clone(), bytes }),
+                Err(actual) => current = actual,
+            }
+        }
+    }
+}
+
+/// Decoded text and metadata retained during one batch `pipeline` pass so over-budget trimming
+/// re-slices from memory without re-statting or re-reading the file from disk.
+struct DecodedRead {
+    text: Arc<String>,
+    utf16: bool,
+    invalid_bytes: usize,
+    file_len: u64,
+    shown: String,
+    entry: Entry,
+    was_tail: bool,
+    version: Option<FileVersion>,
+    key_path: String,
+    cacheable: bool,
+    bytes_hash: Option<String>,
+    _alloc: RetainedAllocation,
+}
+
+/// Raw bytes retained from a `ReadState` cache hit during Pass 1 of a batch so Pass 2 can decode
+/// and re-slice from memory if trimmed to a smaller budget.
+struct CachedBytesRead {
+    bytes: Vec<u8>,
+    entry: Entry,
+    shown: String,
+    file_len: u64,
+    version: Option<FileVersion>,
+    key_path: String,
+    cacheable: bool,
+    _alloc: RetainedAllocation,
+}
+
+enum RetainedRead {
+    Decoded(Box<DecodedRead>),
+    CachedBytes(Box<CachedBytesRead>),
+    /// Output does not depend on `max_output` (refusal, error, binary preview).
+    Fixed,
+}
+
+enum DecodedOutcome {
+    Binary {
+        out: String,
+        meta: SnapshotMeta,
+        bytes_hash: Option<String>,
+    },
+    Text {
+        numbered: String,
+        meta: SnapshotMeta,
+        bytes_hash: Option<String>,
+        retained: Option<Box<DecodedRead>>,
+    },
+}
+
 /// One entry's result: text, or text plus media parts.
 #[derive(Default)]
 struct Body {
@@ -136,6 +238,7 @@ struct Body {
     error: bool,
     incomplete: bool,
     observed: Option<Observed>,
+    retained: Option<RetainedRead>,
 }
 
 impl Body {
@@ -529,6 +632,106 @@ fn read_cache_key(key_path: &str, v: &FileVersion, e: &Entry, mode: Mode) -> Str
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_text_window(
+    text: &str,
+    utf16: bool,
+    invalid_bytes: usize,
+    e: &Entry,
+    shown: &str,
+    file_len: u64,
+    mode: Mode,
+    output_max: usize,
+) -> (String, SnapshotMeta) {
+    let with_encoding_note = |body: String| {
+        if invalid_bytes > 0 { format!("{}\n{body}", invalid_utf8_note(invalid_bytes)) } else { body }
+    };
+    // A call with no window over the output cap is answered by the smart elision of the file's head and tail.
+    if !utf16
+        && !e.ranged
+        && !e.full
+        && file_len >= output_max as u64
+        && let Some((out, ranges, total)) = smart_stream_summary(text, file_len)
+    {
+        let out = with_encoding_note(out);
+        let meta = SnapshotMeta { ranges: Some(ranges), file_line_count: Some(total), ..SnapshotMeta::new("read_smart_stream") };
+        return (out, meta);
+    }
+    // A batch child streams its window, as does any file over 128 KiB; a UTF-16 body is always
+    // decoded whole and read buffered, with its total in the footer.
+    let stream = !utf16 && e.ranged && !e.full && (mode.force_stream() || file_len > READ_STREAM_RANGE_MIN_BYTES);
+    let (numbered, meta) = if stream {
+        streamed_window(text, e, file_len, mode)
+    } else {
+        let (out, facts) = buffered_window(text, e, shown, file_len, mode.max_output());
+        let meta = buffered_snapshot(text, e, &facts);
+        (out, meta)
+    };
+    (with_encoding_note(numbered), meta)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_and_render_bytes(
+    bytes: Vec<u8>,
+    e: Entry,
+    shown: String,
+    file_len: u64,
+    version: Option<FileVersion>,
+    key_path: String,
+    cacheable: bool,
+    mode: Mode,
+    output_max: usize,
+    need_hash: bool,
+    retain: Option<RetainBudget>,
+) -> DecodedOutcome {
+    let bytes_hash = need_hash.then(|| hash_bytes(&bytes));
+    match decode_for_read(&bytes) {
+        ReadText::Binary => {
+            let start = (e.offset as usize).min(bytes.len());
+            let out = binary_preview(&shown, &bytes[start..], e.offset, bytes.len() as u64);
+            let meta = SnapshotMeta { ranges: Some(Vec::new()), ..SnapshotMeta::new("read_hex") };
+            DecodedOutcome::Binary { out, meta, bytes_hash }
+        }
+        ReadText::Text { text, utf16, invalid_bytes } => {
+            drop(bytes);
+            let was_tail = e.tail.is_some();
+            // Count the same decoded rows we render, using the very same read. An I/O failure cannot become a head window.
+            let resolved_entry = match e.tail {
+                Some(tail) => Entry {
+                    path: String::new(),
+                    tail: None,
+                    offset: (text.lines().count() as u64).saturating_sub(tail),
+                    limit: tail,
+                    ranged: true,
+                    injected: e.injected,
+                    full: e.full,
+                    base: e.base,
+                },
+                None => e,
+            };
+            let (numbered, meta) = render_text_window(&text, utf16, invalid_bytes, &resolved_entry, &shown, file_len, mode, output_max);
+            let text_len = text.len();
+            let retained = retain.and_then(|budget| budget.try_reserve(text_len)).map(|alloc| {
+                Box::new(DecodedRead {
+                    text: Arc::new(text),
+                    utf16,
+                    invalid_bytes,
+                    file_len,
+                    shown,
+                    entry: resolved_entry,
+                    was_tail,
+                    version,
+                    key_path,
+                    cacheable,
+                    bytes_hash: bytes_hash.clone(),
+                    _alloc: alloc,
+                })
+            });
+            DecodedOutcome::Text { numbered, meta, bytes_hash, retained }
+        }
+    }
+}
+
 fn streamed_window(text: &str, e: &Entry, size: u64, mode: Mode) -> (String, SnapshotMeta) {
     let (out, facts) = stream_window(text, size, e.offset, e.limit, mode.max_output(), e.base);
     let ranges = if facts.first_emitted > 0 && facts.last_emitted > 0 {
@@ -578,6 +781,52 @@ fn cut_caller_window(slot: &BEntry, body: CBody, object: bool, base: u64) -> CBo
         }
         _ => body,
     }
+}
+
+fn resolve_slots(
+    ctx: &ToolContext,
+    slots: &[BEntry],
+    firsts: &[usize],
+    map: &[usize],
+    bodies: &[Option<ChildResult>],
+    object: bool,
+    base: u64,
+) -> Vec<Resolved> {
+    let shown = |p: &str| match resolve_path(&ctx.cwd, p) {
+        Ok(abs) => read_display_path(abs.as_path(), &ctx.cwd),
+        Err(_) => p.to_owned(),
+    };
+    slots
+        .iter()
+        .enumerate()
+        .map(|(i, slot)| {
+            let producer = map[i];
+            let body = cut_caller_window(slot, bodies[producer].as_ref().expect("every read ran").body.clone(), object, base);
+            let source = if object { &slots[firsts[producer]] } else { slot };
+            let path = if source.path.is_empty() { "(missing-path)".to_owned() } else { shown(&source.path) };
+            let huge_tail = slot.tail.filter(|_| matches!(&body, CBody::Str(s) if s.starts_with("... [tail of ")));
+            Resolved {
+                path,
+                body,
+                producer,
+                mode: huge_tail.map_or_else(|| slot.mode.clone().unwrap_or_else(|| "full".to_owned()), |_| "tail".to_owned()),
+                n: huge_tail.map(|n| n.min(TAIL_MODE_LINES_MAX).to_string()).or_else(|| slot.n.as_ref().map(js_str)),
+            }
+        })
+        .collect()
+}
+
+fn format_survey_many(results: &[Resolved], capped: bool, partial: bool) -> CBody {
+    let incomplete = capped || partial || is_incomplete(results);
+    if results.iter().any(|r| matches!(r.body, CBody::Rich { .. })) {
+        return CBody::Rich { parts: survey_parts(results, capped, partial), failed: false, incomplete };
+    }
+    let mut text = render_text(results);
+    for note in survey_notes(capped, partial) {
+        text.push('\n');
+        text.push_str(note);
+    }
+    CBody::Nested { text, incomplete }
 }
 
 fn batch_parts(results: &[Resolved]) -> Vec<ToolPart> {
@@ -1222,12 +1471,57 @@ async fn line_coordinate(ctx: &ToolContext, raw: &str) -> Result<Option<(String,
 }
 
 type Pipeline<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<Resolved>, ToolError>> + Send + 'a>>;
+type PipelineInner<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<PipelineRun, ToolError>> + Send + 'a>>;
+type RebudgetSurvey<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(CBody, Vec<Observed>), ToolError>> + Send + 'a>>;
+
+struct ChildResult {
+    body: CBody,
+    seen: Option<Observed>,
+    /// Snapshots from a nested glob survey awaiting Pass-3 recording after budgets settle.
+    pending_records: Vec<Observed>,
+    retained: RetainedChild,
+}
+
+enum RetainedChild {
+    /// Text or raw bytes already in memory; re-budgeting re-slices without touching disk.
+    Read(RetainedRead),
+    /// Output does not depend on `max_output` (error, glance mode, binary preview, empty path).
+    Fixed,
+    /// Nested single-file glob survey retained for in-memory re-budgeting.
+    SurveyOne { inner: Box<RetainedChild>, old_cap: usize, defer: bool },
+    /// Nested multi-file glob survey retained for in-memory re-budgeting.
+    SurveyMany(Box<SurveyBudgetState>),
+    /// Fallback (huge >10 MiB file, PDF/OOXML/notebook/image): re-run `child` if trimmed.
+    Recompute,
+}
+
+struct SurveyBudgetState {
+    slots: Vec<BEntry>,
+    firsts: Vec<usize>,
+    map: Vec<usize>,
+    order: Vec<usize>,
+    base: u64,
+    capped: bool,
+    partial: bool,
+    cap: usize,
+    defer: bool,
+    bodies: Vec<Option<ChildResult>>,
+    rendered: Vec<f64>,
+    caps: Vec<usize>,
+    retain_budget: RetainBudget,
+}
+
+struct PipelineRun {
+    resolved: Vec<Resolved>,
+    pending_records: Vec<Observed>,
+    rebudget: Option<SurveyBudgetState>,
+}
 
 /// What a glob that names nothing real expands to.
 #[allow(clippy::large_enum_variant, reason = "private survey retains its full BEntry by value; avoid a new per-read heap allocation solely for lint")]
 enum Survey {
     /// Expanded files and any bounds on the selection.
-    Many { results: Vec<Resolved>, capped: bool, partial: bool },
+    Many { results: Vec<Resolved>, capped: bool, partial: bool, pending_records: Vec<Observed>, rebudget: Option<SurveyBudgetState> },
     /// One file: Node's one-element `path` array is a plain string, so it is read alone.
     One(BEntry),
 }
@@ -1247,7 +1541,7 @@ impl ReadTool {
     /// One top-level file read: the answer, and what it taught the session.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     async fn single(&self, ctx: &ToolContext, e: &Entry, pages: Option<&JsonValue>, mode: Mode) -> ToolOutcome {
-        let body = self.read_one(ctx, e, pages, mode).await?;
+        let body = self.read_one(ctx, e, pages, mode, None).await?;
         // An image read's empty, corrupt and over-cap answers are Node's `isError` results; in a
         // batch the same body marks only its own entry (`[error]`).
         if body.error || (body.rich && body.failed()) {
@@ -1316,8 +1610,8 @@ impl ReadTool {
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     async fn run_top(&self, ctx: &ToolContext, be: BEntry, base: u64) -> ToolOutcome {
         if expand_glob(ctx, &be.path).await? {
-            match self.survey(ctx, &be, base, SURVEY_BUDGET, true).await? {
-                Some(Survey::Many { results, capped, partial }) => {
+            match self.survey(ctx, &be, base, SURVEY_BUDGET, true, false, None).await? {
+                Some(Survey::Many { results, capped, partial, .. }) => {
                     let complete = !capped && !partial && !is_incomplete(&results);
                     return Ok(ToolOutput {
                         parts: survey_parts(&results, capped, partial),
@@ -1357,8 +1651,18 @@ impl ReadTool {
     /// `readGlobSurvey`: a magic path that names nothing becomes the batch of its newest matches,
     /// each read as the call asked (its mode, `n`, `full` and offset; the limit tightened).
     /// `None` when it matches nothing, so the raw pattern gets the single-read answer.
+    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn survey(&self, ctx: &ToolContext, be: &BEntry, base: u64, cap: usize, record: bool) -> Result<Option<Survey>, ToolError> {
+    async fn survey(
+        &self,
+        ctx: &ToolContext,
+        be: &BEntry,
+        base: u64,
+        cap: usize,
+        record: bool,
+        defer: bool,
+        retain: Option<RetainBudget>,
+    ) -> Result<Option<Survey>, ToolError> {
         let (root, pattern) = split_glob(&normalize_read_path(&be.path));
         let root = match read_target(ctx, &root).await? {
             Ok(root) => root,
@@ -1367,7 +1671,7 @@ impl ReadTool {
         let (files, total, complete, inventory_capped, _, _) = glob_files(ctx, &root, &[pattern], false, None, GLOB_SURVEY_FILES).await?;
         let partial = !complete || inventory_capped;
         if files.is_empty() {
-            return Ok(partial.then(|| Survey::Many { results: Vec::new(), capped: false, partial }));
+            return Ok(partial.then(|| Survey::Many { results: Vec::new(), capped: false, partial, pending_records: Vec::new(), rebudget: None }));
         }
         let capped = total > GLOB_SURVEY_FILES;
         let limit = match be.limit {
@@ -1393,18 +1697,34 @@ impl ReadTool {
         if entries.len() == 1 && !partial {
             return Ok(Some(Survey::One(entries.remove(0))));
         }
-        let results = self.pipeline(ctx, entries, false, cap, record, base).await?;
-        Ok(Some(Survey::Many { results, capped, partial }))
+        let mut run = self.pipeline_inner(ctx, entries, false, cap, record, base, retain, capped, partial, defer).await?;
+        let pending_records = if defer { Vec::new() } else { std::mem::take(&mut run.pending_records) };
+        Ok(Some(Survey::Many { results: run.resolved, capped, partial, pending_records, rebudget: run.rebudget }))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn pipeline<'a>(&'a self, ctx: &'a ToolContext, entries: Vec<BEntry>, object: bool, cap: usize, record: bool, base: u64) -> Pipeline<'a> {
+        Box::pin(async move { Ok(self.pipeline_inner(ctx, entries, object, cap, record, base, None, false, false, false).await?.resolved) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pipeline_inner<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        entries: Vec<BEntry>,
+        object: bool,
+        cap: usize,
+        record: bool,
+        base: u64,
+        retain_budget: Option<RetainBudget>,
+        survey_capped: bool,
+        survey_partial: bool,
+        survey_defer: bool,
+    ) -> PipelineInner<'a> {
         Box::pin(async move {
+            use futures::stream::StreamExt;
+
             let key = |p: &str| canonical_path_key(&ctx.cwd, p);
-            let shown = |p: &str| match resolve_path(&ctx.cwd, p) {
-                Ok(abs) => read_display_path(abs.as_path(), &ctx.cwd),
-                Err(_) => p.to_owned(),
-            };
             let (slots, firsts, map): (Vec<BEntry>, Vec<usize>, Vec<usize>) = if object {
                 let slots = coalesce_object(merge_overlapping(entries, &key), &key);
                 let (firsts, map) = dedupe(&slots, &key);
@@ -1424,88 +1744,328 @@ impl ReadTool {
                 let (x, y) = (&slots[firsts[*a]], &slots[firsts[*b]]);
                 x.path.cmp(&y.path).then(window_offset(x).cmp(&window_offset(y))).then(a.cmp(b))
             });
-            let mut bodies: Vec<Option<(CBody, Option<Observed>)>> = vec![None; firsts.len()];
+            let mut bodies: Vec<Option<ChildResult>> = (0..firsts.len()).map(|_| None).collect();
             let mut rendered = vec![0.0_f64; firsts.len()];
             let first_cap = output_max_bytes().min(total as usize).max(256);
             let mut caps = vec![first_cap; firsts.len()];
+            let pass_budget = retain_budget.clone().or_else(|| (firsts.len() > 1).then(RetainBudget::new));
             // Nothing is recorded while the budgets are still being settled: a read's snapshot must come from the
             // rendering that is delivered, so a smaller second rendering never leaves the first one's claim behind.
-            for &at in &order {
-                let slot = &slots[firsts[at]];
-                if slot.path.is_empty() {
-                    bodies[at] = Some((CBody::Str("Error: path is required.".to_owned()), None));
-                    continue;
+            {
+                let mut stream = futures::stream::iter(order.iter().copied())
+                    .map(|at| {
+                        let slot = &slots[firsts[at]];
+                        let budget = pass_budget.clone();
+                        async move {
+                            if slot.path.is_empty() {
+                                return Ok((
+                                    at,
+                                    ChildResult {
+                                        body: CBody::Str("Error: path is required.".to_owned()),
+                                        seen: None,
+                                        pending_records: Vec::new(),
+                                        retained: RetainedChild::Fixed,
+                                    },
+                                ));
+                            }
+                            // An object batch holds what its reads saw until the windows are cut back out.
+                            let child = self.child(ctx, &slot.child(), base, first_cap, object, false, budget).await?;
+                            Ok::<_, ToolError>((at, child))
+                        }
+                    })
+                    .buffered(BATCH_READ_CONCURRENCY);
+                while let Some(item) = stream.next().await {
+                    let (at, child) = item?;
+                    rendered[at] = match &child.body {
+                        CBody::Str(s) | CBody::Nested { text: s, .. } => s.len() as f64,
+                        CBody::Rich { .. } => 0.0,
+                    };
+                    bodies[at] = Some(child);
                 }
-                // An object batch holds what its reads saw until the windows are cut back out.
-                let (body, seen) = self.child(ctx, &slot.child(), base, first_cap, object, false).await?;
-                rendered[at] = match &body {
-                    CBody::Str(s) | CBody::Nested { text: s, .. } => s.len() as f64,
-                    CBody::Rich { .. } => 0.0,
-                };
-                bodies[at] = Some((body, seen));
             }
             if rendered.iter().sum::<f64>() > total {
                 let shares = allocate_budgets(&rendered, total);
+                let mut to_trim: Vec<(usize, usize, ChildResult)> = Vec::new();
                 for &at in &order {
                     if rendered[at] <= shares[at] {
                         continue;
                     }
-                    let slot = &slots[firsts[at]];
                     let share = (shares[at].max(256.0) as usize).min(first_cap);
-                    caps[at] = share;
-                    bodies[at] = Some(self.child(ctx, &slot.child(), base, share, object, false).await?);
-                }
-            }
-            if !object && record {
-                for &at in &order {
-                    let slot = &slots[firsts[at]];
-                    if slot.path.is_empty() {
+                    if share >= caps[at] {
                         continue;
                     }
-                    if expand_glob(ctx, &slot.path).await? {
-                        // A nested glob survey records the reads it delivers: render it once more at its final budget
-                        // with recording on, so it is recorded once, from what is delivered.
-                        bodies[at] = Some(self.child(ctx, &slot.child(), base, caps[at], false, true).await?);
-                    } else if let Some((_, seen)) = &bodies[at] {
-                        self.record(ctx, seen.as_ref());
+                    caps[at] = share;
+                    let prev = bodies[at].take().expect("every read ran");
+                    to_trim.push((at, share, prev));
+                }
+                let mut stream = futures::stream::iter(to_trim)
+                    .map(|(at, share, prev)| {
+                        let slot = &slots[firsts[at]];
+                        let budget = retain_budget.clone();
+                        async move {
+                            let updated = self.rebudget_child(ctx, slot, base, share, object, prev, budget).await?;
+                            Ok::<_, ToolError>((at, updated))
+                        }
+                    })
+                    .buffered(BATCH_READ_CONCURRENCY);
+                while let Some(item) = stream.next().await {
+                    let (at, updated) = item?;
+                    bodies[at] = Some(updated);
+                }
+            }
+            let mut pending_records = Vec::new();
+            if !object {
+                if record {
+                    for &at in &order {
+                        if let Some(child) = &bodies[at] {
+                            self.record(ctx, child.seen.as_ref());
+                            for obs in &child.pending_records {
+                                self.record(ctx, Some(obs));
+                            }
+                        }
+                    }
+                } else {
+                    for &at in &order {
+                        if let Some(child) = &bodies[at] {
+                            if let Some(seen) = &child.seen {
+                                pending_records.push(seen.clone());
+                            }
+                            pending_records.extend(child.pending_records.iter().cloned());
+                        }
                     }
                 }
             }
-            let resolved: Vec<Resolved> = slots
-                .iter()
-                .enumerate()
-                .map(|(i, slot)| {
-                    let producer = map[i];
-                    let body = cut_caller_window(slot, bodies[producer].clone().expect("every read ran").0, object, base);
-                    let source = if object { &slots[firsts[producer]] } else { slot };
-                    let path = if source.path.is_empty() { "(missing-path)".to_owned() } else { shown(&source.path) };
-                    let huge_tail = slot.tail.filter(|_| matches!(&body, CBody::Str(s) if s.starts_with("... [tail of ")));
-                    Resolved {
-                        path,
-                        body,
-                        producer,
-                        mode: huge_tail.map_or_else(|| slot.mode.clone().unwrap_or_else(|| "full".to_owned()), |_| "tail".to_owned()),
-                        n: huge_tail.map(|n| n.min(TAIL_MODE_LINES_MAX).to_string()).or_else(|| slot.n.as_ref().map(js_str)),
-                    }
-                })
-                .collect();
+            let resolved = resolve_slots(ctx, &slots, &firsts, &map, &bodies, object, base);
             if object && record {
                 self.publish_batch(ctx, &resolved, &bodies);
             }
-            Ok(resolved)
+            let rebudget = retain_budget.map(|retain_budget| SurveyBudgetState {
+                slots,
+                firsts,
+                map,
+                order,
+                base,
+                capped: survey_capped,
+                partial: survey_partial,
+                cap,
+                defer: survey_defer,
+                bodies,
+                rendered,
+                caps,
+                retain_budget,
+            });
+            Ok(PipelineRun { resolved, pending_records, rebudget })
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    async fn rebudget_child(
+        &self,
+        ctx: &ToolContext,
+        slot: &BEntry,
+        base: u64,
+        share: usize,
+        object: bool,
+        prev: ChildResult,
+        retain_budget: Option<RetainBudget>,
+    ) -> Result<ChildResult, ToolError> {
+        let ChildResult { body, seen, pending_records, retained } = prev;
+        match retained {
+            RetainedChild::Fixed => Ok(ChildResult { body, seen, pending_records, retained: RetainedChild::Fixed }),
+            RetainedChild::Read(retained) => {
+                let (body, seen, next_retained) = self.rerender_retained(ctx, retained, Mode::Child { max_output: share }, retain_budget).await?;
+                Ok(ChildResult { body, seen, pending_records: Vec::new(), retained: next_retained })
+            }
+            RetainedChild::SurveyOne { inner, old_cap, defer } => {
+                let new_cap = share.min(SURVEY_BUDGET);
+                if new_cap >= old_cap {
+                    return Ok(ChildResult { body, seen, pending_records, retained: RetainedChild::SurveyOne { inner, old_cap, defer } });
+                }
+                match *inner {
+                    RetainedChild::Fixed => Ok(ChildResult {
+                        body,
+                        seen,
+                        pending_records,
+                        retained: RetainedChild::SurveyOne { inner: Box::new(RetainedChild::Fixed), old_cap: new_cap, defer },
+                    }),
+                    RetainedChild::Read(retained) => {
+                        let mode = Mode::Single { max_output: new_cap, raw: true };
+                        let (body, seen, next_inner) = self.rerender_retained(ctx, retained, mode, retain_budget).await?;
+                        let pending_records = if defer { Vec::new() } else { seen.into_iter().collect() };
+                        Ok(ChildResult {
+                            body,
+                            seen: None,
+                            pending_records,
+                            retained: RetainedChild::SurveyOne { inner: Box::new(next_inner), old_cap: new_cap, defer },
+                        })
+                    }
+                    _ => self.child(ctx, &slot.child(), base, share, object, false, retain_budget).await,
+                }
+            }
+            RetainedChild::SurveyMany(mut state) => {
+                let new_cap = share.min(SURVEY_BUDGET);
+                if new_cap >= state.cap {
+                    return Ok(ChildResult { body, seen, pending_records, retained: RetainedChild::SurveyMany(state) });
+                }
+                let (body, pending_records) = self.rebudget_survey(ctx, &mut state, new_cap, retain_budget.is_some()).await?;
+                let retained = if retain_budget.is_some() { RetainedChild::SurveyMany(state) } else { RetainedChild::Recompute };
+                Ok(ChildResult { body, seen: None, pending_records, retained })
+            }
+            RetainedChild::Recompute => self.child(ctx, &slot.child(), base, share, object, false, retain_budget).await,
+        }
+    }
+
+    fn rebudget_survey<'a>(&'a self, ctx: &'a ToolContext, state: &'a mut SurveyBudgetState, new_cap: usize, keep_retained: bool) -> RebudgetSurvey<'a> {
+        Box::pin(async move {
+            use futures::stream::StreamExt;
+
+            let SurveyBudgetState { slots, firsts, map, order, base, capped, partial, cap, defer, bodies, rendered, caps, retain_budget } = state;
+            *cap = new_cap;
+            let header_paths: Vec<&str> = slots.iter().map(|s| s.path.as_str()).collect();
+            let total = body_budget(&header_paths, new_cap);
+            let first_cap = output_max_bytes().min(total as usize).max(256);
+            if rendered.iter().sum::<f64>() > total {
+                let shares = allocate_budgets(rendered, total);
+                let mut to_trim: Vec<(usize, usize, ChildResult)> = Vec::new();
+                for &at in order.iter() {
+                    if rendered[at] <= shares[at] {
+                        continue;
+                    }
+                    let share = (shares[at].max(256.0) as usize).min(first_cap);
+                    if share >= caps[at] {
+                        continue;
+                    }
+                    caps[at] = share;
+                    let prev = bodies[at].take().expect("every read ran");
+                    to_trim.push((at, share, prev));
+                }
+                let slots_ref: &[BEntry] = slots;
+                let firsts_ref: &[usize] = firsts;
+                let base_val = *base;
+                let mut stream = futures::stream::iter(to_trim)
+                    .map(|(at, share, prev)| {
+                        let slot = &slots_ref[firsts_ref[at]];
+                        let budget = keep_retained.then(|| retain_budget.clone());
+                        async move {
+                            let updated = self.rebudget_child(ctx, slot, base_val, share, false, prev, budget).await?;
+                            Ok::<_, ToolError>((at, updated))
+                        }
+                    })
+                    .buffered(BATCH_READ_CONCURRENCY);
+                while let Some(item) = stream.next().await {
+                    let (at, updated) = item?;
+                    rendered[at] = match &updated.body {
+                        CBody::Str(s) | CBody::Nested { text: s, .. } => s.len() as f64,
+                        CBody::Rich { .. } => 0.0,
+                    };
+                    bodies[at] = Some(updated);
+                }
+            }
+            let mut pending_records = Vec::new();
+            if !*defer {
+                for &at in order.iter() {
+                    if let Some(child) = &bodies[at] {
+                        if let Some(seen) = &child.seen {
+                            pending_records.push(seen.clone());
+                        }
+                        pending_records.extend(child.pending_records.iter().cloned());
+                    }
+                }
+            }
+            let results = resolve_slots(ctx, slots, firsts, map, bodies, false, *base);
+            let body = format_survey_many(&results, *capped, *partial);
+            Ok((body, pending_records))
+        })
+    }
+
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    async fn rerender_retained(
+        &self,
+        ctx: &ToolContext,
+        retained: RetainedRead,
+        mode: Mode,
+        retain: Option<RetainBudget>,
+    ) -> Result<(CBody, Option<Observed>, RetainedChild), ToolError> {
+        let output_max = output_max_bytes();
+        match retained {
+            RetainedRead::Fixed => unreachable!("Fixed handled before rerender_retained"),
+            RetainedRead::Decoded(d) => {
+                let text = Arc::clone(&d.text);
+                let entry = d.entry.clone();
+                let shown = d.shown.clone();
+                let (utf16, invalid_bytes, file_len) = (d.utf16, d.invalid_bytes, d.file_len);
+                let (numbered, meta) = guarded(
+                    ctx,
+                    "read",
+                    on_interactive(ctx, move || render_text_window(&text, utf16, invalid_bytes, &entry, &shown, file_len, mode, output_max)),
+                )
+                .await??;
+                if let (Some(state), Some(v), Some(hash), true, false) = (&self.state, d.version, d.bytes_hash.as_ref(), d.cacheable, d.was_tail) {
+                    let key = read_cache_key(&d.key_path, &v, &d.entry, mode);
+                    state.cache_set(&key, numbered.clone(), &[d.key_path.as_str()], Some(meta.clone()), hash.clone());
+                }
+                let seen = d.version.map(|v| Observed { path: d.key_path.clone(), version: v, meta });
+                let next = if retain.is_some() { RetainedChild::Read(RetainedRead::Decoded(d)) } else { RetainedChild::Recompute };
+                Ok((CBody::Str(numbered), seen, next))
+            }
+            RetainedRead::CachedBytes(cb) => {
+                let CachedBytesRead { bytes, entry, shown, file_len, version, key_path, cacheable, _alloc } = *cb;
+                // Release raw-byte reservation before reserving decoded text so peak accounting is not double-counted.
+                drop(_alloc);
+                let cache_key = version.filter(|_| entry.tail.is_none()).map(|v| read_cache_key(&key_path, &v, &entry, mode));
+                let need_hash = self.state.is_some() && cache_key.is_some() && cacheable;
+                let key_path_for_job = key_path.clone();
+                let decoded = guarded(
+                    ctx,
+                    "read",
+                    on_interactive(ctx, move || {
+                        decode_and_render_bytes(
+                            bytes,
+                            entry,
+                            shown,
+                            file_len,
+                            version,
+                            key_path_for_job,
+                            cacheable,
+                            mode,
+                            output_max,
+                            need_hash,
+                            retain,
+                        )
+                    }),
+                )
+                .await??;
+                let observe = |meta: SnapshotMeta| version.map(|v| Observed { path: key_path.clone(), version: v, meta });
+                match decoded {
+                    DecodedOutcome::Binary { out, meta, bytes_hash } => {
+                        if let (Some(state), Some(key), Some(hash), true) = (&self.state, &cache_key, bytes_hash, cacheable) {
+                            state.cache_set(key, out.clone(), &[key_path.as_str()], Some(meta.clone()), hash);
+                        }
+                        Ok((CBody::Str(out), observe(meta), RetainedChild::Fixed))
+                    }
+                    DecodedOutcome::Text { numbered, meta, bytes_hash, retained } => {
+                        if let (Some(state), Some(key), Some(hash), true) = (&self.state, &cache_key, bytes_hash, cacheable) {
+                            state.cache_set(key, numbered.clone(), &[key_path.as_str()], Some(meta.clone()), hash);
+                        }
+                        let next = retained.map_or(RetainedChild::Recompute, |d| RetainedChild::Read(RetainedRead::Decoded(d)));
+                        Ok((CBody::Str(numbered), observe(meta), next))
+                    }
+                }
+            }
+        }
     }
 
     /// `runBatchReadSnapshotPublication`: an object batch records, per file, the lines its callers
     /// were actually given; a read that gave no lines records what it saw by itself.
-    fn publish_batch(&self, ctx: &ToolContext, resolved: &[Resolved], bodies: &[Option<(CBody, Option<Observed>)>]) {
+    fn publish_batch(&self, ctx: &ToolContext, resolved: &[Resolved], bodies: &[Option<ChildResult>]) {
         let mut corrections: Vec<(String, Vec<LineRange>)> = Vec::new();
         for r in resolved {
             let CBody::Str(text) = &r.body else { continue };
             if r.mode != "full" || is_error_text(text) {
                 continue;
             }
-            let Some((_, Some(seen))) = &bodies[r.producer] else { continue };
+            let Some(Some(seen)) = bodies[r.producer].as_ref().map(|c| &c.seen) else { continue };
             let complete = seen.meta.ranges.clone().unwrap_or_else(|| vec![LineRange::WHOLE]);
             let given = intersect_ranges(&rendered_ranges(text), &complete);
             if given.is_empty() {
@@ -1520,7 +2080,7 @@ impl ReadTool {
             let producers: Vec<&Observed> = bodies
                 .iter()
                 .flatten()
-                .filter_map(|(b, seen)| seen.as_ref().filter(|s| s.path == *path && matches!(b, CBody::Str(t) if !rendered_ranges(t).is_empty())))
+                .filter_map(|c| c.seen.as_ref().filter(|s| s.path == *path && matches!(&c.body, CBody::Str(t) if !rendered_ranges(t).is_empty())))
                 .collect();
             let Some(first) = producers.first() else { continue };
             if producers.iter().all(|s| same_version(&s.version, &first.version)) {
@@ -1530,13 +2090,13 @@ impl ReadTool {
                 }
             }
         }
-        for (body, seen) in bodies.iter().flatten() {
-            let rows = matches!(body, CBody::Str(t) if !rendered_ranges(t).is_empty());
-            let error = matches!(body, CBody::Str(t) if is_error_text(t)) || matches!(body, CBody::Rich { failed: true, .. });
+        for child in bodies.iter().flatten() {
+            let rows = matches!(&child.body, CBody::Str(t) if !rendered_ranges(t).is_empty());
+            let error = matches!(&child.body, CBody::Str(t) if is_error_text(t)) || matches!(&child.body, CBody::Rich { failed: true, .. });
             if rows || error {
                 continue;
             }
-            if let Some(seen) = seen.as_ref().filter(|s| corrections.iter().all(|(p, _)| *p != s.path)) {
+            if let Some(seen) = child.seen.as_ref().filter(|s| corrections.iter().all(|(p, _)| *p != s.path)) {
                 self.record(ctx, Some(seen));
             }
         }
@@ -1544,6 +2104,7 @@ impl ReadTool {
 
     /// One batch entry through the child `read`: a failure is pasted into the aggregate as that
     /// entry's text, never aborting the batch. `defer` is an object batch, which records later.
+    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     async fn child(
         &self,
@@ -1553,107 +2114,122 @@ impl ReadTool {
         max_output: usize,
         defer: bool,
         record: bool,
-    ) -> Result<(CBody, Option<Observed>), ToolError> {
+        retain: Option<RetainBudget>,
+    ) -> Result<ChildResult, ToolError> {
         if expand_glob(ctx, &be.path).await? {
             // What a nested glob's reads saw is dropped by an object batch, as Node's is.
-            match self.survey(ctx, be, base, max_output.min(SURVEY_BUDGET), record && !defer).await? {
-                Some(Survey::Many { results, capped, partial }) => {
-                    let incomplete = capped || partial || is_incomplete(&results);
-                    if results.iter().any(|r| matches!(r.body, CBody::Rich { .. })) {
-                        return Ok((CBody::Rich { parts: survey_parts(&results, capped, partial), failed: false, incomplete }, None));
-                    }
-                    let mut text = render_text(&results);
-                    for note in survey_notes(capped, partial) {
-                        text.push('\n');
-                        text.push_str(note);
-                    }
-                    return Ok((CBody::Nested { text, incomplete }, None));
+            match self.survey(ctx, be, base, max_output.min(SURVEY_BUDGET), record && !defer, defer, retain.clone()).await? {
+                Some(Survey::Many { results, capped, partial, pending_records, rebudget }) => {
+                    let body = format_survey_many(&results, capped, partial);
+                    let retained = rebudget.map_or(RetainedChild::Recompute, |s| RetainedChild::SurveyMany(Box::new(s)));
+                    return Ok(ChildResult { body, seen: None, pending_records, retained });
                 }
                 Some(Survey::One(one)) => {
-                    let mode = Mode::Single { max_output: max_output.min(SURVEY_BUDGET), raw: true };
-                    let (body, seen) = self.child_plan(ctx, &one, base, mode).await?;
-                    if record && !defer {
-                        self.record(ctx, seen.as_ref());
-                    }
-                    return Ok((body, None));
+                    let eff_cap = max_output.min(SURVEY_BUDGET);
+                    let mode = Mode::Single { max_output: eff_cap, raw: true };
+                    let child = self.child_plan(ctx, &one, base, mode, retain).await?;
+                    let pending_records = if record && !defer {
+                        self.record(ctx, child.seen.as_ref());
+                        Vec::new()
+                    } else if defer {
+                        Vec::new()
+                    } else {
+                        child.seen.into_iter().collect()
+                    };
+                    return Ok(ChildResult {
+                        body: child.body,
+                        seen: None,
+                        pending_records,
+                        retained: RetainedChild::SurveyOne { inner: Box::new(child.retained), old_cap: eff_cap, defer },
+                    });
                 }
                 None => {}
             }
         }
-        self.child_plan(ctx, be, base, Mode::Child { max_output }).await
+        self.child_plan(ctx, be, base, Mode::Child { max_output }, retain).await
     }
 
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn child_plan(&self, ctx: &ToolContext, be: &BEntry, base: u64, mode: Mode) -> Result<(CBody, Option<Observed>), ToolError> {
+    async fn child_plan(&self, ctx: &ToolContext, be: &BEntry, base: u64, mode: Mode, retain: Option<RetainBudget>) -> Result<ChildResult, ToolError> {
         let pasted = |err: ToolError| match err.code {
             ToolErrorCode::Cancelled | ToolErrorCode::DeadlineExceeded { .. } => Err(err),
-            _ => Ok((CBody::Str(err.message_for_model), None)),
+            _ => Ok(ChildResult { body: CBody::Str(err.message_for_model), seen: None, pending_records: Vec::new(), retained: RetainedChild::Fixed }),
         };
         let planned = match self.plan(ctx, be).await {
             Ok(planned) => planned,
             Err(err) => return pasted(err),
         };
         match planned {
-            Plan::Text(text) => Ok((CBody::Str(text), None)),
+            Plan::Text(text) => Ok(ChildResult { body: CBody::Str(text), seen: None, pending_records: Vec::new(), retained: RetainedChild::Fixed }),
             Plan::Glance { path, mode: glance, n, offset } => {
                 // A glance mode records what it showed itself, in a batch as alone.
                 let mut seen = None;
                 let outcome = self.glance_text(ctx, &path, &glance, n.as_ref(), offset, &mut seen).await;
                 self.record(ctx, seen.as_ref());
                 match outcome {
-                    Ok(text) => Ok((CBody::Str(text), None)),
+                    Ok(text) => Ok(ChildResult { body: CBody::Str(text), seen: None, pending_records: Vec::new(), retained: RetainedChild::Fixed }),
                     Err(err) => pasted(err),
                 }
             }
             Plan::Window(mut e) => {
                 e.base = base;
-                self.child_read(ctx, &e, be.pages.as_ref(), mode).await
+                self.child_read(ctx, &e, be.pages.as_ref(), mode, retain).await
             }
         }
     }
 
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn child_read(&self, ctx: &ToolContext, e: &Entry, pages: Option<&JsonValue>, mode: Mode) -> Result<(CBody, Option<Observed>), ToolError> {
-        match self.read_one(ctx, e, pages, mode).await {
+    async fn child_read(&self, ctx: &ToolContext, e: &Entry, pages: Option<&JsonValue>, mode: Mode, retain: Option<RetainBudget>) -> Result<ChildResult, ToolError> {
+        match self.read_one(ctx, e, pages, mode, retain).await {
             Ok(body) => {
                 let plain = body.parts.len() == 1 && matches!(body.parts[0], ToolPart::Text(_));
                 let seen = body.observed.clone();
-                if body.rich || !plain {
+                let rich = body.rich || !plain;
+                let cbody = if rich {
                     let failed = body.failed();
-                    Ok((CBody::Rich { parts: body.parts, failed, incomplete: false }, seen))
+                    CBody::Rich { parts: body.parts, failed, incomplete: false }
                 } else {
-                    Ok((CBody::Str(body.first_text().to_owned()), seen))
-                }
+                    CBody::Str(body.first_text().to_owned())
+                };
+                let retained = match body.retained {
+                    Some(RetainedRead::Fixed) => RetainedChild::Fixed,
+                    Some(other) => RetainedChild::Read(other),
+                    None => RetainedChild::Recompute,
+                };
+                Ok(ChildResult { body: cbody, seen, pending_records: Vec::new(), retained })
             }
             Err(err) if matches!(err.code, ToolErrorCode::Cancelled | ToolErrorCode::DeadlineExceeded { .. }) => Err(err),
-            Err(err) => Ok((CBody::Str(err.message_for_model), None)),
+            Err(err) => Ok(ChildResult { body: CBody::Str(err.message_for_model), seen: None, pending_records: Vec::new(), retained: RetainedChild::Fixed }),
         }
     }
 
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn read_one(&self, ctx: &ToolContext, e: &Entry, pages: Option<&JsonValue>, mode: Mode) -> Result<Body, ToolError> {
+    async fn read_one(&self, ctx: &ToolContext, e: &Entry, pages: Option<&JsonValue>, mode: Mode, retain: Option<RetainBudget>) -> Result<Body, ToolError> {
         let raw = e.path.trim();
         let (abs, stat) = match resolve_stat(ctx, raw).await? {
             Ok(pair) => pair,
-            Err(refusal) => return Ok(Body::text(refusal)),
+            Err(refusal) => return Ok(Body { retained: Some(RetainedRead::Fixed), ..Body::text(refusal) }),
         };
         let shown = read_display_path(abs.as_path(), &ctx.cwd);
         let stat = match stat {
             Ok(s) => s,
             Err(err) if err.kind == FsErrorKind::NotFound || err.kind == FsErrorKind::NotADirectory => {
-                return Ok(Body::text(Self::not_found(ctx, raw, &abs).await));
+                return Ok(Body { retained: Some(RetainedRead::Fixed), ..Body::text(Self::not_found(ctx, raw, &abs).await) });
             }
             // Windows refuses a wildcard in a name as an invalid name, where Node's stat says ENOENT.
             Err(err) if has_glob_magic(raw) && matches!(err.kind, FsErrorKind::Io { .. }) => {
-                return Ok(Body::text(Self::not_found(ctx, raw, &abs).await));
+                return Ok(Body { retained: Some(RetainedRead::Fixed), ..Body::text(Self::not_found(ctx, raw, &abs).await) });
             }
             Err(err) => return Err(fs_failure(&err, &shown)),
         };
         match stat.kind {
             // Not a navigation miss to Node's caller (classifyResultKind): a failed call; in a batch its own `[error]`.
-            EntryKind::Dir => return Ok(Body { error: true, ..Body::text(self.directory_error(ctx, &abs, raw).await) }),
+            EntryKind::Dir => return Ok(Body { error: true, retained: Some(RetainedRead::Fixed), ..Body::text(self.directory_error(ctx, &abs, raw).await) }),
             EntryKind::Special => {
-                return Ok(Body::text(format!("Error: cannot read special file (FIFO / character / block device / socket): {shown}")));
+                return Ok(Body {
+                    retained: Some(RetainedRead::Fixed),
+                    ..Body::text(format!("Error: cannot read special file (FIFO / character / block device / socket): {shown}"))
+                });
             }
             _ => {}
         }
@@ -1703,69 +2279,70 @@ impl ReadTool {
             if hit.prefix_hash == hash_bytes(&bytes) {
                 let meta = hit.meta.clone().unwrap_or_else(|| SnapshotMeta::new("read_cached"));
                 let seen = Observed { path: key_path.clone(), version: v, meta };
-                return Ok(Body::numbered(hit.value, Some(seen), mode));
+                let mut body = Body::numbered(hit.value, Some(seen), mode);
+                if let Some(alloc) = retain.and_then(|budget| budget.try_reserve(bytes.len())) {
+                    body.retained = Some(RetainedRead::CachedBytes(Box::new(CachedBytesRead {
+                        bytes,
+                        entry: e.clone(),
+                        shown,
+                        file_len: stat.len,
+                        version,
+                        key_path,
+                        cacheable,
+                        _alloc: alloc,
+                    })));
+                }
+                return Ok(body);
             }
             state.invalidate(&[key_path.as_str()]);
         }
         if let Some(document) = document_kind(&bytes, raw) {
             return self.document(ctx, &abs, &stat, document, &bytes, pages, mode).await;
         }
+        let entry_owned = e.clone();
+        let shown_for_job = shown.clone();
+        let key_path_for_job = key_path.clone();
+        let output_max = output_max_bytes();
+        let need_hash = self.state.is_some() && cache_key.is_some() && cacheable;
+        let file_len = stat.len;
+        let decoded = guarded(
+            ctx,
+            "read",
+            on_interactive(ctx, move || {
+                decode_and_render_bytes(
+                    bytes,
+                    entry_owned,
+                    shown_for_job,
+                    file_len,
+                    version,
+                    key_path_for_job,
+                    cacheable,
+                    mode,
+                    output_max,
+                    need_hash,
+                    retain,
+                )
+            }),
+        )
+        .await??;
         let observe = |meta: SnapshotMeta| version.map(|v| Observed { path: key_path.clone(), version: v, meta });
-        let cache = |out: &str, meta: &SnapshotMeta| {
-            if let (Some(state), Some(key), true) = (&self.state, &cache_key, cacheable) {
-                state.cache_set(key, out.to_owned(), &[key_path.as_str()], Some(meta.clone()), hash_bytes(&bytes));
+        let cache = |out: &str, meta: &SnapshotMeta, bytes_hash: Option<&str>| {
+            if let (Some(state), Some(key), Some(hash), true) = (&self.state, &cache_key, bytes_hash, cacheable) {
+                state.cache_set(key, out.to_owned(), &[key_path.as_str()], Some(meta.clone()), hash.to_owned());
             }
         };
-        let (text, utf16, invalid_bytes) = match decode_for_read(&bytes) {
-            ReadText::Binary => {
-                let start = (e.offset as usize).min(bytes.len());
-                let out = binary_preview(&shown, &bytes[start..], e.offset, bytes.len() as u64);
-                let meta = SnapshotMeta { ranges: Some(Vec::new()), ..SnapshotMeta::new("read_hex") };
-                cache(&out, &meta);
-                return Ok(Body { observed: observe(meta), ..Body::text(out) });
+        match decoded {
+            DecodedOutcome::Binary { out, meta, bytes_hash } => {
+                cache(&out, &meta, bytes_hash.as_deref());
+                Ok(Body { observed: observe(meta), retained: Some(RetainedRead::Fixed), ..Body::text(out) })
             }
-            ReadText::Text { text, utf16, invalid_bytes } => (text, utf16, invalid_bytes),
-        };
-        let with_encoding_note = |body: String| {
-            if invalid_bytes > 0 { format!("{}\n{body}", invalid_utf8_note(invalid_bytes)) } else { body }
-        };
-        // Count the same decoded rows we render, using the very same read. An I/O failure cannot become a head window.
-        let tail_window = e.tail.map(|tail| Entry {
-            path: String::new(),
-            tail: None,
-            offset: (text.lines().count() as u64).saturating_sub(tail),
-            limit: tail,
-            ranged: true,
-            injected: e.injected,
-            full: e.full,
-            base: e.base,
-        });
-        let e = tail_window.as_ref().unwrap_or(e);
-        // A call with no window over the output cap is answered by the smart elision of the file's head and tail.
-        if !utf16
-            && !e.ranged
-            && !e.full
-            && stat.len >= output_max_bytes() as u64
-            && let Some((out, ranges, total)) = smart_stream_summary(&text, stat.len)
-        {
-            let out = with_encoding_note(out);
-            let meta = SnapshotMeta { ranges: Some(ranges), file_line_count: Some(total), ..SnapshotMeta::new("read_smart_stream") };
-            cache(&out, &meta);
-            return Ok(Body::numbered(out, observe(meta), mode));
+            DecodedOutcome::Text { numbered, meta, bytes_hash, retained } => {
+                cache(&numbered, &meta, bytes_hash.as_deref());
+                let mut body = Body::numbered(numbered, observe(meta), mode);
+                body.retained = retained.map(RetainedRead::Decoded);
+                Ok(body)
+            }
         }
-        // A batch child streams its window, as does any file over 128 KiB; a UTF-16 body is always
-        // decoded whole and read buffered, with its total in the footer.
-        let stream = !utf16 && e.ranged && !e.full && (mode.force_stream() || stat.len > READ_STREAM_RANGE_MIN_BYTES);
-        let (numbered, meta) = if stream {
-            streamed_window(&text, e, stat.len, mode)
-        } else {
-            let (out, facts) = buffered_window(&text, e, &shown, stat.len, mode.max_output());
-            let meta = buffered_snapshot(&text, e, &facts);
-            (out, meta)
-        };
-        let numbered = with_encoding_note(numbered);
-        cache(&numbered, &meta);
-        Ok(Body::numbered(numbered, observe(meta), mode))
     }
 
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
@@ -3426,5 +4003,18 @@ mod office_text_tests {
             text.split('\n').collect::<Vec<_>>(),
             ["--- sheet 실적 ---", "허브\t처리량\t\t비고", "대전\t128400\t\t야간", "", "--- sheet 메모 ---", "(empty sheet)"]
         );
+    }
+
+    #[test]
+    fn retain_budget_caps_retained_bytes_and_releases_on_drop() {
+        let budget = RetainBudget::with_cap(1024);
+        let first = budget.try_reserve(600).expect("within cap");
+        assert!(budget.try_reserve(500).is_none(), "reservation exceeding cap must fail over to Recompute");
+        let second = budget.try_reserve(424).expect("exact remaining cap fits");
+        assert!(budget.try_reserve(1).is_none(), "budget at cap rejects further reservations");
+        drop(first);
+        assert!(budget.try_reserve(500).is_some(), "dropping a retained allocation frees its budget");
+        drop(second);
+        assert_eq!(budget.used.load(std::sync::atomic::Ordering::Acquire), 0);
     }
 }

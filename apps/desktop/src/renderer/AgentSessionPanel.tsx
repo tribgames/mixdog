@@ -7,6 +7,7 @@ import { PanelTop } from 'lucide-react';
 import { t } from './i18n';
 import { sessionTabGlyph } from './WorkspaceTabStrip';
 import { DockHeaderRow } from './pane-dock-chrome';
+import { DesktopLoadingSurface } from './RendererRecovery';
 import { PanePresentationContext, useShownPresentation } from './pane-presentation';
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
 import type { AgentSessionPanelTarget } from './session-side-surface-policy';
@@ -55,8 +56,8 @@ export function AgentSessionPanel({
   const held = useHeldSessionLane(target.sessionId, defaultSessionLaneStore, heldLanes);
   const title = target.title || t('Agent session');
   const shown = useSurfaceActive() && active;
-  // Covered by another dock child or folded, the conversation stays mounted; shown again, it presents its rows anew.
-  const presentation = useShownPresentation(shown);
+  // Covered by another dock child, folded, or switched to another sub-agent, the conversation prepares anew.
+  const presentation = useShownPresentation(shown, target.sessionId);
   return (
     <section className="agent-session-panel" aria-label={title} hidden={!active || undefined}>
       <DockHeaderRow
@@ -83,7 +84,14 @@ export function AgentSessionPanel({
       />
       <SurfaceActiveContext.Provider value={shown}>
         <PanePresentationContext.Provider value={presentation}>
-          <div className="agent-session-panel-body">{renderConversation(target.sessionId, target.title, held)}</div>
+          <div className="agent-session-panel-body" data-preparing={presentation.preparing ? '' : undefined}>
+            {renderConversation(target.sessionId, target.title, held)}
+            {presentation.preparing && (
+              <div className="pane-surface-cover">
+                <DesktopLoadingSurface label={t('Loading conversation…')} brand delayed />
+              </div>
+            )}
+          </div>
         </PanePresentationContext.Provider>
       </SurfaceActiveContext.Provider>
     </section>

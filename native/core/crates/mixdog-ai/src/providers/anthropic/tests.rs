@@ -334,10 +334,43 @@ fn cache_breakpoints_follow_the_layout() {
     assert_eq!(system[3]["text"], "\n\nenvironment");
 }
 
+#[test]
+fn multiple_system_blocks_share_one_breakpoint_and_leave_two_for_messages() {
+    let mut tier3 = text_message(Role::System, "session marker");
+    tier3.cache_tier = Some(mixdog_core_api::domain::provider::CacheTier::Tier3);
+    let mut env = text_message(Role::System, "environment");
+    env.cache_tier = Some(mixdog_core_api::domain::provider::CacheTier::Env);
+    let messages = vec![
+        text_message(Role::System, "base rules"),
+        text_message(Role::System, "stable context"),
+        tier3,
+        env,
+        text_message(Role::User, "q1"),
+        text_message(Role::Assistant, "a1"),
+        text_message(Role::User, "q2"),
+    ];
+    let wire = oauth_codec().encode(&request(messages, RequestOptions::default())).expect("encode");
+    let body: Value = serde_json::from_slice(&wire.body).expect("json");
+    let system = body["system"].as_array().expect("system");
+    assert_eq!(system.len(), 5);
+    assert!(system[0].get("cache_control").is_none(), "gating prefix is never cached");
+    assert!(system[1].get("cache_control").is_none(), "earlier system block shares the last system breakpoint");
+    assert_eq!(system[2]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
+    assert_eq!(system[3]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
+    assert!(system[4].get("cache_control").is_none(), "env remains unmarked");
+    let wire_messages = body["messages"].as_array().expect("messages");
+    let has_mark = |m: &Value| m["content"].as_array().is_some_and(|blocks| blocks.iter().any(|b| b.get("cache_control").is_some()));
+    assert_eq!(wire_messages.iter().map(has_mark).collect::<Vec<_>>(), [false, true, true]);
+    let sys_marks = system.iter().filter(|b| b.get("cache_control").is_some()).count();
+    let msg_marks = wire_messages.iter().filter(|m| has_mark(m)).count();
+    assert_eq!((sys_marks, msg_marks), (2, 2));
+}
+
 // Lowering
 
 fn lowered(messages: Vec<Message>) -> Value {
-    let wire = api_codec().encode(&request(messages, RequestOptions::default())).expect("encode");
+    let options = RequestOptions { model_parameters: Some(json!({ "cacheStrategy": { "messages": "none" } })), ..RequestOptions::default() };
+    let wire = api_codec().encode(&request(messages, options)).expect("encode");
     serde_json::from_slice::<Value>(&wire.body).expect("json")["messages"].clone()
 }
 
@@ -954,6 +987,51 @@ async fn an_anthropic_sends_ledger_row_keeps_the_cache_out_of_its_input() {
     // The popup's hit rate over these columns: cache read over input + read + write.
     let rate = rows[0].cache_read / (rows[0].input + rows[0].cache_read + rows[0].cache_write);
     assert!((rate - 11746.0 / 13666.0).abs() < 1e-9);
+}
+
+#[test]
+fn anthropic_plain_map_and_decoder_propagate_speed_and_tool_names_without_reparse() {
+    let mut cfg = AnthropicConfig::new(Arc::new(|model: &str| {
+        (model == "claude-sonnet-4-6").then(|| ModelCaps { fast_mode: true, ..sonnet_caps() })
+    }));
+    cfg.base_url = "https://api.anthropic.com".to_owned();
+    let codec = AnthropicCodec::new(Flavor::ApiKey, cfg);
+
+    let fast_req = request(base_messages(), RequestOptions { fast: true, ..RequestOptions::default() });
+    let built_fast = codec.encode_plain_map(&fast_req).expect("fast plain map");
+    assert_eq!(built_fast.speed, "fast");
+    assert_eq!(built_fast.map.get("speed").and_then(Value::as_str), Some("fast"));
+    assert_eq!(built_fast.known_tools, super::known_tool_names(&fast_req, "anthropic"));
+    assert_eq!(built_fast.known_tools, ["lookup".to_owned()].into_iter().collect::<std::collections::HashSet<_>>());
+
+    let standard_req = request(base_messages(), RequestOptions { fast: false, ..RequestOptions::default() });
+    let built_std = codec.encode_plain_map(&standard_req).expect("standard plain map");
+    assert_eq!(built_std.speed, "");
+    assert!(built_std.map.get("speed").is_none());
+
+    // Decoder constructed directly on the codec recovers offered tools and ignores unoffered names.
+    let sse_leak = [
+        sse("message_start", json!({ "type": "message_start", "message": { "id": "msg_1", "model": "claude-sonnet-4-6" } })),
+        sse("content_block_start", json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } })),
+        sse(
+            "content_block_delta",
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": { "type": "text_delta", "text": "<invoke name=\"lookup\"><parameter name=\"key\">k</parameter></invoke>" }
+            }),
+        ),
+        sse("content_block_stop", json!({ "type": "content_block_stop", "index": 0 })),
+        sse("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" } })),
+        sse("message_stop", json!({ "type": "message_stop" })),
+    ]
+    .concat();
+    let mut decoder = codec.decoder(&fast_req);
+    let mut events = decoder.feed(sse_leak.as_bytes()).expect("feed");
+    events.extend(decoder.finish().expect("finish"));
+    let folded = fold(&events);
+    assert_eq!(folded.tool_calls.len(), 1);
+    assert_eq!(folded.tool_calls[0].name, "lookup");
 }
 
 // Fixtures and helpers

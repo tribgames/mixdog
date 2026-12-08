@@ -390,25 +390,10 @@ export function FittedReadout({
     // variant texts, but replace the cache when the texts themselves change
     // so historical token/cost strings are not retained.
     if (textCacheRef.current?.key !== key) textCacheRef.current = { key, measure: textWidths() };
-    const measure = () => {
+    const computeWidths = () => {
       const textWidth = textCacheRef.current?.measure ?? textWidths();
       if (!textCacheRef.current) textCacheRef.current = { key, measure: textWidth };
-      const lineStyle = getComputedStyle(line);
       const style = getComputedStyle(button);
-      // The others at their own width, not the one the readout squeezed them
-      // to: layout is synchronous, so nothing paints while it is out.
-      const wasHidden = button.hidden;
-      button.hidden = true;
-      let others = 0;
-      for (const child of Array.from(line.children)) {
-        if (child !== button) others += child.getBoundingClientRect().width;
-      }
-      button.hidden = wasHidden;
-      const available =
-        line.clientWidth -
-        Number.parseFloat(lineStyle.paddingLeft) -
-        Number.parseFloat(lineStyle.paddingRight) -
-        others;
       const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
       const padding = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
       const itemWidth = (item: ReadoutItem) =>
@@ -423,6 +408,56 @@ export function FittedReadout({
       // The worded form (variant 0): what the PC's one-line layout needs
       // before the card takes over (useOneLineOverflow).
       button.dataset.fullWidth = String(Math.ceil(widths[0] ?? 0) + 8);
+      return widths;
+    };
+    if (!surfaceActive) {
+      computeWidths();
+      setShown(-1);
+      return undefined;
+    }
+    const measure = () => {
+      const lineStyle = getComputedStyle(line);
+      const lineWidth = line.clientWidth;
+      const siblings = Array.from(line.children).filter((child) => child !== button);
+      // Avoid toggling `button.hidden` (two synchronous full-document reflows)
+      // unless the readout is visible and the row or a non-sr-only sibling (or its
+      // clipped label child, e.g. inside `.composer-model-line-controls`) is
+      // actually overflowing/clipped and may have been squeezed by it.
+      const isClipped = (el: HTMLElement): boolean => {
+        if (el.classList.contains('sr-only')) return false;
+        if (el.clientWidth > 1 && el.scrollWidth > el.clientWidth + 1) return true;
+        for (const nested of el.children) {
+          if (isClipped(nested as HTMLElement)) return true;
+        }
+        return false;
+      };
+      let squeezedSibling = false;
+      if (!button.hidden && siblings.length > 0) {
+        if (line.scrollWidth > lineWidth) {
+          squeezedSibling = true;
+        } else {
+          for (const child of siblings) {
+            if (isClipped(child as HTMLElement)) {
+              squeezedSibling = true;
+              break;
+            }
+          }
+        }
+      }
+      let others = 0;
+      if (squeezedSibling) {
+        button.hidden = true;
+        for (const child of siblings) others += child.getBoundingClientRect().width;
+        button.hidden = false;
+      } else {
+        for (const child of siblings) others += child.getBoundingClientRect().width;
+      }
+      const available =
+        lineWidth -
+        Number.parseFloat(lineStyle.paddingLeft) -
+        Number.parseFloat(lineStyle.paddingRight) -
+        others;
+      const widths = computeWidths();
       // The room kept between the line and what stands beside it: 8px, or the row's own gap where it is wider (the
       // island panels' foot), so the fitted line and its neighbours share the row.
       const beside = others > 0 ? Math.max(8, Number.parseFloat(lineStyle.columnGap) || 0) : 8;

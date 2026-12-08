@@ -24,3 +24,10 @@
   flex: 1;
   overflow: hidden;
 }
+/* While the sub-agent conversation is preparing (loading its lane, card layout,
+   island slot and measured transcript rows), lay it out invisibly beneath a
+   single full-body cover so neither the composer nor the loading mark jumps. */
+.agent-session-panel-body[data-preparing] > .workspace {
+  opacity: 0;
+  pointer-events: none;
+}

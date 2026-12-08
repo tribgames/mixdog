@@ -422,8 +422,14 @@ fn cached_adapter(steps: Vec<Step>) -> (super::adapter::GoogleAdapter, Arc<Scrip
     use super::cache::registry::Registry;
 
     let http = Scripted::new(steps);
-    let cache =
-        ExplicitCache::new("key-1", super::codec::GEMINI_ORIGIN, http.clone(), Arc::new(TokioRuntime), Arc::new(Registry::default()), Tuning::default());
+    let cache = ExplicitCache::new(
+        "key-1",
+        super::codec::GEMINI_ORIGIN,
+        http.clone(),
+        Arc::new(TokioRuntime),
+        Arc::new(Registry::default()),
+        Tuning { disabled: false, ..Tuning::default() },
+    );
     (super::gemini("key-1", http.clone(), traits()).with_cache(cache), http)
 }
 /// After a cached rejection the uncached resend runs once; if it fails, the

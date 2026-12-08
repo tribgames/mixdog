@@ -4,10 +4,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use mixdog_agent::compact::summary_run::{SummaryFailure, SummaryResponse, SummaryRoute};
+use mixdog_agent::env::Clock;
 use mixdog_agent::fork::{forked_request_stubbed, send_forked};
 use mixdog_agent::response::ModelResponse;
+use mixdog_ai::service::routes::{CacheLifetime, compaction_cache_warm, request_cache_lifetime};
 use mixdog_core_api::domain::provider::{ModelRequest, ProviderAdapter};
 use mixdog_core_api::ids::ThreadId;
+use mixdog_core_session::session::SystemClock;
 use mixdog_core_session::session::turn_ops::{SIDE_QUESTION_NO_REQUEST, SideEnd, SideFailure, SideQuestions, SideReply, SideRun};
 use mixdog_rt::CancellationToken;
 
@@ -197,6 +200,14 @@ impl SideQuestionStore {
         })
     }
 
+    /// Atomically snapshots the current saved request, material, and reply for a background fork.
+    fn background_request(&self, thread: &ThreadId) -> Option<(SavedRequest, SideMaterial, Option<ModelResponse>)> {
+        let requests = self.requests();
+        let slot = requests.get(thread.as_str())?;
+        let entry = lock(slot);
+        Some((entry.request.clone(), entry.side.clone(), entry.reply.clone()))
+    }
+
     /// `handle.discard()`: the send failed, so the previous request is put back, if this capture's is
     /// still the session's.
     pub fn discard(&self, capture: Capture) {
@@ -352,13 +363,27 @@ impl Drop for RunEnd {
 pub struct SideQuestionService {
     store: Arc<SideQuestionStore>,
     next: Arc<dyn NextMainRequest>,
+    clock: Arc<dyn Clock>,
     runs: Runs,
     seq: AtomicU64,
 }
 
 impl SideQuestionService {
     pub fn new(store: Arc<SideQuestionStore>, next: Arc<dyn NextMainRequest>) -> Self {
-        Self { store, next, runs: Runs::default(), seq: AtomicU64::new(0) }
+        Self { store, next, clock: Arc::new(SystemClock), runs: Runs::default(), seq: AtomicU64::new(0) }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    fn is_background_cache_warm(&self, saved: &SavedRequest) -> bool {
+        if !saved.settled || saved.compacted {
+            return false;
+        }
+        let lifetime = request_cache_lifetime(&saved.provider_name, saved.cache_strategy.as_ref(), saved.catalog_supports_prompt_caching);
+        lifetime != CacheLifetime::Ms(0) && compaction_cache_warm(Some((lifetime, saved.sent_at)), self.clock.now_ms().max(0) as u64)
     }
 
     fn runs(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u64, CancellationToken)>> {
@@ -374,6 +399,10 @@ impl SideQuestions for SideQuestionService {
 
     async fn refusal(&self, thread: &ThreadId) -> Option<String> {
         self.next.outside_refusal(thread).await
+    }
+
+    fn background_cache_eligible(&self, thread: &ThreadId) -> bool {
+        self.store.saved_request(thread).is_some_and(|saved| self.is_background_cache_warm(&saved))
     }
 
     fn begin(&self, thread: &ThreadId) -> SideRun {
@@ -402,6 +431,31 @@ impl SideQuestions for SideQuestionService {
         self.store.end(thread, end);
         if matches!(end, SideEnd::Detach | SideEnd::Tombstone | SideEnd::Unload) {
             self.cancel(thread);
+        }
+    }
+
+    async fn send_background(&self, thread: &ThreadId, prompt: &str, tool_stub: &str, cancel: &CancellationToken) -> Result<SideReply, SideFailure> {
+        use mixdog_core_api::domain::cache_tail::{Purpose, TailRefusal};
+        let Some((saved, material, reply)) = self.store.background_request(thread) else {
+            return Ok(SideReply { content: String::new(), tool_call: false });
+        };
+        if !self.is_background_cache_warm(&saved) {
+            return Ok(SideReply { content: String::new(), tool_call: false });
+        }
+        let mut fork = forked_request_stubbed(&material.request, reply.as_ref(), prompt, tool_stub);
+        fork.options.tail_purpose = Purpose::SideQuestion;
+        let scope = ForkScope::new(thread, "side", &material.provider);
+        scope.apply(&mut fork);
+        match send_forked(&material.provider, fork, cancel).await {
+            Ok(Some(response)) if !cancel.is_cancelled() => Ok(SideReply { content: response.content, tool_call: !response.tool_calls.is_empty() }),
+            Ok(_) => Err(SideFailure::Aborted),
+            Err(_) if cancel.is_cancelled() => Err(SideFailure::Aborted),
+            Err(mut error) => match error.tail_refusal.take() {
+                Some(TailRefusal::Stale | TailRefusal::Skip(_) | TailRefusal::Rebuild(_) | TailRefusal::Wait(_)) => {
+                    Ok(SideReply { content: String::new(), tool_call: false })
+                }
+                Some(TailRefusal::Unjudged) | None => Err(SideFailure::Failed(error.into_message())),
+            },
         }
     }
 
@@ -644,26 +698,149 @@ mod tests {
         assert_eq!((next.1.load(Ordering::SeqCst), inner.sent.lock().unwrap().len()), (0, 0));
     }
 
+    struct TestClock(std::sync::atomic::AtomicI64);
+    impl TestClock {
+        fn new(now_ms: i64) -> Arc<Self> {
+            Arc::new(Self(std::sync::atomic::AtomicI64::new(now_ms)))
+        }
+        fn set(&self, now_ms: i64) {
+            self.0.store(now_ms, Ordering::SeqCst);
+        }
+    }
+    impl Clock for TestClock {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    fn service_at(store: &Arc<SideQuestionStore>, next: Arc<dyn NextMainRequest>, clock: Arc<dyn Clock>) -> SideQuestionService {
+        SideQuestionService::new(store.clone(), next).with_clock(clock)
+    }
+
     /// A question the client asks on its own reaches the fork as written, an empty reply is the empty text and not words
-    /// for the user, and a cold transcript declines it without compacting the idle session.
+    /// for the user, and a cold tail refusal returns empty without compacting or rebuilding the idle session.
     #[tokio::test]
     async fn a_background_question_is_sent_as_written_and_never_compacts_the_session() {
         use mixdog_core_session::session::turn_ops::ask_in_background;
         let store = Arc::new(SideQuestionStore::new());
         let provider = Recording::new([MockAttempt::Body(b"t: run the tests \ndone\n".to_vec()), MockAttempt::Body(b"done\n".to_vec())]);
-        store.capture(&thread(), request(1), Arc::new(Tagged("a")), material(provider.clone()), false);
-        let side = service(&store, Arc::new(NoNext));
+        let capture = store.capture(&thread(), request(1_000), Arc::new(Tagged("a")), material(provider.clone()), false);
+        store.settle(&capture, Some(ModelResponse::default()));
+        let side = service_at(&store, Arc::new(NoNext), TestClock::new(10_000));
         assert_eq!(ask_in_background(&side, &thread(), "  guess the next message  ").await.unwrap(), "run the tests");
         assert_eq!(ask_in_background(&side, &thread(), "guess again").await.unwrap(), "");
         let asked = format!("{:?}", provider.sent.lock().unwrap()[0].messages.last().unwrap());
         assert!(asked.contains("guess the next message") && !asked.contains("side-question"), "{asked}");
 
+        let cold_store = Arc::new(SideQuestionStore::new());
         let inner = Recording::new([]);
-        let next = Arc::new(Compacts(Arc::new(ColdOnce { cold: true.into(), inner: inner.clone() }), AtomicU64::new(0)));
-        let cold = service(&Arc::new(SideQuestionStore::new()), next.clone());
-        let declined = format!("{:?}", ask_in_background(&cold, &thread(), "guess").await.unwrap_err());
-        assert!(declined.contains("Not asked: the transcript's prompt cache expired"), "{declined}");
+        let cold_provider = Arc::new(ColdOnce { cold: true.into(), inner: inner.clone() });
+        let cold_capture = cold_store.capture(&thread(), request(1_000), Arc::new(Tagged("b")), material(cold_provider.clone()), false);
+        cold_store.settle(&cold_capture, Some(ModelResponse::default()));
+        let next = Arc::new(Compacts(cold_provider, AtomicU64::new(0)));
+        let cold = service_at(&cold_store, next.clone(), TestClock::new(10_000));
+        assert_eq!(ask_in_background(&cold, &thread(), "guess").await.unwrap(), "");
         assert_eq!((next.1.load(Ordering::SeqCst), inner.sent.lock().unwrap().len()), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_background_question_is_skipped_when_saved_request_does_not_support_prompt_caching() {
+        use mixdog_core_session::session::turn_ops::ask_in_background;
+        let store = Arc::new(SideQuestionStore::new());
+        let provider = Recording::new([MockAttempt::Body(b"t:should not run\ndone\n".to_vec())]);
+        let uncached = SavedRequest { provider_name: "openrouter".into(), cache_strategy: None, catalog_supports_prompt_caching: false, ..request(1_000) };
+        let capture = store.capture(&thread(), uncached, Arc::new(Tagged("a")), material(provider.clone()), false);
+        store.settle(&capture, Some(ModelResponse::default()));
+        let side = service_at(&store, Arc::new(NoNext), TestClock::new(10_000));
+        assert!(!side.background_cache_eligible(&thread()));
+        assert_eq!(ask_in_background(&side, &thread(), "guess the next message").await.unwrap(), "");
+        assert!(provider.sent.lock().unwrap().is_empty(), "uncached saved request makes no provider attempt");
+        assert!(!side.cancel(&thread()), "no side run was started");
+
+        let tail_off = SavedRequest {
+            cache_strategy: Some(serde_json::json!({ "messages": "none" })),
+            catalog_supports_prompt_caching: true,
+            ..request(2_000)
+        };
+        let capture = store.capture(&thread(), tail_off, Arc::new(Tagged("b")), material(provider.clone()), false);
+        store.settle(&capture, Some(ModelResponse::default()));
+        assert!(!side.background_cache_eligible(&thread()), "messages:none tail strategy is not cache-eligible");
+
+        let unlisted_anthropic = SavedRequest { catalog_supports_prompt_caching: false, ..request(3_000) };
+        let capture = store.capture(&thread(), unlisted_anthropic, Arc::new(Tagged("c")), material(provider), false);
+        store.settle(&capture, Some(ModelResponse::default()));
+        assert!(side.background_cache_eligible(&thread()), "active Anthropic tail strategy stays eligible even if catalog flag is false");
+    }
+
+    #[tokio::test]
+    async fn a_background_question_requires_a_settled_uncompacted_warm_snapshot_without_rebuilding() {
+        use mixdog_core_session::session::turn_ops::ask_in_background;
+
+        struct CountedNext {
+            provider: Arc<Recording>,
+            next_calls: AtomicU64,
+            has_next_calls: AtomicU64,
+        }
+        #[async_trait]
+        impl NextMainRequest for CountedNext {
+            async fn next(&self, _: &ThreadId) -> Option<SideMaterial> {
+                self.next_calls.fetch_add(1, Ordering::SeqCst);
+                Some(material(self.provider.clone()))
+            }
+            async fn has_next(&self, _: &ThreadId) -> bool {
+                self.has_next_calls.fetch_add(1, Ordering::SeqCst);
+                true
+            }
+        }
+
+        let store = Arc::new(SideQuestionStore::new());
+        let clock = TestClock::new(10_000);
+        let rebuild_provider = Recording::new([MockAttempt::Body(b"t:rebuilt\ndone\n".to_vec())]);
+        let next = Arc::new(CountedNext { provider: rebuild_provider.clone(), next_calls: AtomicU64::new(0), has_next_calls: AtomicU64::new(0) });
+        let side = service_at(&store, next.clone(), clock.clone());
+
+        assert!(!side.background_cache_eligible(&thread()));
+        assert_eq!(ask_in_background(&side, &thread(), "guess").await.unwrap(), "");
+        let direct = side.send_background(&thread(), "guess", SIDE_QUESTION_TOOL_STUB, &CancellationToken::new()).await.unwrap();
+        assert!(direct.content.is_empty() && !direct.tool_call);
+        assert_eq!((next.next_calls.load(Ordering::SeqCst), next.has_next_calls.load(Ordering::SeqCst)), (0, 0));
+        assert!(rebuild_provider.sent.lock().unwrap().is_empty());
+
+        assert_eq!(ask_side_question(&side, &thread(), "where?", true).await.unwrap(), "rebuilt");
+        assert_eq!(next.next_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rebuild_provider.sent.lock().unwrap().len(), 1);
+
+        let snapshot_provider = Recording::new([MockAttempt::Body(b"t:run tests\ndone\n".to_vec())]);
+        let capture = store.capture(&thread(), request(1_000), Arc::new(Tagged("a")), material(snapshot_provider.clone()), false);
+        assert!(!side.background_cache_eligible(&thread()));
+        assert_eq!(ask_in_background(&side, &thread(), "guess").await.unwrap(), "");
+        let direct = side.send_background(&thread(), "guess", SIDE_QUESTION_TOOL_STUB, &CancellationToken::new()).await.unwrap();
+        assert!(direct.content.is_empty() && !direct.tool_call);
+        assert!(snapshot_provider.sent.lock().unwrap().is_empty());
+        assert_eq!(next.next_calls.load(Ordering::SeqCst), 1);
+
+        store.settle(&capture, Some(ModelResponse::default()));
+        assert!(side.background_cache_eligible(&thread()));
+        assert_eq!(ask_in_background(&side, &thread(), "guess").await.unwrap(), "run tests");
+        assert_eq!(snapshot_provider.sent.lock().unwrap().len(), 1);
+        assert_eq!(next.next_calls.load(Ordering::SeqCst), 1);
+
+        clock.set(1_000 + 270_000);
+        assert!(!side.background_cache_eligible(&thread()));
+        assert_eq!(ask_in_background(&side, &thread(), "guess").await.unwrap(), "");
+        let direct = side.send_background(&thread(), "guess", SIDE_QUESTION_TOOL_STUB, &CancellationToken::new()).await.unwrap();
+        assert!(direct.content.is_empty() && !direct.tool_call);
+        assert_eq!(snapshot_provider.sent.lock().unwrap().len(), 1);
+        assert_eq!(next.next_calls.load(Ordering::SeqCst), 1);
+
+        clock.set(10_000);
+        store.retire_compaction_fork(&thread());
+        assert!(!side.background_cache_eligible(&thread()));
+        assert_eq!(ask_in_background(&side, &thread(), "guess").await.unwrap(), "");
+        let direct = side.send_background(&thread(), "guess", SIDE_QUESTION_TOOL_STUB, &CancellationToken::new()).await.unwrap();
+        assert!(direct.content.is_empty() && !direct.tool_call);
+        assert_eq!(snapshot_provider.sent.lock().unwrap().len(), 1);
+        assert_eq!(next.next_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

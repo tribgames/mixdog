@@ -805,6 +805,8 @@ jobs:
             apps/desktop/dist/*.AppImage
             apps/desktop/dist/*.deb
             apps/desktop/dist/latest-linux*.yml
+          # Already compressed (.AppImage, .deb).
+          compression-level: 0
           if-no-files-found: error
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || '' }}
       - name: Verify macOS signature and notarization

@@ -671,6 +671,10 @@ impl Drop for FlushMark {
     }
 }
 
+/// Upper bound on concurrent session header writes so a burst of terminal reaps never loads
+/// hundreds of cold sessions into memory at once.
+pub(super) const MAX_CONCURRENT_HEADER_WRITES: usize = 8;
+
 /// What the session tasks of a [`StoreWorkers`] share. The lock guards memory alone and is never held across a put.
 pub(super) struct Writers {
     lanes: Mutex<Lanes>,
@@ -682,6 +686,8 @@ pub(super) struct Writers {
     /// The writes' numbers and how far they are closed: progress alone. Every write is reported written here once it
     /// is closed, stored or not; what became of it is in the lanes' one ledger ([`Lanes::closed`]) and nowhere else.
     marks: Arc<mixdog_rt::WriteMarks>,
+    header_writes: Arc<tokio::sync::Semaphore>,
+    headers_cut: mixdog_rt::CancellationToken,
 }
 
 const WRITER_CLOSED: &str = "the worker writer is closed";
@@ -789,6 +795,7 @@ impl Writers {
         let (flights, queued) = {
             let mut lanes = self.lanes();
             lanes.headers = Headers::Closed;
+            self.headers_cut.cancel();
             let at_put: Vec<String> =
                 lanes.in_flight.iter().filter(|(_, flight)| flight.target == Target::Header).map(|(session, _)| session.clone()).collect();
             let flights: Vec<(String, Flight)> =
@@ -857,6 +864,19 @@ impl Writers {
                         return;
                     }
                 }
+            };
+            let _header_permit = if target == Target::Header {
+                let permit = tokio::select! {
+                    biased;
+                    () = self.headers_cut.cancelled() => None,
+                    permit = self.header_writes.acquire() => permit.ok(),
+                };
+                if permit.is_none() {
+                    continue;
+                }
+                permit
+            } else {
+                None
             };
             let unsettled = if target == Target::Header { self.settle(&session).await } else { Ok(()) };
             let outcome = match (unsettled, &order) {
@@ -1441,6 +1461,8 @@ impl StoreWorkers {
             kept: kept.clone(),
             leads: leads.clone(),
             marks: marks.clone(),
+            header_writes: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_HEADER_WRITES)),
+            headers_cut: mixdog_rt::CancellationToken::new(),
         });
         drop(mixdog_rt::spawn("agent-worker-writes", TaskClass::Work, dispatch_sessions(writers.clone(), asked)));
         Self { index, threads, writers, dispatch, marks, io, signals: std::sync::OnceLock::new(), kept, leads, logs: Mutex::default() }

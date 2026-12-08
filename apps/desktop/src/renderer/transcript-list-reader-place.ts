@@ -1,21 +1,11 @@
 // Where the reader of a session is in a pane, kept apart from the rows that show it: the list that shows the session
 // tells it as the reader moves and when it leaves, and the same list coming back on screen puts the reader back there
 // before it is presented. A session entered anew follows its end and lets go of the place (`useSessionEntry`).
-import { type MutableRefObject, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { type MutableRefObject, useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { historyPositionOf } from '../../../../packages/protocol-client/src/rows.ts';
 import { usePaneKey } from './pane-key-context';
 import { useSurfaceActive } from './surface-activity';
 import { transcriptDockInset } from './transcript-list-dock-inset';
-import {
-  ceilRowHeight,
-  coreScrollState,
-  firstRowEndingAfter,
-  logicalScrollOffset,
-  type ReadingAnchor,
-  rememberRowHeight,
-  type TranscriptVirtualizer,
-  viewportSize,
-} from './transcript-list-geometry';
 import type { TranscriptRowModel } from './transcript-rows';
 
 /** A reader off the end: the stored record the row at the top of its view shows, and where that row stood. A reader
@@ -209,83 +199,87 @@ export function holdsReaderTop(
   return false;
 }
 
-/** The top that puts a row of `size` mid-way down the part of the view the dock floating over its bottom leaves shown. */
-function centered(instance: TranscriptVirtualizer, element: HTMLElement | null, size: number): number {
-  const shown = viewportSize(instance) - (element ? transcriptDockInset(element) : 0);
-  return Math.max(0, (shown - size) / 2);
+export interface FlowReaderHost {
+  isFollowing(): boolean;
+  getViewportHeight(): number;
+  getScrollInset(): number;
+  getTotalExtent(): number;
+  getRowStart(index: number): number;
+  getRowSize(index: number): number;
+  findRowEndingAfter(y: number): number;
+  /** Places the reader on `index` at viewport-relative `top` (or `'center'` within the
+   *  dock-visible viewport), returning the resolved numeric `top` once mounted and landed,
+   *  or `null` when the row must be mounted first. */
+  landReaderPlace(index: number, key: unknown, top: number | 'center'): number | null;
 }
 
-type AnchorHold = MutableRefObject<(ReadingAnchor & { start: number | null }) | null>;
-
-/** The list's part in its reader's place. It tells the place as the reader scrolls and when the list leaves the
- *  screen, read from the viewport as it stands (a scroll no event has reported yet included). A place it is handed
- *  (`pendingReaderPlace`) it resolves through the reading anchor, the one mechanism that holds a row still while the
- *  rows above it take their sizes (transcript-list-reading-anchor.ts): no other scroll write is made for it. */
-export function useReaderPlace({
+/** Normal-Flow reader-place integration: zero render-phase scroll mutations.
+ *  Reports the top visible stored record on scroll/unmount, and resolves any
+ *  pending `ReaderPlace` in layout effects once the viewport is laid out. */
+export function useFlowReaderPlace({
   sessionKey,
   viewport,
   rowsRef,
-  virtualizerRef,
-  scrollInset,
+  hostRef,
   deviation,
-  anchorHold,
-  restoreReadingAnchor,
-  flushDeferredResizes,
   syncDockInset,
 }: {
   sessionKey: string;
   viewport: { readonly current: HTMLDivElement | null };
   rowsRef: MutableRefObject<readonly TranscriptRowModel[]>;
-  virtualizerRef: MutableRefObject<TranscriptVirtualizer>;
-  scrollInset: MutableRefObject<number>;
-  /** Rows shifted under a held touch scroll: the logical offset carries them. */
+  hostRef: MutableRefObject<FlowReaderHost>;
   deviation: { amount(): number };
-  anchorHold: AnchorHold;
-  restoreReadingAnchor: (landing?: boolean) => void;
-  /** Lands the sizes the list holds back for rows above the reader while a scroll goes on. */
-  flushDeferredResizes: () => void;
-  /** Lays the dock's inset out from the layout as it stands (transcript-list-dock-inset.ts). */
-  syncDockInset: () => void;
-}) {
+  syncDockInset: () => boolean;
+}): { pendingIndex: number; pendingPlace: ReaderPlace | null; landPendingPlace: () => boolean } {
   const pane = usePaneKey();
   const active = useSurfaceActive();
   useReaderPlaceVersion();
-  // A list mounted in the commit that mounts its viewport runs its effects before the viewport's ref is set: the
-  // render after it sees the element.
-  const element = viewport.current;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the list's own state is read through refs at the time of each event
-  useLayoutEffect(() => {
-    if (!active || !element) return undefined;
-    const reading = (): number =>
-      element.isConnected ? element.scrollTop + deviation.amount() : logicalScrollOffset(virtualizerRef.current);
-    /** The rows whose boxes the view crosses, from the sizes the list holds. */
+  const pendingPlace = active ? pendingReaderPlace(pane, sessionKey) : null;
+  const pendingIndex = pendingPlace ? rowOfPlace(rowsRef.current, pendingPlace) : -1;
+
+  const attachedRef = useRef<{
+    element: HTMLDivElement;
+    pane: string;
+    sessionKey: string;
+    release(): void;
+  } | null>(null);
+  const ensureAttached = () => {
+    const element = viewport.current;
+    if (!active || !element) {
+      attachedRef.current?.release();
+      attachedRef.current = null;
+      return;
+    }
+    if (
+      attachedRef.current?.element === element &&
+      attachedRef.current.pane === pane &&
+      attachedRef.current.sessionKey === sessionKey
+    ) {
+      return;
+    }
+    attachedRef.current?.release();
+    const reading = (): number => (element.isConnected ? element.scrollTop + deviation.amount() : 0);
     const inView = (): { from: number; to: number; top: number } | null => {
-      const instance = virtualizerRef.current;
-      // A list that follows its end is read at the end of the rows it holds: rows that landed above them are in its
-      // sizes before the end pin has put the offset back on the end.
-      const top =
-        instance.options.anchorTo === 'end'
-          ? Math.max(0, scrollInset.current + instance.getTotalSize() - viewportSize(instance))
-          : reading();
-      const measurements = instance.measurementsCache;
-      const count = Math.min(rowsRef.current.length, measurements.length);
+      const host = hostRef.current;
+      const count = rowsRef.current.length;
       if (count === 0) return null;
-      const visibleTop = top - scrollInset.current;
-      const low = firstRowEndingAfter(measurements, count, visibleTop);
-      // The rows under the dock floating over the viewport's bottom are not in view.
-      const bottom = visibleTop + viewportSize(instance) - transcriptDockInset(element);
+      const vh = host.getViewportHeight() || element.clientHeight;
+      const inset = host.getScrollInset();
+      const top = host.isFollowing() ? Math.max(0, inset + host.getTotalExtent() - vh) : reading();
+      const visibleTop = Math.max(0, top - inset);
+      const low = host.findRowEndingAfter(visibleTop);
+      if (low < 0) return null;
+      const bottom = visibleTop + Math.max(0, vh - transcriptDockInset(element));
       let to = low;
-      while (to + 1 < count && (measurements[to + 1]?.start ?? 0) < bottom) to += 1;
+      while (to + 1 < count && host.getRowStart(to + 1) < bottom) to += 1;
       return { from: low, to, top };
     };
-    /** undefined: the list has nothing to tell of (no row is laid out). */
     const capture = (): ReaderPlace | null | undefined => {
-      const instance = virtualizerRef.current;
-      if (instance.options.anchorTo === 'end') return null;
+      const host = hostRef.current;
+      if (host.isFollowing()) return null;
       const view = inView();
       if (!view) return undefined;
       const rows = rowsRef.current;
-      // The first row in view that shows a stored record; rows no record holds yet are passed over, downward first.
       let at = -1;
       for (let index = view.from; index < rows.length && at < 0; index += 1) if (rowPosition(rows[index])) at = index;
       for (let index = view.from - 1; index >= 0 && at < 0; index -= 1) if (rowPosition(rows[index])) at = index;
@@ -297,18 +291,18 @@ export function useReaderPlace({
         const under = rowPosition(rows[index]);
         if (under !== position) next = under;
       }
-      const measured = instance.measurementsCache[at];
+      const start = host.getRowStart(at);
+      const size = host.getRowSize(at);
       return {
         position,
         key: String(row.key),
-        top: (measured?.start ?? 0) - view.top,
+        top: start - view.top,
         ...(next !== undefined ? { next } : {}),
-        size: measured?.size ?? 0,
-        viewport: { width: element.clientWidth, height: viewportSize(instance) },
+        size,
+        viewport: { width: element.clientWidth, height: host.getViewportHeight() || element.clientHeight },
       };
     };
     const tell = (pending: boolean): void => {
-      // A place handed to the list is the reader's until the list has put it there.
       if (kept(pane, sessionKey)?.pending) return;
       const place = capture();
       if (place === undefined) return;
@@ -317,59 +311,49 @@ export function useReaderPlace({
     const onScroll = (): void => tell(false);
     element.addEventListener('scroll', onScroll, { passive: true });
     views.set(element, inView);
-    return () => {
-      element.removeEventListener('scroll', onScroll);
-      views.delete(element);
-      // A size held back for a row above the reader lands before the frame that shows the row (the list's own pump,
-      // each frame). A list that leaves in the task of the reader's last scroll has no such frame: the sizes land
-      // here, as that frame would have landed them, so the place told is of the rows as they are.
-      // The list learns of the scroll first: what a landing size moves is the view as it stands.
-      if (element.isConnected) coreScrollState(virtualizerRef.current).scrollOffset = reading();
-      flushDeferredResizes();
-      tell(true);
+    attachedRef.current = {
+      element,
+      pane,
+      sessionKey,
+      release: () => {
+        element.removeEventListener('scroll', onScroll);
+        views.delete(element);
+        tell(true);
+      },
     };
-  }, [active, element, pane, sessionKey]);
-  // The render that will resolve a handed place computes its range at the offset the commit writes, so the rows
-  // mounted are the reader's and none at the list's start mount first.
-  const handed = active ? pendingReaderPlace(pane, sessionKey) : null;
-  if (handed && virtualizerRef.current.options.anchorTo !== 'end') {
-    const instance = virtualizerRef.current;
-    const index = rowOfPlace(rowsRef.current, handed);
-    if (index >= 0) {
-      instance.getTotalSize();
-      const measured = instance.measurementsCache[index];
-      const top = handed.top === 'center' ? centered(instance, element, measured?.size ?? 0) : handed.top;
-      if (measured) coreScrollState(instance).scrollOffset = Math.max(0, measured.start - top);
-    }
-  }
-  // Every commit: a handed place resolves in the first one whose rows show its record, off the end.
-  useLayoutEffect(() => {
-    if (!active) return;
+  };
+  useLayoutEffect(ensureAttached);
+  useEffect(ensureAttached);
+  useLayoutEffect(
+    () => () => {
+      attachedRef.current?.release();
+      attachedRef.current = null;
+    },
+    []
+  );
+
+  const landPendingPlace = useCallback((): boolean => {
+    if (!active) return false;
     const place = pendingReaderPlace(pane, sessionKey);
-    if (!place) return;
-    const instance = virtualizerRef.current;
-    // A viewport laid out at no size (its pane hidden) has no end to put the reader against yet: the commit that
-    // lays it out resolves the place.
-    if (instance.options.anchorTo === 'end' || viewportSize(instance) <= 0) return;
+    if (!place) return false;
+    const element = viewport.current;
+    const host = hostRef.current;
+    const vh = host.getViewportHeight() || (element?.clientHeight ?? 0);
+    if (host.isFollowing() || vh <= 0) return false;
     const rows = rowsRef.current;
     const index = rowOfPlace(rows, place);
     const row = rows[index];
-    if (!row) return;
-    instance.getTotalSize();
-    const size = instance.measurementsCache[index]?.size ?? 0;
-    if (place.top === 'center') syncDockInset();
-    const top = place.top === 'center' ? centered(instance, element, size) : place.top;
-    // The row's own box, once it is mounted: a row that begins above the view and is taller or shorter than the size
-    // held for it would otherwise be corrected from its lower edge, and its top is what the place names.
-    const node = [...(element?.querySelectorAll<HTMLElement>('.transcript-virtual-row') ?? [])].find(
-      (candidate) => candidate.dataset.timelineKey === String(row.key)
-    );
-    const box = node ? rememberRowHeight(node, ceilRowHeight(node.getBoundingClientRect().height)) : 0;
-    if (node && box > 0 && box !== size) instance.resizeItem(index, box);
-    anchorHold.current = { key: row.key, offset: top, index, start: null };
-    restoreReadingAnchor(true);
-    if (node) noteReaderPlaced(instance, row.key);
-    // Placed once its row is: until then the commit that mounts the row resolves the place again.
-    keep(pane, sessionKey, { place: { ...place, key: String(row.key), top }, pending: node === undefined });
-  });
+    if (!row) return false;
+    syncDockInset();
+    const landedTop = host.landReaderPlace(index, row.key, place.top);
+    if (landedTop !== null) {
+      noteReaderPlaced(hostRef, row.key);
+      keep(pane, sessionKey, { place: { ...place, key: String(row.key), top: landedTop }, pending: false });
+      return true;
+    }
+    keep(pane, sessionKey, { place: { ...place, key: String(row.key) }, pending: true });
+    return false;
+  }, [active, hostRef, pane, rowsRef, sessionKey, syncDockInset, viewport]);
+
+  return { pendingIndex, pendingPlace, landPendingPlace };
 }

@@ -5,7 +5,6 @@ import { browserOpenedPage, savedSignInSites } from './browser-peek-line';
 import { connectorCardIds } from './connectors-model';
 import type { TranscriptItem } from './desktop-types';
 import { desktopToolActivityTerminalRuns } from './transcript-tool-core';
-import { coreScrollState, measureTranscriptRow, type TranscriptVirtualizer } from './transcript-list-geometry';
 import {
   type TranscriptRowSurface,
   transcriptRowHeightStore,
@@ -55,6 +54,7 @@ export function useTranscriptRowEstimates({
   viewport,
   hasScrollGestureRef,
   surfaceRef,
+  onRelearn,
 }: {
   rowsRef: MutableRefObject<readonly TranscriptRowModel[]>;
   viewport: RefObject<HTMLDivElement | null>;
@@ -62,12 +62,14 @@ export function useTranscriptRowEstimates({
   /** Who paints the rows; read at each estimate (a chat's mode can arrive
    *  with the session catalog, after the list mounted). */
   surfaceRef: MutableRefObject<TranscriptRowSurface>;
+  /** Optional callback for the Normal-Flow virtualizer when learned priors update. */
+  onRelearn?: () => void;
 }) {
+  const onRelearnRef = useRef(onRelearn);
+  onRelearnRef.current = onRelearn;
   const waitingRef = useRef<ReadonlySet<string>>(new Set());
   waitingRef.current = useSessionAttentionIndex().needsUser;
   const timelineWidth = useRef(0);
-  const virtualizerRefForEstimates = useRef<TranscriptVirtualizer | null>(null);
-  const endPinForEstimates = useRef<(() => void) | null>(null);
   const heldEstimates = useRef(new Map<unknown, number>());
   // The variant each held estimate was taken under: a round whose lines
   // changed since is estimated again, not held at its old size.
@@ -119,12 +121,10 @@ export function useTranscriptRowEstimates({
   // that left takes its estimate, its variant and its measured size with it. It is measured again if it is read again.
   useLayoutEffect(() => {
     const rows = rowsRef.current;
-    const sizes = virtualizerRefForEstimates.current?.itemSizeCache as Map<unknown, number> | undefined;
-    const kept = [heldEstimates.current, heldVariants.current, fallbackEstimates.current, sizes];
-    if (!kept.some((held) => held !== undefined && held.size > rows.length)) return;
+    const kept = [heldEstimates.current, heldVariants.current, fallbackEstimates.current];
+    if (!kept.some((held) => held.size > rows.length)) return;
     const keys = new Set<unknown>(rows.map((row) => row.key));
     for (const held of kept) {
-      if (!held) continue;
       for (const key of [...held.keys()]) if (!keys.has(key)) held.delete(key);
     }
   });
@@ -137,29 +137,25 @@ export function useTranscriptRowEstimates({
     },
     [viewport]
   );
+  const clearHeldEstimates = useCallback(() => {
+    heldEstimates.current.clear();
+    fallbackEstimates.current.clear();
+  }, []);
   const relearnEstimates = useCallback(() => {
     if (relearnFrame.current || fallbackEstimates.current.size === 0) return;
     viewport.current?.setAttribute(TRANSCRIPT_RELEARN_ATTRIBUTE, '');
     relearnFrame.current = window.requestAnimationFrame(() => {
       relearnFrame.current = 0;
       viewport.current?.removeAttribute(TRANSCRIPT_RELEARN_ATTRIBUTE);
-      const instance = virtualizerRefForEstimates.current;
-      if (instance?.options.anchorTo !== 'end' || hasScrollGestureRef.current()) return;
+      if (hasScrollGestureRef.current()) return;
       for (const key of fallbackEstimates.current) heldEstimates.current.delete(key);
       fallbackEstimates.current.clear();
-      const core = instance as unknown as { pendingMin: number | null; itemSizeCacheVersion: number };
-      core.pendingMin = 0;
-      core.itemSizeCacheVersion += 1;
-      // Pinned first: the notify writes the rows in range at the offset the frame paints, not the one before the pin.
-      endPinForEstimates.current?.();
-      coreScrollState(instance).notify(false);
+      onRelearnRef.current?.();
     });
   }, [hasScrollGestureRef, viewport]);
-  /** Teaches the height store a laid-out row's `size`: read by the observer, or by the list in the commit that mounts
-   *  the row, so the rows not measured yet take what it teaches before the frame that presents them. */
-  const learnRowSize = useCallback(
-    (element: Element, size: number, instance: TranscriptVirtualizer) => {
-      const row = rowsRef.current[instance.indexFromElement(element as HTMLDivElement)];
+  const learnRowSizeAt = useCallback(
+    (element: Element, index: number, size: number) => {
+      const row = rowsRef.current[index];
       if (
         row &&
         timelineWidth.current > 0 &&
@@ -171,9 +167,6 @@ export function useTranscriptRowEstimates({
         !element.querySelector('[data-disclosure-animating="true"]') &&
         (size > 0 || element.firstElementChild?.getAttribute('data-blank') === 'true')
       ) {
-        // What the observed box painted (TranscriptList.tsx data-variant), not
-        // the current rows: a report can land between the paint and this
-        // observation, and the line's height must not teach the hidden round.
         const variant = element.firstElementChild?.getAttribute('data-variant') ?? '';
         if (transcriptRowHeightStore().record(row, timelineWidth.current, size, surfaceRef.current, variant)) {
           relearnEstimates();
@@ -182,23 +175,13 @@ export function useTranscriptRowEstimates({
     },
     [rowsRef, relearnEstimates, surfaceRef]
   );
-  const measureRowSize = useCallback(
-    (element: Element, entry: ResizeObserverEntry | undefined, instance: TranscriptVirtualizer) => {
-      const size = measureTranscriptRow(element, entry, instance);
-      if (entry) learnRowSize(element, size, instance);
-      return size;
-    },
-    [learnRowSize]
-  );
   return {
     timelineWidth,
-    virtualizerRefForEstimates,
-    endPinForEstimates,
     heldEstimates,
     fallbackEstimates,
     relearnFrame,
     estimateRow,
-    measureRowSize,
-    learnRowSize,
+    learnRowSizeAt,
+    clearHeldEstimates,
   };
 }

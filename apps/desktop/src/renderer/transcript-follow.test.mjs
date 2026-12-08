@@ -305,7 +305,6 @@ test('a held touch correction growing between scroll events is not read as a ret
 });
 
 async function mountFollowRig({ sessionKey, startedAt }) {
-  const { createTranscriptEndPin } = await import('./transcript-end-pin.ts');
   const VIEWPORT = 400;
   const clock = { now: startedAt };
   const state = { content: 2400, native: 2000 };
@@ -317,7 +316,23 @@ async function mountFollowRig({ sessionKey, startedAt }) {
     },
     getTotalSize: () => state.content,
   };
-  const setAnchorBottomRef = { current: (bottom) => (instance.options.anchorTo = bottom ? 'end' : 'start') };
+  let endPinQueued = false;
+  let endPinRaf = 0;
+  let lastPinTarget = null;
+  const cancelEndPin = () => {
+    endPinQueued = false;
+    lastPinTarget = null;
+    if (endPinRaf) {
+      window.cancelAnimationFrame(endPinRaf);
+      endPinRaf = 0;
+    }
+  };
+  const setAnchorBottomRef = {
+    current: (bottom) => {
+      instance.options.anchorTo = bottom ? 'end' : 'start';
+      if (!bottom) cancelEndPin();
+    },
+  };
   let pin = null;
   const scrollToEndRef = { current: () => pin.request() };
   const mount = await mountFollowHook({ sessionKey, clock, hookOptions: { setAnchorBottomRef, scrollToEndRef } });
@@ -325,6 +340,7 @@ async function mountFollowRig({ sessionKey, startedAt }) {
   const flush = () => React.act(async () => {});
   let release = () => {};
   const cleanup = async () => {
+    cancelEndPin();
     release();
     await mount.dispose();
   };
@@ -343,14 +359,38 @@ async function mountFollowRig({ sessionKey, startedAt }) {
       scrollTop: () => state.native,
       deviation: () => 0,
     });
-    pin = createTranscriptEndPin({
-      getVirtualizer: () => instance,
-      getViewport: () => viewport,
-      getSpacer: () => null,
-      getMaxScrollTop: () => state.content - VIEWPORT,
-      hasReaderGesture: () => mount.follow.hasScrollGesture(),
-      markProgrammaticScroll: (top, intended) => mount.follow.markProgrammaticScroll(top, intended),
-    });
+    const pinNow = () => {
+      endPinQueued = false;
+      if (instance.options.anchorTo !== 'end') {
+        lastPinTarget = null;
+        return;
+      }
+      const maxTop = Math.max(0, state.content - VIEWPORT);
+      const refBottom = lastPinTarget === null ? maxTop : Math.min(lastPinTarget, maxTop);
+      if (mount.follow.hasScrollGesture() && viewport.scrollTop < refBottom - 2) {
+        if (!endPinRaf) {
+          endPinRaf = window.requestAnimationFrame(() => {
+            endPinRaf = 0;
+            pinNow();
+          });
+        }
+        return;
+      }
+      lastPinTarget = maxTop;
+      const before = viewport.scrollTop;
+      if (Math.abs(before - maxTop) >= 0.5) viewport.scrollTop = maxTop;
+      const landed = viewport.scrollTop;
+      if (landed !== before) mount.follow.markProgrammaticScroll(landed, maxTop);
+    };
+    pin = {
+      request: () => {
+        if (endPinQueued) return;
+        endPinQueued = true;
+        queueMicrotask(() => {
+          if (endPinQueued) pinNow();
+        });
+      },
+    };
   } catch (error) {
     await cleanup();
     throw error;

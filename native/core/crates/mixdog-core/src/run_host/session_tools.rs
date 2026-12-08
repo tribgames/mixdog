@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -280,6 +281,11 @@ pub trait SessionMcp: Send + Sync + 'static {
     fn settled<'a>(&'a self, _scope: Option<&'a str>) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async {})
     }
+    /// Monotonic generation of the live MCP tool set for `(scope, cwd)`, when the source tracks one.
+    /// `None` means callers compare live tool handles directly.
+    fn tool_generation(&self, _scope: Option<&str>, _cwd: &Path) -> Option<u64> {
+        None
+    }
 }
 
 /// The `mcpScopeId` a header names, trimmed; none when it is absent, null or empty
@@ -370,16 +376,35 @@ impl SessionToolBuilder {
         let standalone: Tools = if surface.agent_owned { Vec::new() } else { internal_tools(&self.pool) };
         let fixed = fixed_surface_mode(header.get("deferredProviderMode"), header.get("toolExposureMode"));
         let held_edit = holds_edit_tool(header, model);
+        let excluded: HashSet<&str> = surface.route_excluded.iter().map(|(name, _)| name.as_str()).collect();
+        // First occurrence wins across resolved -> bridge -> standalone, matching `.chain().find()`.
+        let mut live_by_name: HashMap<&str, &Arc<dyn Tool>> = HashMap::with_capacity(resolved.len() + bridge.len() + standalone.len());
+        for tool in resolved.iter().chain(&bridge).chain(&standalone) {
+            live_by_name.entry(name(tool)).or_insert(tool);
+        }
+        let stored_by_name: HashMap<&str, &Value> = header
+            .get("tools")
+            .and_then(Value::as_array)
+            .map(|docs| {
+                let mut map = HashMap::with_capacity(docs.len());
+                for doc in docs {
+                    if let Some(tool_name) = doc.get("name").and_then(Value::as_str) {
+                        map.entry(tool_name).or_insert(doc);
+                    }
+                }
+                map
+            })
+            .unwrap_or_default();
         let tools: Tools = surface
             .active_tools
             .iter()
-            .filter(|active| !surface.route_excluded.iter().any(|(excluded, _)| excluded == *active))
+            .filter(|active| !excluded.contains(active.as_str()))
             .filter_map(|active| {
-                let live = resolved.iter().chain(&bridge).chain(&standalone).find(|t| name(t) == active).cloned();
+                let live = live_by_name.get(active.as_str()).copied().cloned();
                 // Fixed surfaces keep the stored MCP definition even on reconnect. Bind it here, before any request
                 // assembly, so a caller that doesn't run the boundary snapshot sees the same definition.
                 if (live.is_none() || (fixed && active.starts_with("mcp__")))
-                    && let Some(entry) = Self::stored_entry(header, active)
+                    && let Some(entry) = Self::stored_entry_from(&stored_by_name, active)
                 {
                     let late = (connecting && live.is_none() && active.starts_with("mcp__")).then(|| Late {
                         mcp: self.mcp.clone(),
@@ -399,8 +424,8 @@ impl SessionToolBuilder {
         Ok(SessionTools { tools: tools.into_iter().chain(unlisted).collect(), builtins, agent: surface.agent_owned })
     }
 
-    fn stored_entry(header: &Header, active: &str) -> Option<StoredTool> {
-        let doc = header.get("tools")?.as_array()?.iter().find(|doc| doc.get("name").and_then(Value::as_str) == Some(active))?;
+    fn stored_entry_from(stored_by_name: &HashMap<&str, &Value>, active: &str) -> Option<StoredTool> {
+        let doc = *stored_by_name.get(active)?;
         if !active.starts_with("mcp__") && doc.get("inputSchema").is_none() {
             return None;
         }

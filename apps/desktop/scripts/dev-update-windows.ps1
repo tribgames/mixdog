@@ -85,6 +85,9 @@ param(
     [string]$CoreBuildResultPath = '',
     [string]$CoreBuildLogPath = '',
     [string]$DeployMode = 'deploy-local',
+    # PID of the launcher process that spawned the detached worker; the worker waits for it to exit (max 2s)
+    # instead of sleeping a fixed 2 seconds before stopping the app.
+    [int]$LauncherPid = 0,
     # Frozen snapshot worktree handed off by a caller (e.g. deploy-remote.ps1); removed by
     # the detached worker after its swap finishes (or on no-op when no worker is spawned).
     [string]$CleanupSnapshotRoot = '',
@@ -270,6 +273,7 @@ function Start-FastDirectWorker {
         + $(if ($SetRelayEnv) { " -SetRelayEnv $(ConvertTo-PowerShellLiteral $SetRelayEnv)" } else { '' }) `
         + $(if ($UseProductionRelay) { ' -UseProductionRelay' } else { '' }) `
         + " -DeployMode $(ConvertTo-PowerShellLiteral $DeployMode)" `
+        + " -LauncherPid $PID" `
         + " -ReceiptPath $(ConvertTo-PowerShellLiteral $ReceiptPath)" `
         + " -FastPlanPath $(ConvertTo-PowerShellLiteral $FastPlanPath)" `
         + " -FastStatePath $(ConvertTo-PowerShellLiteral $FastStatePath)" `
@@ -530,19 +534,53 @@ function Sync-RelayEnvironment {
     }
 }
 
+function Get-DesktopUserDataDir {
+    if (-not [string]::IsNullOrWhiteSpace($env:MIXDOG_DESKTOP_USER_DATA)) {
+        return $env:MIXDOG_DESKTOP_USER_DATA
+    }
+    $appData = [Environment]::GetFolderPath('ApplicationData')
+    if ([string]::IsNullOrWhiteSpace($appData)) { $appData = $env:APPDATA }
+    if ([string]::IsNullOrWhiteSpace($appData)) { return '' }
+    return Join-Path $appData 'mixdog-desktop'
+}
+
 function Stop-MixdogApp {
     # @() at every call site: PowerShell unrolls a single-element return value,
     # and a lone CimInstance has no usable .Count.
     $apps = @(Get-AppProcess)
     if (-not $apps.Count) { Write-Host '    app is not running'; return }
+    $userDataDir = Get-DesktopUserDataDir
+    $quitRequestPath = if ($userDataDir -and (Test-Path -LiteralPath $userDataDir -PathType Container)) {
+        Join-Path $userDataDir 'quit-request'
+    }
+    else { '' }
     foreach ($app in $apps) {
         Write-Host "    closing Mixdog.exe pid=$($app.ProcessId)"
         $process = Get-Process -Id $app.ProcessId -ErrorAction SilentlyContinue
         if (-not $process) { continue }
-        [void]$process.CloseMainWindow()
-        if (-not $process.WaitForExit(15000)) {
-            Write-Host "    forcing pid=$($app.ProcessId)"
-            Stop-Process -Id $app.ProcessId -Force -ErrorAction SilentlyContinue
+        $quitSignaled = $false
+        if ($quitRequestPath) {
+            try {
+                [IO.File]::WriteAllText($quitRequestPath, [string]$app.ProcessId, [Text.UTF8Encoding]::new($false))
+                $quitSignaled = $true
+            }
+            catch {}
+        }
+        try {
+            $windowClosed = $false
+            try { $windowClosed = $process.CloseMainWindow() } catch {}
+            $waitMs = if ($quitSignaled -or $windowClosed) { 10000 } else { 0 }
+            if ($waitMs -eq 0 -or -not $process.WaitForExit($waitMs)) {
+                if (-not $process.HasExited) {
+                    Write-Host "    forcing pid=$($app.ProcessId)"
+                    Stop-Process -Id $app.ProcessId -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        finally {
+            if ($quitRequestPath) {
+                Remove-Item -LiteralPath $quitRequestPath -Force -ErrorAction SilentlyContinue
+            }
         }
     }
 }
@@ -926,8 +964,8 @@ function Invoke-Build {
             # NSIS compression stages.
             Invoke-FastDirectChangedOutputs $Plan
             $brandSw = [Diagnostics.Stopwatch]::StartNew()
-            & npm.cmd run brand:win
-            if ($LASTEXITCODE -ne 0) { throw "brand:win exited with $LASTEXITCODE" }
+            & node (Join-Path $PSScriptRoot 'generate-brand-icons.mjs') --win-only
+            if ($LASTEXITCODE -ne 0) { throw "generate-brand-icons --win-only exited with $LASTEXITCODE" }
             Save-LocalStepTiming 'brandWinMs' $brandSw
             $builderSw = [Diagnostics.Stopwatch]::StartNew()
             $npx = (Get-Command npx.cmd -ErrorAction Stop).Source
@@ -952,8 +990,8 @@ function Invoke-Build {
         & npm.cmd run prepare:runtime -- --platform=win32 --arch=x64
         if ($LASTEXITCODE -ne 0) { throw "prepare:runtime exited with $LASTEXITCODE" }
         Install-LocalCoreIntoRuntime (Build-LocalCore)
-        & npm.cmd run brand:win
-        if ($LASTEXITCODE -ne 0) { throw "brand:win exited with $LASTEXITCODE" }
+        & node (Join-Path $PSScriptRoot 'generate-brand-icons.mjs') --win-only
+        if ($LASTEXITCODE -ne 0) { throw "generate-brand-icons --win-only exited with $LASTEXITCODE" }
         $builderArguments = @('electron-builder', '--win', '--x64', '--publish', 'never')
         if (-not [string]::IsNullOrWhiteSpace($OverrideVersion)) { $builderArguments += "-c.extraMetadata.version=$OverrideVersion" }
         & npx.cmd @builderArguments
@@ -1129,13 +1167,274 @@ function Complete-FastRendererWatchBuild {
     }
 }
 
+function Test-LocalUnminifiedBuild {
+    # Unminified output is strictly for local-only deploy:local installs; VPS/remote (deploy-fast)
+    # and release/updater builds always stay minified.
+    return [bool]($FastDirect -and $DeployMode -eq 'deploy-local')
+}
+
+function Get-ElectronOutputCacheRoot {
+    $mode = if (Test-LocalUnminifiedBuild) { 'unminified' } else { 'minified' }
+    return Join-Path $desktopDir ".cache\dev-fast-direct-out\$mode"
+}
+
+function Restore-CachedElectronOutput {
+    param(
+        [string]$Target,
+        [string]$EntryRelativePath,
+        [object]$Plan
+    )
+    $targetHash = [string]$Plan.groups.$Target.hash
+    $packageHash = [string]$Plan.groups.package.hash
+    if ([string]::IsNullOrWhiteSpace($targetHash) -or [string]::IsNullOrWhiteSpace($packageHash)) { return $false }
+    $mode = if (Test-LocalUnminifiedBuild) { 'unminified' } else { 'minified' }
+    $cacheRoot = Get-ElectronOutputCacheRoot
+    $cacheDir = Join-Path $cacheRoot $Target
+    $metaPath = Join-Path $cacheRoot "$Target.meta.json"
+    if (-not (Test-Path -LiteralPath $metaPath -PathType Leaf) -or -not (Test-Path -LiteralPath $cacheDir -PathType Container)) {
+        return $false
+    }
+    $entryLeaf = Split-Path -Leaf $EntryRelativePath
+    if (-not (Test-Path -LiteralPath (Join-Path $cacheDir $entryLeaf) -PathType Leaf)) {
+        return $false
+    }
+    # Verify not only FastDirect's targetHash/packageHash, but every file and glob directory
+    # Rollup actually bundled into this target (including cross-root imports like src/renderer
+    # or packages/protocol-client that plan.groups.main/renderer may not list directly).
+    $verifyScript = @'
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const [metaPath, repoRoot, mode, targetHash, packageHash] = process.argv.slice(1);
+const isWin = process.platform === 'win32';
+const normKey = (p) => (isWin ? p.toLowerCase() : p);
+const repoReal = fs.realpathSync(repoRoot);
+const rootPkgKey = normKey(path.join(repoReal, 'package.json'));
+const desktopPkgKey = normKey(path.join(repoReal, 'apps', 'desktop', 'package.json'));
+
+function readNormalized(filePath) {
+  const buf = fs.readFileSync(filePath);
+  const key = normKey(filePath);
+  if (key === rootPkgKey || key === desktopPkgKey) {
+    const parsed = JSON.parse(buf.toString('utf8'));
+    delete parsed.scripts;
+    if (parsed.packageManager === 'traversal@0.0.0') delete parsed.packageManager;
+    return Buffer.from(JSON.stringify(parsed));
+  }
+  return buf;
+}
+function sha256(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+function sameArray(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+try {
+  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  if (
+    meta.schemaVersion !== 2 ||
+    meta.mode !== mode ||
+    meta.targetHash !== targetHash ||
+    meta.packageHash !== packageHash ||
+    !meta.repoFiles ||
+    typeof meta.repoFiles !== 'object'
+  ) {
+    process.exit(1);
+  }
+  const repoEntries = Object.entries(meta.repoFiles);
+  if (repoEntries.length === 0) process.exit(1);
+
+  for (const [rel, expected] of Object.entries(meta.lockHashes || {})) {
+    const full = path.join(repoReal, ...rel.split('/'));
+    if (expected === null) {
+      if (fs.existsSync(full)) process.exit(1);
+    } else if (sha256(fs.readFileSync(full)) !== expected) {
+      process.exit(1);
+    }
+  }
+  for (const [rel, expected] of repoEntries) {
+    const full = path.join(repoReal, ...rel.split('/'));
+    if (sha256(readNormalized(full)) !== expected) process.exit(1);
+  }
+  for (const [absPath, expected] of Object.entries(meta.externalFiles || {})) {
+    const st = fs.statSync(absPath);
+    if (!st.isFile() || st.size !== expected.size || st.mtimeMs !== expected.mtimeMs) process.exit(1);
+  }
+  for (const [rel, expected] of Object.entries(meta.repoDirs || {})) {
+    const full = path.join(repoReal, ...rel.split('/'));
+    if (!sameArray(fs.readdirSync(full).sort(), expected)) process.exit(1);
+  }
+  for (const [absPath, expected] of Object.entries(meta.externalDirs || {})) {
+    if (!sameArray(fs.readdirSync(absPath).sort(), expected)) process.exit(1);
+  }
+  process.exit(0);
+} catch {
+  process.exit(1);
+}
+'@
+    try {
+        & node -e $verifyScript $metaPath $repoRoot $mode $targetHash $packageHash 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $destination = Join-Path $desktopDir "out\$Target"
+        if (Test-Path -LiteralPath $destination) {
+            Remove-Item -LiteralPath $destination -Recurse -Force -ErrorAction Stop
+        }
+        New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+        Copy-Item -LiteralPath $cacheDir -Destination $destination -Recurse -Force
+        return (Test-Path -LiteralPath (Join-Path $desktopDir $EntryRelativePath) -PathType Leaf)
+    }
+    catch {
+        return $false
+    }
+}
+
+function Save-CachedElectronOutput {
+    param(
+        [string]$Target,
+        [string]$EntryRelativePath,
+        [object]$Plan,
+        [string]$BuildInputsManifestPath = ''
+    )
+    $source = Join-Path $desktopDir "out\$Target"
+    if (-not (Test-Path -LiteralPath (Join-Path $desktopDir $EntryRelativePath) -PathType Leaf)) { return }
+    if ([string]::IsNullOrWhiteSpace($BuildInputsManifestPath) -or -not (Test-Path -LiteralPath $BuildInputsManifestPath -PathType Leaf)) {
+        return
+    }
+    $targetHash = [string]$Plan.groups.$Target.hash
+    $packageHash = [string]$Plan.groups.package.hash
+    if ([string]::IsNullOrWhiteSpace($targetHash) -or [string]::IsNullOrWhiteSpace($packageHash)) { return }
+    $mode = if (Test-LocalUnminifiedBuild) { 'unminified' } else { 'minified' }
+    $cacheRoot = Get-ElectronOutputCacheRoot
+    $cacheDir = Join-Path $cacheRoot $Target
+    $metaPath = Join-Path $cacheRoot "$Target.meta.json"
+    $tempDir = "$cacheDir.$PID.tmp"
+    $tempMetaPath = "$metaPath.$PID.tmp"
+    $metaScript = @'
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const [manifestPath, target, repoRoot, mode, targetHash, packageHash, outMetaPath] = process.argv.slice(1);
+const isWin = process.platform === 'win32';
+const normKey = (p) => (isWin ? p.toLowerCase() : p);
+const repoReal = fs.realpathSync(repoRoot);
+const repoPrefix = `${normKey(repoReal)}${path.sep}`;
+const nodeModulesSeg = `${path.sep}node_modules${path.sep}`;
+const rootPkgKey = normKey(path.join(repoReal, 'package.json'));
+const desktopPkgKey = normKey(path.join(repoReal, 'apps', 'desktop', 'package.json'));
+
+function readNormalized(filePath) {
+  const buf = fs.readFileSync(filePath);
+  const key = normKey(filePath);
+  if (key === rootPkgKey || key === desktopPkgKey) {
+    const parsed = JSON.parse(buf.toString('utf8'));
+    delete parsed.scripts;
+    if (parsed.packageManager === 'traversal@0.0.0') delete parsed.packageManager;
+    return Buffer.from(JSON.stringify(parsed));
+  }
+  return buf;
+}
+function sha256(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+const targetData = manifest?.[target];
+if (!targetData?.files || typeof targetData.files !== 'object' || Object.keys(targetData.files).length === 0) {
+  process.exit(1);
+}
+
+const repoFiles = {};
+const externalFiles = {};
+for (const rawFile of Object.keys(targetData.files).sort()) {
+  const realFile = fs.realpathSync(rawFile);
+  const key = normKey(realFile);
+  if (key.startsWith(repoPrefix) && !key.includes(nodeModulesSeg)) {
+    const rel = path.relative(repoReal, realFile).replaceAll('\\', '/');
+    repoFiles[rel] = sha256(readNormalized(realFile));
+  } else {
+    const st = fs.statSync(realFile);
+    externalFiles[realFile] = { size: st.size, mtimeMs: st.mtimeMs };
+  }
+}
+if (Object.keys(repoFiles).length === 0) process.exit(1);
+
+const repoDirs = {};
+const externalDirs = {};
+for (const rawDir of Object.keys(targetData.dirs || {}).sort()) {
+  const realDir = fs.realpathSync(rawDir);
+  const key = normKey(realDir);
+  const entries = fs.readdirSync(realDir).sort();
+  if (key.startsWith(repoPrefix) && !key.includes(nodeModulesSeg)) {
+    const rel = path.relative(repoReal, realDir).replaceAll('\\', '/');
+    repoDirs[rel] = entries;
+  } else {
+    externalDirs[realDir] = entries;
+  }
+}
+
+const lockHashes = {};
+for (const rel of ['package-lock.json', 'apps/desktop/package-lock.json']) {
+  const full = path.join(repoReal, ...rel.split('/'));
+  lockHashes[rel] = fs.existsSync(full) ? sha256(fs.readFileSync(full)) : null;
+}
+
+fs.writeFileSync(
+  outMetaPath,
+  JSON.stringify({
+    schemaVersion: 2,
+    mode,
+    targetHash,
+    packageHash,
+    lockHashes,
+    repoFiles,
+    externalFiles,
+    repoDirs,
+    externalDirs,
+  })
+);
+'@
+    try {
+        New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
+        if (Test-Path -LiteralPath $tempMetaPath) { Remove-Item -LiteralPath $tempMetaPath -Force -ErrorAction SilentlyContinue }
+        & node -e $metaScript $BuildInputsManifestPath $Target $repoRoot $mode $targetHash $packageHash $tempMetaPath 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tempMetaPath -PathType Leaf)) { return }
+        if (Test-Path -LiteralPath $metaPath) { Remove-Item -LiteralPath $metaPath -Force -ErrorAction Stop }
+        if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
+        Copy-Item -LiteralPath $source -Destination $tempDir -Recurse -Force
+        if (Test-Path -LiteralPath $cacheDir) { Remove-Item -LiteralPath $cacheDir -Recurse -Force -ErrorAction Stop }
+        Move-Item -LiteralPath $tempDir -Destination $cacheDir -Force
+        Move-Item -LiteralPath $tempMetaPath -Destination $metaPath -Force
+    }
+    catch {
+        if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $tempMetaPath) { Remove-Item -LiteralPath $tempMetaPath -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 function Invoke-SelectedElectronBuild {
-    param([string[]]$Targets)
+    param(
+        [string[]]$Targets,
+        [string]$BuildInputsManifestPath = ''
+    )
     if (@($Targets).Count -eq 0) { return }
     Push-Location $desktopDir
     try {
         $previousTargets = $env:MIXDOG_ELECTRON_BUILD_TARGETS
+        $previousUnminified = $env:MIXDOG_DEV_UNMINIFIED
+        $previousInputsManifest = $env:MIXDOG_BUILD_INPUTS_MANIFEST
         $env:MIXDOG_ELECTRON_BUILD_TARGETS = $Targets -join ','
+        if (-not [string]::IsNullOrWhiteSpace($BuildInputsManifestPath)) {
+            $env:MIXDOG_BUILD_INPUTS_MANIFEST = $BuildInputsManifestPath
+        }
+        if (Test-LocalUnminifiedBuild) {
+            $env:MIXDOG_DEV_UNMINIFIED = '1'
+        }
+        elseif ($FastDirect) {
+            Remove-Item Env:MIXDOG_DEV_UNMINIFIED -ErrorAction SilentlyContinue
+        }
         & npx.cmd electron-vite build
         if ($LASTEXITCODE -ne 0) { throw "electron-vite incremental build exited with $LASTEXITCODE" }
     }
@@ -1145,6 +1444,18 @@ function Invoke-SelectedElectronBuild {
         }
         else {
             $env:MIXDOG_ELECTRON_BUILD_TARGETS = $previousTargets
+        }
+        if ($null -eq $previousUnminified) {
+            Remove-Item Env:MIXDOG_DEV_UNMINIFIED -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:MIXDOG_DEV_UNMINIFIED = $previousUnminified
+        }
+        if ($null -eq $previousInputsManifest) {
+            Remove-Item Env:MIXDOG_BUILD_INPUTS_MANIFEST -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:MIXDOG_BUILD_INPUTS_MANIFEST = $previousInputsManifest
         }
         Pop-Location
     }
@@ -1161,9 +1472,9 @@ function Invoke-FastDirectChangedOutputs {
     }
     # Freshness is a claim about SOURCES, and a target whose output is not on
     # disk cannot be fresh no matter what the plan says. A snapshot deploy
-    # builds in a throwaway worktree that starts with no `out/`, so a
-    # renderer-only plan staged an asar without out/main/index.js and the install
-    # failed on the missing entry point.
+    # builds in a throwaway worktree that starts with no `out/`, so unchanged
+    # targets are seeded from the hash-verified output cache in `.cache` before
+    # checking for missing outputs.
     $targetArtifacts = [ordered]@{
         main     = 'out\main\index.js'
         preload  = 'out\preload\index.js'
@@ -1172,6 +1483,19 @@ function Invoke-FastDirectChangedOutputs {
     # Only a deploy that stages a shell reads `out/` (the complete one, or one with a changed target): a plan that
     # swaps the core or the runtime package alone builds no Electron target.
     $stagesShell = [bool]$Plan.full -or $targets.Count -gt 0
+    $seededTargets = @()
+    if ($stagesShell) {
+        foreach ($name in $targetArtifacts.Keys) {
+            if (-not (Test-Path -LiteralPath (Join-Path $desktopDir $targetArtifacts[$name]) -PathType Leaf)) {
+                if (Restore-CachedElectronOutput -Target $name -EntryRelativePath $targetArtifacts[$name] -Plan $Plan) {
+                    $seededTargets += $name
+                }
+            }
+        }
+        if ($seededTargets.Count -gt 0) {
+            Write-Step "seeded cached Electron output(s): $($seededTargets -join ', ')"
+        }
+    }
     $missingTargets = @($targetArtifacts.Keys | Where-Object {
             $stagesShell -and -not (Test-Path -LiteralPath (Join-Path $desktopDir $targetArtifacts[$_]) -PathType Leaf)
         })
@@ -1180,7 +1504,7 @@ function Invoke-FastDirectChangedOutputs {
         $targets = @($targetArtifacts.Keys | Where-Object { $_ -in $targets -or $_ -in $missingTargets })
     }
     $reusedTargets = @($targets | Where-Object {
-            ($ReuseBuild -or [bool]$Plan.prebuilt.$_) -and $_ -notin $missingTargets
+            ($ReuseBuild -or [bool]$Plan.prebuilt.$_ -or $_ -in $seededTargets) -and $_ -notin $missingTargets
         })
     $buildTargets = @($targets | Where-Object { $_ -notin $reusedTargets })
     if ($reusedTargets.Count -gt 0) {
@@ -1195,9 +1519,18 @@ function Invoke-FastDirectChangedOutputs {
         }
         if ($buildTargets.Count -gt 0) {
             Write-Step "building changed Electron target(s): $($buildTargets -join ', ')"
-            $electronSw = [Diagnostics.Stopwatch]::StartNew()
-            Invoke-SelectedElectronBuild $buildTargets
-            Save-LocalStepTiming 'electronBuildMs' $electronSw
+            $buildInputsManifest = Join-Path $env:TEMP ("mx-build-inputs-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
+            try {
+                $electronSw = [Diagnostics.Stopwatch]::StartNew()
+                Invoke-SelectedElectronBuild -Targets $buildTargets -BuildInputsManifestPath $buildInputsManifest
+                Save-LocalStepTiming 'electronBuildMs' $electronSw
+                foreach ($builtTarget in $buildTargets) {
+                    Save-CachedElectronOutput -Target $builtTarget -EntryRelativePath $targetArtifacts[$builtTarget] -Plan $Plan -BuildInputsManifestPath $buildInputsManifest
+                }
+            }
+            finally {
+                Remove-Item -LiteralPath $buildInputsManifest -Force -ErrorAction SilentlyContinue
+            }
         }
         if ($Plan.full) {
             Push-Location $desktopDir
@@ -1360,7 +1693,8 @@ function Install-UnpackedBuild {
 function Install-IncrementalBuild {
     param(
         [object]$Plan,
-        [bool]$RelayEnvChanged = $false
+        [bool]$RelayEnvChanged = $false,
+        [switch]$AlreadyStopped
     )
     $shellChanged = @($Plan.targets).Count -gt 0
     $runtimeChanged = [bool]$Plan.runtime
@@ -1405,17 +1739,19 @@ function Install-IncrementalBuild {
     }
 
     try {
-        if ($appRestartRequired) {
-            Write-Step 'stopping the installed app'
-            Stop-MixdogApp
-        }
-        if ($coreRestartRequired) {
-            Write-Step 'stopping the core'
-            Stop-Daemon
-        }
-        if ($appRestartRequired) {
-            Write-Step 'waiting for every installed Mixdog process to release files'
-            Stop-InstalledMixdogProcess
+        if (-not $AlreadyStopped) {
+            if ($appRestartRequired) {
+                Write-Step 'stopping the installed app'
+                Stop-MixdogApp
+            }
+            if ($coreRestartRequired) {
+                Write-Step 'stopping the core'
+                Stop-Daemon
+            }
+            if ($appRestartRequired) {
+                Write-Step 'waiting for every installed Mixdog process to release files'
+                Stop-InstalledMixdogProcess
+            }
         }
         $swapSw = [Diagnostics.Stopwatch]::StartNew()
         if ($shellChanged) {
@@ -1716,10 +2052,18 @@ elseif ($FastDirect) {
         Write-FastDirectReceipt -Status 'worker-started'
         $relayEnvChanged = Test-RelayEnvChanged
         Sync-RelayEnvironment
-        # Let the launching Mixdog shell return before this independent worker
+        # Let the launching process return before this independent worker
         # terminates the app and daemon that owned it.
         $settleSw = [Diagnostics.Stopwatch]::StartNew()
-        Start-Sleep -Seconds 2
+        if ($LauncherPid -gt 0) {
+            $launcherProcess = Get-Process -Id $LauncherPid -ErrorAction SilentlyContinue
+            if ($launcherProcess) {
+                try { [void]$launcherProcess.WaitForExit(2000) } catch {}
+            }
+        }
+        else {
+            Start-Sleep -Seconds 2
+        }
         Save-LocalStepTiming 'workerSettleMs' $settleSw
         Write-Step 'stopping the installed app'
         $stopAppSw = [Diagnostics.Stopwatch]::StartNew()
@@ -1742,7 +2086,7 @@ elseif ($FastDirect) {
         }
         else {
             Write-Step 'atomically replacing changed installed artifacts'
-            Install-IncrementalBuild -Plan $fastPlan -RelayEnvChanged $relayEnvChanged
+            Install-IncrementalBuild -Plan $fastPlan -RelayEnvChanged $relayEnvChanged -AlreadyStopped
         }
         Save-LocalStepTiming 'workerTotalMs' $workerTotalSw
         Write-FastDirectReceipt -Status 'completed'

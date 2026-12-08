@@ -7,7 +7,11 @@
 //! An unexpected break refuses the send, as Node's guard throws `ProviderPrefixMutationError` after tracing it (the loop,
 //! `send.rs` `prepare_prefix_guard`).
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::sync::Mutex;
 
 use serde_json::Map;
 use serde_json::Value;
@@ -15,7 +19,14 @@ use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
 
+use mixdog_core_api::domain::provider::BinarySource;
+use mixdog_core_api::domain::provider::Content;
+use mixdog_core_api::domain::provider::ContentPart;
+use mixdog_core_api::domain::provider::DocumentSource;
+use mixdog_core_api::domain::provider::ImageSource;
 use mixdog_core_api::domain::provider::Message;
+use mixdog_core_api::domain::provider::ProviderReplay;
+use mixdog_core_api::domain::provider::ToolCall;
 use mixdog_core_api::domain::provider::ToolDefinition;
 
 const COMPACTION_INTENTS: [&str; 4] = ["automatic_compaction", "deferred_body_compaction", "manual_compaction", "post_turn_compaction"];
@@ -108,7 +119,14 @@ fn finish_hex(hasher: Sha256) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_DIGEST_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn message_digest(m: &Message) -> String {
+    #[cfg(test)]
+    TEST_DIGEST_CALLS.with(|c| c.set(c.get() + 1));
     let mut writer = Sha256Writer(Sha256::new());
     if m.message_id.is_none() && m.stored_parts.is_empty() {
         let _ = write!(&mut writer, "{m:?}");
@@ -118,17 +136,251 @@ fn message_digest(m: &Message) -> String {
     finish_hex(writer.0)
 }
 
+/// Key-order-sensitive JSON equality (`serde_json`'s `Value::PartialEq` ignores object key order
+/// even with `preserve_order`, whereas `Debug` formatting and `json_stringify` depend on key order).
+pub(crate) fn json_eq_ordered(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Number(a), Value::Number(b)) => a == b,
+        (Value::String(a), Value::String(b)) => a == b,
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(va, vb)| json_eq_ordered(va, vb)),
+        (Value::Object(a), Value::Object(b)) => json_map_eq_ordered(a, b),
+        _ => false,
+    }
+}
+
+pub(crate) fn json_map_eq_ordered(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|((ka, va), (kb, vb))| ka == kb && json_eq_ordered(va, vb))
+}
+
+pub(crate) fn opt_json_eq_ordered(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(va), Some(vb)) => json_eq_ordered(va, vb),
+        _ => false,
+    }
+}
+
+pub(crate) fn content_eq_ordered(a: &Content, b: &Content) -> bool {
+    match (a, b) {
+        (Content::Text(a), Content::Text(b)) => a == b,
+        (Content::Parts(a), Content::Parts(b)) => {
+            a.len() == b.len()
+                && a.iter().zip(b.iter()).all(|(pa, pb)| match (pa, pb) {
+                    (ContentPart::Text(ta, ma), ContentPart::Text(tb, mb)) => {
+                        ta == tb
+                            && match (ma, mb) {
+                                (None, None) => true,
+                                (Some(ma), Some(mb)) => json_map_eq_ordered(ma, mb),
+                                _ => false,
+                            }
+                    }
+                    (ContentPart::Image(ia), ContentPart::Image(ib)) => ia == ib,
+                    (
+                        ContentPart::File { source: sa, mime_type: ma, filename: fa, text: ta },
+                        ContentPart::File { source: sb, mime_type: mb, filename: fb, text: tb },
+                    ) => sa == sb && ma == mb && fa == fb && ta == tb,
+                    (ContentPart::Document { source: sa, title: ta }, ContentPart::Document { source: sb, title: tb }) => {
+                        ta == tb
+                            && match (sa, sb) {
+                                (DocumentSource::Content(va), DocumentSource::Content(vb)) => json_eq_ordered(va, vb),
+                                _ => sa == sb,
+                            }
+                    }
+                    _ => false,
+                })
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn tool_calls_eq_ordered(a: &[ToolCall], b: &[ToolCall]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(ca, cb)| {
+            ca.id == cb.id && ca.name == cb.name && ca.native_type == cb.native_type && json_eq_ordered(&ca.arguments, &cb.arguments)
+        })
+}
+
+pub(crate) fn provider_replay_eq_ordered(a: &[ProviderReplay], b: &[ProviderReplay]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(ra, rb)| ra.owner == rb.owner && json_eq_ordered(&ra.items, &rb.items))
+}
+
+pub(crate) fn approx_json_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) => 8,
+        Value::Number(_) => 16,
+        Value::String(s) => s.len().saturating_add(24),
+        Value::Array(items) => items.iter().fold(24usize, |acc, v| acc.saturating_add(approx_json_bytes(v))),
+        Value::Object(map) => map.iter().fold(48usize, |acc, (k, v)| acc.saturating_add(k.len()).saturating_add(24).saturating_add(approx_json_bytes(v))),
+    }
+}
+
+pub(crate) fn approx_content_bytes(content: &Content) -> usize {
+    match content {
+        Content::Text(text) => text.len().saturating_add(24),
+        Content::Parts(parts) => parts.iter().fold(24usize, |acc, part| {
+            let part_bytes = match part {
+                ContentPart::Text(s, meta) => {
+                    let meta_bytes = meta.as_ref().map_or(0, |m| {
+                        m.iter().fold(0usize, |macc, (k, v)| macc.saturating_add(k.len()).saturating_add(24).saturating_add(approx_json_bytes(v)))
+                    });
+                    s.len().saturating_add(32).saturating_add(meta_bytes)
+                }
+                ContentPart::Image(src) => match src {
+                    ImageSource::Base64 { data, mime_type, .. } => data.len().saturating_add(mime_type.len()).saturating_add(64),
+                    ImageSource::Url(u) | ImageSource::FileId(u) => u.len().saturating_add(32),
+                },
+                ContentPart::File { source, mime_type, filename, .. } => {
+                    let src_len = match source {
+                        BinarySource::Base64(s) | BinarySource::AttachmentRef(s) => s.len(),
+                    };
+                    src_len.saturating_add(mime_type.len()).saturating_add(filename.as_ref().map_or(0, String::len)).saturating_add(64)
+                }
+                ContentPart::Document { source, title } => {
+                    let src_len = match source {
+                        DocumentSource::Base64 { media_type, data } => media_type.len().saturating_add(data.len()),
+                        DocumentSource::Text { media_type, data } => media_type.as_ref().map_or(0, String::len).saturating_add(data.len()),
+                        DocumentSource::Content(v) => approx_json_bytes(v),
+                    };
+                    src_len.saturating_add(title.as_ref().map_or(0, String::len)).saturating_add(48)
+                }
+            };
+            acc.saturating_add(part_bytes)
+        }),
+    }
+}
+
+pub(crate) fn approx_message_bytes(m: &Message) -> usize {
+    std::mem::size_of::<Message>()
+        .saturating_add(approx_content_bytes(&m.content))
+        .saturating_add(m.tool_calls.iter().fold(0usize, |acc, c| {
+            acc.saturating_add(c.id.len())
+                .saturating_add(c.name.len())
+                .saturating_add(c.native_type.as_ref().map_or(0, String::len))
+                .saturating_add(approx_json_bytes(&c.arguments))
+                .saturating_add(64)
+        }))
+        .saturating_add(m.tool_call_id.as_ref().map_or(0, String::len))
+        .saturating_add(m.turn_reminder.as_ref().map_or(0, String::len))
+        .saturating_add(m.replay_account.as_ref().map_or(0, String::len))
+        .saturating_add(m.thinking_blocks.as_ref().map_or(0, approx_json_bytes))
+        .saturating_add(m.assistant_blocks.as_ref().map_or(0, approx_json_bytes))
+        .saturating_add(m.native_tool_search.as_ref().map_or(0, approx_json_bytes))
+        .saturating_add(m.gemini_metadata.as_ref().map_or(0, approx_json_bytes))
+        .saturating_add(m.provider_replay().iter().fold(0usize, |acc, r| {
+            acc.saturating_add(r.owner.as_str().len()).saturating_add(approx_json_bytes(&r.items)).saturating_add(48)
+        }))
+}
+
+fn same_wire_message(a: &Message, b: &Message) -> bool {
+    a.role == b.role
+        && a.tool_call_id == b.tool_call_id
+        && a.is_error == b.is_error
+        && a.cache_tier == b.cache_tier
+        && a.scoped_cache_source == b.scoped_cache_source
+        && a.phase == b.phase
+        && a.source == b.source
+        && a.turn_reminder == b.turn_reminder
+        && a.account_routing == b.account_routing
+        && a.replay_account == b.replay_account
+        && a.sent_request_tail == b.sent_request_tail
+        && a.typed == b.typed
+        && content_eq_ordered(&a.content, &b.content)
+        && tool_calls_eq_ordered(&a.tool_calls, &b.tool_calls)
+        && opt_json_eq_ordered(a.thinking_blocks.as_ref(), b.thinking_blocks.as_ref())
+        && opt_json_eq_ordered(a.assistant_blocks.as_ref(), b.assistant_blocks.as_ref())
+        && opt_json_eq_ordered(a.native_tool_search.as_ref(), b.native_tool_search.as_ref())
+        && opt_json_eq_ordered(a.gemini_metadata.as_ref(), b.gemini_metadata.as_ref())
+        && provider_replay_eq_ordered(a.provider_replay(), b.provider_replay())
+}
+
+const MAX_SETTLED_SNAPSHOT_CACHES: usize = 8;
+const MAX_CACHED_MESSAGES_PER_SNAPSHOT: usize = 4_096;
+const MAX_SETTLED_SNAPSHOT_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone)]
+struct SettledSnapshotEntry {
+    entries: Arc<[(Arc<Message>, String, usize)]>,
+    approx_bytes: usize,
+}
+
+static SETTLED_SNAPSHOT_CACHES: LazyLock<Mutex<VecDeque<SettledSnapshotEntry>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+fn insert_settled_snapshot(caches: &mut VecDeque<SettledSnapshotEntry>, entry: SettledSnapshotEntry, max_entries: usize, max_bytes: usize) {
+    if entry.entries.is_empty() || entry.approx_bytes > max_bytes {
+        return;
+    }
+    let len = entry.entries.len();
+    let Some(tail_hash) = entry.entries.last().map(|(_, hash, _)| hash.as_str()) else {
+        return;
+    };
+    if let Some(idx) = caches.iter().position(|c| c.entries.len() == len && c.entries.last().is_some_and(|(_, hash, _)| hash == tail_hash)) {
+        caches.remove(idx);
+    }
+    caches.push_front(entry);
+    let mut total_bytes: usize = caches.iter().map(|c| c.approx_bytes).sum();
+    while caches.len() > max_entries || (caches.len() > 1 && total_bytes > max_bytes) {
+        if let Some(evicted) = caches.pop_back() {
+            total_bytes = total_bytes.saturating_sub(evicted.approx_bytes);
+        } else {
+            break;
+        }
+    }
+}
+
+/// Per-message digest cache carried across request attempts so unchanged prefix messages
+/// reuse their SHA-256 digests without re-running `Debug` formatting or hashing.
+#[derive(Clone, Default)]
+pub struct SnapshotCache {
+    entries: Vec<(Arc<Message>, String, usize)>,
+    approx_bytes: usize,
+}
+
+impl SnapshotCache {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(crate) fn seed_from_settled(&mut self, previous: &Snapshot) {
+        let Some(tail_hash) = previous.message_hashes.last() else {
+            return;
+        };
+        let len = previous.message_hashes.len();
+        let found = {
+            let caches = SETTLED_SNAPSHOT_CACHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            caches
+                .iter()
+                .find(|entry| entry.entries.len() == len && entry.entries.last().is_some_and(|(_, hash, _)| hash == tail_hash))
+                .cloned()
+        };
+        if let Some(found) = found {
+            self.entries = found.entries.as_ref().to_vec();
+            self.approx_bytes = found.approx_bytes;
+        }
+    }
+
+    pub(crate) fn remember_settled(&self) {
+        if self.entries.is_empty() || self.entries.len() > MAX_CACHED_MESSAGES_PER_SNAPSHOT || self.approx_bytes > MAX_SETTLED_SNAPSHOT_CACHE_BYTES {
+            return;
+        }
+        let snapshot = SettledSnapshotEntry { entries: Arc::from(self.entries.as_slice()), approx_bytes: self.approx_bytes };
+        let mut caches = SETTLED_SNAPSHOT_CACHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        insert_settled_snapshot(&mut caches, snapshot, MAX_SETTLED_SNAPSHOT_CACHES, MAX_SETTLED_SNAPSHOT_CACHE_BYTES);
+    }
+}
+
 fn is_anthropic(provider: &str) -> bool {
     provider.eq_ignore_ascii_case("anthropic") || provider.eq_ignore_ascii_case("anthropic-oauth")
 }
 
-/// `snapshot(messages, { tools, nativeTools }, options)`: each message's digest, and the request prefix's. An Anthropic
-/// request leaves its deferred tools out of the prefix (they load later without moving the cache).
-/// The digests cover what a provider is sent (the values' `Debug` form): the core's wire values are not Node's JSON, so a
-/// digest is compared with the core's own digests only. A message's id and the stored places of its parts are no part of
-/// any wire body and are left out, as Node's `messageDigest` leaves `meta.transcript.messageId` out: a message the run
-/// made has no id until its row is stored, so the same message read back from its row would look rewritten.
-pub fn snapshot<N: std::fmt::Debug>(messages: &[Message], tools: &[ToolDefinition], native: &[N], provider: &str, model: &str) -> Snapshot {
+fn snapshot_with_hashes<N: std::fmt::Debug>(
+    message_hashes: Vec<String>,
+    tools: &[ToolDefinition],
+    native: &[N],
+    provider: &str,
+    model: &str,
+) -> Snapshot {
     let anthropic = is_anthropic(provider);
     let relevant: Vec<&ToolDefinition> = tools.iter().filter(|tool| !anthropic || !tool.defer_loading).collect();
     let mut prefix_hasher = Sha256::new();
@@ -145,13 +397,57 @@ pub fn snapshot<N: std::fmt::Debug>(messages: &[Message], tools: &[ToolDefinitio
     let _ = write!(&mut DualSha256Writer(&mut prefix_hasher, &mut native_hasher), "{native:?}");
 
     Snapshot {
-        message_hashes: messages.iter().map(message_digest).collect(),
+        message_hashes,
         request_prefix_hash: finish_hex(prefix_hasher),
         provider: provider.to_owned(),
         model: model.to_owned(),
         tool_schema_hash: finish_hex(tools_hasher),
         native_tool_schema_hash: finish_hex(native_hasher),
     }
+}
+
+/// `snapshot(messages, { tools, nativeTools }, options)`: each message's digest, and the request prefix's. An Anthropic
+/// request leaves its deferred tools out of the prefix (they load later without moving the cache).
+/// The digests cover what a provider is sent (the values' `Debug` form): the core's wire values are not Node's JSON, so a
+/// digest is compared with the core's own digests only. A message's id and the stored places of its parts are no part of
+/// any wire body and are left out, as Node's `messageDigest` leaves `meta.transcript.messageId` out: a message the run
+/// made has no id until its row is stored, so the same message read back from its row would look rewritten.
+pub fn snapshot<N: std::fmt::Debug>(messages: &[Message], tools: &[ToolDefinition], native: &[N], provider: &str, model: &str) -> Snapshot {
+    let message_hashes = messages.iter().map(message_digest).collect();
+    snapshot_with_hashes(message_hashes, tools, native, provider, model)
+}
+
+/// Same fingerprint as [`snapshot`], reusing per-message digests from `cache` for indices whose
+/// wire message is unchanged and updating `cache` to reflect `messages`.
+pub fn snapshot_with_cache<N: std::fmt::Debug>(
+    cache: &mut SnapshotCache,
+    messages: &[Message],
+    tools: &[ToolDefinition],
+    native: &[N],
+    provider: &str,
+    model: &str,
+) -> Snapshot {
+    let mut next_entries = Vec::with_capacity(messages.len());
+    let mut message_hashes = Vec::with_capacity(messages.len());
+    let mut next_bytes = 0usize;
+    for (i, message) in messages.iter().enumerate() {
+        if let Some((cached_msg, cached_hash, cached_bytes)) = cache.entries.get(i)
+            && same_wire_message(cached_msg, message)
+        {
+            next_bytes = next_bytes.saturating_add(*cached_bytes);
+            next_entries.push((Arc::clone(cached_msg), cached_hash.clone(), *cached_bytes));
+            message_hashes.push(cached_hash.clone());
+        } else {
+            let digest = message_digest(message);
+            let bytes = approx_message_bytes(message).saturating_add(digest.len());
+            next_bytes = next_bytes.saturating_add(bytes);
+            next_entries.push((Arc::new(message.clone()), digest.clone(), bytes));
+            message_hashes.push(digest);
+        }
+    }
+    cache.entries = next_entries;
+    cache.approx_bytes = next_bytes;
+    snapshot_with_hashes(message_hashes, tools, native, provider, model)
 }
 
 fn first_changed_message_index(previous: &[String], next: &[String]) -> Option<usize> {
@@ -289,5 +585,99 @@ mod tests {
         let view_debug = format!("{:?}", MessageDigestView(&message));
         assert_eq!(view_debug, expected_debug, "MessageDigestView must stay aligned with Message's derived Debug");
         assert_eq!(message_digest(&message), format!("{:x}", Sha256::digest(expected_debug.as_bytes())));
+    }
+
+    #[test]
+    fn snapshot_with_cache_reuses_unchanged_prefix_and_detects_modifications() {
+        let mut cache = SnapshotCache::default();
+        let mut msgs = vec![
+            Message::new(Role::User, Content::Text("m0".into())),
+            Message::new(Role::Assistant, Content::Text("m1".into())),
+            Message::new(Role::User, Content::Text("m2".into())),
+        ];
+
+        TEST_DIGEST_CALLS.with(|c| c.set(0));
+        let s1 = snapshot_with_cache::<()>(&mut cache, &msgs, &[], &[], "anthropic", "m");
+        assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 3);
+        assert_eq!(s1, snapshot::<()>(&msgs, &[], &[], "anthropic", "m"));
+
+        // Appending one message hashes only the new message.
+        msgs.push(Message::new(Role::Assistant, Content::Text("m3".into())));
+        TEST_DIGEST_CALLS.with(|c| c.set(0));
+        let s2 = snapshot_with_cache::<()>(&mut cache, &msgs, &[], &[], "anthropic", "m");
+        assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 1);
+        assert_eq!(s2, snapshot::<()>(&msgs, &[], &[], "anthropic", "m"));
+
+        // Non-wire metadata (`message_id`) does not invalidate cached digests.
+        msgs[1].message_id = Some("stored-1".into());
+        TEST_DIGEST_CALLS.with(|c| c.set(0));
+        let s3 = snapshot_with_cache::<()>(&mut cache, &msgs, &[], &[], "anthropic", "m");
+        assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 0);
+        assert_eq!(s3, snapshot::<()>(&msgs, &[], &[], "anthropic", "m"));
+
+        // Modifying earlier wire fields recomputes only the modified indices and matches fresh `snapshot`.
+        msgs[1].content = Content::Text("m1-edited".into());
+        msgs[2].sent_request_tail = true;
+        TEST_DIGEST_CALLS.with(|c| c.set(0));
+        let s4 = snapshot_with_cache::<()>(&mut cache, &msgs, &[], &[], "anthropic", "m");
+        assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 2);
+        assert_eq!(s4, snapshot::<()>(&msgs, &[], &[], "anthropic", "m"));
+
+        let options = GuardOptions { provider: "anthropic", model: "m", intent: None, mutation_source: None };
+        let diff = compare(Some(&s3), &s4, &options).expect("modified prefix must be detected");
+        assert_eq!(diff["reason"], "message_prefix");
+        assert_eq!(diff["index"], 1);
+    }
+
+    #[test]
+    fn reordered_json_keys_invalidate_snapshot_cache_and_match_fresh_snapshot() {
+        let mut args_ab = Map::new();
+        args_ab.insert("alpha".into(), json!(1));
+        args_ab.insert("beta".into(), json!(2));
+        let mut args_ba = Map::new();
+        args_ba.insert("beta".into(), json!(2));
+        args_ba.insert("alpha".into(), json!(1));
+        let val_ab = Value::Object(args_ab);
+        let val_ba = Value::Object(args_ba);
+        assert_eq!(val_ab, val_ba, "serde_json::Value::PartialEq ignores object key order");
+
+        let mut assistant = Message::new(Role::Assistant, Content::Text("calling".into()));
+        assistant.tool_calls = vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: val_ab, native_type: None }];
+        let mut msgs = vec![Message::new(Role::User, Content::Text("go".into())), assistant];
+
+        let mut cache = SnapshotCache::default();
+        TEST_DIGEST_CALLS.with(|c| c.set(0));
+        let s1 = snapshot_with_cache::<()>(&mut cache, &msgs, &[], &[], "anthropic", "m");
+        assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 2);
+        assert_eq!(s1, snapshot::<()>(&msgs, &[], &[], "anthropic", "m"));
+
+        msgs[1].tool_calls[0].arguments = val_ba;
+        TEST_DIGEST_CALLS.with(|c| c.set(0));
+        let s2 = snapshot_with_cache::<()>(&mut cache, &msgs, &[], &[], "anthropic", "m");
+        assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 1, "reordered JSON keys must trigger digest recomputation");
+        assert_eq!(s2, snapshot::<()>(&msgs, &[], &[], "anthropic", "m"));
+        assert_ne!(s1.message_hashes[1], s2.message_hashes[1]);
+    }
+
+    #[test]
+    fn settled_snapshot_cache_enforces_byte_budget_and_skips_oversized_entries() {
+        let make_entry = |tag: &str, approx_bytes: usize| {
+            let msg = Arc::new(Message::new(Role::User, Content::Text(tag.into())));
+            let hash = format!("hash-{tag}");
+            SettledSnapshotEntry { entries: Arc::from(vec![(msg, hash, approx_bytes)]), approx_bytes }
+        };
+
+        let mut caches = VecDeque::new();
+        insert_settled_snapshot(&mut caches, make_entry("huge", 2_000), 8, 1_000);
+        assert!(caches.is_empty());
+
+        insert_settled_snapshot(&mut caches, make_entry("s1", 400), 8, 1_000);
+        insert_settled_snapshot(&mut caches, make_entry("s2", 400), 8, 1_000);
+        insert_settled_snapshot(&mut caches, make_entry("s3", 400), 8, 1_000);
+        assert_eq!(caches.len(), 2);
+        let total: usize = caches.iter().map(|c| c.approx_bytes).sum();
+        assert!(total <= 1_000, "retained bytes {total} exceeded budget");
+        assert_eq!(caches[0].entries[0].1, "hash-s3");
+        assert_eq!(caches[1].entries[0].1, "hash-s2");
     }
 }

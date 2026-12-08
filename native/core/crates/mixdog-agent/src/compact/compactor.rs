@@ -208,6 +208,13 @@ impl FreshCompactor {
             latest_user_prefix: request.latest_user_prefix.to_owned(),
         }
     }
+    async fn prepare_checked(&self, messages: &[AgentMessage]) -> bool {
+        if messages.iter().any(|m| matches!(m.message.content, mixdog_core_api::domain::provider::Content::Parts(_))) {
+            self.parts.media.prepare(messages).await.is_ok()
+        } else {
+            true
+        }
+    }
 }
 
 #[async_trait]
@@ -233,14 +240,22 @@ impl Compactor for FreshCompactor {
     }
 
     async fn prepare(&self, messages: &[AgentMessage]) {
-        let _ = self.parts.media.prepare(messages).await;
+        let _ = self.prepare_checked(messages).await;
+    }
+
+    fn can_memoize_irreducible(&self) -> bool {
+        true
     }
 
     /// Compares like-for-like local estimates using the actual rules; no
     /// model call and no archive write. A summary reserves its output ceiling
     /// instead of assuming a compression ratio.
     async fn reduces(&self, request: &CompactRequest<'_>) -> bool {
-        self.prepare(request.messages).await;
+        self.reduces_checked(request).await.unwrap_or(false)
+    }
+
+    async fn reduces_checked(&self, request: &CompactRequest<'_>) -> Result<bool, ()> {
+        let prepared = self.prepare_checked(request.messages).await;
         let meter = self.parts.meter();
         let summary_triggered = match self.summary.as_ref() {
             Some(summary) => summary.triggered(request.messages).await,
@@ -251,9 +266,13 @@ impl Compactor for FreshCompactor {
         match fresh_context_compact_messages_with_skills(&ctx, request.messages, request.budget_tokens, &options, self.parts.skills.as_deref()).await {
             Ok(result) => {
                 let after = meter.compact_messages(&result.messages) + if summary_triggered { SUMMARY_OUTPUT_TOKENS } else { 0 };
-                after < meter.compact_messages(request.messages)
+                let reduces = after < meter.compact_messages(request.messages);
+                if !reduces && !prepared {
+                    return Err(());
+                }
+                Ok(reduces)
             }
-            Err(_) => false,
+            Err(_) => Err(()),
         }
     }
 

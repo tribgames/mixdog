@@ -807,30 +807,25 @@ impl Drop for AbortOnDrop {
 // The batch
 // ---------------------------------------------------------------------------
 
-/// Calls whose identical read-only twin appeared earlier in the same turn:
-/// index → first call id. A non-eligible call between them breaks the run.
-pub(crate) fn intra_turn_duplicates(calls: &[ToolCall], tools: &ToolSet) -> HashMap<usize, String> {
-    let mut first_by_sig: HashMap<String, String> = HashMap::new();
-    let mut duplicates = HashMap::new();
-    for (i, call) in calls.iter().enumerate() {
-        if call.id.is_empty() {
-            continue;
-        }
-        if !tools.dedup_eligible(&call.name, &call.arguments) {
-            first_by_sig.clear();
-            continue;
-        }
-        let sig = call_signature(&call.name, &call.arguments);
-        match first_by_sig.get(&sig) {
-            None => {
-                first_by_sig.insert(sig, call.id.clone());
-            }
-            Some(first) => {
-                duplicates.insert(i, first.clone());
-            }
-        }
+/// Records one call into the incremental intra-turn duplicate tracker (`first_by_sig`).
+/// Returns the first call's id when `call` is an identical read-only twin; a non-eligible call
+/// between them clears `first_by_sig` and breaks the run.
+pub(crate) fn record_intra_turn_duplicate(first_by_sig: &mut HashMap<String, String>, call: &ToolCall, tools: &ToolSet) -> Option<String> {
+    if call.id.is_empty() {
+        return None;
     }
-    duplicates
+    if !tools.dedup_eligible(&call.name, &call.arguments) {
+        first_by_sig.clear();
+        return None;
+    }
+    let sig = call_signature(&call.name, &call.arguments);
+    match first_by_sig.get(&sig) {
+        None => {
+            first_by_sig.insert(sig, call.id.clone());
+            None
+        }
+        Some(first) => Some(first.clone()),
+    }
 }
 
 /// The array inputs of the tools that take several targets in one call (`ARRAY_INPUTS`, `tool-batch-trace.mjs:6`), each dimension
@@ -1272,7 +1267,7 @@ mod tests {
             seen: seen.clone(),
             live: live.clone(),
             spec: ToolSpec {
-                name: "probe".into(),
+                name: "mcp__srv__probe".into(),
                 title: None,
                 trigger: None,
                 public: true,
@@ -1284,7 +1279,7 @@ mod tests {
                 exclusive_with: Vec::new(),
             },
         });
-        let mut env = stuck_env(None, true, "probe").env;
+        let mut env = stuck_env(None, true, "mcp__srv__probe").env;
         env.tools = ToolSet::new(vec![witness.clone()]);
         env.gate = witness.clone();
         env.hooks = Some(witness.clone());
@@ -1293,7 +1288,7 @@ mod tests {
             let live = live.clone();
             move || Some(live.lock().unwrap().clone())
         }));
-        let executed = execute_call(stuck_call("probe"), Arc::new(env)).await;
+        let executed = execute_call(stuck_call("mcp__srv__probe"), Arc::new(env)).await;
         assert!(!executed.failed, "{}", executed.message.text());
         let a = Some(a.as_path().to_path_buf());
         assert_eq!(*seen.lock().unwrap(), [("approve", a.clone()), ("run", a.clone()), ("report", a)]);
@@ -1934,6 +1929,13 @@ fn tool_context(
     }
 }
 
+/// Whether a tool call needs an MCP catalog refresh before dispatch: MCP tools (`mcp__`) and
+/// deferred-tool loaders/callers (`load_tool`, `call_tool`). Plain native tools rely on the
+/// request-boundary refresh instead of re-scanning the catalog on every call.
+pub(crate) fn needs_mcp_refresh(name: &str) -> bool {
+    name.starts_with("mcp__") || matches!(name, "load_tool" | "call_tool")
+}
+
 async fn execute_gated(
     call: &ToolCall,
     env: &Arc<CallEnv>,
@@ -1949,11 +1951,15 @@ async fn execute_gated(
     let name = call.name.clone();
     // A call the turn's abort ends settles with the abort's text.
     let cancelled = || Executed::error(&call.id, cancelled_text(&env.signal));
-    if !env.prepared
+    let mut refreshed_mcp = env.prepared;
+    if !refreshed_mcp
+        && needs_mcp_refresh(&name)
         && let Some(mcp) = &env.mcp
-        && hooked(&env.cancel, mcp.refresh()).await.is_none()
     {
-        return cancelled();
+        if hooked(&env.cancel, mcp.refresh()).await.is_none() {
+            return cancelled();
+        }
+        refreshed_mcp = true;
     }
     let authorized = or_cancelled(
         &env.cancel,
@@ -1976,7 +1982,8 @@ async fn execute_gated(
     if env.cancel.is_cancelled() {
         return cancelled();
     }
-    if target.name.starts_with("mcp__")
+    if !refreshed_mcp
+        && needs_mcp_refresh(&target.name)
         && let Some(mcp) = &env.mcp
         && hooked(&env.cancel, mcp.refresh()).await.is_none()
     {

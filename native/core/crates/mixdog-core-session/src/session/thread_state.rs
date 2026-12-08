@@ -2,6 +2,34 @@
 
 use std::sync::Arc;
 
+/// Keeps a thread from being idle-evicted while a record read or patch is in flight.
+struct RecordHold {
+    handle: Arc<super::SessionHandle>,
+    opened_cold: bool,
+}
+
+impl RecordHold {
+    fn new(handle: Arc<super::SessionHandle>, opened_cold: bool) -> Self {
+        handle.cell.retention.pin();
+        Self { handle, opened_cold }
+    }
+
+    async fn finish(self, directory: &SessionDirectory) {
+        let handle = self.handle.clone();
+        let opened_cold = self.opened_cold;
+        drop(self);
+        if opened_cold {
+            directory.release_cold(&handle).await;
+        }
+    }
+}
+
+impl Drop for RecordHold {
+    fn drop(&mut self) {
+        self.handle.cell.retention.unpin();
+    }
+}
+
 use async_trait::async_trait;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::Reply;
@@ -32,39 +60,53 @@ use mixdog_core_ports::ports::threads::port_error;
 impl SessionDirectory {
     /// Applies `update` to the header of `thread` on its actor, the header's only writer: the
     /// change is computed from the header as it stands there and is the next record, so a
-    /// concurrent write is neither lost nor raced. Opens the thread as the ports' reads do.
+    /// concurrent write is neither lost nor raced. Opens the thread for its record alone and
+    /// releases it again when this call loaded it cold.
     pub async fn update_header(&self, thread: &ThreadId, update: HeaderUpdate) -> Result<(), CoreError> {
-        self.submit_header_update(thread, update).await?.durable().await
+        let (pending, hold) = self.submit_header_update_inner(thread, update).await?;
+        let result = pending.durable().await;
+        hold.finish(self).await;
+        result
     }
 
     /// [`Self::update_header`] split at the actor's mailbox: resolves once the update is accepted into the inbox (queued
     /// behind whatever the actor is doing), and the returned handle resolves once the change is durable. Lets a caller
     /// know a write is queued before it releases what the actor waits on.
     pub async fn submit_header_update(&self, thread: &ThreadId, update: HeaderUpdate) -> Result<PendingHeaderUpdate, CoreError> {
+        Ok(self.submit_header_update_inner(thread, update).await?.0)
+    }
+
+    async fn submit_header_update_inner(&self, thread: &ThreadId, update: HeaderUpdate) -> Result<(PendingHeaderUpdate, RecordHold), CoreError> {
         let ctx = CallContext::internal("ports");
-        let handle = self.open_handle(thread, &ctx).await?;
+        let (handle, opened_cold) = self.open_for_record(thread, &ctx).await?;
+        let hold = RecordHold::new(handle, opened_cold);
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle
-            .inbox
-            .send(super::actor::Inbox::UpdateHeader { update, tx })
-            .await
-            .map_err(|_| CoreError::Internal { incident_id: "header-update-closed".into() })?;
-        Ok(PendingHeaderUpdate(rx))
+        if hold.handle.inbox.send(super::actor::Inbox::UpdateHeader { update, tx }).await.is_err() {
+            hold.finish(self).await;
+            return Err(CoreError::Internal { incident_id: "header-update-closed".into() });
+        }
+        Ok((PendingHeaderUpdate(rx), hold))
     }
 
     /// [`Self::update_header`] over a step that awaits its outside reads on the actor: the actor handles nothing else
     /// while it waits, so every other header write queues behind this one.
     pub async fn update_header_awaiting(&self, thread: &ThreadId, update: super::actor::AwaitingHeaderUpdate) -> Result<(), CoreError> {
         let ctx = CallContext::internal("ports");
-        let handle = self.open_handle(thread, &ctx).await?;
+        let (handle, opened_cold) = self.open_for_record(thread, &ctx).await?;
+        let hold = RecordHold::new(handle, opened_cold);
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle
+        let sent = hold
+            .handle
             .inbox
             .send(super::actor::Inbox::UpdateHeaderAwaiting { update, tx })
             .await
-            .map_err(|_| CoreError::Internal { incident_id: "header-update-closed".into() })?;
-        rx.await.map_err(|_| CoreError::Internal { incident_id: "header-update-dropped".into() })??;
-        Ok(())
+            .map_err(|_| CoreError::Internal { incident_id: "header-update-closed".into() });
+        let result = match sent {
+            Ok(()) => rx.await.map_err(|_| CoreError::Internal { incident_id: "header-update-dropped".into() }).and_then(|inner| inner.map(|_| ())),
+            Err(error) => Err(error),
+        };
+        hold.finish(self).await;
+        result
     }
 }
 
@@ -95,13 +137,24 @@ impl SessionThreads {
         Self { directory }
     }
 
-    async fn call(&self, thread: &ThreadId, method: &'static str, params: Value) -> Result<Value, PortError> {
-        let ctx = CallContext::internal("ports");
-        let handle = self.directory.open_handle(thread, &ctx).await.map_err(port_error)?;
+    async fn request_on(handle: &super::SessionHandle, method: &'static str, params: Value, ctx: CallContext) -> Result<Value, PortError> {
         let reply = handle.request(CoreRequest { method: Method(method), params, op: None, ctx }).await.map_err(port_error)?;
         match reply {
             Reply::Value(value) => Ok(value),
             Reply::Subscribe(_) => Err(PortError::Failed { capability: "session".into(), message: format!("{method} subscribed") }),
+        }
+    }
+
+    async fn call_record(&self, thread: &ThreadId, method: &'static str, params: Value) -> Result<(Value, RecordHold), PortError> {
+        let ctx = CallContext::internal("ports");
+        let (handle, opened_cold) = self.directory.open_for_record(thread, &ctx).await.map_err(port_error)?;
+        let hold = RecordHold::new(handle, opened_cold);
+        match Self::request_on(&hold.handle, method, params, ctx).await {
+            Ok(value) => Ok((value, hold)),
+            Err(error) => {
+                hold.finish(&self.directory).await;
+                Err(error)
+            }
         }
     }
 
@@ -116,20 +169,29 @@ impl SessionThreads {
         unset: Vec<String>,
     ) -> Result<super::close::Saved, PortError> {
         let params = json!({ "threadId": thread, "expectedGeneration": expected_generation, "set": set, "unset": unset });
-        loop {
-            let reply = match self.call(thread, "thread/header/patch", params.clone()).await {
-                Ok(reply) => reply,
+        let mut cold_handle: Option<Arc<super::SessionHandle>> = None;
+        let result = loop {
+            let (reply, hold) = match self.call_record(thread, "thread/header/patch", params.clone()).await {
+                Ok(pair) => pair,
                 // A deleted session's late save is fenced (`deleteSession(id, { fenceWrites: true })`): dropped.
-                Err(PortError::NotFound { .. }) => return Ok(super::close::Saved::Dropped),
-                Err(error) => return Err(error),
+                Err(PortError::NotFound { .. }) => break Ok(super::close::Saved::Dropped),
+                Err(error) => break Err(error),
             };
+            if hold.opened_cold {
+                cold_handle = Some(hold.handle.clone());
+            }
+            drop(hold);
             if reply.get("dropped") == Some(&Value::Bool(true)) {
-                return Ok(super::close::Saved::Dropped);
+                break Ok(super::close::Saved::Dropped);
             }
             if reply.get("conflict").is_none() {
-                return Ok(super::close::Saved::Written);
+                break Ok(super::close::Saved::Written);
             }
+        };
+        if let Some(handle) = cold_handle {
+            self.directory.release_cold(&handle).await;
         }
+        result
     }
 }
 
@@ -199,7 +261,8 @@ impl ThreadState for SessionThreads {
         if let Some(header) = self.directory.listed_header(thread).await {
             return Ok(header);
         }
-        let value = self.call(thread, "thread/header/read", json!({ "threadId": thread })).await?;
+        let (value, hold) = self.call_record(thread, "thread/header/read", json!({ "threadId": thread })).await?;
+        hold.finish(&self.directory).await;
         Ok(value.get("header").and_then(Value::as_object).cloned().unwrap_or_default())
     }
 
@@ -216,8 +279,10 @@ impl ThreadState for SessionThreads {
     /// Answered once the change is durable and in the index, so every read after the answer — the Agents pool's worker
     /// rows among them — sees it (Node's write is the file every later listing reads).
     async fn patch_header(&self, thread: &ThreadId, set: Map<String, Value>, unset: Vec<String>) -> Result<(), PortError> {
-        self.call(thread, "thread/header/patch", json!({ "threadId": thread, "set": set, "unset": unset })).await?;
-        self.directory.deps().store.indexed(thread).await.map_err(port_error)
+        let (_, hold) = self.call_record(thread, "thread/header/patch", json!({ "threadId": thread, "set": set, "unset": unset })).await?;
+        let indexed = self.directory.deps().store.indexed(thread).await.map_err(port_error);
+        hold.finish(&self.directory).await;
+        indexed
     }
 
     async fn patch_header_if(
@@ -227,8 +292,11 @@ impl ThreadState for SessionThreads {
         set: Map<String, Value>,
         unset: Vec<String>,
     ) -> Result<Option<Map<String, Value>>, PortError> {
-        let reply = self.call(thread, "thread/header/patch", json!({ "threadId": thread, "expect": expect, "set": set, "unset": unset })).await?;
-        self.directory.deps().store.indexed(thread).await.map_err(port_error)?;
+        let (reply, hold) =
+            self.call_record(thread, "thread/header/patch", json!({ "threadId": thread, "expect": expect, "set": set, "unset": unset })).await?;
+        let indexed = self.directory.deps().store.indexed(thread).await.map_err(port_error);
+        hold.finish(&self.directory).await;
+        indexed?;
         Ok(reply.get("conflict").and_then(Value::as_object).cloned())
     }
 
@@ -246,11 +314,14 @@ impl ThreadState for SessionThreads {
             RunFence::Idle => params["whileIdle"] = json!(true),
             RunFence::Turn(turn) => params["whileTurn"] = json!(turn),
         }
-        let reply = self.call(thread, "thread/header/patch", params).await?;
+        let (reply, hold) = self.call_record(thread, "thread/header/patch", params).await?;
         if reply.get("moved") == Some(&Value::Bool(true)) {
+            hold.finish(&self.directory).await;
             return Ok(FencedPatch::Moved);
         }
-        self.directory.deps().store.indexed(thread).await.map_err(port_error)?;
+        let indexed = self.directory.deps().store.indexed(thread).await.map_err(port_error);
+        hold.finish(&self.directory).await;
+        indexed?;
         Ok(reply.get("conflict").and_then(Value::as_object).cloned().map_or(FencedPatch::Written, FencedPatch::Conflict))
     }
 
@@ -273,17 +344,23 @@ impl ThreadState for SessionThreads {
         let ctx = CallContext::internal("ports");
         let HeaderWrite { operation, incarnation, expect, set, unset, attempt } = write;
         let first = attempt == Attempt::First;
-        let handle = match self.directory.open_handle(thread, &ctx).await {
-            Ok(handle) => handle,
+        let (handle, opened_cold) = match self.directory.open_for_record(thread, &ctx).await {
+            Ok(opened) => opened,
             Err(error) if first => return HeaderStored::Refused(format!("{error:?}")),
             Err(error) => return HeaderStored::Indeterminate(format!("the session could not be opened to ask: {error:?}")),
         };
-        if !first && let Err(error) = handle.storage_reconciled().await {
+        let hold = RecordHold::new(handle, opened_cold);
+        if !first && let Err(error) = hold.handle.storage_reconciled().await {
             return HeaderStored::Indeterminate(format!("the log's unknown outcome is not settled: {error:?}"));
         }
         let params = json!({ "threadId": thread, "set": set, "unset": unset, "incarnation": incarnation, "expect": expect });
         let op = Some(mixdog_core_api::ids::OpId::from(operation));
-        stored_answer(attempt, handle.stored_patch(CoreRequest { method: Method("thread/header/patch"), params, op, ctx }, attempt).await)
+        let answer = stored_answer(attempt, hold.handle.stored_patch(CoreRequest { method: Method("thread/header/patch"), params, op, ctx }, attempt).await);
+        // An indeterminate write may be immediately followed by `Attempt::Settle` and holds unsettled durability state.
+        if !matches!(answer, HeaderStored::Indeterminate(_)) {
+            hold.finish(&self.directory).await;
+        }
+        answer
     }
 
     fn log_identity(&self, thread: &ThreadId) -> Option<String> {
@@ -293,8 +370,11 @@ impl ThreadState for SessionThreads {
     /// Asked of the thread's actor, which answers from the header as it projects it: no record is written and neither
     /// the published header nor the index is read, so a thread whose projection failed is answered like any other.
     async fn held_fields(&self, thread: &ThreadId, keys: &'static [&'static str]) -> Result<Map<String, Value>, PortError> {
-        let handle = self.directory.open_handle(thread, &CallContext::internal("ports")).await.map_err(port_error)?;
-        handle.held_fields(keys).await.map_err(port_error)
+        let (handle, opened_cold) = self.directory.open_for_record(thread, &CallContext::internal("ports")).await.map_err(port_error)?;
+        let hold = RecordHold::new(handle, opened_cold);
+        let result = hold.handle.held_fields(keys).await.map_err(port_error);
+        hold.finish(&self.directory).await;
+        result
     }
 }
 
@@ -308,13 +388,17 @@ impl HeaderUpdates for SessionThreads {
 #[async_trait]
 impl ThreadMessages for SessionThreads {
     async fn messages(&self, thread: &ThreadId) -> Result<Vec<Value>, PortError> {
-        let value = self.call(thread, "thread/messages/read", json!({ "threadId": thread })).await?;
+        let (value, hold) = self.call_record(thread, "thread/messages/read", json!({ "threadId": thread })).await?;
+        hold.finish(&self.directory).await;
         Ok(value.get("messages").and_then(Value::as_array).cloned().unwrap_or_default())
     }
 
     async fn messages_until(&self, thread: &ThreadId, wanted: &(dyn for<'v> Fn(&'v Value) -> bool + Sync)) -> Result<Vec<Value>, PortError> {
         let ctx = CallContext::internal("ports");
-        let handle = self.directory.open_handle(thread, &ctx).await.map_err(port_error)?;
-        handle.model_messages(Some(wanted)).await.map_err(port_error)
+        let (handle, opened_cold) = self.directory.open_for_record(thread, &ctx).await.map_err(port_error)?;
+        let hold = RecordHold::new(handle, opened_cold);
+        let result = hold.handle.model_messages(Some(wanted)).await.map_err(port_error);
+        hold.finish(&self.directory).await;
+        result
     }
 }

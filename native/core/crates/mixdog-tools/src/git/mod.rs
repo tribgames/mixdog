@@ -51,6 +51,9 @@ use self::run::append_text;
 use self::run::command_result;
 use self::run::fail;
 use self::run::lock_wait_note;
+use self::run::SkippedUntracked;
+use self::run::present_stdout;
+use self::run::push_text;
 use self::run::u16len;
 use self::stage::SnapshotPlan;
 use self::worktree::Env;
@@ -372,48 +375,110 @@ fn staged_summary(changes: &[stage::Change]) -> Object {
     out
 }
 
+const UNTRACKED_DIFF_CONCURRENCY: usize = 8;
+
+fn add_presented_size(plan: &Plan, chunk: &str, lines: &mut usize, chars: &mut usize) {
+    if chunk.is_empty() {
+        return;
+    }
+    let shown = present_stdout(plan, chunk);
+    *lines += shown.split_inclusive('\n').count();
+    *chars += u16len(&shown);
+}
+
+fn cap_exceeded(cap: Cap, lines: usize, chars: usize) -> bool {
+    lines > cap.lines || chars > cap.chars
+}
+
 /// A stage applies the text of this diff, so a diff with bytes that are not UTF-8 is shown but
 /// never staged by id. Untracked files are appended as new-file patches.
-async fn run_stageable_diff(runner: &Runner<'_>, plan: &Plan, argv: &[String], repo: &Path) -> GitRun {
+async fn run_stageable_diff(runner: &Runner<'_>, plan: &Plan, argv: &[String], repo: &Path, early_cap: Option<Cap>) -> GitRun {
     let mut result = runner.run(plan, argv, true).await;
     if !result.succeeded() {
         return result;
     }
-    result.not_utf8 = std::str::from_utf8(&result.stdout).is_err();
-    result.stdout = result.out().into_bytes();
-    result.stderr = result.err().into_bytes();
+    let mut stdout = match String::from_utf8(std::mem::take(&mut result.stdout)) {
+        Ok(s) => s,
+        Err(err) => {
+            result.not_utf8 = true;
+            String::from_utf8_lossy(err.as_bytes()).into_owned()
+        }
+    };
+    let mut stderr = match String::from_utf8(std::mem::take(&mut result.stderr)) {
+        Ok(s) => s,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    };
+    let (mut shown_lines, mut shown_chars) = (0usize, 0usize);
+    if let Some(cap) = early_cap {
+        add_presented_size(plan, &stdout, &mut shown_lines, &mut shown_chars);
+        if cap_exceeded(cap, shown_lines, shown_chars) {
+            result.skipped_untracked = Some(SkippedUntracked::Unchecked);
+            result.stdout = stdout.into_bytes();
+            result.stderr = stderr.into_bytes();
+            return result;
+        }
+    }
     let mut ls = strings(&["ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--"]);
     ls.extend(plan.args.iter().skip(1).cloned());
     let untracked = runner.run(plan, &ls, true).await;
     if !untracked.succeeded() {
         return untracked;
     }
-    for path in untracked.out().split('\0').filter(|p| !p.is_empty()) {
-        let argv = strings(&[
-            "diff",
-            "--no-index",
-            "--binary",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "--",
-            "/dev/null",
-            path,
-        ]);
-        let added = runner.run_in(repo, &plan.global_args, &argv, true).await;
-        // --no-index uses exit 1 for a successfully produced patch.
-        let produced = added.error.is_none() && (added.code == Some(0) || added.code == Some(1));
-        if !produced {
-            return added;
+    let untracked_out = untracked.out();
+    let paths: Vec<&str> = untracked_out.split('\0').filter(|p| !p.is_empty()).collect();
+    let mut processed = 0usize;
+    'chunks: for chunk in paths.chunks(UNTRACKED_DIFF_CONCURRENCY) {
+        if let Some(cap) = early_cap
+            && cap_exceeded(cap, shown_lines, shown_chars)
+        {
+            break;
         }
-        if std::str::from_utf8(&added.stdout).is_err() {
-            result.not_utf8 = true;
+        let runs = futures::future::join_all(chunk.iter().map(|path| {
+            let argv = strings(&[
+                "diff",
+                "--no-index",
+                "--binary",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--",
+                "/dev/null",
+                path,
+            ]);
+            async move { runner.run_in(repo, &plan.global_args, &argv, true).await }
+        }))
+        .await;
+        let extra_out: usize = runs.iter().map(|r| r.stdout.len() + usize::from(!r.stdout.is_empty())).sum();
+        stdout.reserve(extra_out);
+        for added in runs {
+            // --no-index uses exit 1 for a successfully produced patch.
+            let produced = added.error.is_none() && (added.code == Some(0) || added.code == Some(1));
+            if !produced {
+                return added;
+            }
+            if std::str::from_utf8(&added.stdout).is_err() {
+                result.not_utf8 = true;
+            }
+            let added_out = String::from_utf8_lossy(&added.stdout);
+            push_text(&mut stdout, &added_out);
+            let added_err = String::from_utf8_lossy(&added.stderr);
+            push_text(&mut stderr, &added_err);
+            processed += 1;
+            if let Some(cap) = early_cap {
+                add_presented_size(plan, &added_out, &mut shown_lines, &mut shown_chars);
+                if cap_exceeded(cap, shown_lines, shown_chars) {
+                    break 'chunks;
+                }
+            }
         }
-        result.stdout = append_text(&result.out(), &added.out()).into_bytes();
-        result.stderr = append_text(&result.err(), &added.err()).into_bytes();
     }
+    if processed < paths.len() {
+        result.skipped_untracked = Some(SkippedUntracked::Count(paths.len() - processed));
+    }
+    result.stdout = stdout.into_bytes();
+    result.stderr = stderr.into_bytes();
     result
 }
 
@@ -578,11 +643,16 @@ async fn run_in_repository(call: &CallEnv<'_>, input: &Object, plan: &Plan, repo
 /// A read takes no lock, so it never waits behind another read or a write.
 async fn run_read(call: &CallEnv<'_>, input: &Object, plan: &Plan, repo: &Path, argv: &[String], stageable_request: bool, cap: Cap) -> Rendered {
     let runner = call.runner;
-    let result = if stageable_request { run_stageable_diff(runner, plan, argv, repo).await } else { runner.run(plan, argv, true).await };
+    let include_stage_ids = stageable_request && input.get("include_stage_ids") == Some(&json!(true));
+    let result = if stageable_request {
+        run_stageable_diff(runner, plan, argv, repo, (!include_stage_ids).then_some(cap)).await
+    } else {
+        runner.run(plan, argv, true).await
+    };
     if !result.succeeded() {
         return command_result(plan, &result, cap);
     }
-    if stageable_request && input.get("include_stage_ids") == Some(&json!(true)) {
+    if include_stage_ids {
         if result.not_utf8 {
             let mut rendered = command_result(plan, &result, cap);
             rendered.text = append_text(&rendered.text, NOT_UTF8_STAGE_NOTE);
@@ -716,7 +786,7 @@ async fn execute_git_stage(locks: &Arc<RepoLocks>, runner: &Runner<'_>, input: &
         }
         ok(data)
     };
-    let current = run_stageable_diff(runner, &base_plan, &snapshot.argv, &repo).await;
+    let current = run_stageable_diff(runner, &base_plan, &snapshot.argv, &repo, None).await;
     if !current.succeeded() {
         return noted(command_result(&base_plan, &current, limit).text, None);
     }

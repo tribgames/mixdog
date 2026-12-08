@@ -112,6 +112,32 @@ impl ModelVision for OutsideVision {
     }
 }
 
+/// Vision capability for an outside-agent turn: prefers the ACP agent's actual `promptCapabilities.image`
+/// capability (live from [`OutsideAgents::supports_images`] or persisted in `header["acpSession"]["images"]`)
+/// so `read` PDF image-vs-OCR selection matches ACP image delivery, falling back to `fallback` when no
+/// ACP capability is reported.
+pub(super) struct OutsideSessionVision {
+    pub(super) agents: Arc<dyn OutsideAgents>,
+    pub(super) parts: Arc<dyn RunParts>,
+    pub(super) thread: ThreadId,
+    pub(super) header: Header,
+    pub(super) fallback: Arc<dyn ModelVision>,
+}
+
+impl ModelVision for OutsideSessionVision {
+    fn sees_images(&self, provider: &str, model: &str) -> bool {
+        let live = self.parts.live_header(&self.thread);
+        let header = live.as_ref().unwrap_or(&self.header);
+        if let Some(supports) = self.agents.supports_images(&self.thread, header) {
+            return supports;
+        }
+        if let Some(supports) = header.get(mixdog_core_session::session::turn_ops::AGENT_SESSION).and_then(|s| s.get("images")).and_then(Value::as_bool) {
+            return supports;
+        }
+        self.fallback.sees_images(provider, model)
+    }
+}
+
 fn limits_from_header(header: &Header, now_ms: i64) -> Option<TurnLimits> {
     let obj = header.get("turnLimits").and_then(Value::as_object);
     let max_tool_calls = obj.and_then(|o| o.get("maxToolCalls")).or_else(|| header.get("maxToolCalls")).and_then(Value::as_u64).filter(|n| *n > 0);
@@ -309,6 +335,11 @@ pub trait OutsideAgents: Send + Sync + 'static {
     /// authentication failure.
     fn signed_out(&self, _header: &Header) -> bool {
         false
+    }
+    /// Whether the outside agent's active session accepts image inputs (for ACP, `promptCapabilities.image`).
+    /// `None` when no live capability has been established.
+    fn supports_images(&self, _thread: &ThreadId, _header: &Header) -> Option<bool> {
+        None
     }
     /// The input row `input` is something to tell the agent. One that is not (the turn of a reply the agent began on
     /// its own) is sent to nobody, so it carries no reminders.
@@ -1475,7 +1506,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
         }
     }
     let limits = limits.or_else(|| limits_from_header(&header, clock.now_ms()));
-    let vision: Arc<dyn ModelVision> = match vision {
+    let fallback_vision: Arc<dyn ModelVision> = match vision {
         Some(inner) => Arc::new(BoundVision {
             inner,
             provider: header.get("provider").and_then(Value::as_str).unwrap_or_default().to_owned(),
@@ -1483,6 +1514,13 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
         }),
         None => Arc::new(OutsideVision::from_header(&header)),
     };
+    let vision: Arc<dyn ModelVision> = Arc::new(OutsideSessionVision {
+        agents: agents.clone(),
+        parts: parts.clone(),
+        thread: thread.clone(),
+        header: header.clone(),
+        fallback: fallback_vision,
+    });
     let thread_mcp: Arc<dyn mixdog_agent::env::McpCatalog> = Arc::new(ThreadMcp { parts: parts.clone(), thread: thread.clone(), surface });
     let header_model = header.get("model").and_then(Value::as_str).unwrap_or_default();
     let calls = Arc::new(
@@ -1713,7 +1751,16 @@ async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, 
         OutsidePromptPermit { permit: pending.permit, on_flushed }
     });
     let prompt_input = match state.tail_reminder.text(&state.model).filter(|_| state.prompts_turn) {
-        Some(tail) => append_text_to_input(&state.current_input, &tail),
+        Some(tail) => {
+            let mut with_tail = append_text_to_input(&state.current_input, &tail);
+            if let Some(obj) = with_tail.as_object_mut() {
+                let meta = obj.entry("meta").or_insert_with(|| json!({}));
+                if let Some(meta_obj) = meta.as_object_mut() {
+                    meta_obj.insert("tailReminder".into(), json!(tail));
+                }
+            }
+            with_tail
+        }
         None => state.current_input.clone(),
     };
     let pre_progress = state.progress.borrow().snapshot(state.clock.now_ms());

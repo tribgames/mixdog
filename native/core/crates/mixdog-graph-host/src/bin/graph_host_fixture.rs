@@ -22,6 +22,8 @@ use std::sync::Arc;
 use std::sync::Condvar;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use mixdog_graph_host::frame;
 use mixdog_graph_host::wire::Answer;
@@ -101,6 +103,8 @@ struct Fixture {
     hold_forget: bool,
     seen: Mutex<Vec<String>>,
     noticed: Condvar,
+    cancel_state: Mutex<u64>,
+    cancel_wake: Condvar,
 }
 
 impl Fixture {
@@ -119,9 +123,22 @@ impl Fixture {
 
 impl Handler for Fixture {
     fn query(&self, query: Query) -> Result<Answer, Rejection> {
+        self.query_cancellable(query, &Arc::new(AtomicBool::new(false)))
+    }
+
+    fn query_cancellable(&self, query: Query, cancelled: &Arc<AtomicBool>) -> Result<Answer, Rejection> {
         match query.args.get("do").and_then(Value::as_str).unwrap_or("echo") {
             "block" => {
-                wait_at(self.barrier.as_deref(), "query");
+                let point = query.args.get("point").and_then(Value::as_str).unwrap_or("query");
+                wait_at(self.barrier.as_deref(), point);
+                Ok(self.echo(&query))
+            }
+            "wait-cancel" => {
+                let mut state = self.cancel_state.lock().unwrap_or_else(PoisonError::into_inner);
+                while !cancelled.load(Ordering::Acquire) {
+                    state = self.cancel_wake.wait(state).unwrap_or_else(PoisonError::into_inner);
+                }
+                drop(state);
                 Ok(self.echo(&query))
             }
             "wait-change" => {
@@ -157,6 +174,12 @@ impl Handler for Fixture {
             }
             _ => Ok(self.echo(&query)),
         }
+    }
+
+    fn on_cancel(&self, _id: mixdog_graph_host::wire::RequestId) {
+        let mut state = self.cancel_state.lock().unwrap_or_else(PoisonError::into_inner);
+        *state = state.wrapping_add(1);
+        self.cancel_wake.notify_all();
     }
 
     fn prewarm(&self, _prewarm: Prewarm) -> Result<Warmed, WorkerFailure> {
@@ -214,6 +237,8 @@ fn main() {
         hold_forget: flag("--hold-forget"),
         seen: Mutex::new(Vec::new()),
         noticed: Condvar::new(),
+        cancel_state: Mutex::new(0),
+        cancel_wake: Condvar::new(),
     };
     std::process::exit(worker::serve(Arc::new(fixture), io::stdin().lock(), Output(sink)));
 }

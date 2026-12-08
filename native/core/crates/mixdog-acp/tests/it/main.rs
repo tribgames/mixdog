@@ -1126,6 +1126,8 @@ impl World {
             output_produced: None,
             mid_turn_compaction: None,
             defer_final: None,
+            defer_cut_short_notice: false,
+            tail_reminder: None,
             fit: mixdog_acp::mcp::in_process_fit(),
         }
     }
@@ -2711,7 +2713,10 @@ async fn a_call_whose_row_the_session_did_not_take_is_given_no_result() {
     let surface = Surface::default();
     surface.0.refuses_calls.store(true, Ordering::SeqCst);
     let end = within("the turn", world.prompt(&thread(), &surface, "hang", None, CancellationToken::new())).await;
-    assert_eq!(end, TurnEnd::Interrupted);
+    assert!(
+        matches!(end, TurnEnd::Failed { notice: Some(ref notice), .. } if notice.code == "acp-save-failed"),
+        "a refused mid-stream call commit surfaces acp-save-failed: {end:?}"
+    );
     // The call's row was never stored, so the turn's end closes no call: a result would name a call that is not there.
     let rows = surface.rows();
     assert!(rows.iter().all(|row| row["role"] != "tool"), "{rows:?}");
@@ -4888,7 +4893,14 @@ async fn a_context_at_the_sessions_trigger_is_compacted_before_the_prompt_and_th
     let surface = Surface::default();
     let end = serve(&world, &surface, Turns { summary: Some(Err("the summary route answered nothing")), due, ..Turns::default() }).await;
     assert!(completed_text(&end).starts_with("session=sess-9 resumed=true") && completed_text(&end).contains(" lead= images="), "{end:?}");
-    assert!(surface.notices().is_empty(), "{:?}", surface.notices());
+    assert!(
+        surface
+            .coded_notices()
+            .iter()
+            .any(|(_, payload)| payload.code == "acp-pre-turn-summary-failed" && payload.detail.as_deref() == Some("the summary route answered nothing")),
+        "expected coded pre-turn summary failure notice, got {:?}",
+        surface.coded_notices()
+    );
     assert_eq!(shown(&surface), ["compacting", "requesting", "Failed"]);
 
     // The summary a new session of the agent's is handed is made by the same compaction, and shows as one while it is made.
@@ -12400,11 +12412,42 @@ async fn non_self_compacting_agent_rolls_over_once_at_trigger() {
     assert_eq!(ran_tools, vec!["read".to_owned(), SLOW.to_owned(), "read".to_owned()]);
 }
 
-/// Parallel `read`-like tool results delivered to an ACP agent share one inline token budget derived from the agent's
-/// effective context window (`tool_history_budget(effective_window)`), offloading oversized results to `ArtifactStore`
-/// so their full content remains reachable on disk.
+/// ACP runtime tool delivery follows native `mixdog-agent`'s offload budget policy (per-tool thresholds and the
+/// 200,000-char aggregate batch ceiling for non-excluded tools, with context-window headroom as a safety net) rather
+/// than compaction's `tool_history_budget`:
+/// 1. Three parallel ~14 KB calls on a 256k window all stay inline without `in_flight` splitting offload.
+/// 2. Five parallel ~44 KB non-excluded (`slow`) calls (~220k chars > `MESSAGE_MAX = 200_000`) offload cleanly to
+///    `ArtifactStore` so their full content remains reachable on disk.
+/// 3. A single >50,000-char non-excluded (`slow`) result on a preset without a transport byte cap offloads cleanly.
 #[tokio::test]
-async fn parallel_read_batch_stays_within_window_derived_budget() {
+async fn parallel_tool_batch_follows_native_offload_budget_and_keeps_normal_parallel_calls_inline() {
+    // 1. Three parallel ~14 KB calls on a 256k window all stay inline without `remaining / in_flight` splitting.
+    {
+        let (world, tools) = handing_in(World::official(&[]));
+        let surface = Surface::default();
+        let artifacts = TempArtifacts::new();
+        let turns = Turns { calls: Some(tools.calls_with_artifacts(&surface, artifacts.clone())), ..Turns::default() };
+
+        let release = async {
+            world.logs("parallel-all-inflight").await;
+            tools.release.add_permits(3);
+        };
+        let (end, ()) = tokio::join!(world.ask(&surface, "parallelread 3 14336", turns), release);
+
+        let text = completed_text(&end);
+        let replies: Vec<String> = serde_json::from_str(&text).unwrap_or_else(|err| panic!("expected JSON replies ({err}): {text}"));
+        assert_eq!(replies.len(), 3, "all 3 parallel calls answered");
+        for (index, reply) in replies.iter().enumerate() {
+            assert!(!reply.contains("[tool output offloaded:"), "14 KB parallel call {index} must stay inline: {reply}");
+            assert!(
+                reply.contains(&format!("PARALLEL_MARKER_{index}")) && reply.len() >= 14_336,
+                "14 KB parallel call {index} must return full inline payload"
+            );
+        }
+    }
+
+    // 2. Five parallel ~44 KB non-excluded (`slow`) calls (~220k chars > 200k `MESSAGE_MAX`) offload cleanly on
+    //    both 256k and 64k windows, preserving full content in `ArtifactStore`.
     for (selected_window, expected_window) in [(None, 256_000_u64), (Some(64_000_u64), 64_000_u64)] {
         let (world, tools) = handing_in(World::official(&[]));
         let surface = Surface::default();
@@ -12415,15 +12458,18 @@ async fn parallel_read_batch_stays_within_window_derived_budget() {
             world.logs("parallel-all-inflight").await;
             tools.release.add_permits(5);
         };
-        let (end, ()) = tokio::join!(world.ask(&surface, "parallelread 5 32768", turns), release);
+        let (end, ()) = tokio::join!(world.ask(&surface, "parallelread 5 44000", turns), release);
 
         let text = completed_text(&end);
         let replies: Vec<String> = serde_json::from_str(&text).unwrap_or_else(|err| panic!("window={expected_window}: expected JSON replies ({err}): {text}"));
         assert_eq!(replies.len(), 5, "window={expected_window}: all 5 parallel calls answered");
 
-        let budget = mixdog_agent::compact::execution_tail::tool_history_budget(expected_window);
-        let total_tokens: u64 = replies.iter().map(|reply| mixdog_js::token_estimate::estimate_tokens(reply)).sum();
-        assert!(total_tokens <= budget, "window={expected_window}: parallel batch inline tokens {total_tokens} exceeded window-derived budget {budget}");
+        let total_chars: usize = replies.iter().map(|reply| mixdog_agent::offload::u16_len(reply)).sum();
+        assert!(
+            total_chars <= mixdog_agent::offload::MESSAGE_MAX,
+            "window={expected_window}: parallel non-excluded batch chars {total_chars} exceeded MESSAGE_MAX {}",
+            mixdog_agent::offload::MESSAGE_MAX
+        );
 
         let mut offloaded_count = 0usize;
         for (index, reply) in replies.iter().enumerate() {
@@ -12437,15 +12483,40 @@ async fn parallel_read_batch_stays_within_window_derived_budget() {
                 #[allow(clippy::disallowed_methods, reason = "test verifies persisted artifact content")]
                 let saved = std::fs::read_to_string(path).unwrap_or_else(|err| panic!("artifact {path} must be readable: {err}"));
                 assert!(
-                    saved.contains(&format!("PARALLEL_MARKER_{index}")) && saved.len() >= 32_768,
+                    saved.contains(&format!("PARALLEL_MARKER_{index}")) && saved.len() >= 44_000,
                     "window={expected_window}: artifact {path} must hold full original payload"
                 );
             }
         }
-        assert!(offloaded_count >= 1, "window={expected_window}: 5 x 32 KiB parallel batch must offload oversized replies to stay within {budget} tokens");
-        if expected_window == 64_000 {
-            assert_eq!(offloaded_count, 5, "64k window budget ({budget} tokens) must offload all five ~8k-token reads");
-        }
+        assert!(offloaded_count >= 1, "window={expected_window}: 5 x 44 KB non-excluded batch (>200k chars) must offload at least one reply");
+    }
+
+    // 3. Single >50,000-char non-excluded (`slow`) call on the CLI preset (no transport byte cap) offloads cleanly.
+    {
+        let (world, tools) = handing_in(World::new(&[]));
+        let surface = Surface::default();
+        let artifacts = TempArtifacts::new();
+        let turns = Turns { calls: Some(tools.calls_with_artifacts(&surface, artifacts.clone())), ..Turns::default() };
+
+        let release = async {
+            world.logs("parallel-all-inflight").await;
+            tools.release.add_permits(1);
+        };
+        let (end, ()) = tokio::join!(world.ask(&surface, "parallelread 1 55000", turns), release);
+
+        let text = completed_text(&end);
+        let replies: Vec<String> = serde_json::from_str(&text).unwrap_or_else(|err| panic!("expected JSON replies ({err}): {text}"));
+        assert_eq!(replies.len(), 1);
+        let reply = &replies[0];
+        assert!(reply.contains("[tool output offloaded:"), "single >50k non-excluded call must offload: {reply}");
+        let path = reply
+            .split_once("→ ")
+            .and_then(|(_, rest)| rest.split_once(" ("))
+            .map(|(path, _)| path)
+            .unwrap_or_else(|| panic!("missing artifact path in pointer: {reply}"));
+        #[allow(clippy::disallowed_methods, reason = "test verifies persisted artifact content")]
+        let saved = std::fs::read_to_string(path).unwrap_or_else(|err| panic!("artifact {path} must be readable: {err}"));
+        assert!(saved.contains("PARALLEL_MARKER_0") && saved.len() >= 55_000, "artifact must hold full >50k payload");
     }
 }
 
@@ -12609,4 +12680,147 @@ async fn acp_auth_refusal_preserves_coded_notice_and_raw_cause() {
     assert_eq!(notice.params.get("agent").map(String::as_str), Some(world.preset.label.as_str()));
     assert_eq!(notice.detail.as_deref(), Some(raw));
     assert!(refusal.message(&world.preset).contains("is signed out"), "English fallback preserved");
+}
+
+/// Defect caught: cancelling during mid-turn compaction ended the process without setting `left_behind`, leaving
+/// `SESSION_KEY` set in the header so a later turn could try to resume the session with withheld tool results.
+#[tokio::test]
+async fn mid_turn_compaction_cancel_marks_old_session_left_behind_and_unsets_header() {
+    let (world, tools) = handing_in(World::official(&[]));
+    let surface = Surface::default();
+    let cancel = CancellationToken::new();
+    let turns = Turns { stops_mid_turn_summary: Some(cancel.clone()), calls: Some(tools.calls(&surface)), auto_compact: true, ..Turns::default() };
+    let end = within(
+        "cancelled mid-turn compaction unsets session header",
+        world.serve_with(&surface, json!({ "role": "user", "content": "midcompact 260687 1048576 read shell" }), None, Some("RULES"), "default", cancel, turns),
+    )
+    .await;
+    assert!(matches!(end, TurnEnd::Interrupted), "expected TurnEnd::Interrupted, got {end:?}");
+    let unset = surface.events().into_iter().any(|event| matches!(event, Event::Header(change) if change.unset.iter().any(|k| k == SESSION_KEY)));
+    assert!(unset, "cancelling mid-turn compaction must unset SESSION_KEY via left_behind: {:?}", surface.events());
+}
+
+/// Defect caught: ACP `max_tokens` (up to 3 resume prompts) and `refusal` (1 retry) stopped immediately instead of
+/// matching native `mixdog-agent` recovery bounds and emitting `acp-stopped-early` only when exhausted.
+#[tokio::test]
+async fn cut_short_max_tokens_and_refusal_recover_within_bounds_and_surface_notice_when_exhausted() {
+    let world = World::new(&[]);
+
+    // `max_tokens` recovers within 3 retries (2 cuts -> 3rd prompt completes).
+    let surface = Surface::default();
+    let end = world.ask(&surface, "stopreason_n 2 max_tokens", Turns::default()).await;
+    assert!(matches!(&end, TurnEnd::Completed { stop_reason: Some(r), .. } if r == "end_turn"), "{end:?}");
+    assert_eq!(completed_text(&end), "part1partialrecovered");
+    assert!(
+        !surface.coded_notices().iter().any(|(_, p)| p.code == "acp-stopped-early"),
+        "recovered max_tokens must not emit acp-stopped-early: {:?}",
+        surface.coded_notices()
+    );
+
+    // `max_tokens` exhausting all 3 retries (4 cuts) surfaces `acp-stopped-early` and `max_tokens`.
+    let surface = Surface::default();
+    let end = world.ask(&surface, "stopreason_n 4 max_tokens", Turns::default()).await;
+    assert!(matches!(&end, TurnEnd::Completed { stop_reason: Some(r), .. } if r == "max_tokens"), "{end:?}");
+    assert!(
+        surface.coded_notices().iter().any(|(_, p)| p.code == "acp-stopped-early" && p.params.get("reason").map(String::as_str) == Some("max_tokens")),
+        "exhausted max_tokens must emit acp-stopped-early: {:?}",
+        surface.coded_notices()
+    );
+
+    // `refusal` recovers on its 1 retry.
+    let surface = Surface::default();
+    let end = world.ask(&surface, "stopreason_n 1 refusal", Turns::default()).await;
+    assert!(matches!(&end, TurnEnd::Completed { stop_reason: Some(r), .. } if r == "end_turn"), "{end:?}");
+    assert_eq!(completed_text(&end), "recovered");
+    assert!(
+        !surface.coded_notices().iter().any(|(_, p)| p.code == "acp-stopped-early"),
+        "recovered refusal must not emit acp-stopped-early: {:?}",
+        surface.coded_notices()
+    );
+
+    // `refusal` exhausting its 1 retry (2 refusals) surfaces `acp-stopped-early` and `refusal`.
+    let surface = Surface::default();
+    let end = world.ask(&surface, "stopreason_n 2 refusal", Turns::default()).await;
+    assert!(matches!(&end, TurnEnd::Completed { stop_reason: Some(r), .. } if r == "refusal"), "{end:?}");
+    assert!(
+        surface.coded_notices().iter().any(|(_, p)| p.code == "acp-stopped-early" && p.params.get("reason").map(String::as_str) == Some("refusal")),
+        "exhausted refusal must emit acp-stopped-early: {:?}",
+        surface.coded_notices()
+    );
+}
+
+/// Defect caught: pre-turn compaction returning `Ok(None)` emitted no `CompactStatus::NoChange` event, and
+/// `Err(...)` emitted no coded warning notice matching mid-turn compaction reporting.
+#[tokio::test]
+async fn pre_turn_compaction_reports_no_change_and_failure_notice() {
+    let due = Some(mixdog_acp::runs::Due { used: 900, trigger: 800 });
+
+    // 1. `Ok(None)` emits `CompactStatus::NoChange`.
+    let world = World::new(&[]);
+    let surface = Surface::default();
+    let end = within(
+        "pre-turn no-change",
+        world.serve_with(
+            &surface,
+            json!({ "role": "user", "content": "whoami" }),
+            Some(held("sess-9")),
+            Some("RULES"),
+            "default",
+            CancellationToken::new(),
+            Turns { summary: None, due, ..Turns::default() },
+        ),
+    )
+    .await;
+    assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
+    assert!(
+        surface.events().iter().any(|e| matches!(e, Event::Compact(CompactStatus::NoChange))),
+        "pre-turn Ok(None) must emit CompactStatus::NoChange: {:?}",
+        surface.events()
+    );
+
+    // 2. `Err(...)` emits `CompactStatus::Failed` AND `acp-pre-turn-summary-failed` coded notice.
+    let world = World::new(&[]);
+    let surface = Surface::default();
+    let end = within(
+        "pre-turn failed",
+        world.serve_with(
+            &surface,
+            json!({ "role": "user", "content": "whoami" }),
+            Some(held("sess-9")),
+            Some("RULES"),
+            "default",
+            CancellationToken::new(),
+            Turns { summary: Some(Err("compactor timeout")), due, ..Turns::default() },
+        ),
+    )
+    .await;
+    assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
+    assert!(
+        surface.events().iter().any(|e| matches!(e, Event::Compact(CompactStatus::Failed))),
+        "pre-turn Err must emit CompactStatus::Failed: {:?}",
+        surface.events()
+    );
+    assert!(
+        surface.coded_notices().iter().any(|(_, p)| p.code == "acp-pre-turn-summary-failed" && p.detail.as_deref() == Some("compactor timeout")),
+        "pre-turn Err must emit acp-pre-turn-summary-failed notice: {:?}",
+        surface.coded_notices()
+    );
+}
+
+/// Defect caught: post-rollover fresh-session prompts omitted the turn's per-model/language tail reminder.
+#[tokio::test]
+async fn post_rollover_prompt_includes_tail_reminder() {
+    let (world, tools) = handing_in(World::official(&[]));
+    let surface = Surface::default();
+    let turns = Turns { summary: Some(Ok("ROLLOVER_SUMMARY")), calls: Some(tools.calls(&surface)), auto_compact: true, ..Turns::default() };
+    let tail = "Write all user-facing text in Korean.";
+    let input = json!({
+        "role": "user",
+        "content": "midcompact 260687 1048576 read shell",
+        "meta": { "tailReminder": tail },
+    });
+    let end = within("post-rollover tail reminder", world.serve_with(&surface, input, None, Some("RULES"), "default", CancellationToken::new(), turns)).await;
+    let said = completed_text(&end);
+    assert!(said.contains("ROLLOVER_SUMMARY"), "expected rollover summary: {said}");
+    assert!(said.contains(tail), "post-rollover continuation prompt must include tail reminder: {said}");
 }

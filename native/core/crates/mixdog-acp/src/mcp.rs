@@ -7,6 +7,7 @@
 //! serves several sessions. Its address carries no secret; every request must carry the bearer
 //! token made for that one session, which only that session's `session/new` (or its reopen) is told.
 
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -36,6 +37,7 @@ use mixdog_agent::offload::ArtifactStore;
 use mixdog_agent::offload::OFFLOAD_PREFIX;
 use mixdog_ai::providers::compat::schema::Rule;
 use mixdog_ai::providers::compat::schema::wire_input_schema;
+use mixdog_ai::providers::file_text;
 #[cfg(any(test, feature = "test-support"))]
 use mixdog_core_api::domain::ext::FittedToolImage;
 use mixdog_core_api::domain::ext::ToolImageFitError;
@@ -43,6 +45,7 @@ use mixdog_core_api::domain::ext::ToolImageFitter;
 use mixdog_core_api::domain::provider::BinarySource;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::ContentPart;
+use mixdog_core_api::domain::provider::DocumentSource;
 use mixdog_core_api::domain::provider::ImageSource;
 use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_core_api::domain::provider::ToolExclusionReport;
@@ -759,154 +762,121 @@ pub(crate) fn estimate_agent_tokens(text: &str, chars_per_token: Option<f64>) ->
     }
 }
 
-fn fit_text_to_token_budget(text: &str, allow_tokens: u64, max_bytes: Option<usize>, chars_per_token: Option<f64>) -> String {
-    let within = |candidate: &str| estimate_agent_tokens(candidate, chars_per_token) <= allow_tokens && max_bytes.is_none_or(|limit| candidate.len() <= limit);
-    if within(text) {
-        return text.to_owned();
-    }
-    if allow_tokens == 0 || max_bytes == Some(0) {
-        return String::new();
-    }
-    let hi_bound = max_bytes.map_or(text.len(), |limit| text.len().min(limit));
-    let mut lo = 0usize;
-    let mut hi = hi_bound;
-    let mut best = 0usize;
-    while lo <= hi {
-        let mid = lo + (hi - lo) / 2;
-        let prefix = utf8_floor(text, mid);
-        if within(prefix) {
-            best = prefix.len();
-            if mid == hi_bound {
-                break;
-            }
-            lo = mid + 1;
-        } else {
-            if mid == 0 {
-                break;
-            }
-            hi = mid - 1;
-        }
-    }
-    text[..best].to_owned()
-}
-
-fn format_file_resource_token_pointer(uri: &str, text_len: usize, allow_tokens: u64, batch_tokens: u64, max_bytes: Option<usize>) -> String {
+fn format_file_resource_runtime_pointer(uri: &str, text_len: usize) -> String {
     let size_kb = text_len.div_ceil(1024).max(1);
-    let full = format!(
-        "{OFFLOAD_PREFIX} attachment → {uri} ({size_kb} KB)]\n[full text is at {uri}; inline batch budget is {batch_tokens} tokens ({allow_tokens} tokens available for this call). Read smaller ranges with `read` using `offset` and `limit`, or search it with `grep`.]"
-    );
-    match max_bytes {
-        Some(limit) => utf8_floor(&full, limit).to_owned(),
-        None => full,
-    }
+    format!(
+        "{OFFLOAD_PREFIX} attachment → {uri} ({size_kb} KB)]\n[full text preserved at {uri}; read smaller ranges with `read` using `offset` and `limit`, or search it with `grep`.]"
+    )
 }
 
-fn truncate_blocks_to_token_budget(
-    blocks: &mut Vec<Value>,
-    allow_tokens: u64,
-    batch_tokens: u64,
-    label: &str,
-    max_bytes: Option<usize>,
-    chars_per_token: Option<f64>,
-) {
-    let mut parts = Vec::new();
-    let mut first_slot = None;
-    for (offset, block) in blocks.iter().enumerate() {
-        if let Some(text) = block_inline_text(block) {
-            first_slot.get_or_insert(offset);
-            if let Some(uri) = resource_file_uri(block) {
-                parts.push(format!("[file: {uri}]\n{text}"));
-            } else {
-                parts.push(text.to_owned());
+/// Total UTF-16 code units across all inline text blocks of an MCP answer (matching `mixdog_agent::offload`).
+pub(crate) fn blocks_inline_u16_chars(blocks: &[Value]) -> usize {
+    blocks.iter().filter_map(block_inline_text).map(mixdog_agent::offload::u16_len).sum()
+}
+
+/// Total UTF-16 code units across all inline text blocks of a finished MCP `tools/call` reply.
+pub(crate) fn answer_inline_u16_chars(answer: &Value) -> usize {
+    answer.get("content").and_then(Value::as_array).map_or(0, |blocks| blocks_inline_u16_chars(blocks))
+}
+
+async fn offload_blocks_to_u16_limit(blocks: &mut Vec<Value>, tool_name: &str, limit: usize, store: Option<&dyn ArtifactStore>) {
+    let mut candidates: Vec<(usize, usize)> = blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, block)| {
+            let text = block_inline_text(block)?;
+            let chars = mixdog_agent::offload::u16_len(text);
+            (chars >= mixdog_agent::offload::MIN_PART && !text.starts_with(OFFLOAD_PREFIX)).then_some((i, chars))
+        })
+        .collect();
+    candidates.sort_by_key(|&(_, chars)| std::cmp::Reverse(chars));
+    for (index, old_chars) in candidates {
+        if blocks_inline_u16_chars(blocks) <= limit {
+            break;
+        }
+        if let Some(uri) = resource_file_uri(&blocks[index]).map(str::to_owned) {
+            let text_len = block_inline_text(&blocks[index]).map_or(0, str::len);
+            let pointer = format_file_resource_runtime_pointer(&uri, text_len);
+            if mixdog_agent::offload::u16_len(&pointer) < old_chars {
+                blocks[index] = json!({ "type": "text", "text": pointer });
+            }
+            continue;
+        }
+        let Some(store) = store else { continue };
+        let Some(text) = block_inline_text(&blocks[index]).map(str::to_owned) else { continue };
+        if let Some(pointer) = mixdog_agent::offload::offload_text(store, tool_name, &text).await
+            && mixdog_agent::offload::u16_len(&pointer) < old_chars
+        {
+            blocks[index] = json!({ "type": "text", "text": pointer });
+        }
+    }
+    let remaining = blocks_inline_u16_chars(blocks);
+    if remaining > limit
+        && remaining >= mixdog_agent::offload::MIN_PART
+        && let Some(store) = store
+    {
+        let mut parts = Vec::new();
+        let mut first_slot = None;
+        let mut text_block_count = 0usize;
+        let mut has_non_offloaded = false;
+        let mut old_chars = 0usize;
+        for (offset, block) in blocks.iter().enumerate() {
+            if let Some(text) = block_inline_text(block) {
+                first_slot.get_or_insert(offset);
+                text_block_count += 1;
+                old_chars = old_chars.saturating_add(mixdog_agent::offload::u16_len(text));
+                if !text.starts_with(OFFLOAD_PREFIX) {
+                    has_non_offloaded = true;
+                }
+                if let Some(uri) = resource_file_uri(block) {
+                    parts.push(format!("[file: {uri}]\n{text}"));
+                } else {
+                    parts.push(text.to_owned());
+                }
+            }
+        }
+        if let Some(first_slot) = first_slot
+            && (has_non_offloaded || text_block_count > 1)
+        {
+            let combined = parts.join("\n");
+            if let Some(pointer) = mixdog_agent::offload::offload_text(store, tool_name, &combined).await
+                && mixdog_agent::offload::u16_len(&pointer) < old_chars
+            {
+                let mut replacement = Vec::with_capacity(blocks.len());
+                let mut inserted = false;
+                for (offset, block) in blocks.iter().enumerate() {
+                    if block_inline_text(block).is_some() {
+                        if offset == first_slot && !inserted {
+                            replacement.push(json!({ "type": "text", "text": pointer }));
+                            inserted = true;
+                        }
+                    } else {
+                        replacement.push(block.clone());
+                    }
+                }
+                *blocks = replacement;
             }
         }
     }
-    let Some(first_slot) = first_slot else { return };
-    let full_text = parts.join("\n");
-    let make_suffix = |omitted: usize| {
-        format!(
-            "\n\n[truncated: {omitted} bytes of `{label}` output omitted — exceeded inline batch budget ({batch_tokens} tokens, {allow_tokens} available) and could not be saved to an artifact file; re-run with a narrower range]"
-        )
-    };
-    let fits = |candidate: &str| estimate_agent_tokens(candidate, chars_per_token) <= allow_tokens && max_bytes.is_none_or(|limit| candidate.len() <= limit);
-    let empty_with_suffix = make_suffix(full_text.len());
-    let truncated_text = if fits(&empty_with_suffix) {
-        let hi_bound = max_bytes.map_or(full_text.len(), |limit| full_text.len().min(limit));
-        let mut lo = 0usize;
-        let mut hi = hi_bound;
-        let mut best = empty_with_suffix;
-        while lo <= hi {
-            let mid = lo + (hi - lo) / 2;
-            let prefix = utf8_floor(&full_text, mid);
-            let candidate = format!("{prefix}{}", make_suffix(full_text.len().saturating_sub(prefix.len())));
-            if fits(&candidate) {
-                best = candidate;
-                if mid == hi_bound {
-                    break;
-                }
-                lo = mid + 1;
-            } else {
-                if mid == 0 {
-                    break;
-                }
-                hi = mid - 1;
-            }
-        }
-        best
-    } else {
-        let short = format!("[truncated: `{label}` output exceeded {batch_tokens}-token batch budget and could not be saved; use narrower calls]");
-        fit_text_to_token_budget(&short, allow_tokens, max_bytes, chars_per_token)
-    };
-
-    let mut replacement = Vec::with_capacity(blocks.len());
-    let mut inserted = false;
-    for (offset, block) in blocks.iter().enumerate() {
-        if block_inline_text(block).is_some() {
-            if offset == first_slot && !inserted {
-                if !truncated_text.is_empty() {
-                    replacement.push(json!({ "type": "text", "text": truncated_text }));
-                }
-                inserted = true;
-            }
-        } else {
-            replacement.push(block.clone());
-        }
-    }
-    *blocks = replacement;
 }
 
-fn format_acp_token_offload_pointer(
-    artifact: &Artifact,
-    label: &str,
-    text: &str,
-    allow_tokens: u64,
-    batch_tokens: u64,
-    max_bytes: Option<usize>,
-    chars_per_token: Option<f64>,
-) -> String {
-    let size_kb = text.len().div_ceil(1024).max(1);
-    let path = &artifact.display_path;
-    let header = format!("{OFFLOAD_PREFIX} {label} → {path} ({size_kb} KB, {} lines)]", artifact.lines);
-    let footer = format!(
-        "[full output saved at {path}; inline batch budget is {batch_tokens} tokens ({allow_tokens} tokens available for this call). Read smaller ranges with `read` using `offset` and `limit`, or search it with `grep`.]"
-    );
-    let compact = format!("{header}\n{footer}");
-    let preview_budget = 512usize.min(max_bytes.map_or(512, |limit| limit.saturating_sub(compact.len() + 64)));
-    if let Some(preview) = offload_preview(text, preview_budget) {
-        let combined = format!("{header}\n\n{preview}\n{footer}");
-        if estimate_agent_tokens(&combined, chars_per_token) <= allow_tokens && max_bytes.is_none_or(|limit| combined.len() <= limit) {
-            return combined;
+async fn enforce_native_char_budget(blocks: &mut Vec<Value>, tool_name: &str, batch_inline_chars: usize, store: Option<&dyn ArtifactStore>) {
+    let inline_chars = blocks_inline_u16_chars(blocks);
+    if inline_chars == 0 {
+        return;
+    }
+    let tool_limit = mixdog_agent::offload::threshold(tool_name);
+    let first_text = blocks.iter().find_map(block_inline_text);
+    let error_exempt = first_text.is_some_and(mixdog_agent::offload::reads_as_error) && inline_chars <= mixdog_agent::offload::DEFAULT_THRESHOLD;
+    if !error_exempt && inline_chars > tool_limit {
+        offload_blocks_to_u16_limit(blocks, tool_name, tool_limit, store).await;
+    }
+    if !mixdog_agent::offload::aggregate_excluded(tool_name) {
+        let aggregate_remaining = mixdog_agent::offload::MESSAGE_MAX.saturating_sub(batch_inline_chars);
+        if blocks_inline_u16_chars(blocks) > aggregate_remaining {
+            offload_blocks_to_u16_limit(blocks, tool_name, aggregate_remaining, store).await;
         }
     }
-    match max_bytes {
-        Some(limit) => utf8_floor(&compact, limit).to_owned(),
-        None => compact,
-    }
-}
-
-/// Shared inline token budget for one ACP tool-call batch, derived directly from the agent's effective context window.
-pub(crate) fn batch_inline_token_budget(effective_window: u64) -> u64 {
-    mixdog_agent::compact::execution_tail::tool_history_budget(effective_window)
 }
 
 /// Estimated tokens across all inline text blocks of an MCP answer.
@@ -914,108 +884,21 @@ pub(crate) fn blocks_inline_tokens(blocks: &[Value], chars_per_token: Option<f64
     blocks.iter().filter_map(block_inline_text).map(|text| estimate_agent_tokens(text, chars_per_token)).sum()
 }
 
-/// Enforces the window-derived shared batch token budget (and any per-reply transport byte ceiling) on a finished MCP
-/// `tools/call` reply right before delivery, offloading oversized text to `store` when available.
-pub(crate) async fn enforce_answer_token_budget(
+/// Enforces native `mixdog-agent` runtime tool-result offloading (per-tool UTF-16 thresholds and the 200,000-char
+/// aggregate batch ceiling for non-excluded tools), followed by any preset transport inline byte ceiling
+/// (`max_inline_text_bytes`).
+pub(crate) async fn enforce_answer_runtime_budget(
     answer: &mut Value,
     tool_name: &str,
-    allow_tokens: u64,
-    batch_tokens: u64,
+    batch_inline_chars: usize,
     max_bytes: Option<usize>,
-    chars_per_token: Option<f64>,
     store: Option<&dyn ArtifactStore>,
 ) {
-    let Some(blocks) = answer.get_mut("content").and_then(Value::as_array_mut) else {
-        return;
-    };
-    if blocks_inline_tokens(blocks, chars_per_token) > allow_tokens {
-        let mut candidates: Vec<(usize, u64)> = blocks
-            .iter()
-            .enumerate()
-            .filter_map(|(i, block)| {
-                let text = block_inline_text(block)?;
-                (!text.starts_with(OFFLOAD_PREFIX)).then(|| (i, estimate_agent_tokens(text, chars_per_token)))
-            })
-            .collect();
-        candidates.sort_by_key(|&(_, tokens)| std::cmp::Reverse(tokens));
-        for (index, old_tokens) in candidates {
-            if blocks_inline_tokens(blocks, chars_per_token) <= allow_tokens {
-                break;
-            }
-            if let Some(uri) = resource_file_uri(&blocks[index]).map(str::to_owned) {
-                let text_len = block_inline_text(&blocks[index]).map_or(0, str::len);
-                let pointer = format_file_resource_token_pointer(&uri, text_len, allow_tokens, batch_tokens, max_bytes);
-                if estimate_agent_tokens(&pointer, chars_per_token) < old_tokens {
-                    blocks[index] = json!({ "type": "text", "text": pointer });
-                }
-                continue;
-            }
-            let Some(store) = store else { continue };
-            let Some(text) = block_inline_text(&blocks[index]).map(str::to_owned) else { continue };
-            if let Some(artifact) = store.persist(&text).await {
-                let pointer = format_acp_token_offload_pointer(&artifact, tool_name, &text, allow_tokens, batch_tokens, max_bytes, chars_per_token);
-                if estimate_agent_tokens(&pointer, chars_per_token) < old_tokens {
-                    blocks[index] = json!({ "type": "text", "text": pointer });
-                }
-            }
-        }
-        if blocks_inline_tokens(blocks, chars_per_token) > allow_tokens
-            && let Some(store) = store
-        {
-            let mut parts = Vec::new();
-            let mut first_slot = None;
-            let mut text_block_count = 0usize;
-            let mut has_non_offloaded = false;
-            let mut old_tokens = 0u64;
-            for (offset, block) in blocks.iter().enumerate() {
-                if let Some(text) = block_inline_text(block) {
-                    first_slot.get_or_insert(offset);
-                    text_block_count += 1;
-                    old_tokens = old_tokens.saturating_add(estimate_agent_tokens(text, chars_per_token));
-                    if !text.starts_with(OFFLOAD_PREFIX) {
-                        has_non_offloaded = true;
-                    }
-                    if let Some(uri) = resource_file_uri(block) {
-                        parts.push(format!("[file: {uri}]\n{text}"));
-                    } else {
-                        parts.push(text.to_owned());
-                    }
-                }
-            }
-            if let Some(first_slot) = first_slot
-                && (has_non_offloaded || text_block_count > 1)
-            {
-                let combined = parts.join("\n");
-                let persisted = store.persist(&combined).await;
-                if persisted.is_none() {
-                    truncate_blocks_to_token_budget(blocks, allow_tokens, batch_tokens, tool_name, max_bytes.filter(|b| *b > 0), chars_per_token);
-                }
-                if let Some(artifact) = persisted {
-                    let pointer = format_acp_token_offload_pointer(&artifact, tool_name, &combined, allow_tokens, batch_tokens, max_bytes, chars_per_token);
-                    if estimate_agent_tokens(&pointer, chars_per_token) < old_tokens {
-                        let mut replacement = Vec::with_capacity(blocks.len());
-                        let mut inserted = false;
-                        for (offset, block) in blocks.iter().enumerate() {
-                            if block_inline_text(block).is_some() {
-                                if offset == first_slot && !inserted {
-                                    replacement.push(json!({ "type": "text", "text": pointer }));
-                                    inserted = true;
-                                }
-                            } else {
-                                replacement.push(block.clone());
-                            }
-                        }
-                        *blocks = replacement;
-                    }
-                }
-            }
-        }
-        if blocks_inline_tokens(blocks, chars_per_token) > allow_tokens && store.is_none() {
-            truncate_blocks_to_token_budget(blocks, allow_tokens, batch_tokens, tool_name, max_bytes.filter(|b| *b > 0), chars_per_token);
-        }
+    if let Some(blocks) = answer.get_mut("content").and_then(Value::as_array_mut) {
+        enforce_native_char_budget(blocks, tool_name, batch_inline_chars, store).await;
     }
     if let Some(max_bytes) = max_bytes.filter(|b| *b > 0) {
-        enforce_inline_text_budget(blocks, tool_name, max_bytes, store).await;
+        enforce_answer_text_budget(answer, tool_name, max_bytes, store).await;
     }
 }
 
@@ -1023,6 +906,86 @@ pub(crate) async fn enforce_answer_token_budget(
 pub(crate) async fn enforce_answer_text_budget(answer: &mut Value, tool_name: &str, max_bytes: usize, store: Option<&dyn ArtifactStore>) {
     if let Some(blocks) = answer.get_mut("content").and_then(Value::as_array_mut) {
         enforce_inline_text_budget(blocks, tool_name, max_bytes, store).await;
+    }
+}
+
+fn document_content_to_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| match part {
+                Value::String(text) => (!text.is_empty()).then(|| text.clone()),
+                other => {
+                    let text = other.get("text").and_then(Value::as_str).map_or_else(|| other.to_string(), str::to_owned);
+                    (!text.is_empty()).then_some(text)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => other.to_string(),
+    }
+}
+
+fn titled_text(title: Option<&str>, text: String) -> String {
+    match title.filter(|t| !t.is_empty()) {
+        Some(title) => format!("--- {title} ---\n{text}"),
+        None => text,
+    }
+}
+
+fn non_image_file_text(filename: Option<&str>, mime_type: &str, base64_data: &str, stored_path: Option<&str>) -> String {
+    let mime = file_text::file_mime(mime_type, base64_data);
+    match file_text::file_kind(&mime, base64_data, filename) {
+        file_text::FileKind::Text => file_text::file_fallback_text(filename, &mime, base64_data),
+        file_text::FileKind::Office | file_text::FileKind::Pdf => match stored_path.filter(|p| !p.is_empty()) {
+            Some(path) => {
+                let label = file_text::file_label(filename, &mime, base64_data);
+                format!("[file not sent inline: {label} — stored at {path}; open it from disk with read]")
+            }
+            None => file_text::file_fallback_text(filename, &mime, base64_data),
+        },
+        file_text::FileKind::Binary => NON_IMAGE_KEPT_PLACEHOLDER.to_owned(),
+    }
+}
+
+async fn resolve_non_image_file_text(
+    source: &BinarySource,
+    mime_type: &str,
+    filename: Option<&str>,
+    text_attachment: Option<&mixdog_core_api::domain::provider::TextAttachment>,
+    attachments: &dyn crate::runs::Attachments,
+) -> String {
+    if let Some(text_attachment) = text_attachment {
+        let bytes = match source {
+            BinarySource::Base64(data) => Some(node_base64_decode(data)),
+            BinarySource::AttachmentRef(reference) => attachments.bytes(reference).await,
+        };
+        return match bytes {
+            Some(bytes) => {
+                let body = String::from_utf8_lossy(&bytes);
+                if text_attachment.kind.as_deref() == Some("file")
+                    && let Some(name) = filename.filter(|n| !n.is_empty())
+                {
+                    format!("<file name=\"{name}\">\n{body}\n</file>")
+                } else {
+                    body.into_owned()
+                }
+            }
+            None => file_text::unavailable_file_text(filename, mime_type),
+        };
+    }
+    let (base64_data, stored_path) = match source {
+        BinarySource::Base64(data) => (Some(Cow::Borrowed(data.as_str())), None),
+        BinarySource::AttachmentRef(reference) => {
+            let stored_path = attachments.path(reference);
+            let bytes = attachments.bytes(reference).await;
+            (bytes.map(|b| Cow::Owned(STANDARD.encode(b))), stored_path)
+        }
+    };
+    match base64_data {
+        Some(data) => non_image_file_text(filename, mime_type, &data, stored_path.as_deref()),
+        None => file_text::unavailable_file_text(filename, mime_type),
     }
 }
 
@@ -1057,8 +1020,18 @@ async fn content(
                         };
                         content.extend(resolve_image_blocks(raw, tool_name, images, attachments).await);
                     }
-                    // Non-image stored files and documents have no MCP tool-result form: the agent is told one was kept.
-                    _ => content.push(json!({ "type": "text", "text": NON_IMAGE_KEPT_PLACEHOLDER })),
+                    ContentPart::File { source, mime_type, filename, text } => {
+                        let text = resolve_non_image_file_text(source, mime_type, filename.as_deref(), text.as_ref(), attachments).await;
+                        content.push(json!({ "type": "text", "text": text }));
+                    }
+                    ContentPart::Document { source, title } => {
+                        let text = match source {
+                            DocumentSource::Text { data, .. } => titled_text(title.as_deref(), data.clone()),
+                            DocumentSource::Content(value) => titled_text(title.as_deref(), document_content_to_text(value)),
+                            DocumentSource::Base64 { media_type, data } => non_image_file_text(title.as_deref(), media_type, data, None),
+                        };
+                        content.push(json!({ "type": "text", "text": text }));
+                    }
                 }
             }
         }
@@ -1686,7 +1659,10 @@ mod tests {
         assert_eq!(images[1]["mimeType"], "image/png");
         assert_eq!(images[2]["mimeType"], "image/png");
         assert!(blocks.iter().any(|b| b["text"].as_str() == Some(IMAGE_OMITTED_REMOTE_URL)), "{blocks:?}");
-        assert!(blocks.iter().any(|b| b["text"].as_str() == Some(NON_IMAGE_KEPT_PLACEHOLDER)), "non-image PDF file keeps the kept placeholder: {blocks:?}");
+        assert!(
+            blocks.iter().any(|b| b["text"].as_str().is_some_and(|t| t.contains("doc.pdf") && t.contains("application/pdf"))),
+            "non-image PDF file must emit native file fallback label instead of dropping metadata: {blocks:?}"
+        );
     }
 
     #[tokio::test]
@@ -1826,31 +1802,131 @@ mod tests {
         }
     }
 
-    /// Defect caught: a ~42 KB plain-text tool result fits the 12,800-token batch budget
-    /// under the default 4.0 floor (~10,500 est4 tokens) but exceeds 12,800 at Neon's measured 3.0
-    /// chars/tok density (~14,000 real tokens). Counting in the agent's measured density must
-    /// offload it below 12,800 while leaving the default 4.0 path unchanged.
+    /// Defect caught: coupling ACP runtime offloading to compaction's `tool_history_budget` (12,800
+    /// tokens on 256k) or context headroom offloaded normal ~43 KB `read` calls and 3 parallel ~14 KB
+    /// `read` calls, whereas native `mixdog-agent` keeps `read`/`shell`/`task`/`diff`/`skill` inline and
+    /// applies per-tool thresholds (`grep` 20k, default 50k) plus a 200,000-char aggregate batch ceiling
+    /// only to non-excluded tools, with only `max_inline_text_bytes` as the ACP transport cap.
     #[tokio::test]
-    async fn enforce_answer_token_budget_uses_measured_agent_density_without_changing_default_floor() {
-        let budget = batch_inline_token_budget(256_000);
-        assert_eq!(budget, 12_800);
-        // 42,000 ASCII chars -> 10,500 tokens at 4.0 (<= 12,800), 14,000 tokens at 3.0 (> 12,800).
-        let text = "alpha beta gamma delta epsil\n".repeat(1_449);
-        assert!(estimate_agent_tokens(&text, None) <= budget);
-        assert!(estimate_agent_tokens(&text, Some(3.0)) > budget);
-
+    async fn runtime_budget_matches_native_per_tool_and_200k_aggregate_policy() {
         let store = MemoryArtifactStore(Mutex::default());
-        let mut default_answer = result_text(text.clone(), false);
-        enforce_answer_token_budget(&mut default_answer, "read", budget, budget, Some(44 * 1024), None, Some(&store)).await;
-        assert_eq!(default_answer["content"][0]["text"].as_str(), Some(text.as_str()), "default 4.0 floor stays inline");
+
+        // (a) ~43 KB `read` stays inline even with a 44 KiB transport cap.
+        let read_43k = "a".repeat(43 * 1024);
+        assert!(estimate_agent_tokens(&read_43k, Some(3.0)) > 12_800);
+        let mut read_answer = result_text(read_43k.clone(), false);
+        enforce_answer_runtime_budget(&mut read_answer, "read", 0, Some(44 * 1024), Some(&store)).await;
+        assert_eq!(read_answer["content"][0]["text"].as_str(), Some(read_43k.as_str()));
         assert_eq!(store.0.lock().unwrap().len(), 0);
 
-        let mut neon_answer = result_text(text, false);
-        enforce_answer_token_budget(&mut neon_answer, "read", budget, budget, Some(44 * 1024), Some(3.0), Some(&store)).await;
-        let blocks = neon_answer["content"].as_array().expect("content array");
-        assert!(blocks_inline_tokens(blocks, Some(3.0)) <= budget, "measured 3.0 density must enforce budget");
-        let pointer = blocks[0]["text"].as_str().expect("offloaded pointer");
-        assert!(pointer.starts_with(OFFLOAD_PREFIX), "expected offload pointer at 3.0 density: {pointer}");
+        // (b) >50,000-char non-excluded tool (`list`) and >20,000-char `grep` offload cleanly.
+        let big_list = "x".repeat(55_000);
+        let mut list_answer = result_text(big_list.clone(), false);
+        enforce_answer_runtime_budget(&mut list_answer, "list", 0, None, Some(&store)).await;
+        let list_text = list_answer["content"][0]["text"].as_str().expect("offloaded list");
+        assert!(list_text.starts_with(OFFLOAD_PREFIX), "list > 50k must offload: {list_text}");
         assert_eq!(store.0.lock().unwrap().len(), 1);
+        assert_eq!(store.0.lock().unwrap()[0].1, big_list);
+
+        // `grep` error <= 50,000 chars stays inline, matching native `mixdog-agent`.
+        let grep_err = format!("Error: {}", "e".repeat(25_000));
+        let mut grep_err_answer = result_text(grep_err.clone(), true);
+        enforce_answer_runtime_budget(&mut grep_err_answer, "grep", 0, None, Some(&store)).await;
+        assert_eq!(grep_err_answer["content"][0]["text"].as_str(), Some(grep_err.as_str()));
+
+        // (c) 200,000-char aggregate batch ceiling: 4 x 49,000 stay inline, 5th offloads;
+        // `aggregate_excluded` tools (`read`, `shell`, `task`, `diff`, `skill`, `skill_view`) stay inline even at 200k.
+        let mut batch_chars = 0usize;
+        for i in 0..5 {
+            let payload = format!("item-{i}: {}", "y".repeat(48_990));
+            let mut ans = result_text(payload.clone(), false);
+            enforce_answer_runtime_budget(&mut ans, "glob", batch_chars, None, Some(&store)).await;
+            let out = ans["content"][0]["text"].as_str().expect("glob text");
+            if i < 4 {
+                assert_eq!(out, payload.as_str(), "call {i} within 200k aggregate stays inline");
+            } else {
+                assert!(out.starts_with(OFFLOAD_PREFIX), "call {i} pushing past 200k must offload: {out}");
+            }
+            batch_chars = batch_chars.saturating_add(answer_inline_u16_chars(&ans));
+        }
+        assert!(batch_chars <= mixdog_agent::offload::MESSAGE_MAX, "batch_chars {batch_chars} exceeded 200k");
+
+        for excluded in ["read", "shell", "task", "diff", "skill", "skill_view"] {
+            let payload = "z".repeat(40_000);
+            let mut ans = result_text(payload.clone(), false);
+            enforce_answer_runtime_budget(&mut ans, excluded, mixdog_agent::offload::MESSAGE_MAX, None, Some(&store)).await;
+            assert_eq!(ans["content"][0]["text"].as_str(), Some(payload.as_str()), "{excluded} must be excluded from 200k aggregate");
+        }
+    }
+
+    /// Defect caught: non-image `ContentPart::File` and `ContentPart::Document` parts were unconditionally
+    /// dropped to `NON_IMAGE_KEPT_PLACEHOLDER` instead of delivering text/document payloads and file-path hints
+    /// via `file_text` (reserving the placeholder for truly non-extractable binary payloads).
+    #[tokio::test]
+    async fn non_image_file_and_document_parts_deliver_content_and_keep_placeholder_only_for_binary() {
+        struct PathAttachments {
+            blobs: std::collections::HashMap<String, Vec<u8>>,
+            paths: std::collections::HashMap<String, String>,
+        }
+        #[async_trait]
+        impl crate::runs::Attachments for PathAttachments {
+            async fn bytes(&self, reference: &str) -> Option<Vec<u8>> {
+                self.blobs.get(reference).cloned()
+            }
+            fn path(&self, reference: &str) -> Option<String> {
+                self.paths.get(reference).cloned()
+            }
+        }
+        let mut blobs = std::collections::HashMap::new();
+        blobs.insert("txt-ref".to_owned(), b"hello from stored text".to_vec());
+        blobs.insert("docx-ref".to_owned(), b"PK\x03\x04fake-docx".to_vec());
+        blobs.insert("bin-ref".to_owned(), vec![0x00, 0x01, 0xfe, 0xff]);
+        let attachments = PathAttachments { blobs, paths: std::collections::HashMap::from([("docx-ref".to_owned(), "/w/report.docx".to_owned())]) };
+
+        let handed = handed_parts(vec![
+            ContentPart::File {
+                source: BinarySource::Base64(STANDARD.encode(b"{\"ok\":true}")),
+                mime_type: "application/json".into(),
+                filename: Some("data.json".into()),
+                text: None,
+            },
+            ContentPart::File {
+                source: BinarySource::AttachmentRef("txt-ref".into()),
+                mime_type: "text/plain".into(),
+                filename: Some("notes.txt".into()),
+                text: Some(mixdog_core_api::domain::provider::TextAttachment { kind: Some("file".into()) }),
+            },
+            ContentPart::File {
+                source: BinarySource::AttachmentRef("docx-ref".into()),
+                mime_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document".into(),
+                filename: Some("report.docx".into()),
+                text: None,
+            },
+            ContentPart::Document {
+                source: DocumentSource::Text { data: "extracted document text".into(), media_type: Some("text/plain".into()) },
+                title: Some("spec.txt".into()),
+            },
+            ContentPart::Document {
+                source: DocumentSource::Content(json!([{ "type": "text", "text": "part one" }, { "type": "text", "text": "part two" }])),
+                title: Some("multi".into()),
+            },
+            ContentPart::File {
+                source: BinarySource::AttachmentRef("bin-ref".into()),
+                mime_type: "application/octet-stream".into(),
+                filename: Some("blob.bin".into()),
+                text: None,
+            },
+        ]);
+
+        let output = ImageOutput { supports_images: true, max_raw_bytes: None, max_inline_text_bytes: None, fit: &InProcessFit };
+        let out = rendered(&handed, "read", output, &attachments, None).await;
+        let texts: Vec<&str> = out["content"].as_array().expect("content array").iter().filter_map(|b| b["text"].as_str()).collect();
+        assert_eq!(texts.len(), 6, "{texts:?}");
+        assert!(texts[0].contains("data.json") && texts[0].contains("{\"ok\":true}"), "{}", texts[0]);
+        assert_eq!(texts[1], "<file name=\"notes.txt\">\nhello from stored text\n</file>");
+        assert!(texts[2].contains("report.docx") && texts[2].contains("/w/report.docx"), "{}", texts[2]);
+        assert_eq!(texts[3], "--- spec.txt ---\nextracted document text");
+        assert_eq!(texts[4], "--- multi ---\npart one\npart two");
+        assert_eq!(texts[5], NON_IMAGE_KEPT_PLACEHOLDER);
     }
 }

@@ -704,6 +704,257 @@ mod unloading {
         assert_eq!(held(&host, &abandoned), (false, false), "the thread that was never created keeps nothing");
         assert_eq!(held(&host, &kept), (true, true), "another thread keeps its keys");
     }
+
+    /// Defect caught: `LeadSurfaceHost::reconcile` unconditionally running full `PromptRebuild::rebuild`
+    /// even when prompt settings revision and gates are unchanged, instead of checking lightweight
+    /// `PromptRebuild::sections` first and only rebuilding when changed or folding.
+    #[tokio::test]
+    async fn reconcile_skips_full_prompt_rebuild_when_unchanged_and_rebuilds_when_changed() {
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+        struct CountingPrompt {
+            meta: Mutex<String>,
+            sections_calls: AtomicUsize,
+            rebuild_calls: AtomicUsize,
+        }
+
+        impl CountingPrompt {
+            fn current_sections(&self) -> OwnedSections {
+                OwnedSections { meta: self.meta.lock().expect("meta").clone(), ..OwnedSections::default() }
+            }
+        }
+
+        #[async_trait]
+        impl PromptRebuild for CountingPrompt {
+            async fn sections(&self, _: &RebuildRequest) -> Result<Option<OwnedSections>, String> {
+                self.sections_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(self.current_sections()))
+            }
+
+            async fn rebuild(&self, _: RebuildRequest) -> Result<SessionPrompt, String> {
+                self.rebuild_calls.fetch_add(1, Ordering::SeqCst);
+                let sections = self.current_sections();
+                let core = sections.meta.clone();
+                Ok(SessionPrompt {
+                    blocks: SystemBlocks {
+                        base: Some("base".into()),
+                        stable: Some("stable".into()),
+                        core: Some(core),
+                        env: Some("env".into()),
+                        ..SystemBlocks::default()
+                    },
+                    environment_tail: String::new(),
+                    prompt_identity: json!({}),
+                    prompt_settings: sections.record(),
+                    sections,
+                    response_language: Value::Null,
+                    profile_revision: String::new(),
+                })
+            }
+        }
+
+        let prompt = Arc::new(CountingPrompt {
+            meta: Mutex::new("v1".to_owned()),
+            sections_calls: AtomicUsize::new(0),
+            rebuild_calls: AtomicUsize::new(0),
+        });
+        let config_rev = Arc::new(AtomicU64::new(1));
+        let store = Arc::new(Store(Mutex::new(compacted(json!({})))));
+        let sources = SurfaceSources {
+            mode: String::new(),
+            pool: Vec::new(),
+            agent_tools: HashSet::new(),
+            mcp: Arc::new(NoMcp),
+            scopes: Arc::new(Scopes),
+            cwd: PathBuf::new(),
+            routes: Arc::new(Routes),
+            feature_denied: Arc::new(NoGates),
+            connectors: Arc::new(NoConnectors),
+            orchestration_mode: Arc::new(String::new),
+            hidden_agent: Arc::new(|_| false),
+            prompt: prompt.clone(),
+            skills: Arc::new(NoSkills),
+            tool_host: Arc::new(NoHost),
+            clock: Arc::new(Now),
+            threads: store.clone(),
+            messages: Arc::new(NoMessages),
+            live: Arc::new(NoneLive),
+            workflow: Arc::new(PlainWorkflow),
+            config_revision: {
+                let config_rev = config_rev.clone();
+                Arc::new(move || config_rev.load(Ordering::SeqCst))
+            },
+            surface_generation: SurfaceGeneration::default(),
+        };
+        let host = Arc::new(LeadSurfaceHost::new(sources).expect("host"));
+
+        // Empty thread: initial settle rebuilds once, unchanged second reconcile skips rebuild,
+        // settings change or gate revision bump triggers a rebuild.
+        let empty = ThreadId::from("empty");
+        host.reconcile(&empty, false).await.expect("initial empty reconcile");
+        assert_eq!(prompt.rebuild_calls.load(Ordering::SeqCst), 1);
+
+        host.reconcile(&empty, false).await.expect("unchanged empty reconcile");
+        assert_eq!(prompt.rebuild_calls.load(Ordering::SeqCst), 1, "unchanged gates and settings skip full rebuild");
+        assert!(prompt.sections_calls.load(Ordering::SeqCst) >= 2);
+
+        *prompt.meta.lock().expect("meta") = "v2".to_owned();
+        host.reconcile(&empty, false).await.expect("settings changed reconcile");
+        assert_eq!(prompt.rebuild_calls.load(Ordering::SeqCst), 2, "changed settings revision triggers rebuild");
+
+        config_rev.store(2, Ordering::SeqCst);
+        host.reconcile(&empty, false).await.expect("gates changed reconcile");
+        assert_eq!(prompt.rebuild_calls.load(Ordering::SeqCst), 3, "changed gate revision triggers rebuild");
+
+        // Conversation thread: warm turn start checks sections without rebuilding; cold fold rebuilds once.
+        let conv = ThreadId::from("conv");
+        let rebuilds_before_conv = prompt.rebuild_calls.load(Ordering::SeqCst);
+        host.reconcile(&conv, true).await.expect("warm conversation reconcile");
+        assert_eq!(prompt.rebuild_calls.load(Ordering::SeqCst), rebuilds_before_conv, "warm turn start skips full rebuild");
+
+        store.0.lock().expect("store").insert("compactionFoldPending".into(), Value::Bool(true));
+        host.reconcile(&conv, true).await.expect("cold fold reconcile");
+        assert_eq!(prompt.rebuild_calls.load(Ordering::SeqCst), rebuilds_before_conv + 1, "cold fold rebuilds once");
+    }
+
+    /// Defect caught: `LeadSurfaceHost::refresh_mcp` / `fold` re-encoding every live MCP tool via
+    /// `tool_doc` and running `header_diff` on every request even when the MCP tool generation and
+    /// relevant header fields are unchanged, or failing to update promptly when generation advances.
+    #[tokio::test]
+    async fn fold_fast_path_skips_tool_doc_when_generation_and_header_unchanged_and_updates_on_advance() {
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+        use mixdog_core_api::domain::tool::{StoredTool, ToolAnnotations, ToolContext, ToolOutcome, ToolOutput, ToolSpec};
+
+        struct CountingMcpTool {
+            spec: ToolSpec,
+            server: String,
+            tool: String,
+            stored_calls: Arc<AtomicUsize>,
+        }
+
+        #[async_trait]
+        impl Tool for CountingMcpTool {
+            fn spec(&self) -> &ToolSpec {
+                &self.spec
+            }
+            fn stored(&self) -> StoredTool {
+                self.stored_calls.fetch_add(1, Ordering::SeqCst);
+                StoredTool::mcp(self.spec.definition(), &self.server, Some(&self.tool))
+            }
+            async fn call(&self, _: &ToolContext, _: Value) -> ToolOutcome {
+                Ok(ToolOutput::default())
+            }
+        }
+
+        fn mcp_tool(server: &str, name: &str, stored_calls: &Arc<AtomicUsize>) -> Arc<dyn Tool> {
+            Arc::new(CountingMcpTool {
+                spec: ToolSpec {
+                    name: format!("mcp__{server}__{name}"),
+                    title: None,
+                    trigger: None,
+                    public: true,
+                    aliases: Vec::new(),
+                    description: format!("{name} tool"),
+                    input_schema: json!({ "type": "object" }),
+                    annotations: ToolAnnotations::default(),
+                    parallel_safe: true,
+                    exclusive_with: Vec::new(),
+                },
+                server: server.to_owned(),
+                tool: name.to_owned(),
+                stored_calls: stored_calls.clone(),
+            })
+        }
+
+        struct CountingMcp {
+            generation: AtomicU64,
+            tools_calls: AtomicUsize,
+            live: Mutex<Vec<Arc<dyn Tool>>>,
+        }
+
+        impl SessionMcp for CountingMcp {
+            fn tools(&self, _: Option<&str>, _: &std::path::Path) -> Vec<Arc<dyn Tool>> {
+                self.tools_calls.fetch_add(1, Ordering::SeqCst);
+                self.live.lock().expect("live").clone()
+            }
+
+            fn tool_generation(&self, _: Option<&str>, _: &std::path::Path) -> Option<u64> {
+                Some(self.generation.load(Ordering::SeqCst))
+            }
+        }
+
+        let stored_calls = Arc::new(AtomicUsize::new(0));
+        let mcp = Arc::new(CountingMcp {
+            generation: AtomicU64::new(1),
+            tools_calls: AtomicUsize::new(0),
+            live: Mutex::new(vec![mcp_tool("demo", "ping", &stored_calls)]),
+        });
+        let header = json!({
+            "tools": [],
+            "deferredProviderMode": "native",
+            "mcpScopeId": "scope-1",
+        })
+        .as_object()
+        .expect("header")
+        .clone();
+        let store = Arc::new(Store(Mutex::new(header)));
+        let sources = SurfaceSources {
+            mode: String::new(),
+            pool: Vec::new(),
+            agent_tools: HashSet::new(),
+            mcp: mcp.clone(),
+            scopes: Arc::new(Scopes),
+            cwd: PathBuf::new(),
+            routes: Arc::new(Routes),
+            feature_denied: Arc::new(NoGates),
+            connectors: Arc::new(NoConnectors),
+            orchestration_mode: Arc::new(String::new),
+            hidden_agent: Arc::new(|_| false),
+            prompt: Arc::new(NoPrompt),
+            skills: Arc::new(NoSkills),
+            tool_host: Arc::new(NoHost),
+            clock: Arc::new(Now),
+            threads: store.clone(),
+            messages: Arc::new(NoMessages),
+            live: Arc::new(NoneLive),
+            workflow: Arc::new(NoWorkflow),
+            config_revision: Arc::new(|| 1),
+            surface_generation: SurfaceGeneration::default(),
+        };
+        let host = Arc::new(LeadSurfaceHost::new(sources).expect("host"));
+        let thread = ThreadId::from("t-fold");
+
+        // First refresh encodes once and updates the header.
+        host.refresh_mcp(&thread).await.expect("first refresh");
+        assert_eq!(mcp.tools_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(stored_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(store.0.lock().expect("store")["deferredMcpToolNames"], json!(["mcp__demo__ping"]));
+
+        // Unchanged generation + unchanged header hits the fast-path: zero tools() or tool_doc() calls.
+        host.refresh_mcp(&thread).await.expect("second refresh");
+        assert_eq!(mcp.tools_calls.load(Ordering::SeqCst), 1, "fast-path skips MCP tools lookup");
+        assert_eq!(stored_calls.load(Ordering::SeqCst), 1, "fast-path skips tool_doc encoding");
+
+        // Advancing generation immediately refreshes and folds the new tool.
+        mcp.live.lock().expect("live").push(mcp_tool("demo", "pong", &stored_calls));
+        mcp.generation.store(2, Ordering::SeqCst);
+        host.refresh_mcp(&thread).await.expect("third refresh after generation advance");
+        assert_eq!(mcp.tools_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(stored_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(store.0.lock().expect("store")["deferredMcpToolNames"], json!(["mcp__demo__ping", "mcp__demo__pong"]));
+
+        // Steady state at generation 2 hits the fast-path again.
+        host.refresh_mcp(&thread).await.expect("fourth refresh steady");
+        assert_eq!(mcp.tools_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(stored_calls.load(Ordering::SeqCst), 3);
+
+        // When deferredProviderMode is unset, refresh_mcp returns early without touching MCP tools.
+        store.0.lock().expect("store").shift_remove("deferredProviderMode");
+        mcp.generation.store(3, Ordering::SeqCst);
+        host.refresh_mcp(&thread).await.expect("no deferredProviderMode refresh");
+        assert_eq!(mcp.tools_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(stored_calls.load(Ordering::SeqCst), 3);
+    }
 }
 
 mod mcp_startup {

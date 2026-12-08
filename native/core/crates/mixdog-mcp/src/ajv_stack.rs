@@ -371,8 +371,24 @@ fn js_order(map: &serde_json::Map<String, Value>) -> Vec<(&String, &Value)> {
     indices.into_iter().map(|(_, entry)| entry).chain(map.iter().filter(|(k, _)| index(k).is_none())).collect()
 }
 
-/// The walk stopped where Node's validation overflows V8's stack.
-struct Overflow;
+/// Why the walk stopped before finishing.
+enum Stop {
+    /// Node's validation overflows V8's stack.
+    Overflow,
+    /// The inline fast path reached its shallow level bound; rerun on a [`WALK_STACK`] thread.
+    TooDeep,
+}
+
+/// The outcome of a bounded validation-overflow walk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum WalkOutcome {
+    Ok,
+    Overflow,
+    TooDeep,
+}
+
+/// Depth bound for the inline walk before escalating to a [`WALK_STACK`] thread.
+pub(crate) const INLINE_LEVEL_LIMIT: usize = 48;
 
 enum Seen {
     Open,
@@ -391,20 +407,21 @@ struct Walk<'d, 's, K> {
     seen: HashMap<(usize, usize, bool), Seen>,
     refs: usize,
     levels: usize,
+    max_levels: usize,
     /// The most references any path below the subschema being applied held so far.
     height: usize,
 }
 
 impl<'s, K: Keywords> Walk<'_, 's, K> {
     /// `place` applied to `data`, `weight` 1 when it is a followed reference.
-    fn apply(&mut self, place: &Place<'s>, data: Data<'_>, all: bool, weight: usize) -> Result<bool, Overflow> {
+    fn apply(&mut self, place: &Place<'s>, data: Data<'_>, all: bool, weight: usize) -> Result<bool, Stop> {
         let at = (key(place.node), data.key(), all);
         match self.seen.get(&at) {
             // The same subschema, the same value, the same mode: Ajv's code calls itself without end.
-            Some(Seen::Open) => return Err(Overflow),
+            Some(Seen::Open) => return Err(Stop::Overflow),
             Some(&Seen::Done(valid, height)) => {
                 if self.refs + weight + height > VALIDATION_LIMIT {
-                    return Err(Overflow);
+                    return Err(Stop::Overflow);
                 }
                 self.height = self.height.max(height + weight);
                 return Ok(valid);
@@ -414,7 +431,10 @@ impl<'s, K: Keywords> Walk<'_, 's, K> {
         self.refs += weight;
         self.levels += 1;
         if self.refs > VALIDATION_LIMIT || self.levels > LEVEL_LIMIT {
-            return Err(Overflow);
+            return Err(Stop::Overflow);
+        }
+        if self.levels > self.max_levels {
+            return Err(Stop::TooDeep);
         }
         self.seen.insert(at, Seen::Open);
         let outer = std::mem::take(&mut self.height);
@@ -427,7 +447,7 @@ impl<'s, K: Keywords> Walk<'_, 's, K> {
         Ok(valid)
     }
 
-    fn sub(&mut self, place: &Place<'s>, schema: &'s Value, data: Data<'_>, all: bool) -> Result<bool, Overflow> {
+    fn sub(&mut self, place: &Place<'s>, schema: &'s Value, data: Data<'_>, all: bool) -> Result<bool, Stop> {
         if always_valid(schema) {
             return Ok(true);
         }
@@ -435,7 +455,7 @@ impl<'s, K: Keywords> Walk<'_, 's, K> {
     }
 
     /// `subschemaCode`, then `schemaKeywords`.
-    fn schema(&mut self, place: &Place<'s>, data: Data<'_>, all: bool) -> Result<bool, Overflow> {
+    fn schema(&mut self, place: &Place<'s>, data: Data<'_>, all: bool) -> Result<bool, Stop> {
         let map = match place.node {
             Value::Bool(passes) => return Ok(*passes),
             Value::Object(map) if !always_valid(place.node) => map,
@@ -475,7 +495,7 @@ impl<'s, K: Keywords> Walk<'_, 's, K> {
     }
 
     /// The keywords of one group present in the schema, in order; without `allErrors`, up to the first that fails.
-    fn group(&mut self, place: &Place<'s>, map: &'s serde_json::Map<String, Value>, keywords: &[&str], data: Data<'_>, all: bool) -> Result<bool, Overflow> {
+    fn group(&mut self, place: &Place<'s>, map: &'s serde_json::Map<String, Value>, keywords: &[&str], data: Data<'_>, all: bool) -> Result<bool, Stop> {
         let mut valid = true;
         for keyword in keywords.iter().filter(|k| map.contains_key(**k)) {
             if !self.keyword(place, map, keyword, data, all)? {
@@ -488,7 +508,7 @@ impl<'s, K: Keywords> Walk<'_, 's, K> {
         Ok(valid)
     }
 
-    fn keyword(&mut self, place: &Place<'s>, map: &'s serde_json::Map<String, Value>, keyword: &str, data: Data<'_>, all: bool) -> Result<bool, Overflow> {
+    fn keyword(&mut self, place: &Place<'s>, map: &'s serde_json::Map<String, Value>, keyword: &str, data: Data<'_>, all: bool) -> Result<bool, Stop> {
         let schema = &map[keyword];
         match (keyword, schema) {
             ("$ref", Value::String(reference)) => match self.docs.target(place.doc, place.base.as_ref(), reference) {
@@ -688,13 +708,23 @@ fn has_type_name(name: &str, kind: Kind) -> bool {
     matches!((name, kind), ("number", Kind::Number) | ("string", Kind::String) | ("array", Kind::Array) | ("object", Kind::Object))
 }
 
+/// Like [`validation_overflows`], stopping early with [`WalkOutcome::TooDeep`] if recursion
+/// exceeds `max_levels` so shallow schemas run inline without spawning a [`WALK_STACK`] thread.
+pub(crate) fn validation_overflows_bounded(docs: &Documents<'_>, value: &Value, keywords: &impl Keywords, max_levels: usize) -> WalkOutcome {
+    let mut walk = Walk { docs, keywords, seen: HashMap::new(), refs: 0, levels: 0, max_levels, height: 0 };
+    match walk.apply(&docs.root(), Data::Node(value), true, 0) {
+        Ok(_) => WalkOutcome::Ok,
+        Err(Stop::Overflow) => WalkOutcome::Overflow,
+        Err(Stop::TooDeep) => WalkOutcome::TooDeep,
+    }
+}
+
 /// Whether validating `value` overflows Ajv's stack: the validation Ajv's code runs (see [`Walk`]) reaches a subschema
 /// it is already applying to the same value in the same mode (a cycle that consumes nothing, which Ajv's code follows
 /// without end), or follows more than [`VALIDATION_LIMIT`] references on one path. Recursive: run it on a thread whose stack
 /// holds [`LEVEL_LIMIT`] levels ([`WALK_STACK`]).
 pub(crate) fn validation_overflows(docs: &Documents<'_>, value: &Value, keywords: &impl Keywords) -> bool {
-    let mut walk = Walk { docs, keywords, seen: HashMap::new(), refs: 0, levels: 0, height: 0 };
-    walk.apply(&docs.root(), Data::Node(value), true, 0).is_err()
+    matches!(validation_overflows_bounded(docs, value, keywords, LEVEL_LIMIT), WalkOutcome::Overflow)
 }
 
 /// The stack of the thread [`validation_overflows`] runs on.

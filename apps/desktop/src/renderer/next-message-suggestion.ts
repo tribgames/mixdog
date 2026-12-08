@@ -9,6 +9,11 @@ export const NEXT_MESSAGE_PROMPT =
   'Predict the message the user would most naturally send next in this conversation. Reply with that message only, written as the user, in the language the user writes in, on one line of 2 to 12 words. Do not answer, evaluate or explain anything. If no next message is obvious, reply with nothing at all.';
 
 const MAX_SUGGESTION_LENGTH = 100;
+const MARKDOWN_RE = /`|^(?:#{1,6}\s|[-*+]\s|\d+\.\s)|(?:^|\s)\*\*[^*\s][^*]*\*\*(?=\s|[.,!?:;]|$)|(?:^|\s)__[^_\s][^_]*\s[^_]*__(?=\s|[.,!?:;]|$)/;
+const ASSISTANT_OR_META_EN_RE =
+  /^(?:i can\s+|i['’]ll\b|let me (?:know|help)\b|here(?:\s+is|['’]s)\s+(?:(?:a|the)\s+)?(?:suggested|possible|next|follow-up)\b|here(?:\s+is|['’]s)\s+what you (?:can|could|might) ask\b|would you like\b|do you want me to\b|no (?:obvious|next message|suggestion)\b|nothing to suggest\b|(?:none|n\/a)\.?$)/i;
+const ASSISTANT_OR_META_KO_RE =
+  /도움이 되|도와드릴|알려드릴|제안할\s*(?:다음\s*)?(?:메시지|내용)가\s*없|다음\s*메시지가\s*없|^(?:없습니다|없어요|없음)\.?$/;
 
 /** The reply as a suggestion, or '' when it is not one line a user would send. */
 export function usableSuggestion(reply: string): string {
@@ -16,9 +21,11 @@ export function usableSuggestion(reply: string): string {
     .trim()
     .replace(/^["'“‘「]+|["'”’」]+$/g, '')
     .trim();
-  if (!text || text.includes('\n') || text.length > MAX_SUGGESTION_LENGTH) return '';
+  if (!text || /[\r\n]/.test(text) || text.length > MAX_SUGGESTION_LENGTH) return '';
   // A bracketed reply is a note about the guess, not the guess.
   if (/^[([]/.test(text)) return '';
+  if (MARKDOWN_RE.test(text)) return '';
+  if (ASSISTANT_OR_META_EN_RE.test(text) || ASSISTANT_OR_META_KO_RE.test(text)) return '';
   return text;
 }
 

@@ -479,6 +479,12 @@ impl OutsideAgents for AgentTurns {
         self.preset_of(header).is_some()
     }
 
+    fn supports_images(&self, thread: &ThreadId, header: &Header) -> Option<bool> {
+        let preset = self.preset_of(header)?;
+        let session = self.agents.running(thread)?;
+        (session.preset.id == preset.id).then_some(session.images)
+    }
+
     fn reserve_standby(&self, thread: &ThreadId, header: &Header) -> Option<Box<dyn Send + Sync>> {
         let provider = header
             .get("pendingRoute")

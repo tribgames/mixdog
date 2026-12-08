@@ -8,6 +8,8 @@ use std::net::Ipv4Addr;
 use std::net::Ipv6Addr;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::LazyLock;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -254,6 +256,30 @@ mod tests {
         let allowed = vec!["PATH".to_owned()];
         assert_eq!(resolve_header(&serde_json::json!("Bearer ${PATH}"), &allowed), format!("Bearer {path}"));
         assert_eq!(resolve_header(&serde_json::json!("Bearer $PATH"), &[]), "Bearer ");
+    }
+
+    #[tokio::test]
+    async fn public_http_client_disables_proxies_and_validates_destination_host() {
+        assert!(std::ptr::eq(shared_http_client(false).unwrap(), shared_http_client(false).unwrap()));
+        assert!(std::ptr::eq(shared_http_client(true).unwrap(), shared_http_client(true).unwrap()));
+
+        let blocked = resolve_public_host("localhost").await.unwrap_err();
+        assert!(blocked.0.contains("blocked hook URL to a non-public address: localhost"), "{blocked}");
+
+        let handler = HookHandler {
+            raw: serde_json::json!({"type": "http", "url": "http://hook.invalid/hook"}),
+            source: std::path::PathBuf::new(),
+            plugin_root: None,
+            plugin_data: None,
+            untrusted: false,
+        };
+        let run = run_http(&handler, &serde_json::json!({"ok": true}), "PreToolUse").await;
+        assert!(run.spawn_error.is_some(), "{run:?}");
+        assert!(
+            run.stderr.contains("could not resolve hook.invalid") || run.stderr.contains("blocked hook URL to a non-public address: hook.invalid"),
+            "expected direct DNS validation of destination host: {}",
+            run.stderr
+        );
     }
 
     /// An event the process's input queue refuses is a failed hook, not a run with empty input.
@@ -570,16 +596,91 @@ fn input_ended(error: ProcessError) -> Result<(), ProcessError> {
     if ended { Ok(()) } else { Err(error) }
 }
 
+static HEADER_VAR_PATTERN: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))").expect("static pattern"));
+
 fn resolve_header(value: &Value, allowed: &[String]) -> String {
     let Some(text) = value.as_str() else { return if value.is_null() { String::new() } else { mixdog_js::value_to_string(value) } };
-    let pattern = regex::Regex::new(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))").expect("static pattern");
-    pattern
+    HEADER_VAR_PATTERN
         .replace_all(text, |c: &regex::Captures<'_>| {
             let name = c.get(1).or_else(|| c.get(2)).map_or("", |m| m.as_str());
             if allowed.iter().any(|a| a == name) { std::env::var(name).unwrap_or_default() } else { String::new() }
         })
         .into_owned()
 }
+
+#[derive(Debug)]
+struct PublicHookDnsError(String);
+
+impl std::fmt::Display for PublicHookDnsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PublicHookDnsError {}
+
+/// DNS resolver for public HTTP hooks: refuses hosts that resolve to any non-public address and
+/// hands the validated addresses directly to the connector so DNS cannot rebind between check and dial.
+struct PublicHookResolver;
+
+async fn resolve_public_host(host: &str) -> Result<Vec<std::net::SocketAddr>, PublicHookDnsError> {
+    let addresses: Vec<std::net::SocketAddr> = match tokio::net::lookup_host((host, 0)).await {
+        Ok(found) => found.collect(),
+        Err(error) => return Err(PublicHookDnsError(format!("could not resolve {host}: {error}"))),
+    };
+    if addresses.is_empty() || addresses.iter().any(|a| non_public(a.ip())) {
+        return Err(PublicHookDnsError(format!("blocked hook URL to a non-public address: {host}")));
+    }
+    Ok(addresses)
+}
+
+impl reqwest::dns::Resolve for PublicHookResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let host = name.as_str().to_owned();
+            let addresses = resolve_public_host(&host).await.map_err(|err| Box::new(err) as Box<dyn std::error::Error + Send + Sync>)?;
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn shared_http_client(allow_private: bool) -> Result<&'static reqwest::Client, &'static str> {
+    if allow_private {
+        static PRIVATE: OnceLock<Result<reqwest::Client, ()>> = OnceLock::new();
+        PRIVATE
+            .get_or_init(|| reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().map_err(|_| ()))
+            .as_ref()
+            .map_err(|()| "could not build the HTTP client")
+    } else {
+        static PUBLIC: OnceLock<Result<reqwest::Client, ()>> = OnceLock::new();
+        PUBLIC
+            .get_or_init(|| {
+                // Disable automatic HTTP(S)_PROXY resolution so PublicHookResolver always resolves
+                // and validates the hook's actual destination host rather than a proxy host.
+                reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .dns_resolver(Arc::new(PublicHookResolver))
+                    .no_proxy()
+                    .build()
+                    .map_err(|_| ())
+            })
+            .as_ref()
+            .map_err(|()| "could not build the HTTP client")
+    }
+}
+
+fn dns_error_message(error: &reqwest::Error) -> Option<&str> {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(dns) = cause.downcast_ref::<PublicHookDnsError>() {
+            return Some(&dns.0);
+        }
+        source = cause.source();
+    }
+    None
+}
+
 /// POSTs the payload to an HTTP hook. Redirects are refused; a host that resolves to a
 /// non-public address is refused (and the connection is pinned to the address that was
 /// checked) unless the handler opts in.
@@ -588,21 +689,22 @@ pub async fn run_http(handler: &HookHandler, payload: &Value, event: &str) -> Ha
         Ok(checked) => checked,
         Err(message) => return HandlerRun::spawn_failed(message),
     };
-    let timeout = handler_timeout(&handler.raw, event);
-    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(timeout);
     if !checked.allow_private {
-        let host = checked.url.host_str().unwrap_or_default().to_owned();
-        let port = checked.url.port_or_known_default().unwrap_or(80);
-        let addresses: Vec<std::net::SocketAddr> = match tokio::net::lookup_host((host.as_str(), port)).await {
-            Ok(found) => found.collect(),
-            Err(error) => return HandlerRun::spawn_failed(format!("could not resolve {host}: {error}")),
+        let literal = match checked.url.host() {
+            Some(url::Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
+            Some(url::Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
+            _ => None,
         };
-        if addresses.is_empty() || addresses.iter().any(|a| non_public(a.ip())) {
+        if literal.is_some_and(non_public) {
+            let host = checked.url.host_str().unwrap_or_default();
             return HandlerRun::spawn_failed(format!("blocked hook URL to a non-public address: {host}"));
         }
-        builder = builder.resolve_to_addrs(&host, &addresses);
     }
-    let Ok(client) = builder.build() else { return HandlerRun::spawn_failed("could not build the HTTP client") };
+    let timeout = handler_timeout(&handler.raw, event);
+    let client = match shared_http_client(checked.allow_private) {
+        Ok(client) => client,
+        Err(message) => return HandlerRun::spawn_failed(message),
+    };
     let allowed: Vec<String> = handler.raw.get("allowedEnvVars").and_then(Value::as_array).map(|v| v.iter().map(value_to_string).collect()).unwrap_or_default();
     let mut headers: BTreeMap<String, String> = BTreeMap::from([("Content-Type".to_owned(), "application/json".to_owned())]);
     if let Some(extra) = handler.raw.get("headers").and_then(Value::as_object) {
@@ -610,7 +712,7 @@ pub async fn run_http(handler: &HookHandler, payload: &Value, event: &str) -> Ha
             headers.insert(key.clone(), resolve_header(value, &allowed));
         }
     }
-    let mut request = client.post(checked.url.clone()).body(json_stringify(payload));
+    let mut request = client.post(checked.url.clone()).timeout(timeout).body(json_stringify(payload));
     for (key, value) in &headers {
         request = request.header(key, value);
     }
@@ -619,7 +721,12 @@ pub async fn run_http(handler: &HookHandler, payload: &Value, event: &str) -> Ha
         Err(error) if error.is_timeout() => {
             return HandlerRun::failed(format!("HTTP hook timed out: {}", checked.url), true);
         }
-        Err(error) => return HandlerRun::spawn_failed(error.without_url().to_string()),
+        Err(error) => {
+            if let Some(message) = dns_error_message(&error) {
+                return HandlerRun::spawn_failed(message.to_owned());
+            }
+            return HandlerRun::spawn_failed(error.without_url().to_string());
+        }
     };
     let status = response.status();
     if status.is_redirection() {

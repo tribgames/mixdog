@@ -1,7 +1,12 @@
+import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+
+const cliArgs = new Set(process.argv.slice(2));
+const winOnly = cliArgs.has('--win-only');
+const force = cliArgs.has('--force');
 
 const iconSizes = [16, 24, 32, 48, 64, 128, 256];
 const supersample = 4;
@@ -219,6 +224,32 @@ function renderIcon(size, { shape = 'rounded', markScale = 1 } = {}) {
   return rgba;
 }
 
+const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+const scriptHash = sha256(await readFile(fileURLToPath(import.meta.url)));
+const desktopDir = fileURLToPath(new URL('../', import.meta.url));
+const buildDir = fileURLToPath(new URL('../build/', import.meta.url));
+const winCachePath = `${desktopDir}.cache/brand-icons-win.json`;
+const winIcoPath = `${buildDir}mixdog.ico`;
+const winPngPath = `${buildDir}mixdog.png`;
+
+async function canSkipWindowsGeneration() {
+  if (!winOnly || force) return false;
+  if (!existsSync(winIcoPath) || !existsSync(winPngPath) || !existsSync(winCachePath)) return false;
+  try {
+    const cached = JSON.parse(await readFile(winCachePath, 'utf8'));
+    if (cached.schemaVersion !== 1 || cached.scriptHash !== scriptHash) return false;
+    const [icoBytes, pngBytes] = await Promise.all([readFile(winIcoPath), readFile(winPngPath)]);
+    return cached.outputs?.['mixdog.ico'] === sha256(icoBytes) && cached.outputs?.['mixdog.png'] === sha256(pngBytes);
+  } catch {
+    return false;
+  }
+}
+
+if (await canSkipWindowsGeneration()) {
+  console.log('BRAND_ICONS=Mixdog; WIN_ONLY=1; CACHED=1');
+  process.exit(0);
+}
+
 const pngEntries = iconSizes.map((size) => ({ size, png: encodePng(size, renderIcon(size)) }));
 const icoHeaderSize = 6 + pngEntries.length * 16;
 const ico = Buffer.alloc(icoHeaderSize);
@@ -236,6 +267,35 @@ for (const [index, entry] of pngEntries.entries()) {
   ico.writeUInt32LE(entry.png.length, entryOffset + 8);
   ico.writeUInt32LE(offset, entryOffset + 12);
   offset += entry.png.length;
+}
+
+const icoBuffer = Buffer.concat([ico, ...pngEntries.map(({ png }) => png)]);
+const png256Buffer = pngEntries.at(-1).png;
+await mkdir(buildDir, { recursive: true });
+await writeFile(winIcoPath, icoBuffer);
+await writeFile(winPngPath, png256Buffer);
+try {
+  await mkdir(`${desktopDir}.cache`, { recursive: true });
+  await writeFile(
+    winCachePath,
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        scriptHash,
+        outputs: {
+          'mixdog.ico': sha256(icoBuffer),
+          'mixdog.png': sha256(png256Buffer),
+        },
+      },
+      null,
+      2
+    )}\n`
+  );
+} catch {}
+
+if (winOnly) {
+  console.log(`BRAND_ICONS=Mixdog; ICO_BYTES=${offset}; WIN_ONLY=1`);
+  process.exit(0);
 }
 
 // macOS lays app icons on a 1024 grid with the tile inset to 824 (Big Sur
@@ -277,10 +337,6 @@ const icnsHeader = Buffer.alloc(8);
 icnsHeader.write('icns', 0, 'ascii');
 icnsHeader.writeUInt32BE(icnsBody.length + 8, 4);
 
-const buildDir = fileURLToPath(new URL('../build/', import.meta.url));
-await mkdir(buildDir, { recursive: true });
-await writeFile(`${buildDir}/mixdog.ico`, Buffer.concat([ico, ...pngEntries.map(({ png }) => png)]));
-await writeFile(`${buildDir}/mixdog.png`, pngEntries.at(-1).png);
 await writeFile(`${buildDir}/icon.icns`, Buffer.concat([icnsHeader, icnsBody]));
 // Mobile / PWA outputs: same drawing, no rim, shape left to the OS where possible.
 const mobileRoot = fileURLToPath(new URL('../../mobile/', import.meta.url));

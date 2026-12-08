@@ -294,7 +294,7 @@ export function summarizeToolArgs(name, args, { max = DEFAULT_SUMMARY_MAX } = {}
     case 'agent': {
       const agentModel = bridgeAgentModelSummary(a);
       if (agentModel) return agentModel;
-      const bridgeAction = a.type || a.action || a.mode || '';
+      const bridgeAction = a.action || a.type || a.mode || '';
       const showTarget = !/^(status|read)$/i.test(String(bridgeAction || ''));
       return compactParts([bridgeAction, showTarget ? a.tag || a.sessionId || a.task_id || '' : '']);
     }

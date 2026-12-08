@@ -373,6 +373,11 @@ pub trait RunParts: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// [`Self::migrate_exposure`] when the caller has already computed whether the transcript has unanswered tool calls.
+    async fn migrate_exposure_with_pending(&self, _thread: &ThreadId, _pending_tools: bool) -> Result<Option<Vec<AgentMessage>>, TurnError> {
+        Ok(None)
+    }
+
     /// `getHiddenAgent(agent).stallCap.idleSeconds`: an internal agent's own idle budget, which
     /// the progress watchdog honours.
     fn stall_cap_idle_seconds(&self, _agent: Option<&str>) -> Option<i64> {

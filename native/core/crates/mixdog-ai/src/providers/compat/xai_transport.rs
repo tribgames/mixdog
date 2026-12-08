@@ -108,8 +108,9 @@ impl XaiSocket {
             instructions_with_previous_response: self.0.codec.instructions_with_previous_response(request),
         };
         send.identity.raise_requesting_once();
-        let (inner, chained) = send.exchange(body, self.0.codec.responses_decoder(request), false).await?;
-        let retry = chained.map(|body| (body, self.0.codec.responses_decoder(request)));
+        let known = crate::providers::leak::map_tool_names(&body, crate::providers::leak::ToolNames::Named);
+        let (inner, chained) = send.exchange(body, self.0.codec.responses_decoder_with_tools(request, known.clone()), false).await?;
+        let retry = chained.map(|body| (body, self.0.codec.responses_decoder_with_tools(request, known)));
         Ok(Box::new(XaiStream { inner, send, retry }))
     }
 

@@ -565,10 +565,24 @@ pub fn validate_isolation_args(kind: &str, args: &Value) -> Result<(), (&'static
     Ok(())
 }
 
-/// Whether an `agent` call may change something: every type but the views `list`, `status` and `read`, which show the
-/// jobs as they stand; a type it does not know counts as a change.
+/// Resolves the `agent` tool operation: prefers `action`, falls back to legacy `type` for resumed
+/// sessions, and infers `"spawn"` when neither key is supplied on an unambiguous spawn payload.
+pub fn resolve_agent_action(args: &JsonValue) -> Option<&str> {
+    if let Some(value) = args.get("action").filter(|v| !v.is_null()) {
+        return value.as_str().filter(|s| !s.is_empty());
+    }
+    if let Some(value) = args.get("type").filter(|v| !v.is_null()) {
+        return value.as_str().filter(|s| !s.is_empty());
+    }
+    let has_agent = !clean(args.get("agent")).is_empty();
+    let has_brief = !clean(args.get("prompt")).is_empty() || !clean(args.get("message")).is_empty() || !clean(args.get("file")).is_empty();
+    (has_agent && has_brief).then_some("spawn")
+}
+
+/// Whether an `agent` call may change something: every action but the views `list`, `status` and `read`, which show the
+/// jobs as they stand; an action it does not know counts as a change.
 pub fn agent_call_mutates(args: &JsonValue) -> bool {
-    !matches!(args.get("type").and_then(Value::as_str), Some("list" | "status" | "read"))
+    !matches!(resolve_agent_action(args), Some("list" | "status" | "read"))
 }
 
 pub struct AgentTool {
@@ -592,9 +606,9 @@ impl Tool for AgentTool {
     }
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
-        let kind = args.get("type").and_then(Value::as_str).unwrap_or_default();
+        let kind = resolve_agent_action(&args).unwrap_or_default();
         if !matches!(kind, "spawn" | "send" | "list" | "close" | "cancel" | "status" | "read" | "cleanup" | "integrate") {
-            return Err(super::util::invalid("type", "agent: type must be spawn, send, list, close, cancel, status, read, cleanup or integrate"));
+            return Err(super::util::invalid("action", "agent: action must be spawn, send, list, close, cancel, status, read, cleanup or integrate"));
         }
         if kind == "integrate" && ctx.surface != SurfaceKind::Lead {
             return Err(refused("lead-only", "agent: integrate is Lead-only"));
@@ -610,6 +624,8 @@ impl Tool for AgentTool {
         // and model calls stay scoped to their own session.
         let mut rest = args.clone();
         let attachments = rest.as_object_mut().and_then(|o| {
+            o.insert("action".into(), Value::String(kind.to_owned()));
+            o.shift_remove("type");
             o.shift_remove("attachmentParts");
             o.shift_remove("skillSelection");
             o.shift_remove("scope");
@@ -913,12 +929,14 @@ mod tests {
     fn agent_schema_documents_cancel_closes_and_exposes_model_args() {
         let def: Value = serde_json::from_str(include_str!("defs/agent.json")).expect("valid agent.json");
         let props = def["inputSchema"]["properties"].as_object().unwrap();
-        let types = props["type"]["enum"].as_array().expect("type enum");
-        assert!(types.iter().any(|v| v == "spawn") && types.iter().any(|v| v == "cancel"));
+        let actions = props["action"]["enum"].as_array().expect("action enum");
+        assert!(!props.contains_key("type"), "legacy type should not remain in agent.json properties");
+        assert_eq!(def["inputSchema"]["required"], json!(["action"]));
+        assert!(actions.iter().any(|v| v == "spawn") && actions.iter().any(|v| v == "cancel"));
         for key in ["sessionId", "force", "recover", "isolation"] {
             assert!(props.contains_key(key), "missing {key} in agent.json");
         }
-        assert!(types.iter().any(|v| v == "integrate"), "missing integrate in agent.json type enum");
+        assert!(actions.iter().any(|v| v == "integrate"), "missing integrate in agent.json action enum");
         for forbidden in ["scope", "terminal", "term", "allTerminals"] {
             assert!(!props.contains_key(forbidden), "{forbidden} should not be in agent.json");
         }

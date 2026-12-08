@@ -220,9 +220,10 @@ async function openHarness(t) {
       .transcript { height: 100%; overflow-y: auto; touch-action: pan-y; overflow-anchor: none;
         overscroll-behavior: contain; will-change: scroll-position; }
       .thread { padding: 44px 0 0; }
-      .transcript-virtual-space { position: relative; width: 100%; contain: layout style; overflow: hidden; }
-      .transcript-virtual-row { position: absolute; top: 0; left: 0; width: 100%; box-sizing: border-box;
-        background: #fff; overflow: clip; contain: layout paint; }
+      .transcript-virtual-space { position: relative; width: 100%; contain: layout style; }
+      .transcript-virtual-row { position: relative; width: 100%; box-sizing: border-box;
+        background: #fff; contain: layout style; }
+      .transcript-virtual-row[data-pinned-outside="true"] { position: absolute; top: 0; left: 0; width: 100%; pointer-events: none; }
     `,
   });
   await page.addScriptTag({ content: bundle.outputFiles[0].text });

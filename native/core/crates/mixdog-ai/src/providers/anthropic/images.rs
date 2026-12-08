@@ -34,8 +34,14 @@ use serde_json::json;
 use sha2::Digest as _;
 use sha2::Sha256;
 
-/// What a body that carries an image block holds (`"type":"image"`, compact JSON); a body without it is not parsed.
-const IMAGE_TYPE: &[u8] = b"\"image\"";
+/// JSON string markers that every base64 image block carries (`"image"` and `"base64"`): a body without
+/// both cannot contain a base64 image block to refit, so it is not parsed.
+const IMAGE_MARKER: &[u8] = b"\"image\"";
+const BASE64_SOURCE: &[u8] = b"\"base64\"";
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
 
 /// `MAX_INPUT_BASE64_SIZE`: 64 MiB of bytes as base64.
 const MAX_INPUT_BASE64: usize = (64 * 1024 * 1024_usize).div_ceil(3) * 4;
@@ -190,6 +196,18 @@ fn content_has_image_candidate(parts: &[Value]) -> bool {
     parts.iter().any(|part| matches!(part.get("type").and_then(Value::as_str), Some("image" | "tool_result")))
 }
 
+fn content_has_base64_image(parts: &[Value]) -> bool {
+    parts.iter().any(|part| match part.get("type").and_then(Value::as_str) {
+        Some("image") => part.pointer("/source/type").and_then(Value::as_str) == Some("base64"),
+        Some("tool_result") => part.get("content").and_then(Value::as_array).is_some_and(|inner| content_has_base64_image(inner)),
+        _ => false,
+    })
+}
+
+fn messages_have_base64_image(messages: &[Value]) -> bool {
+    messages.iter().any(|message| message.get("content").and_then(Value::as_array).is_some_and(|parts| content_has_base64_image(parts)))
+}
+
 impl ImageFitter {
     pub fn new(resizer: Arc<dyn ProfiledImageResizer>, lane: CpuBulk) -> Self {
         Self::with_cache_limits(resizer, lane, MAX_CACHE_ENTRIES, MAX_CACHE_BYTES)
@@ -207,13 +225,35 @@ impl ImageFitter {
         handle.await.ok()
     }
 
+    /// Fits base64 image blocks in an already-built Messages JSON body map in place, avoiding a full-body JSON
+    /// round-trip. Returns `true` when any image block was modified.
+    #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
+    pub async fn fit_map(&self, request: &ModelRequest, body: &mut serde_json::Map<String, Value>) -> Result<bool, ProviderError> {
+        let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+            return Ok(false);
+        };
+        if !messages_have_base64_image(messages) {
+            return Ok(false);
+        }
+        let thread = ThreadId::from(request.options.session_id.clone().unwrap_or_default());
+        let mut changed = false;
+        for (index, message) in messages.iter_mut().enumerate() {
+            let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) else { continue };
+            if !content_has_base64_image(content) {
+                continue;
+            }
+            changed |= self.content(&thread, content, format!("messages.{index}.content")).await?;
+        }
+        Ok(changed)
+    }
+
     /// `prepareAnthropicImages(body.messages)` on the request's lowered wire body, so a location names the image where the
     /// body holds it: a tool's images inside `tool_result`, results merged into one user message, no system message.
     /// Each step (queueing on the lane included) is under [`PREPARATION`]; its expiry reads as a machine that cannot
     /// resize, at the step that did not come back.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     pub async fn fit_wire(&self, request: &ModelRequest, mut wire: WireRequest) -> Result<WireRequest, ProviderError> {
-        if !wire.body.windows(IMAGE_TYPE.len()).any(|w| w == IMAGE_TYPE) {
+        if !contains_bytes(&wire.body, IMAGE_MARKER) || !contains_bytes(&wire.body, BASE64_SOURCE) {
             return Ok(wire);
         }
         let thread = ThreadId::from(request.options.session_id.clone().unwrap_or_default());
@@ -732,5 +772,41 @@ mod tests {
         let error = fitter.image(&thread, "messages.0.content.0", &part).await.unwrap_err();
         assert_eq!(error.code.as_deref(), Some(RUNTIME_UNAVAILABLE));
         assert_eq!(error.message, format!("{RUNTIME_DOWN_AT}messages.0.content.0{RUNTIME_DOWN_TAIL}"));
+    }
+
+    #[tokio::test]
+    async fn fit_map_and_pretty_json_fit_wire_preserve_image_fitting() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let resizer =
+            Arc::new(CountingResizer { calls: Arc::clone(&calls), answer: Mutex::new(Ok(Some(resized("QkJC", "image/jpeg", (2000, 1000), (1568, 784))))) });
+        let fitter = ImageFitter::new(resizer, mixdog_rt::testing::tokens().cpu_bulk);
+
+        // No base64 image in map: returns false without touching resizer.
+        let mut text_map: serde_json::Map<String, Value> =
+            serde_json::from_value(json!({ "messages": [user(json!([{ "type": "text", "text": "hello" }]))] })).unwrap();
+        assert!(!fitter.fit_map(&request(), &mut text_map).await.unwrap());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Base64 image in map: refits in place without JSON round-trip.
+        let mut img_map: serde_json::Map<String, Value> =
+            serde_json::from_value(json!({ "messages": [user(json!([image("QUFB")]))] })).unwrap();
+        assert!(fitter.fit_map(&request(), &mut img_map).await.unwrap());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let parts = img_map["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[1]["source"]["data"], json!("QkJC"));
+
+        // Pretty-printed JSON wire body still triggers fit_wire when both markers appear.
+        let pretty = WireRequest {
+            transport: TransportKind::Http1,
+            method: "POST".into(),
+            url: "https://api.anthropic.com/v1/messages".into(),
+            headers: Vec::new(),
+            body: serde_json::to_vec_pretty(&json!({ "messages": [user(json!([image("QUFC")]))] })).unwrap(),
+        };
+        let fitted = fitter.fit_wire(&request(), pretty).await.unwrap();
+        let parsed: Value = serde_json::from_slice(&fitted.body).unwrap();
+        assert_eq!(parsed["messages"][0]["content"][1]["source"]["data"], json!("QkJC"));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

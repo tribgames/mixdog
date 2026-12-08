@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, watch as watchDirectory } from 'node:fs';
+import { existsSync, readFileSync, rmSync, watch as watchDirectory } from 'node:fs';
 import * as nodeModule from 'node:module';
 import { constants as osConstants, freemem, hostname, setPriority, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -259,15 +259,6 @@ let quitCause: string | null = null;
 function noteQuitCause(cause: string): void {
   quitCause ??= cause;
 }
-// With no window to close, a start check ends the app by creating this file in its profile.
-if (desktopWindowHeldHidden) {
-  const quitRequest = join(desktopUserData, 'quit-request');
-  setInterval(() => {
-    if (!existsSync(quitRequest)) return;
-    noteQuitCause('quit-request-file');
-    app.quit();
-  }, 250);
-}
 app.setName(desktopBrand.name);
 app.setPath('userData', desktopUserData);
 
@@ -283,6 +274,37 @@ if (!holdsSingleInstanceLock) {
     );
   }
   app.exit(0);
+}
+
+// A clean quit trigger in the profile directory (used by held-hidden start checks and local deploy restarts
+// when runInBackground hides window close events to the tray). Only the instance holding the single-instance
+// lock watches and consumes it; any leftover file from a previous forced shutdown is cleared at startup.
+let quitRequestTimer: ReturnType<typeof setInterval> | null = null;
+if (holdsSingleInstanceLock) {
+  const quitRequestPath = join(desktopUserData, 'quit-request');
+  try {
+    rmSync(quitRequestPath, { force: true });
+  } catch {}
+  quitRequestTimer = setInterval(() => {
+    if (!existsSync(quitRequestPath)) return;
+    try {
+      const raw = readFileSync(quitRequestPath, 'utf8').trim();
+      if (/^\d+$/.test(raw) && Number(raw) !== process.pid) return;
+    } catch {
+      return;
+    }
+    try {
+      rmSync(quitRequestPath, { force: true });
+    } catch {}
+    if (quitRequestTimer) {
+      clearInterval(quitRequestTimer);
+      quitRequestTimer = null;
+    }
+    noteQuitCause('quit-request-file');
+    quitApproved = true;
+    app.quit();
+  }, 150);
+  quitRequestTimer.unref();
 }
 
 let crashReporterStatus = process.platform === 'win32' ? 'start-failed' : 'not-required';
@@ -3646,6 +3668,10 @@ app.on('before-quit', (event) => {
   // Every quit entry (menu, tray, Cmd+Q, last window) quits without asking;
   // the flag lets a window hidden to the tray close for real.
   quitApproved = true;
+  if (quitRequestTimer) {
+    clearInterval(quitRequestTimer);
+    quitRequestTimer = null;
+  }
   // The handler outlives a quitting main process; its normal exit is not a loss.
   stopCrashHandlerWatch?.();
   stopCrashHandlerWatch = null;

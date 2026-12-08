@@ -126,10 +126,100 @@ const npm = (args, cwd) =>
     maxBuffer: 64 * 1024 * 1024,
   });
 
+const DEPENDENCY_CACHE_SCHEMA = 2;
+const stageScriptPath = fileURLToPath(import.meta.url);
+const stageScriptsDir = dirname(stageScriptPath);
+
+function normalizeForDependencyCache(value) {
+  const normalized = structuredClone(value);
+  delete normalized.name;
+  delete normalized.version;
+  if (normalized.packages?.['']) {
+    delete normalized.packages[''].name;
+    delete normalized.packages[''].version;
+  }
+  return normalized;
+}
+
+async function renameWithRetry(source, destination) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await rename(source, destination);
+      return;
+    } catch (error) {
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(error?.code) || attempt >= 10) throw error;
+      await new Promise((done) => setTimeout(done, 200));
+    }
+  }
+}
+
+async function optionalFileSha256(filePath) {
+  try {
+    return await sha256File(filePath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return '';
+    throw error;
+  }
+}
+
+export async function productionDependencyCacheKey({
+  key,
+  extraRoots = [],
+  withOrt,
+  trimmed,
+  packageRootDir = rootDir,
+  desktopLockfilePath = join(desktopDir, 'package-lock.json'),
+}) {
+  let desktopLockHash = '';
+  try {
+    desktopLockHash = createHash('sha256')
+      .update(JSON.stringify(normalizeForDependencyCache(JSON.parse(await readFile(desktopLockfilePath, 'utf8')))))
+      .digest('hex');
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  const prunerPath = existsSync(join(packageRootDir, 'scripts', 'prune-embedding-runtime.mjs'))
+    ? join(packageRootDir, 'scripts', 'prune-embedding-runtime.mjs')
+    : join(rootDir, 'scripts', 'prune-embedding-runtime.mjs');
+  const [stageScriptHash, coreLayoutHash, remoteRootsHash, prunerSourceHash] = await Promise.all([
+    sha256File(stageScriptPath),
+    sha256File(join(stageScriptsDir, 'core-layout.mjs')),
+    sha256File(join(stageScriptsDir, 'remote-js-roots.mjs')),
+    optionalFileSha256(prunerPath),
+  ]);
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        schemaVersion: DEPENDENCY_CACHE_SCHEMA,
+        key,
+        extraRoots: [...extraRoots].sort(),
+        withOrt: Boolean(withOrt),
+        manifest: normalizeForDependencyCache(trimmed.manifest),
+        lock: normalizeForDependencyCache(trimmed.lock),
+        inapplicable: [...trimmed.inapplicable].sort(),
+        desktopLockHash,
+        stageScriptHash,
+        coreLayoutHash,
+        remoteRootsHash,
+        prunerSourceHash,
+      })
+    )
+    .digest('hex');
+}
+
 /** The tree of the root lockfile that the remote entry points reach, for `key`, into `pkgDir/node_modules`.
  *  The dependencies are the roots `deriveRemoteRoots` finds in the package; a reached package that is
  *  not a dependency, not locked or not installed stops the stage. */
-export async function installProductionModules(pkgDir, key, { packageRootDir = rootDir, extraRoots = [] } = {}) {
+export async function installProductionModules(
+  pkgDir,
+  key,
+  {
+    packageRootDir = rootDir,
+    extraRoots = [],
+    dependencyCacheDir = String(process.env.MIXDOG_RUNTIME_DEPENDENCY_CACHE ?? '').trim(),
+    runNpm = npm,
+  } = {}
+) {
   const { platform, arch } = splitKey(key);
   const { roots } = deriveRemoteRoots({ packageRootDir });
   // The ONNX Runtime library the core loads is the one inside onnxruntime-node; no JS entry imports the
@@ -150,30 +240,113 @@ export async function installProductionModules(pkgDir, key, { packageRootDir = r
   await mkdir(pkgDir, { recursive: true });
   await writeFile(join(pkgDir, 'package.json'), `${JSON.stringify(trimmed.manifest, null, 2)}\n`);
   await writeFile(join(pkgDir, 'package-lock.json'), `${JSON.stringify(trimmed.lock, null, 2)}\n`);
-  await npm(
-    [
-      'ci',
-      '--omit=dev',
-      '--ignore-scripts',
-      '--no-audit',
-      '--no-fund',
-      `--os=${platform}`,
-      `--cpu=${arch}`,
-      ...(platform === 'linux' ? ['--libc=glibc'] : []),
-    ],
-    pkgDir
-  );
-  // npm installs platform variants whose libc the lockfile does not record, so each package's own
-  // package.json decides; then the whole reached tree, not just the roots, must be there.
-  const inapplicable = new Set([...trimmed.inapplicable, ...pruneInapplicable(join(pkgDir, 'node_modules'), target)]);
-  for (const name of [...roots.keys(), ...extraRoots]) {
-    if (!existsSync(join(pkgDir, 'node_modules', name, 'package.json')))
-      throw new Error(`${name} is reached from the remote entry points but was not installed`);
+
+  const cacheRoot = dependencyCacheDir ? resolve(dependencyCacheDir) : '';
+  let cacheKey = '';
+  let entryName = '';
+  let cacheEntryDir = '';
+  if (cacheRoot) {
+    cacheKey = await productionDependencyCacheKey({
+      key,
+      extraRoots,
+      withOrt,
+      trimmed,
+      packageRootDir,
+      desktopLockfilePath: join(packageRootDir, 'apps', 'desktop', 'package-lock.json'),
+    });
+    entryName = `${key}-${cacheKey.slice(0, 24)}`;
+    cacheEntryDir = join(cacheRoot, entryName);
   }
-  verifyInstalledTree(pkgDir, inapplicable);
-  if (withOrt) trimOrtBinaries(join(pkgDir, 'node_modules', ORT_PACKAGE), platform, arch);
-  else await rm(join(pkgDir, 'node_modules', ORT_PACKAGE, 'bin'), { recursive: true, force: true });
-  await rm(join(pkgDir, 'node_modules', '.bin'), { recursive: true, force: true });
+
+  let restoredFromCache = false;
+  if (cacheEntryDir) {
+    const cacheMetaPath = join(cacheEntryDir, 'meta.json');
+    const cacheModulesDir = join(cacheEntryDir, 'node_modules');
+    if (existsSync(cacheMetaPath) && existsSync(cacheModulesDir)) {
+      try {
+        const meta = JSON.parse(await readFile(cacheMetaPath, 'utf8'));
+        if (
+          meta.schemaVersion === DEPENDENCY_CACHE_SCHEMA &&
+          meta.key === key &&
+          meta.cacheKey === cacheKey &&
+          Array.isArray(meta.inapplicable)
+        ) {
+          await rm(join(pkgDir, 'node_modules'), { recursive: true, force: true });
+          await cp(cacheModulesDir, join(pkgDir, 'node_modules'), { recursive: true });
+          for (const name of [...roots.keys(), ...extraRoots]) {
+            if (!existsSync(join(pkgDir, 'node_modules', name, 'package.json')))
+              throw new Error(`${name} is missing from cached production node_modules`);
+          }
+          verifyInstalledTree(pkgDir, new Set(meta.inapplicable));
+          restoredFromCache = true;
+        }
+      } catch (error) {
+        console.warn(`[stage-js-bundle] ignoring unusable dependency cache (${entryName}): ${error?.message || error}`);
+        await rm(join(pkgDir, 'node_modules'), { recursive: true, force: true });
+        await rm(cacheEntryDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  }
+
+  if (!restoredFromCache) {
+    await runNpm(
+      [
+        'ci',
+        '--omit=dev',
+        '--ignore-scripts',
+        '--no-audit',
+        '--no-fund',
+        `--os=${platform}`,
+        `--cpu=${arch}`,
+        ...(platform === 'linux' ? ['--libc=glibc'] : []),
+      ],
+      pkgDir
+    );
+    // npm installs platform variants whose libc the lockfile does not record, so each package's own
+    // package.json decides; then the whole reached tree, not just the roots, must be there.
+    const inapplicable = new Set([...trimmed.inapplicable, ...pruneInapplicable(join(pkgDir, 'node_modules'), target)]);
+    for (const name of [...roots.keys(), ...extraRoots]) {
+      if (!existsSync(join(pkgDir, 'node_modules', name, 'package.json')))
+        throw new Error(`${name} is reached from the remote entry points but was not installed`);
+    }
+    verifyInstalledTree(pkgDir, inapplicable);
+    if (withOrt) trimOrtBinaries(join(pkgDir, 'node_modules', ORT_PACKAGE), platform, arch);
+    else await rm(join(pkgDir, 'node_modules', ORT_PACKAGE, 'bin'), { recursive: true, force: true });
+    await rm(join(pkgDir, 'node_modules', '.bin'), { recursive: true, force: true });
+
+    if (cacheEntryDir) {
+      const tempEntry = `${cacheEntryDir}.${process.pid}.tmp`;
+      try {
+        await mkdir(cacheRoot, { recursive: true });
+        await rm(tempEntry, { recursive: true, force: true });
+        await mkdir(tempEntry, { recursive: true });
+        await cp(join(pkgDir, 'node_modules'), join(tempEntry, 'node_modules'), { recursive: true });
+        await writeFile(
+          join(tempEntry, 'meta.json'),
+          `${JSON.stringify(
+            {
+              schemaVersion: DEPENDENCY_CACHE_SCHEMA,
+              key,
+              cacheKey,
+              inapplicable: [...inapplicable].sort(),
+            },
+            null,
+            2
+          )}\n`
+        );
+        await rm(cacheEntryDir, { recursive: true, force: true });
+        await renameWithRetry(tempEntry, cacheEntryDir);
+        for (const entry of await readdir(cacheRoot, { withFileTypes: true })) {
+          if (entry.isDirectory() && entry.name.startsWith(`${key}-`) && entry.name !== entryName) {
+            await rm(join(cacheRoot, entry.name), { recursive: true, force: true }).catch(() => {});
+          }
+        }
+      } catch (error) {
+        await rm(tempEntry, { recursive: true, force: true }).catch(() => {});
+        console.warn(`[stage-js-bundle] failed to save dependency cache: ${error?.message || error}`);
+      }
+    }
+  }
   await rm(join(pkgDir, 'package-lock.json'), { force: true });
 }
 

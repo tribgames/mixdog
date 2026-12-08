@@ -593,12 +593,21 @@ impl SessionHandle {
     }
 
     async fn turn_start(&self, mut req: CoreRequest) -> Result<Reply, CoreError> {
+        let _starting = super::directory::InFlight::enter(&self.cell.starting_turns);
         let cancel = req.ctx.cancel.clone();
         let id = self.id.as_str();
         warned(id, TurnStage::Starting, Some("core-hold"), self.deferring(&req.ctx)).await.0?;
         // A thread just opened is still checking its history for un-verified images: a client connection gets the
         // progress refusal once the scan finds work to import, while an internal producer (agent send, wake, room,
         // routine) has no UI polling progress and waits for the check to settle.
+        if self.image_gate.is_pending() {
+            if let Some(directory) = self.directory.upgrade() {
+                directory.ensure_resumed_for_use_loaded(&self.id, &self.cell);
+            }
+            if self.image_gate.is_pending() {
+                return Err(self.closing());
+            }
+        }
         if matches!(req.ctx.caller, Caller::Internal(_)) {
             self.start_wait(&cancel, "image-check", self.image_gate.settled()).await?;
         } else {

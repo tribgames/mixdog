@@ -526,6 +526,12 @@ pub struct Run {
     pub(crate) cache_break_intent: Option<String>,
     /// `prefixGuardCandidate`: the fingerprint of the request in flight, the session's once it completes.
     pub(crate) guard_candidate: Option<crate::prefix_guard::Snapshot>,
+    /// Cached per-message prefix-guard digests reused across attempts and turns.
+    pub(crate) prefix_guard_cache: crate::prefix_guard::SnapshotCache,
+    /// Fingerprint of `(compactor, messages)` last prepared via `Compactor::prepare`.
+    pub(crate) prepared_transcript: Option<crate::boundary::PreparedTranscriptKey>,
+    /// Memoized "cannot reduce" check for the current transcript and compaction inputs.
+    pub(crate) irreducible_compact: Option<crate::boundary::IrreducibleCompactKey>,
     /// `cacheBreakTraceKeys`: the breaks this turn already traced.
     pub(crate) cache_break_keys: std::collections::HashSet<String>,
     /// The provider's last measured context footprint (`session.lastContextTokens`).
@@ -708,6 +714,9 @@ impl Run {
             side_ticket: None,
             cache_break_intent,
             guard_candidate: None,
+            prefix_guard_cache: crate::prefix_guard::SnapshotCache::default(),
+            prepared_transcript: None,
+            irreducible_compact: None,
             cache_break_keys: std::collections::HashSet::new(),
             no_tool: NoToolState::default(),
             carry,

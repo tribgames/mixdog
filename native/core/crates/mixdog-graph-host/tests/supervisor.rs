@@ -19,7 +19,9 @@ use mixdog_graph_host::HostEvent;
 use mixdog_graph_host::HostState;
 use mixdog_graph_host::IDLE;
 use mixdog_graph_host::KillReason;
+use mixdog_graph_host::MAX_IN_FLIGHT;
 use mixdog_graph_host::Observer;
+use mixdog_graph_host::Outcome;
 use mixdog_graph_host::OwnedCommand;
 use mixdog_graph_host::Start;
 use mixdog_graph_host::TransportError;
@@ -196,30 +198,60 @@ struct Harness {
 }
 
 async fn harness(flags: &[&str], queue_capacity: usize) -> Harness {
-    harness_with(flags, queue_capacity, |command| command).await
+    harness_with_concurrency(flags, queue_capacity, MAX_IN_FLIGHT, |command| command).await
+}
+
+async fn harness_bounded(flags: &[&str], queue_capacity: usize, max_in_flight: usize) -> Harness {
+    harness_with_concurrency(flags, queue_capacity, max_in_flight, |command| command).await
 }
 
 /// A harness whose helper is started with `command` applied to its command.
 async fn harness_with(flags: &[&str], queue_capacity: usize, command: impl FnOnce(OwnedCommand) -> OwnedCommand) -> Harness {
+    harness_with_concurrency(flags, queue_capacity, MAX_IN_FLIGHT, command).await
+}
+
+async fn harness_with_concurrency(
+    flags: &[&str],
+    queue_capacity: usize,
+    max_in_flight: usize,
+    command: impl FnOnce(OwnedCommand) -> OwnedCommand,
+) -> Harness {
     let barrier = Barrier::bind().await;
     // A build reused from an archive runs elsewhere than it was compiled: the run names the moved fixture.
     let fixture = std::env::var("CARGO_BIN_EXE_graph_host_fixture").unwrap_or_else(|_| env!("CARGO_BIN_EXE_graph_host_fixture").to_owned());
     let command = command(OwnedCommand::new(fixture).arg("--barrier").arg(&barrier.address).args(flags.iter().copied()));
     let clock = Arc::new(ManualClock::new());
     let events = Arc::new(Recorder::default());
-    let config = HostConfig { command, queue_capacity, idle: IDLE, drain_limit: DRAIN, clock: clock.clone(), observer: Some(events.observer()) };
+    let config = HostConfig {
+        command,
+        queue_capacity,
+        max_in_flight,
+        idle: IDLE,
+        drain_limit: DRAIN,
+        clock: clock.clone(),
+        observer: Some(events.observer()),
+    };
     let (host, driver) = GraphHost::new(config);
     tokio::spawn(driver);
     Harness { host: Arc::new(host), clock, events, barrier }
 }
 
+fn query_in(cwd: &str, args: Value) -> Query {
+    Query { session_cwd: PathBuf::from(cwd), args, registered: Vec::new(), selected: Vec::new() }
+}
+
 fn query(args: Value) -> Query {
-    Query { session_cwd: PathBuf::from("/fixture"), args, registered: Vec::new(), selected: Vec::new() }
+    query_in("/fixture", args)
+}
+
+fn spawn_query_in(harness: &Harness, cwd: &str, args: Value, cancel: CancellationToken) -> JoinHandle<Result<Answer, HostError>> {
+    let host = harness.host.clone();
+    let cwd = cwd.to_owned();
+    tokio::spawn(async move { host.query(query_in(&cwd, args), &cancel).await })
 }
 
 fn spawn_query(harness: &Harness, args: Value, cancel: CancellationToken) -> JoinHandle<Result<Answer, HostError>> {
-    let host = harness.host.clone();
-    tokio::spawn(async move { host.query(query(args), &cancel).await })
+    spawn_query_in(harness, "/fixture", args, cancel)
 }
 
 async fn ask(harness: &Harness, args: Value) -> Result<Answer, HostError> {
@@ -288,7 +320,7 @@ async fn concurrent_first_calls_share_one_startup() {
 
 #[tokio::test]
 async fn the_queue_is_bounded_and_a_cancelled_queued_call_leaves_the_rest_alone() {
-    let h = harness(&[], 2).await;
+    let h = harness_bounded(&[], 2, 1).await;
     let first = spawn_query(&h, json!({ "do": "block" }), CancellationToken::new());
     let held = within(h.barrier.entered()).await;
     let withdrawn = CancellationToken::new();
@@ -312,33 +344,39 @@ async fn the_queue_is_bounded_and_a_cancelled_queued_call_leaves_the_rest_alone(
 }
 
 #[tokio::test]
-async fn cancelling_the_dispatched_call_kills_its_generation_and_the_next_starts_after_the_reap() {
+async fn cancelling_a_dispatched_call_does_not_kill_the_helper_and_subsequent_calls_reuse_it() {
     let h = harness(&[], 4).await;
     let cancel = CancellationToken::new();
     let first = spawn_query(&h, json!({ "do": "block" }), cancel.clone());
-    let _held = within(h.barrier.entered()).await;
-    let second = spawn_query(&h, json!({}), CancellationToken::new());
-    within(h.host.wait_status(|status| status.queued == 1)).await;
+    let held = within(h.barrier.entered()).await;
+    let pid = held.pid;
     cancel.cancel();
     assert_eq!(within(first).await.unwrap(), Err(HostError::Cancelled));
-    let answer = within(second).await.unwrap().unwrap();
-    assert_eq!(pid_of(&answer), h.events.spawned_pid(2));
-    let killed = h.events.position(|event| matches!(event, HostEvent::Killed { generation: 1, why: KillReason::Cancelled, .. }));
-    let reaped = h.events.position(reaped(1));
-    assert!(killed < reaped && reaped < h.events.position(spawned_as(2)), "{:?}", h.events.all());
+    let answer = ask(&h, json!({})).await.unwrap();
+    assert_eq!(pid_of(&answer), pid);
+    assert_eq!(h.events.count(killed), 0);
+    assert_eq!(h.events.count(spawned), 1);
+    held.release().await;
+    assert_eq!(pid_of(&ask(&h, json!({})).await.unwrap()), pid);
+    assert_eq!(h.events.count(killed), 0);
+    assert_eq!(h.events.count(spawned), 1);
     h.events.assert_settled_once();
 }
 
 #[tokio::test]
-async fn dropping_the_dispatched_call_cancels_it() {
+async fn dropping_the_dispatched_call_cancels_it_without_killing_the_helper() {
     let h = harness(&[], 4).await;
     let first = spawn_query(&h, json!({ "do": "block" }), CancellationToken::new());
-    let _held = within(h.barrier.entered()).await;
+    let held = within(h.barrier.entered()).await;
+    let pid = held.pid;
     first.abort();
     assert!(within(first).await.unwrap_err().is_cancelled());
-    within(h.events.until(1, reaped(1))).await;
-    assert_eq!(h.events.count(|event| matches!(event, HostEvent::Killed { generation: 1, why: KillReason::Cancelled, .. })), 1);
-    assert_eq!(pid_of(&ask(&h, json!({})).await.unwrap()), h.events.spawned_pid(2));
+    within(h.events.until(1, |event| matches!(event, HostEvent::Settled { outcome: Outcome::Cancelled, .. }))).await;
+    assert_eq!(h.events.count(killed), 0);
+    assert_eq!(pid_of(&ask(&h, json!({})).await.unwrap()), pid);
+    held.release().await;
+    assert_eq!(h.events.count(killed), 0);
+    assert_eq!(h.events.count(spawned), 1);
     h.events.assert_settled_once();
 }
 
@@ -459,7 +497,7 @@ fn closed(event: &HostEvent) -> bool {
 
 #[tokio::test]
 async fn close_with_a_build_in_flight_ends_the_helper_without_waiting_for_the_build() {
-    let h = harness(&[], 4).await;
+    let h = harness_bounded(&[], 4, 1).await;
     let first = spawn_query(&h, json!({ "do": "block" }), CancellationToken::new());
     let mut held = within(h.barrier.entered()).await;
     let second = spawn_query(&h, json!({}), CancellationToken::new());
@@ -650,41 +688,46 @@ async fn a_background_prewarm_never_starts_a_helper() {
 }
 
 #[tokio::test]
-async fn a_removal_the_cancelled_generation_had_not_answered_is_finished_on_the_disk_before_the_next_start() {
+async fn cancelling_a_dispatched_call_does_not_interrupt_an_in_flight_removal() {
     let h = harness(&["--hold-forget"], 4).await;
     let cancel = CancellationToken::new();
     let first = spawn_query(&h, json!({ "do": "block" }), cancel.clone());
-    let _query = within(h.barrier.entered()).await;
+    let query_held = within(h.barrier.entered()).await;
+    let pid = query_held.pid;
+    let removal = spawn_forget(&h, "/live");
+    let forget = within(h.barrier.entered()).await;
+    assert_eq!(forget.point, "forget");
+    cancel.cancel();
+    assert_eq!(within(first).await.unwrap(), Err(HostError::Cancelled));
+    forget.release().await;
+    assert_eq!(within(removal).await.unwrap().unwrap().removed, ["/live"]);
+    query_held.release().await;
+    assert_eq!(pid_of(&ask(&h, json!({})).await.unwrap()), pid);
+    assert_eq!(h.events.count(killed), 0);
+    assert_eq!(h.events.count(spawned), 1);
+    h.events.assert_settled_once();
+}
+
+#[tokio::test]
+async fn a_removal_a_crashed_helper_had_not_answered_is_finished_on_the_disk_before_the_next_start() {
+    let h = harness(&["--hold-forget"], 4).await;
+    ask(&h, json!({})).await.unwrap();
     let (started, on_disk) = oneshot::channel();
     let (release, released) = oneshot::channel();
     let removal = spawn_forget_on_disk(&h, Some(started), Some(released));
     let forget = within(h.barrier.entered()).await;
     assert_eq!(forget.point, "forget");
-    cancel.cancel();
-    assert_eq!(within(first).await.unwrap(), Err(HostError::Cancelled));
+    let error = ask(&h, json!({ "do": "crash" })).await.unwrap_err();
+    assert!(matches!(error, HostError::Transport(_)), "{error:?}");
     assert_eq!(within(on_disk).await.unwrap(), 1);
     assert_eq!(h.events.count(reaped(1)), 1);
-    // The disk routine holds the gate: a call arriving now waits for it.
+    // The disk routine holds the gate: a call arriving now waits for it before generation 2 starts.
     let next = spawn_query(&h, json!({}), CancellationToken::new());
     let status = within(h.host.wait_status(|status| status.queued == 1)).await;
     assert_eq!((status.state, h.events.count(spawned)), (HostState::Absent, 1));
     release.send(()).unwrap();
     assert_eq!(within(removal).await.unwrap().unwrap().removed, ["disk /live after 1 spawns"]);
     assert_eq!(pid_of(&within(next).await.unwrap().unwrap()), h.events.spawned_pid(2));
-    h.events.assert_settled_once();
-}
-
-#[tokio::test]
-async fn a_removal_a_crashed_helper_had_not_answered_is_finished_on_the_disk() {
-    let h = harness(&["--hold-forget"], 4).await;
-    ask(&h, json!({})).await.unwrap();
-    let removal = spawn_forget_on_disk(&h, None, None);
-    let forget = within(h.barrier.entered()).await;
-    assert_eq!(forget.point, "forget");
-    let error = ask(&h, json!({ "do": "crash" })).await.unwrap_err();
-    assert!(matches!(error, HostError::Transport(_)), "{error:?}");
-    assert_eq!(within(removal).await.unwrap().unwrap().removed, ["disk /live after 1 spawns"]);
-    assert_eq!(pid_of(&ask(&h, json!({})).await.unwrap()), h.events.spawned_pid(2));
     h.events.assert_settled_once();
 }
 
@@ -744,5 +787,127 @@ async fn a_startup_whose_last_caller_withdraws_is_killed() {
     within(h.host.wait_status(|status| status.state == HostState::Absent)).await;
     assert_eq!(h.events.count(|event| matches!(event, HostEvent::Killed { generation: 1, why: KillReason::Cancelled, .. })), 1);
     assert_eq!(h.events.count(reaped(1)), 1);
+    h.events.assert_settled_once();
+}
+
+#[tokio::test]
+async fn concurrent_queries_across_roots_do_not_block_each_other() {
+    let h = harness(&[], 8).await;
+    let slow_b = spawn_query_in(&h, "/root-b", json!({ "do": "block", "point": "root-b" }), CancellationToken::new());
+    let held_b = within(h.barrier.entered()).await;
+    assert_eq!(held_b.point, "root-b");
+    let pid = held_b.pid;
+
+    // While root B is blocked in a slow build, warm queries and prewarms on root A complete immediately on the same helper.
+    let warm_a = within(h.host.query(query_in("/root-a", json!({})), &CancellationToken::new())).await.unwrap();
+    assert_eq!(pid_of(&warm_a), pid);
+    assert_eq!(warm_a.dependency_roots, Some(vec![PathBuf::from("/root-a")]));
+    let prewarm_a = within(h.host.prewarm(Prewarm { cwd: PathBuf::from("/root-a") }, Start::IfRunning, &CancellationToken::new())).await.unwrap();
+    assert_eq!(prewarm_a, Warmed { built: true });
+    assert!(!slow_b.is_finished(), "root B is still blocked at its barrier while root A answered");
+
+    held_b.release().await;
+    let done_b = within(slow_b).await.unwrap().unwrap();
+    assert_eq!(pid_of(&done_b), pid);
+    assert_eq!(h.events.count(spawned), 1);
+    assert_eq!(h.events.count(killed), 0);
+    h.events.assert_settled_once();
+}
+
+#[tokio::test]
+async fn cancelling_one_in_flight_request_does_not_kill_helper_or_disturb_concurrent_and_subsequent_queries() {
+    let h = harness(&[], 8).await;
+    let cancel_a = CancellationToken::new();
+    let req_a = spawn_query_in(&h, "/root-a", json!({ "do": "block", "point": "req-a" }), cancel_a.clone());
+    let req_b = spawn_query_in(&h, "/root-b", json!({ "do": "block", "point": "req-b" }), CancellationToken::new());
+
+    let first = within(h.barrier.entered()).await;
+    let second = within(h.barrier.entered()).await;
+    let (held_a, held_b) = match (first.point.as_str(), second.point.as_str()) {
+        ("req-a", "req-b") => (first, second),
+        ("req-b", "req-a") => (second, first),
+        other => panic!("unexpected barrier points: {other:?}"),
+    };
+    let pid = held_a.pid;
+    assert_eq!(held_b.pid, pid);
+
+    cancel_a.cancel();
+    assert_eq!(within(req_a).await.unwrap(), Err(HostError::Cancelled));
+    assert_eq!(h.events.count(killed), 0);
+
+    // Concurrent query C runs while B is still blocked and A was cancelled, all on generation 1.
+    let ans_c = within(h.host.query(query_in("/root-c", json!({})), &CancellationToken::new())).await.unwrap();
+    assert_eq!(pid_of(&ans_c), pid);
+
+    held_b.release().await;
+    let ans_b = within(req_b).await.unwrap().unwrap();
+    assert_eq!(pid_of(&ans_b), pid);
+
+    held_a.release().await;
+    let ans_d = ask(&h, json!({})).await.unwrap();
+    assert_eq!(pid_of(&ans_d), pid);
+    assert_eq!(h.events.count(spawned), 1);
+    assert_eq!(h.events.count(killed), 0);
+    h.events.assert_settled_once();
+}
+
+#[tokio::test]
+async fn cooperative_cancel_unblocks_in_flight_work_and_frees_slot_without_killing_helper() {
+    let h = harness_bounded(&[], 4, 1).await;
+    let cancel = CancellationToken::new();
+    let first = spawn_query(&h, json!({ "do": "wait-cancel" }), cancel.clone());
+    within(h.events.until(1, |event| matches!(event, HostEvent::Dispatched { .. }))).await;
+    let pid = h.events.spawned_pid(1);
+
+    cancel.cancel();
+    assert_eq!(within(first).await.unwrap(), Err(HostError::Cancelled));
+    let second = ask(&h, json!({})).await.unwrap();
+    assert_eq!(pid_of(&second), pid);
+    assert_eq!(h.events.count(spawned), 1);
+    assert_eq!(h.events.count(killed), 0);
+    h.events.assert_settled_once();
+}
+
+#[tokio::test]
+async fn wedged_cancelled_requests_filling_all_slots_recover_after_drain_limit() {
+    let h = harness_bounded(&[], 4, 1).await;
+    let cancel = CancellationToken::new();
+    let first = spawn_query(&h, json!({ "do": "block" }), cancel.clone());
+    let _wedged = within(h.barrier.entered()).await;
+
+    cancel.cancel();
+    assert_eq!(within(first).await.unwrap(), Err(HostError::Cancelled));
+    let second = spawn_query(&h, json!({}), CancellationToken::new());
+    within(h.host.wait_status(|status| status.queued == 1)).await;
+    assert_eq!(h.events.count(killed), 0, "not killed before drain_limit");
+
+    h.clock.advance(DRAIN);
+    let answer = within(second).await.unwrap().unwrap();
+    assert_eq!(pid_of(&answer), h.events.spawned_pid(2));
+    assert_eq!(h.events.count(|event| matches!(event, HostEvent::Killed { generation: 1, why: KillReason::Cancelled, .. })), 1);
+    assert!(h.events.position(reaped(1)) < h.events.position(spawned_as(2)), "{:?}", h.events.all());
+    h.events.assert_settled_once();
+}
+
+#[tokio::test]
+async fn idle_does_not_arm_while_cancelled_request_is_unwinding_and_max_in_flight_is_clamped() {
+    // Configure max_in_flight above MAX_BUILD_WORKERS to verify clamping, and keep one cancelled
+    // build blocked to verify idle does not arm until it finishes unwinding.
+    let h = harness_bounded(&[], 4, usize::MAX).await;
+    let cancel = CancellationToken::new();
+    let first = spawn_query(&h, json!({ "do": "block" }), cancel.clone());
+    let held = within(h.barrier.entered()).await;
+
+    cancel.cancel();
+    assert_eq!(within(first).await.unwrap(), Err(HostError::Cancelled));
+    within(h.events.until(1, |event| matches!(event, HostEvent::Settled { outcome: Outcome::Cancelled, .. }))).await;
+    assert_eq!(h.events.count(idle_armed(1)), 0, "idle must not arm while cancelled build is still unwinding");
+
+    held.release().await;
+    within(h.events.until(1, idle_armed(1))).await;
+    h.clock.advance(IDLE);
+    within(h.events.until(1, draining(1))).await;
+    within(h.host.wait_status(|status| status.state == HostState::Absent)).await;
+    assert_eq!(h.events.count(killed), 0);
     h.events.assert_settled_once();
 }

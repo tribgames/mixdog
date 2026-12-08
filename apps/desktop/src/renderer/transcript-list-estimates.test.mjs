@@ -52,12 +52,6 @@ async function mountEstimates(rows, surface) {
   const root = createRoot(document.createElement('div'));
   await act(async () => root.render(React.createElement(Probe)));
   estimates.timelineWidth.current = WIDTH;
-  const instance = {
-    indexFromElement: (element) => Number(element.dataset.index),
-    options: { getItemKey: (index) => rowsRef.current[index].key, anchorTo: 'start' },
-    itemSizeCache: new Map(),
-    measurementsCache: [],
-  };
   // A laid-out row whose content box is `size` px tall; `blank` when it renders
   // nothing, `variant` the lines it painted (TranscriptList.tsx data-variant).
   const measure = (index, blank, size = 0, variant = '') => {
@@ -67,7 +61,8 @@ async function mountEstimates(rows, surface) {
     if (blank) content.dataset.blank = 'true';
     if (variant) content.dataset.variant = variant;
     element.append(content);
-    return estimates.measureRowSize(element, { borderBoxSize: [{ blockSize: size, inlineSize: WIDTH }] }, instance);
+    estimates.learnRowSizeAt(element, index, size);
+    return size;
   };
   // A new snapshot of the rows (snapshots are immutable arrays).
   const setRows = (next) => {

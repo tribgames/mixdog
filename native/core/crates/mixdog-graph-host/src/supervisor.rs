@@ -3,26 +3,30 @@
 //! One actor, the driver [`GraphHost::new`] returns, serializes every transition of the helper:
 //! `Absent -> Starting -> Running -> Retiring -> Absent`, and `Closed` once [`GraphHost::close`] has finished.
 //!
-//! - Admission: one dispatched demand (a query or a prewarm) at a time; the others wait in a bounded queue, and a call
-//!   past its bound is answered [`HostError::Overloaded`] at once. Concurrent first callers share one startup, and a
-//!   startup that fails fails the callers waiting for it. Nothing but a demand starts a helper. A startup has no timer:
-//!   it ends at the helper's exit, when the last call waiting for it is withdrawn (the helper is killed), or at close.
-//! - Cancellation: a queued call is removed alone. Cancelling the dispatched call, or dropping its future, kills its
-//!   generation at once; the queued calls go to the next generation, which starts only after the old one has ended.
+//! - Admission: up to [`HostConfig::max_in_flight`] concurrent dispatched demands (queries or prewarms) at a time;
+//!   additional calls wait in a bounded queue, and a call past its bound is answered [`HostError::Overloaded`] at once.
+//!   Concurrent first callers share one startup, and a startup that fails fails the callers waiting for it. Nothing but a
+//!   demand starts a helper. A startup has no timer: it ends at the helper's exit, when the last call waiting for it is
+//!   withdrawn (the helper is killed), or at close.
+//! - Cancellation: a queued call is removed alone. Cancelling a dispatched call, or dropping its future, removes its waiter
+//!   and sends [`ToWorker::Cancel`] to the helper without killing the helper process or disturbing other requests/roots; a
+//!   helper is killed for cancellation only when all callers waiting for startup withdraw, or if cancelled requests wedge
+//!   all worker slots past [`HostConfig::drain_limit`] while work is queued.
 //! - Failure: a crash, the end of the helper's output, a malformed frame, an incompatible [`Ready`] or a pipe failure
-//!   settles the dispatched call once with [`HostError::Transport`] and kills the generation. A dispatched call is never
+//!   settles every dispatched call once with [`HostError::Transport`] and kills the generation. A dispatched call is never
 //!   retried; a call not yet sent has not failed.
 //! - End: a generation ends once both its process has been reaped and its output has been read to the end, so every reply
-//!   it wrote is taken before its outcome is settled. A helper's death loses only its dispatched call: a root removal it
+//!   it wrote is taken before its outcome is settled. A helper's death loses only its dispatched calls: a root removal it
 //!   had not answered is finished by its caller's disk routine after the end, under the same gate, before any next start.
-//! - Idle: one deadline, [`HostConfig::idle`] after the last completed demand, armed only while nothing is queued or
-//!   dispatched. At expiry the generation takes no more requests, drains and exits; a call arriving meanwhile waits for the
+//! - Idle: one deadline, [`HostConfig::idle`] after the last completed demand, armed only while nothing is queued,
+//!   dispatched, or unwinding from cancellation. At expiry the generation takes no more requests, drains and exits; a call arriving meanwhile waits for the
 //!   old process to be reaped, so two helpers never write the cache at once. Write notices and status reads do not move it.
-//! - Close: a stop never waits on a build. A generation with a query or prewarm dispatched is killed at once; only an idle
+//! - Close: a stop never waits on a build. A generation with a query or prewarm in flight is killed at once; only an idle
 //!   one is asked to drain.
 //! - Every frame is fenced by its generation and request id.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
@@ -73,14 +77,18 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub const IDLE: Duration = Duration::from_secs(600);
 /// The waiting calls a host admits: the bound of the maintenance lane the graph's calls queued on in the core.
 pub const QUEUE_CAPACITY: usize = 1024;
+/// Default bound on concurrent in-flight demands (queries or prewarms) dispatched to one helper.
+pub const MAX_IN_FLIGHT: usize = crate::worker::MAX_BUILD_WORKERS;
 
 pub type Observer = Arc<dyn Fn(&HostEvent) + Send + Sync>;
 
 pub struct HostConfig {
     /// The helper: this executable's `graph-worker`, its cache directory given at launch.
     pub command: OwnedCommand,
-    /// Calls that may wait while one is dispatched.
+    /// Calls that may wait while the in-flight slots are full.
     pub queue_capacity: usize,
+    /// Maximum demands (queries or prewarms) dispatched concurrently to one helper (clamped to `1..=MAX_BUILD_WORKERS`).
+    pub max_in_flight: usize,
     pub idle: Duration,
     /// How long an idle helper may take to drain before it is killed.
     pub drain_limit: Duration,
@@ -91,7 +99,15 @@ pub struct HostConfig {
 
 impl HostConfig {
     pub fn new(command: OwnedCommand, drain_limit: Duration) -> Self {
-        Self { command, queue_capacity: QUEUE_CAPACITY, idle: IDLE, drain_limit, clock: Arc::new(RuntimeClock), observer: None }
+        Self {
+            command,
+            queue_capacity: QUEUE_CAPACITY,
+            max_in_flight: MAX_IN_FLIGHT,
+            idle: IDLE,
+            drain_limit,
+            clock: Arc::new(RuntimeClock),
+            observer: None,
+        }
     }
 }
 
@@ -111,11 +127,12 @@ pub struct HostStatus {
     pub pid: Option<u32>,
     pub queued: usize,
     pub dispatched: bool,
+    pub in_flight: usize,
 }
 
 impl HostStatus {
-    const ABSENT: Self = Self { state: HostState::Absent, generation: None, pid: None, queued: 0, dispatched: false };
-    const CLOSED: Self = Self { state: HostState::Closed, generation: None, pid: None, queued: 0, dispatched: false };
+    const ABSENT: Self = Self { state: HostState::Absent, generation: None, pid: None, queued: 0, dispatched: false, in_flight: 0 };
+    const CLOSED: Self = Self { state: HostState::Closed, generation: None, pid: None, queued: 0, dispatched: false, in_flight: 0 };
 }
 
 /// Whether a prewarm may start a helper.
@@ -225,7 +242,7 @@ pub enum Outcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KillReason {
-    /// The dispatched call was cancelled, or every call waiting for the startup was.
+    /// Every call waiting for the startup was cancelled, or cancelled work wedged all helper slots past [`HostConfig::drain_limit`].
     Cancelled,
     /// The helper or its pipes failed.
     Transport,
@@ -267,6 +284,7 @@ impl GraphHost {
         let actor = Actor {
             command: config.command,
             capacity: config.queue_capacity,
+            max_in_flight: config.max_in_flight.clamp(1, crate::worker::MAX_BUILD_WORKERS),
             idle_after: config.idle,
             drain_limit: config.drain_limit,
             clock: config.clock,
@@ -277,7 +295,7 @@ impl GraphHost {
             status: status_tx,
             phase: Phase::Absent,
             queue: VecDeque::new(),
-            active: None,
+            active: HashMap::new(),
             deferred: VecDeque::new(),
             offline_reply: None,
             generations: 0,
@@ -293,8 +311,8 @@ impl GraphHost {
         (Self { commands, status, tickets: AtomicU64::new(0) }, actor.run())
     }
 
-    /// One `code_graph` call. Cancelling `cancel`, or dropping this future, withdraws it: a queued call alone, a
-    /// dispatched one with its generation.
+    /// One `code_graph` call. Cancelling `cancel`, or dropping this future, withdraws it cooperatively without killing the
+    /// helper generation.
     pub async fn query(&self, query: Query, cancel: &CancellationToken) -> Result<Answer, HostError> {
         let (reply, answer) = oneshot::channel();
         self.demand(true, Work::Query { query, reply }, answer, cancel).await
@@ -499,7 +517,6 @@ struct Removal {
 
 struct Active {
     ticket: u64,
-    request: RequestId,
     demand: bool,
     waiter: Waiter,
 }
@@ -510,6 +527,8 @@ struct Generation {
     child: OwnedChild,
     client: Option<Client>,
     next_request: RequestId,
+    /// Dispatched queries/prewarms cancelled via [`ToWorker::Cancel`] whose final reply has not arrived yet.
+    cancelled: HashSet<RequestId>,
     /// Root removals sent and not answered; whatever is left at the generation's end is finished on the disk.
     live: HashMap<RequestId, Removal>,
     /// The process has been reaped, with its exit code if it has one.
@@ -573,6 +592,7 @@ enum Wake {
 struct Actor {
     command: OwnedCommand,
     capacity: usize,
+    max_in_flight: usize,
     idle_after: Duration,
     drain_limit: Duration,
     clock: Arc<dyn Clock>,
@@ -583,7 +603,7 @@ struct Actor {
     status: watch::Sender<HostStatus>,
     phase: Phase,
     queue: VecDeque<Queued>,
-    active: Option<Active>,
+    active: HashMap<RequestId, Active>,
     /// Root removals waiting for a helper to finish starting, or for a generation to end.
     deferred: VecDeque<Removal>,
     /// The caller of the removal [`Self::offline`] runs, unless it withdrew.
@@ -716,6 +736,19 @@ impl Actor {
         self.queue.push_back(queued);
     }
 
+    fn occupied_slots(&self) -> usize {
+        self.active.len() + self.generation().map_or(0, |generation| generation.cancelled.len())
+    }
+
+    fn fail_active(&mut self, error: &HostError, outcome: Outcome) {
+        let mut active: Vec<Active> = std::mem::take(&mut self.active).into_values().collect();
+        active.sort_unstable_by_key(|entry| entry.ticket);
+        for active in active {
+            self.settle_event(active.ticket, outcome);
+            active.waiter.fail(error.clone());
+        }
+    }
+
     /// A withdrawn removal loses only its answer: the removal itself is finished.
     fn withdraw(&mut self, ticket: u64) {
         if let Some(at) = self.queue.iter().position(|queued| queued.ticket == ticket) {
@@ -725,9 +758,16 @@ impl Actor {
             if self.queue.is_empty() && matches!(self.phase, Phase::Starting(_)) {
                 self.kill(KillReason::Cancelled);
             }
-        } else if self.active.take_if(|active| active.ticket == ticket).is_some() {
+        } else if let Some(id) = self.active.iter().find_map(|(&id, active)| (active.ticket == ticket).then_some(id)) {
+            self.active.remove(&id);
             self.settle_event(ticket, Outcome::Cancelled);
-            self.kill(KillReason::Cancelled);
+            if let Phase::Running(generation) = &mut self.phase {
+                generation.cancelled.insert(id);
+                let sent = generation.send(&ToWorker::Cancel { id });
+                if !matches!(sent, Ok(true)) {
+                    self.fail_generation(TransportError::Pipe("the helper's input is closed".to_owned()));
+                }
+            }
         } else if self.offline_reply.take_if(|(waiting, _)| *waiting == ticket).is_some() {
             self.settle_event(ticket, Outcome::Cancelled);
         } else {
@@ -823,15 +863,12 @@ impl Actor {
             self.arm_deadline(at);
             return;
         }
-        // A dispatched call is the build the helper runs; nothing is dispatched to any other phase.
-        let building = self.active.is_some();
+        // Any active or unwinding-cancelled demand means the helper has build work in flight.
+        let building = !self.active.is_empty() || self.generation().is_some_and(|generation| !generation.cancelled.is_empty());
         self.closing = Some(Closing { waiters: vec![reply], outcome: CloseOutcome::NoChild, spent: false, interrupted: building });
         self.idle = None;
         self.fail_queue(&HostError::Closed, Outcome::Closed);
-        if let Some(active) = self.active.take() {
-            self.settle_event(active.ticket, Outcome::Closed);
-            active.waiter.fail(HostError::Closed);
-        }
+        self.fail_active(&HostError::Closed, Outcome::Closed);
         match self.phase {
             // A drain would join the build first.
             Phase::Running(_) if !building => self.drain(at),
@@ -883,15 +920,12 @@ impl Actor {
         self.phase = Phase::Retiring { generation, drain: None, killed: true };
     }
 
-    /// The generation failed: its dispatched call is answered with `error`, and so are the callers waiting for it to start;
+    /// The generation failed: its dispatched calls are answered with `error`, and so are the callers waiting for it to start;
     /// then it is killed. Its root removals wait for its end.
     fn fail_generation(&mut self, error: TransportError) {
         let starting = matches!(self.phase, Phase::Starting(_));
         let error = HostError::Transport(error);
-        if let Some(active) = self.active.take() {
-            self.settle_event(active.ticket, Outcome::Transport);
-            active.waiter.fail(error.clone());
-        }
+        self.fail_active(&error, Outcome::Transport);
         if starting {
             self.fail_queue(&error, Outcome::Transport);
         }
@@ -947,11 +981,11 @@ impl Actor {
         if matches!(self.phase, Phase::Starting(_)) {
             return self.fail_generation(TransportError::Malformed("a reply before Ready".to_owned()));
         }
-        if self.active.as_ref().is_some_and(|active| active.request == id) {
-            if !self.active.as_ref().is_some_and(|active| active.waiter.fits(&reply)) {
+        if let Some(active) = self.active.get(&id) {
+            if !active.waiter.fits(&reply) {
                 return self.fail_generation(TransportError::Malformed(format!("reply {id} does not answer its request")));
             }
-            let Some(active) = self.active.take() else { return };
+            let Some(active) = self.active.remove(&id) else { return };
             let outcome = active.waiter.answer(reply);
             if active.demand {
                 self.reference = Some(self.clock.now());
@@ -959,7 +993,14 @@ impl Actor {
             return self.settle_event(active.ticket, outcome);
         }
         let draining = matches!(self.phase, Phase::Retiring { drain: Some(drain), .. } if drain == id);
+        let killed = matches!(self.phase, Phase::Retiring { killed: true, .. });
         let Some(generation) = self.generation_mut() else { return };
+        if generation.cancelled.remove(&id) {
+            if matches!(reply, Reply::DrainAck { .. }) {
+                return self.fail_generation(TransportError::Malformed(format!("reply {id} does not answer its request")));
+            }
+            return;
+        }
         if let Some(removal) = generation.live.remove(&id) {
             let (answer, outcome) = match reply {
                 Reply::Maintenance { result: MaintenanceResult::Forgot { forgot } } => (Ok(forgot), Outcome::Maintenance),
@@ -981,6 +1022,7 @@ impl Actor {
                     tracing::warn!(target: "code_graph", message = %failure.message, "the code graph helper could not flush every staged write");
                 }
             }
+            _ if killed => {}
             _ => self.fail_generation(TransportError::Malformed(format!("reply {id} answers no request"))),
         }
     }
@@ -1014,6 +1056,7 @@ impl Actor {
             output_ended: client.is_err(),
             client: client.ok(),
             next_request: 1,
+            cancelled: HashSet::new(),
             live: HashMap::new(),
             exit_code: None,
         });
@@ -1072,7 +1115,11 @@ impl Actor {
     }
 
     fn idle_expired(&mut self) {
-        if matches!(self.phase, Phase::Running(_)) && self.active.is_none() && self.queue.is_empty() && self.closing.is_none() {
+        if matches!(&self.phase, Phase::Running(generation) if generation.cancelled.is_empty())
+            && self.active.is_empty()
+            && self.queue.is_empty()
+            && self.closing.is_none()
+        {
             let at = self.clock.now() + self.drain_limit;
             self.drain(at);
         }
@@ -1085,6 +1132,12 @@ impl Actor {
         match self.phase {
             Phase::Retiring { killed: false, .. } => {
                 self.kill(if self.closing.is_some() { KillReason::Close } else { KillReason::DrainLimit });
+            }
+            Phase::Running(_) if self.closing.is_none() => {
+                // Cancelled request(s) held all helper slots past `drain_limit` while work waited: recover on a fresh generation.
+                let error = HostError::Transport(TransportError::Pipe("the helper did not release cancelled work in time".to_owned()));
+                self.fail_active(&error, Outcome::Transport);
+                self.kill(KillReason::Cancelled);
             }
             Phase::Launching { .. } if self.closing.is_some() => {
                 // The launch's owner thread kills and reaps a child it started for no one.
@@ -1146,11 +1199,28 @@ impl Actor {
         {
             self.send_removal(removal);
         }
-        while self.active.is_none() && matches!(self.phase, Phase::Running(_)) {
+        while self.occupied_slots() < self.max_in_flight && matches!(self.phase, Phase::Running(_)) {
             let Some(queued) = self.queue.pop_front() else { break };
             self.dispatch(queued);
         }
-        if self.active.is_none() && self.queue.is_empty() && self.idle.is_none() && self.closing.is_none() {
+        if self.closing.is_none() {
+            let wedged = match &self.phase {
+                Phase::Running(generation) => generation.cancelled.len() >= self.max_in_flight && !self.queue.is_empty(),
+                _ => false,
+            };
+            if wedged {
+                let at = self.clock.now() + self.drain_limit;
+                self.arm_deadline(at);
+            } else if matches!(self.phase, Phase::Running(_)) {
+                self.deadline = None;
+            }
+        }
+        if matches!(&self.phase, Phase::Running(generation) if generation.cancelled.is_empty())
+            && self.active.is_empty()
+            && self.queue.is_empty()
+            && self.idle.is_none()
+            && self.closing.is_none()
+        {
             self.arm_idle();
         }
     }
@@ -1170,7 +1240,7 @@ impl Actor {
                 waiter.fail(HostError::Encode(error.to_string()));
             }
             Ok(sent) => {
-                self.active = Some(Active { ticket, request: id, demand, waiter });
+                self.active.insert(id, Active { ticket, demand, waiter });
                 self.emit(HostEvent::Dispatched { generation: number, ticket, request: id });
                 if !sent {
                     self.fail_generation(TransportError::Pipe("the helper's input is closed".to_owned()));
@@ -1215,7 +1285,8 @@ impl Actor {
             Phase::Retiring { generation, .. } => (HostState::Retiring, Some(generation.number), Some(generation.pid)),
             Phase::Closed => (HostState::Closed, None, None),
         };
-        let status = HostStatus { state, generation, pid, queued: self.queue.len(), dispatched: self.active.is_some() };
+        let in_flight = self.active.len();
+        let status = HostStatus { state, generation, pid, queued: self.queue.len(), dispatched: in_flight > 0, in_flight };
         self.status.send_if_modified(|current| {
             let changed = *current != status;
             if changed {

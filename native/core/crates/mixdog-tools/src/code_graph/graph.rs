@@ -21,7 +21,7 @@ use mixdog_graph::{MAX_FILE_BYTES, walk_classified_files_and_dirs};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
-use super::cache::{GraphCache, Ledger, Receipts};
+use super::cache::{CANCELLED_ERR, GraphCache, Ledger, Receipts, check_cancelled, is_cancelled};
 use super::roots::{identity_key, path_key};
 use super::store::{DecodedCalls, DecodedRecord, DecodedTokens, PersistDelta};
 use super::symbols::{CompactCall, CompactCalls, Sym, Symbols, TokenCounts, pack_raw_calls};
@@ -846,10 +846,15 @@ pub(super) enum FastVerify {
     Modified(Vec<String>),
     /// New/deleted file, new directory, ignore-file change, or read_dir failure: run full walk.
     FallbackFullWalk,
+    /// Cooperative cancellation flag became true while verifying directories.
+    Cancelled,
 }
 
 impl DirSnapshot {
-    fn build(root: &Path, visited_dirs: Vec<PathBuf>, indexed_rels: &HashSet<&str>) -> Option<Arc<Self>> {
+    fn build(root: &Path, visited_dirs: Vec<PathBuf>, indexed_rels: &HashSet<&str>, cancel: Option<&AtomicBool>) -> Option<Arc<Self>> {
+        if is_cancelled(cancel) {
+            return None;
+        }
         let mut dirs: Vec<(PathBuf, String)> = Vec::with_capacity(visited_dirs.len());
         for dir in visited_dirs {
             let rel = if dir == root {
@@ -868,11 +873,17 @@ impl DirSnapshot {
         let per_dir: Option<Vec<PerDirScan>> = dirs
             .par_iter()
             .map(|(dir_path, dir_rel)| {
+                if is_cancelled(cancel) {
+                    return None;
+                }
                 let rd = std::fs::read_dir(dir_path).ok()?;
                 let mut subdirs = Vec::new();
                 let mut ignores = Vec::new();
                 let mut ignored_names: Vec<Vec<u8>> = Vec::new();
                 for entry in rd {
+                    if is_cancelled(cancel) {
+                        return None;
+                    }
                     let entry = entry.ok()?;
                     let ft = entry.file_type().ok()?;
                     if ft.is_symlink() {
@@ -910,6 +921,9 @@ impl DirSnapshot {
             .collect();
 
         let per_dir = per_dir?;
+        if is_cancelled(cancel) {
+            return None;
+        }
         let mut known_subdirs = HashSet::new();
         let mut ignore_map: HashMap<PathBuf, Option<(u64, u64)>> = HashMap::new();
         let mut dir_entries: Vec<(PathBuf, String, Option<[u8; 32]>)> = Vec::with_capacity(dirs.len());
@@ -922,6 +936,9 @@ impl DirSnapshot {
         }
         // Also watch ancestor `.gitignore`/`.ignore`/`.git/info/exclude` files (and root probes).
         for ancestor in root.ancestors() {
+            if is_cancelled(cancel) {
+                return None;
+            }
             for name in [".gitignore", ".ignore", ".rgignore"] {
                 let p = ancestor.join(name);
                 ignore_map.entry(p.clone()).or_insert_with(|| std::fs::metadata(&p).ok().and_then(|m| stamp_of(&m)));
@@ -935,10 +952,13 @@ impl DirSnapshot {
         Some(Arc::new(Self { dirs: dir_entries.into_boxed_slice(), known_subdirs, ignore_files: ignore_files.into_boxed_slice(), known_ignore_paths }))
     }
 
-    fn verify(&self, base: &Graph) -> FastVerify {
+    fn verify(&self, base: &Graph, cancel: Option<&AtomicBool>) -> FastVerify {
         use std::sync::atomic::AtomicUsize;
 
         for (path, prev_stamp) in self.ignore_files.iter() {
+            if is_cancelled(cancel) {
+                return FastVerify::Cancelled;
+            }
             let now = std::fs::metadata(path).ok().and_then(|m| stamp_of(&m));
             if now != *prev_stamp {
                 return FastVerify::FallbackFullWalk;
@@ -949,7 +969,7 @@ impl DirSnapshot {
         let modified: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
         self.dirs.par_iter().for_each(|(dir_path, dir_rel, expected_ignored)| {
-            if fallback.load(Ordering::Relaxed) {
+            if fallback.load(Ordering::Relaxed) || is_cancelled(cancel) {
                 return;
             }
             let Ok(rd) = std::fs::read_dir(dir_path) else {
@@ -960,6 +980,9 @@ impl DirSnapshot {
             let mut local_mod: Vec<String> = Vec::new();
             let mut local_ignored: Vec<Vec<u8>> = Vec::new();
             for entry in rd {
+                if is_cancelled(cancel) {
+                    return;
+                }
                 let Ok(entry) = entry else {
                     fallback.store(true, Ordering::Relaxed);
                     return;
@@ -1025,6 +1048,9 @@ impl DirSnapshot {
             }
         });
 
+        if is_cancelled(cancel) {
+            return FastVerify::Cancelled;
+        }
         if fallback.load(Ordering::Relaxed) || seen_indexed.load(Ordering::Relaxed) != base.nodes.len() {
             return FastVerify::FallbackFullWalk;
         }
@@ -1610,12 +1636,12 @@ impl Graph {
     }
 
     /// Runs synchronous `DirSnapshot::verify` against disk when this generation carries a snapshot.
-    pub(super) fn verify_dir_snapshot(&self) -> Option<FastVerify> {
+    pub(super) fn verify_dir_snapshot(&self, cancel: Option<&AtomicBool>) -> Option<FastVerify> {
         let snap = self.current_dir_snapshot()?;
         #[cfg(test)]
         INVENTORIES.with(|n| n.set(n.get() + 1));
         let started = std::time::Instant::now();
-        let res = snap.verify(self);
+        let res = snap.verify(self, cancel);
         super::cache::note(|t| t.inventory_ms += super::cache::elapsed_ms(started));
         Some(res)
     }
@@ -1720,8 +1746,8 @@ impl Graph {
         // The hints before the inventory, as a refresh takes them (`GraphCache::reconcile`).
         let key = identity_key(root)?;
         let hints = if excluded.is_empty() { cache.ledger().snapshot(&key) } else { Receipts::new() };
-        let (entries, dir_snapshot) = Self::inventory_with_snapshot(root, &key, excluded)?;
-        let (graph, _) = Self::generation(root, &key, &entries, None, &hints, excluded.is_empty().then_some(cache), dir_snapshot)?;
+        let (entries, dir_snapshot) = Self::inventory_with_snapshot(root, &key, excluded, None)?;
+        let (graph, _) = Self::generation(root, &key, &entries, None, &hints, excluded.is_empty().then_some(cache), dir_snapshot, None)?;
         if excluded.is_empty() && !graph.unchanged {
             cache.stage_graph(root, key, graph.clone(), graph.receipts.clone());
         }
@@ -1730,20 +1756,32 @@ impl Graph {
 
     /// The first generation of a scoped build of `root` over `entries`, every file parsed (as [`build`](Self::build) of a scope):
     /// the scope has no disk copy to start from.
-    pub(super) fn scoped(root: &Path, key: &str, entries: &[Entry], dir_snapshot: Option<Arc<DirSnapshot>>) -> Result<Arc<Graph>, String> {
-        Self::generation(root, key, entries, None, &Receipts::new(), None, dir_snapshot).map(|(g, _)| g)
+    pub(super) fn scoped(
+        root: &Path,
+        key: &str,
+        entries: &[Entry],
+        dir_snapshot: Option<Arc<DirSnapshot>>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Arc<Graph>, String> {
+        Self::generation(root, key, entries, None, &Receipts::new(), None, dir_snapshot, cancel).map(|(g, _)| g)
     }
 
     /// Returns the eligible files of `root` with their fingerprints alongside a [`DirSnapshot`] of the non-ignored
     /// directory tree for fast verification on subsequent warm reconciles.
-    pub(super) fn inventory_with_snapshot(root: &Path, key: &str, excluded: &[PathBuf]) -> Result<(Vec<Entry>, Option<Arc<DirSnapshot>>), String> {
+    pub(super) fn inventory_with_snapshot(
+        root: &Path,
+        key: &str,
+        excluded: &[PathBuf],
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(Vec<Entry>, Option<Arc<DirSnapshot>>), String> {
+        check_cancelled(cancel)?;
         #[cfg(test)]
         {
             INVENTORIES.with(|n| n.set(n.get() + 1));
             FULL_WALKS.with(|n| n.set(n.get() + 1));
         }
         let started = std::time::Instant::now();
-        let res = indexed_files_with_snapshot(root, key, excluded);
+        let res = indexed_files_with_snapshot(root, key, excluded, cancel);
         super::cache::note(|t| t.inventory_ms += super::cache::elapsed_ms(started));
         res
     }
@@ -1757,8 +1795,9 @@ impl Graph {
         hints: &Receipts,
         cache: &GraphCache,
         dir_snapshot: Option<Arc<DirSnapshot>>,
+        cancel: Option<&AtomicBool>,
     ) -> Result<(Arc<Graph>, Option<PersistDelta>), String> {
-        Self::generation(root, key, entries, None, hints, Some(cache), dir_snapshot)
+        Self::generation(root, key, entries, None, hints, Some(cache), dir_snapshot, cancel)
     }
 
     /// The next generation over `entries`: carries unchanged records, re-parses only modified or
@@ -1771,8 +1810,9 @@ impl Graph {
         hints: &Receipts,
         cache: &GraphCache,
         dir_snapshot: Option<Arc<DirSnapshot>>,
+        cancel: Option<&AtomicBool>,
     ) -> Result<(Arc<Graph>, Option<PersistDelta>), String> {
-        Self::generation(&self.origin.root, key, entries, Some(self), hints, Some(cache), dir_snapshot)
+        Self::generation(&self.origin.root, key, entries, Some(self), hints, Some(cache), dir_snapshot, cancel)
     }
 
     #[allow(clippy::too_many_arguments, reason = "central generation builder")]
@@ -1784,8 +1824,10 @@ impl Graph {
         hints: &Receipts,
         cache: Option<&GraphCache>,
         dir_snapshot: Option<Arc<DirSnapshot>>,
+        cancel: Option<&AtomicBool>,
     ) -> Result<(Arc<Graph>, Option<PersistDelta>), String> {
         use std::sync::atomic::AtomicUsize;
+        check_cancelled(cancel)?;
         let origin = match (base, cache) {
             (Some(base), _) => base.origin.successor(),
             (None, Some(cache)) => Origin::new(root, Some(cache.ledger())),
@@ -1845,6 +1887,7 @@ impl Graph {
                 }
             }
             let parse_one = |&idx: &usize| -> Result<(usize, Slot), String> {
+                check_cancelled(cancel)?;
                 let entry = &entries[idx];
                 match parse_record(root, &entry.path, entry.lang, &origin)? {
                     Some(record) => Ok((idx, Slot::Node(Node::of(Arc::new(record), &origin)))),
@@ -1856,6 +1899,7 @@ impl Graph {
             } else {
                 to_parse.iter().map(parse_one).collect::<Result<Vec<_>, _>>()?
             };
+            check_cancelled(cancel)?;
             parsed_count = to_parse.len();
             for (idx, slot) in parsed_slots {
                 slots[idx] = Some(slot);
@@ -2011,6 +2055,7 @@ impl Graph {
                 let base_words = &snap.base_words;
                 let (v_reused, v_parsed, v_checked) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
                 let verify_one = |(idx, rec): (usize, DecodedRecord)| -> Result<(usize, Slot), String> {
+                    check_cancelled(cancel)?;
                     let entry = &entries[idx];
                     v_checked.fetch_add(1, Ordering::Relaxed);
                     match verified_from_decoded(root, entry, rec, base_words, &origin)? {
@@ -2032,6 +2077,7 @@ impl Graph {
                 } else {
                     verify_disk.into_iter().map(verify_one).collect::<Result<Vec<_>, _>>()?
                 };
+                check_cancelled(cancel)?;
                 for (idx, slot) in verified_slots {
                     slots[idx] = Some(slot);
                 }
@@ -2040,6 +2086,7 @@ impl Graph {
                 verified_count += v_checked.load(Ordering::Relaxed);
 
                 let parse_one = |&idx: &usize| -> Result<(usize, Slot), String> {
+                    check_cancelled(cancel)?;
                     let entry = &entries[idx];
                     match parse_record(root, &entry.path, entry.lang, &origin)? {
                         Some(record) => Ok((idx, Slot::Node(Node::of(Arc::new(record), &origin)))),
@@ -2051,6 +2098,7 @@ impl Graph {
                 } else {
                     to_parse.iter().map(parse_one).collect::<Result<Vec<_>, _>>()?
                 };
+                check_cancelled(cancel)?;
                 parsed_count += to_parse.len();
                 for (idx, slot) in parsed_slots {
                     slots[idx] = Some(slot);
@@ -2075,6 +2123,7 @@ impl Graph {
                     let mut slots: Vec<Option<Slot>> = (0..entries.len()).map(|_| None).collect();
                     let mut start = 0usize;
                     while start < order.len() {
+                        check_cancelled(cancel)?;
                         let mut end = start;
                         let mut batch_bytes = 0u64;
                         while end < order.len() {
@@ -2088,10 +2137,14 @@ impl Graph {
                         let parsed: Vec<(usize, Result<Option<ParsedFile>, String>)> = order[start..end]
                             .par_iter()
                             .map(|&i| {
+                                if is_cancelled(cancel) {
+                                    return (i, Err(CANCELLED_ERR.to_owned()));
+                                }
                                 let entry = &entries[i];
                                 (i, parse_file_unlocked(root, &origin.canonical_root, &entry.path, entry.lang))
                             })
                             .collect();
+                        check_cancelled(cancel)?;
                         let mut words = origin.words();
                         for (i, res) in parsed {
                             match res? {
@@ -2112,6 +2165,7 @@ impl Graph {
                     }
                 } else {
                     for entry in entries {
+                        check_cancelled(cancel)?;
                         match parse_record(root, &entry.path, entry.lang, &origin)? {
                             Some(record) => nodes.push(Node::of(Arc::new(record), &origin)),
                             None => unverified.push(entry.rel.clone()),
@@ -2130,6 +2184,7 @@ impl Graph {
             });
         }
 
+        check_cancelled(cancel)?;
         origin.words().settle();
         let kept = nodes.len();
         let receipts = processed_hints(hints, &nodes, entries);
@@ -2150,6 +2205,7 @@ impl Graph {
                 let fs = base.file_set().clone();
                 let gi = base.graph_index().clone();
                 for &idx in &reparsed_indices {
+                    check_cancelled(cancel)?;
                     let resolved = resolve_record_imports(&nodes[idx], &fs, &gi);
                     nodes[idx].resolved_imports = resolved;
                 }
@@ -2172,12 +2228,14 @@ impl Graph {
             Arc::new(disk_inputs)
         } else {
             let started = std::time::Instant::now();
-            let (fs, gi, linked_inputs) = link_stable_with_index(root, &mut nodes)?;
+            let (fs, gi, linked_inputs) = link_stable_with_index(root, &mut nodes, cancel)?;
             super::cache::note(|t| t.link_ms += super::cache::elapsed_ms(started));
             carried_file_set = Some(fs);
             carried_graph_index = Some(gi);
             Arc::new(linked_inputs)
         };
+
+        check_cancelled(cancel)?;
 
         let started = std::time::Instant::now();
         let mut graph = Self::assemble(nodes, origin);
@@ -2399,13 +2457,15 @@ impl Graph {
     /// A small explicit set of files on their own, rooted at `root`, without walking the project
     /// or linking edges. Returns `Ok(None)` when any file is outside `root`, unsupported, or over
     /// `MAX_FILE_BYTES`, so the caller can fall back to the full graph.
-    pub(super) fn build_files(root: &Path, files: &[PathBuf]) -> Result<Option<Graph>, String> {
+    pub(super) fn build_files(root: &Path, files: &[PathBuf], cancel: Option<&AtomicBool>) -> Result<Option<Graph>, String> {
+        check_cancelled(cancel)?;
         if files.is_empty() {
             return Ok(None);
         }
         let mut targets: Vec<(PathBuf, String, &'static str)> = Vec::with_capacity(files.len());
         let mut seen = HashSet::new();
         for file in files {
+            check_cancelled(cancel)?;
             let Some(lang) = file.extension().and_then(|s| s.to_str()).and_then(lang_for).map(lang_static) else {
                 return Ok(None);
             };
@@ -2433,6 +2493,7 @@ impl Graph {
         let origin = Origin::new(root, None);
         let started = std::time::Instant::now();
         let parse_one = |(path, rel, lang): &(PathBuf, String, &'static str)| -> Result<Slot, String> {
+            check_cancelled(cancel)?;
             match parse_record(root, path, lang, &origin)? {
                 Some(record) => Ok(Slot::Node(Node::of(Arc::new(record), &origin))),
                 None => Ok(Slot::Unverified(rel.clone())),
@@ -2443,6 +2504,7 @@ impl Graph {
         } else {
             targets.iter().map(parse_one).collect::<Result<Vec<_>, _>>()?
         };
+        check_cancelled(cancel)?;
         let mut nodes = Vec::with_capacity(made.len());
         let mut unverified = Vec::new();
         for slot in made {
@@ -2462,7 +2524,8 @@ impl Graph {
         Ok(Some(graph))
     }
 
-    fn reparse_nodes(&self, target_set: &HashSet<&str>, carry_imports: bool) -> Result<Reparsed, String> {
+    fn reparse_nodes(&self, target_set: &HashSet<&str>, carry_imports: bool, cancel: Option<&AtomicBool>) -> Result<Reparsed, String> {
+        check_cancelled(cancel)?;
         let origin = self.origin.successor();
         let started = std::time::Instant::now();
         let mut nodes = Vec::with_capacity(self.nodes.len());
@@ -2484,6 +2547,7 @@ impl Graph {
                 reused += 1;
                 continue;
             }
+            check_cancelled(cancel)?;
             let path = self.origin.root.join(&node.rel);
             let eligible = std::fs::symlink_metadata(&path).ok().is_some_and(|m| m.is_file() && m.len() <= MAX_FILE_BYTES);
             if !eligible {
@@ -2521,6 +2585,7 @@ impl Graph {
                 }
             }
         }
+        check_cancelled(cancel)?;
         super::cache::note(|t| {
             t.parse_ms += super::cache::elapsed_ms(started);
             t.reused += reused;
@@ -2542,17 +2607,18 @@ impl Graph {
         hints: &Receipts,
         force_relink: bool,
         cache: Option<&GraphCache>,
+        cancel: Option<&AtomicBool>,
     ) -> Result<(Arc<Graph>, PersistDelta), String> {
         let target_set: HashSet<&str> = rels.iter().map(String::as_str).collect();
         let Reparsed { origin, mut nodes, unverified, raw_imports_changed, meta_changed, upserted_rels, removed_rels, reparsed_indices } =
-            self.reparse_nodes(&target_set, true)?;
+            self.reparse_nodes(&target_set, true, cancel)?;
 
         let carried_file_set: Option<Arc<HashSet<String>>>;
         let carried_graph_index: Option<Arc<GraphIndex>>;
         let mut links_valid = false;
         let inputs = if meta_changed || force_relink || !self.resolver_inputs_current() {
             let linking = std::time::Instant::now();
-            let (fs, gi, linked) = link_stable_with_index(&self.origin.root, &mut nodes)?;
+            let (fs, gi, linked) = link_stable_with_index(&self.origin.root, &mut nodes, cancel)?;
             super::cache::note(|t| t.link_ms += super::cache::elapsed_ms(linking));
             carried_file_set = Some(fs);
             carried_graph_index = Some(gi);
@@ -2563,6 +2629,7 @@ impl Graph {
                 let fs = self.file_set().clone();
                 let gi = self.graph_index().clone();
                 for &idx in &reparsed_indices {
+                    check_cancelled(cancel)?;
                     nodes[idx].resolved_imports = resolve_record_imports(&nodes[idx], &fs, &gi);
                 }
                 super::cache::note(|t| t.link_ms += super::cache::elapsed_ms(linking));
@@ -2576,6 +2643,7 @@ impl Graph {
             self.inputs.clone()
         };
 
+        check_cancelled(cancel)?;
         let base_key = key.trim_end_matches('/');
         let mut receipts = self.receipts.clone();
         for rel in &target_set {
@@ -2611,9 +2679,9 @@ impl Graph {
     }
 
     /// Re-parses only `rels` on a standalone (`build_files`) graph without linking or caching.
-    pub(super) fn reparse_subset_standalone(&self, rels: &[String]) -> Result<Arc<Graph>, String> {
+    pub(super) fn reparse_subset_standalone(&self, rels: &[String], cancel: Option<&AtomicBool>) -> Result<Arc<Graph>, String> {
         let target_set: HashSet<&str> = rels.iter().map(String::as_str).collect();
-        let Reparsed { origin, nodes, unverified, .. } = self.reparse_nodes(&target_set, false)?;
+        let Reparsed { origin, nodes, unverified, .. } = self.reparse_nodes(&target_set, false, cancel)?;
         let mut graph = Self::assemble(nodes, origin);
         graph.unverified = unverified;
         Ok(Arc::new(graph))
@@ -2700,10 +2768,19 @@ impl Graph {
 /// The eligible files of a graph over `root`, sorted, each with its fingerprint, plus a
 /// [`DirSnapshot`] of the non-ignored directory tree for fast warm verification. Prunes `.git`
 /// and any excluded nested project roots during traversal.
-fn indexed_files_with_snapshot(root: &Path, key: &str, excluded: &[PathBuf]) -> Result<(Vec<Entry>, Option<Arc<DirSnapshot>>), String> {
+fn indexed_files_with_snapshot(
+    root: &Path,
+    key: &str,
+    excluded: &[PathBuf],
+    cancel: Option<&AtomicBool>,
+) -> Result<(Vec<Entry>, Option<Arc<DirSnapshot>>), String> {
+    check_cancelled(cancel)?;
     let base = key.trim_end_matches('/');
     let prefixes: Vec<String> = excluded.iter().map(|path| path_key(path)).collect();
     let skip_dir = |dir: &Path| {
+        if is_cancelled(cancel) {
+            return true;
+        }
         if dir.file_name().is_some_and(|n| n == ".git") {
             return true;
         }
@@ -2713,7 +2790,12 @@ fn indexed_files_with_snapshot(root: &Path, key: &str, excluded: &[PathBuf]) -> 
         let dir_key = path_key(dir);
         prefixes.iter().any(|prefix| dir_key == *prefix || dir_key.starts_with(&format!("{prefix}/")))
     };
-    let (mut candidates, visited_dirs) = walk_classified_files_and_dirs(root, |p| p.extension().and_then(|s| s.to_str()).and_then(lang_for), skip_dir)?;
+    let (mut candidates, visited_dirs) = walk_classified_files_and_dirs(
+        root,
+        |p| if is_cancelled(cancel) { None } else { p.extension().and_then(|s| s.to_str()).and_then(lang_for) },
+        skip_dir,
+    )?;
+    check_cancelled(cancel)?;
     candidates.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let entries: Vec<Entry> = candidates
         .into_iter()
@@ -2726,8 +2808,10 @@ fn indexed_files_with_snapshot(root: &Path, key: &str, excluded: &[PathBuf]) -> 
             Some(Entry { path, rel, lang: lang_static(lang), stamp: stamp_of(&meta), identity })
         })
         .collect();
+    check_cancelled(cancel)?;
     let indexed_rels: HashSet<&str> = entries.iter().map(|e| e.rel.as_str()).collect();
-    let snapshot = DirSnapshot::build(root, visited_dirs, &indexed_rels);
+    let snapshot = DirSnapshot::build(root, visited_dirs, &indexed_rels, cancel);
+    check_cancelled(cancel)?;
     Ok((entries, snapshot))
 }
 /// The bytes of a file and the fingerprint they were read at, from one observation: the metadata before and after the read
@@ -2952,9 +3036,11 @@ type LinkedIndex = (Arc<HashSet<String>>, Arc<GraphIndex>, Vec<ObservedInput>);
 
 /// Links, and links again while a file the resolver looked at changed after (or while) it was looked at: the edges
 /// are only kept with inputs whose stamps are the ones they were made from.
-fn link_stable_with_index(root: &Path, nodes: &mut [Node]) -> Result<LinkedIndex, String> {
+fn link_stable_with_index(root: &Path, nodes: &mut [Node], cancel: Option<&AtomicBool>) -> Result<LinkedIndex, String> {
     for _ in 0..3 {
+        check_cancelled(cancel)?;
         let (files, index, mut inputs) = link_with_index(root, nodes);
+        check_cancelled(cancel)?;
         #[cfg(test)]
         AFTER_LINK.with(|hook| {
             if let Some(hook) = hook.borrow_mut().as_mut() {

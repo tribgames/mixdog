@@ -1975,3 +1975,51 @@ async fn possibly_sent_held_entry_can_be_explicitly_removed_by_queued_id() {
     eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || (handle.queue_durable_counts() == (0, 0)).then_some(())).await;
     directory.shutdown().await;
 }
+
+/// Defect caught: `PromptRewound` (triggered when a stopped empty turn rewinds its prompt) reset provider state
+/// without resetting `acpSession`, letting a subsequent resend or edit duplicate the prompt in the ACP session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prompt_rewound_resets_acp_session_header() {
+    let rig = Rig::new();
+    let (tx, mut rx) = tokio::sync::watch::channel(0usize);
+    let rewound = Arc::new(std::sync::Mutex::new(None));
+    let rewound_out = rewound.clone();
+    rig.set_script(Arc::new(move |run| {
+        let (tx, rewound_out) = (tx.clone(), rewound_out.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            tx.send_modify(|n| *n += 1);
+            run.cancel.cancelled().await;
+            let res = run.port.closing().prompt_rewound(run.input_item.clone()).await;
+            *rewound_out.lock().unwrap() = Some(res);
+            RunOutcome::Interrupted
+        })
+    }));
+
+    let directory = SessionDirectory::new(rig.deps());
+    let id = ThreadId::from("thr-rewind-acp");
+    let header = json!({
+        "cwd": "/ws",
+        "provider": "antigravity",
+        "model": "default",
+        super::turn_ops::AGENT_SESSION: { "agent": "antigravity-cli", "sessionId": "sess-1", "prompt": "d1" },
+    })
+    .as_object()
+    .cloned()
+    .expect("header");
+    directory.create_with_id(id.clone(), header, json!({})).await.expect("create");
+    let handle = directory.open_handle(&id, &mixdog_core_api::CallContext::internal("test")).await.expect("open");
+
+    handle
+        .request(super::tests::request("turn/start", json!({ "threadId": id, "opId": "op-rw-1", "input": { "prompt": "will stop early" } }), "op-rw-1"))
+        .await
+        .expect("start");
+    rx.wait_for(|&n| n == 1).await.expect("started");
+    let _ = stop(&handle).await.expect("stop");
+    eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || super::tests::settled_idle(&handle).then_some(())).await;
+
+    assert!(matches!(*rewound.lock().unwrap(), Some(Ok(()))), "prompt_rewound must succeed: {:?}", *rewound.lock().unwrap());
+    let live = handle.live_header().header();
+    assert!(!live.contains_key(super::turn_ops::AGENT_SESSION), "PromptRewound must clear acpSession from header so next turn opens fresh: {live:?}");
+    directory.shutdown().await;
+}

@@ -522,7 +522,7 @@ function shellUnit(a) {
 }
 
 function agentUnit(a) {
-  const type = String(a.type || a.action || '').toLowerCase();
+  const type = String(a.action || a.type || '').toLowerCase();
   const status = String(a.status || '').toLowerCase();
   const count = queryCount(a, 'agents', 'roles', 'role', 'tag', 'task_id', 'sessionId') || 1;
   if (type === 'result') {

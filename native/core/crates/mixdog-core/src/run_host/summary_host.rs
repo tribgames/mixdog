@@ -6,7 +6,8 @@ use mixdog_agent::compact::summary_run::{SummaryCall, SummaryFailure, SummaryRes
 use mixdog_agent::env::Clock;
 use mixdog_agent::one_shot::OneShot;
 use mixdog_agent::tools::ToolEnv;
-use mixdog_ai::catalog::CatalogService;
+use mixdog_ai::catalog::{CatalogPricing, CatalogService};
+use mixdog_ai::registry::accounting::{Completed, Facts, Outcome, SendAccounting, SendIdentity, UsageSink, random_uuid};
 use mixdog_ai::retry::StandardRetryDecider;
 use mixdog_core_api::domain::approval::{ApprovalAsk, ApprovalGate};
 use mixdog_core_api::domain::common::AbsPath;
@@ -27,7 +28,7 @@ use crate::run_host::run_seams::token_calibration;
 use crate::run_host::summary_routes::{MaintainerRoute, SessionRoute, SummaryHost, maintainer_effort};
 use mixdog_core_base::support::on_lane;
 use mixdog_core_config::config::agent_disabled;
-use mixdog_core_ports::ports::route_facts::{RouteFacts, RouteSender};
+use mixdog_core_ports::ports::route_facts::{AgentAnswer, RouteFacts, RouteSender};
 use mixdog_core_run::run_host::hop_host::ConfigSnapshot;
 use mixdog_core_run::run_host::session_context_meta::session_context_meta_with;
 
@@ -41,6 +42,19 @@ pub struct DroppedProgress;
 
 impl ProgressSink for DroppedProgress {
     fn progress(&self, _: ToolProgress) {}
+}
+
+/// Where one-off ACP usage is recorded, asked per request; `None` while no ledger is open.
+pub type UsageLedger = Arc<dyn Fn() -> Option<Arc<dyn UsageSink>> + Send + Sync>;
+
+/// Ledger attribution for a one-off ACP completion.
+pub(crate) struct AcpUsageScope<'a> {
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub session_id: Option<&'a str>,
+    pub owner_session_id: Option<&'a str>,
+    pub source_type: &'a str,
+    pub started_at: i64,
 }
 
 /// What the process supplies. `config` is the agent config (`loadConfig()`: providers, agents,
@@ -59,6 +73,35 @@ pub struct SummaryDeps {
     pub processes: Arc<dyn ProcessManager>,
     pub progress: Arc<dyn ProgressSink>,
     pub io: ToolIo,
+    pub ledger: UsageLedger,
+}
+
+impl SummaryDeps {
+    /// Records a completed one-off ACP request in the usage ledger, matching native accounted completions.
+    pub(crate) async fn record_acp_completion(&self, scope: AcpUsageScope<'_>, answer: &AgentAnswer) {
+        let Some(sink) = (self.ledger)() else { return };
+        let ended_at = self.clock.now_ms();
+        let identity = SendIdentity {
+            provider: scope.provider.to_owned(),
+            model: scope.model.to_owned(),
+            requested_provider: scope.provider.to_owned(),
+            requested_model: scope.model.to_owned(),
+            route_hop: false,
+            session_id: scope.session_id.filter(|id| !id.is_empty()).map(str::to_owned),
+            owner_session_id: scope.owner_session_id.filter(|id| !id.is_empty()).map(str::to_owned),
+            source_type: scope.source_type.to_owned(),
+            input_tokens_inclusive: !answer.input_excludes_cache,
+            request_service_tier: String::new(),
+            account: Ok(String::new()),
+            request_id: random_uuid(),
+            started_at: scope.started_at,
+        };
+        let completed =
+            Completed { facts: answer.usage.as_ref().map(Facts::from).filter(Facts::recordable), stream_ended_at: ended_at, ..Completed::default() };
+        let accounting = SendAccounting::new(identity, Arc::new(CatalogPricing(self.catalog.clone())), Some(sink))
+            .with_sources(Arc::new(move || ended_at), Arc::new(random_uuid));
+        let _ = accounting.finish(Outcome::Completed(completed)).await;
+    }
 }
 
 pub struct SummaryServices {
@@ -84,11 +127,14 @@ impl SummaryServices {
     /// `contextWindow`); a Maintainer-only user passes an empty header.
     pub fn host(&self, thread: &ThreadId, header: &Header) -> Arc<dyn SummaryHost> {
         let text = |key: &str| header.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let nonempty = |key: &str| header.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
         let window = mixdog_agent::agent_tool::scope::positive_int(header.get("contextWindow"));
         Arc::new(ProcessSummaryHost {
             deps: self.deps.clone(),
             thread: thread.clone(),
             attributed: true,
+            owner_session_id: nonempty("ownerSessionId").or_else(|| nonempty("parentSessionId")),
+            header_source_type: nonempty("sourceType"),
             session: SessionRoute {
                 provider: text("provider"),
                 model: text("model"),
@@ -106,6 +152,8 @@ impl SummaryServices {
             deps: self.deps.clone(),
             thread: ThreadId::from(label),
             attributed: false,
+            owner_session_id: None,
+            header_source_type: None,
             session: SessionRoute { provider: String::new(), model: String::new(), context_window: None, summary_model: None },
         })
     }
@@ -116,6 +164,8 @@ struct ProcessSummaryHost {
     thread: ThreadId,
     /// The summary's usage is the session's (`<thread>:compact`); false for a session-less step.
     attributed: bool,
+    owner_session_id: Option<String>,
+    header_source_type: Option<String>,
     session: SessionRoute,
 }
 
@@ -211,7 +261,14 @@ impl SummaryHost for ProcessSummaryHost {
     }
 
     fn sender(&self, provider: &str) -> Arc<dyn SummarySender> {
-        Arc::new(RouteSummarySender { deps: self.deps.clone(), thread: self.thread.clone(), attributed: self.attributed, provider: provider.to_owned() })
+        Arc::new(RouteSummarySender {
+            deps: self.deps.clone(),
+            thread: self.thread.clone(),
+            attributed: self.attributed,
+            owner_session_id: self.owner_session_id.clone(),
+            header_source_type: self.header_source_type.clone(),
+            provider: provider.to_owned(),
+        })
     }
 
     /// `loadAnthropicCatalogCache()` / `loadSavedCodexCatalog()`: the provider's saved catalog
@@ -333,6 +390,161 @@ mod tests {
         }
         assert_eq!(saved_models(b"not json", 2, None, now, &|_| true), None);
     }
+
+    #[tokio::test]
+    async fn acp_summary_threads_effort_and_records_usage_in_ledger() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        use mixdog_agent::one_shot::CallShape;
+        use mixdog_ai::registry::accounting::UsageRow;
+        use mixdog_core_api::domain::mock::{MockFileService, MockProcessManager, MockProgress};
+        use mixdog_core_api::domain::provider::{Usage, UsdTicks};
+        use mixdog_core_ports::ports::route_facts::AgentAsk;
+
+        struct TickClock(AtomicI64);
+        impl Clock for TickClock {
+            fn now_ms(&self) -> i64 {
+                self.0.fetch_add(250, Ordering::SeqCst)
+            }
+        }
+
+        struct RecordingLedger(Mutex<Vec<UsageRow>>);
+        #[async_trait]
+        impl UsageSink for RecordingLedger {
+            async fn record_queued(&self, row: UsageRow) -> Result<(), String> {
+                self.0.lock().unwrap().push(row);
+                Ok(())
+            }
+        }
+
+        struct RecordingAgent {
+            seen: Mutex<Vec<(String, Option<String>)>>,
+            answers: Mutex<Vec<AgentAnswer>>,
+        }
+        #[async_trait]
+        impl AgentAsk for RecordingAgent {
+            async fn ask(&self, model: &str, effort: Option<&str>, _system: &str, _prompt: &str) -> Result<AgentAnswer, String> {
+                self.seen.lock().unwrap().push((model.to_owned(), effort.map(str::to_owned)));
+                Ok(self.answers.lock().unwrap().remove(0))
+            }
+        }
+
+        struct AgentFacts(Arc<RecordingAgent>);
+        #[async_trait]
+        impl RouteFacts for AgentFacts {
+            fn is_known(&self, provider: &str, _: &Map<String, Value>) -> bool {
+                provider == "acp-agent"
+            }
+            async fn ensure_ready(&self, _: &Map<String, Value>, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn model_meta(&self, _: &str, _: &str) -> Value {
+                Value::Null
+            }
+            fn window_meta(&self, _: &str, _: &str, _: &Value) -> Option<Value> {
+                None
+            }
+            fn catalog_knows(&self, _: &str, _: &str) -> bool {
+                false
+            }
+            fn fast_capable(&self, _: &str, _: &Value, _: Option<&str>, _: &Value) -> bool {
+                false
+            }
+            fn ultrafast_capable(&self, _: &str, _: &Value) -> bool {
+                false
+            }
+            async fn sender(&self, _: Option<&Map<String, Value>>, provider: &str) -> Result<Option<RouteSender>, String> {
+                Ok((provider == "acp-agent").then(|| RouteSender::Agent(self.0.clone())))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let catalog = crate::run_host::compaction_world::tests::cold_catalog(dir.path()).await;
+        let ledger = Arc::new(RecordingLedger(Mutex::new(Vec::new())));
+        let agent = Arc::new(RecordingAgent {
+            seen: Mutex::new(Vec::new()),
+            answers: Mutex::new(vec![
+                AgentAnswer {
+                    text: "compact summary".into(),
+                    stop_reason: Some("end_turn".into()),
+                    usage: Some(Usage {
+                        input_tokens: 1000,
+                        output_tokens: 200,
+                        cache_read_tokens: 300,
+                        cache_write_tokens: 150,
+                        reasoning_tokens: Some(40),
+                        cost: UsdTicks::from_usd(0.015),
+                        ..Usage::default()
+                    }),
+                    input_excludes_cache: false,
+                },
+                AgentAnswer {
+                    text: "supervisor decision".into(),
+                    stop_reason: Some("end_turn".into()),
+                    usage: Some(Usage { input_tokens: 550, output_tokens: 80, cache_read_tokens: 300, cache_write_tokens: 150, ..Usage::default() }),
+                    input_excludes_cache: true,
+                },
+            ]),
+        });
+        let ledger_sink: UsageLedger = {
+            let ledger = ledger.clone();
+            Arc::new(move || Some(ledger.clone() as Arc<dyn UsageSink>))
+        };
+        let services = SummaryServices::new(SummaryDeps {
+            facts: Arc::new(AgentFacts(agent.clone())),
+            catalog,
+            config: Arc::new(Map::new),
+            env: Arc::new(|_| None),
+            clock: Arc::new(TickClock(AtomicI64::new(1_700_000_000_000))),
+            data_dir: AbsPath::new(dir.path()).unwrap(),
+            files: Arc::new(MockFileService::default()),
+            processes: Arc::new(MockProcessManager::default()),
+            progress: Arc::new(MockProgress::default()),
+            io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+            ledger: ledger_sink,
+        });
+
+        let mut header = Header::new();
+        header.insert("provider".into(), json!("acp-agent"));
+        header.insert("model".into(), json!("m"));
+        header.insert("ownerSessionId".into(), json!("owner_1"));
+        let host = services.host(&ThreadId::from("sess_a"), &header);
+        let compaction_call =
+            SummaryCall { model: "m".into(), max_output_tokens: None, max_output_tokens_at_most: None, fast: false, shape: CallShape::compaction() };
+        let resp = host.sender("acp-agent").send("SYS", "PROMPT", &compaction_call).await.expect("compaction succeeds");
+        assert_eq!(resp.usage.as_ref().map(|u| (u.cache_write_tokens, u.cost)), Some((150, UsdTicks::from_usd(0.015))));
+
+        let room_host = services.sessionless_host("room");
+        let room_call = SummaryCall {
+            model: "m".into(),
+            max_output_tokens: None,
+            max_output_tokens_at_most: None,
+            fast: false,
+            shape: CallShape::room_supervisor(Some("high")),
+        };
+        let _ = room_host.sender("acp-agent").send("SYS", "ROOM", &room_call).await.expect("room supervisor succeeds");
+
+        assert_eq!(*agent.seen.lock().unwrap(), vec![("m".to_owned(), Some("low".to_owned())), ("m".to_owned(), Some("high".to_owned()))]);
+
+        let rows = ledger.0.lock().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].provider, "acp-agent");
+        assert_eq!(rows[0].model, "m");
+        assert_eq!(rows[0].kind, "oauth");
+        assert_eq!(rows[0].session_id, "sess_a");
+        assert_eq!(rows[0].owner_session_id.as_deref(), Some("owner_1"));
+        assert_eq!(rows[0].source_type, "compaction");
+        assert_eq!((rows[0].input, rows[0].output, rows[0].cache_read, rows[0].cache_write), (550.0, 200.0, 300.0, 150.0));
+        assert_eq!(rows[0].duration_ms, 250.0);
+        assert_eq!(rows[0].status, "completed");
+
+        assert_eq!(rows[1].session_id, "");
+        assert_eq!(rows[1].owner_session_id, None);
+        assert_eq!(rows[1].source_type, "");
+        assert_eq!((rows[1].input, rows[1].output, rows[1].cache_read, rows[1].cache_write), (550.0, 80.0, 300.0, 150.0));
+    }
 }
 
 /// No approval surface: a summary offers no tool, so nothing asks.
@@ -352,6 +564,8 @@ struct RouteSummarySender {
     deps: Arc<SummaryDeps>,
     thread: ThreadId,
     attributed: bool,
+    owner_session_id: Option<String>,
+    header_source_type: Option<String>,
     provider: String,
 }
 
@@ -362,7 +576,23 @@ impl SummarySender for RouteSummarySender {
         let provider = match deps.facts.sender(None, &self.provider).await {
             Ok(Some(RouteSender::Provider(provider))) => provider,
             Ok(Some(RouteSender::Agent(agent))) => {
-                let answer = agent.ask(&call.model, system, prompt).await.map_err(SummaryFailure::Failed)?;
+                let effort = mixdog_js::js_trim(&call.shape.effort);
+                let effort = (!effort.is_empty()).then_some(effort);
+                let started_at = deps.clock.now_ms();
+                let answer = agent.ask(&call.model, effort, system, prompt).await.map_err(SummaryFailure::Failed)?;
+                let source_type = self.header_source_type.as_deref().or(call.shape.request_kind.as_deref()).unwrap_or("");
+                deps.record_acp_completion(
+                    AcpUsageScope {
+                        provider: &self.provider,
+                        model: &call.model,
+                        session_id: self.attributed.then(|| self.thread.as_str()),
+                        owner_session_id: self.attributed.then_some(self.owner_session_id.as_deref()).flatten(),
+                        source_type,
+                        started_at,
+                    },
+                    &answer,
+                )
+                .await;
                 return Ok(SummaryResponse {
                     text: answer.text,
                     tool_call: false,

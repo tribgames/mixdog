@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde::Serializer;
 
 /// The version a helper announces in [`Ready`]; the core refuses any other.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A request's id, unique within one helper generation.
 pub type RequestId = u64;
@@ -32,10 +32,12 @@ pub struct Ready {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ToWorker {
-    /// One top-level `code_graph` call, run on the helper's build thread.
+    /// One top-level `code_graph` call, run on the helper's build pool.
     Query { id: RequestId, query: Query },
-    /// Build the graph of the project a directory belongs to, on the build thread.
+    /// Build the graph of the project a directory belongs to, on the build pool.
     Prewarm { id: RequestId, prewarm: Prewarm },
+    /// Cooperatively cancel one in-flight query or prewarm without disturbing other requests.
+    Cancel { id: RequestId },
     /// Write notices, applied by the helper's control reader in arrival order, before any request read after them.
     Changed { changed: Changed },
     /// Drop one root from the cache, serialized with its refresh and pending commits.
@@ -65,6 +67,8 @@ pub enum Reply {
     Failed { failure: WorkerFailure },
     /// A prewarm's or a root removal's result.
     Maintenance { result: MaintenanceResult },
+    /// A query or prewarm ended after [`ToWorker::Cancel`].
+    Cancelled,
     /// [`ToWorker::DrainAndExit`] is done; the helper exits next.
     DrainAck { ack: DrainAck },
 }

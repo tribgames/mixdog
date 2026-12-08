@@ -351,6 +351,7 @@ fn unwrap_pattern_shell(pattern: &str) -> (String, bool) {
 type Window = (u64, u64);
 type SourceRead<'a> = Pin<Box<dyn Future<Output = Result<Option<(FileStat, FileBytes)>, ToolError>> + Send + 'a>>;
 const SOURCE_CHUNK: u64 = 64 * 1024;
+const CONTEXT_LOAD_CONCURRENCY: usize = 8;
 
 /// One invocation's source rows, shared by budget retries and fan-out sections. An unreadable file falls back to
 /// the printed matches, not to a partly read context. Keep the first-seen file order when issuing reads.
@@ -384,6 +385,8 @@ fn merge_windows(windows: &mut Vec<Window>) {
 
 impl SourceCache {
     async fn load(&mut self, ctx: &ToolContext, selected: &[Anchor<'_>], span: Span) -> Result<(), ToolError> {
+        use futures::stream::StreamExt;
+
         let mut positions = HashMap::<&AbsPath, usize>::new();
         let mut files = Vec::<(&AbsPath, Vec<Window>)>::new();
         for anchor in selected {
@@ -393,84 +396,100 @@ impl SourceCache {
             });
             files[at].1.push((anchor.line.saturating_sub(span.before).max(1), anchor.line.saturating_add(span.after)));
         }
+        let mut pending = Vec::<(AbsPath, Vec<Window>, Source)>::new();
+        for (path, mut windows) in files {
+            merge_windows(&mut windows);
+            match self.0.get(path) {
+                Some(None) => continue,
+                Some(Some(source)) if source.missing(&windows).is_empty() => continue,
+                _ => {
+                    let source = self.0.remove(path).flatten().unwrap_or_default();
+                    pending.push((path.clone(), windows, source));
+                }
+            }
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
         // Even an all-three-byte UTF-8 prefix this long can't fit the largest context budget. A giant line
         // remains oversized without storing its remainder; a line that can be delivered is never clipped.
         let line_cap = super::common::grep_max_bytes().max(512).saturating_add(1).saturating_mul(3);
         let roots = super::path_admit::roots_of(ctx.cwd.as_path());
-        for (path, mut windows) in files {
-            if ctx.cancel.is_cancelled() {
-                return Err(super::common::cancelled());
-            }
-            if ctx.deadline.is_some_and(|deadline| mixdog_rt::time::Instant::from_std(deadline) <= mixdog_rt::time::Instant::now()) {
-                return Err(super::common::deadline_exceeded("grep", false));
-            }
-            merge_windows(&mut windows);
-            let entry = self.0.entry(path.clone()).or_insert_with(|| Some(Source::default()));
-            let Some(source) = entry else { continue };
-            if source.missing(&windows).is_empty() {
-                continue;
-            }
-            if !super::common::followable(ctx, path).await {
-                *entry = None;
-                continue;
-            }
-            // Open without following a leaf link first so a swap after `followable` cannot redirect the open;
-            // only follow a leaf link that `followable` already admitted, then verify the handle's OS-reported
-            // path against `path_admit` before reading any chunk from that handle.
-            let opened = match guarded(ctx, "grep", ctx.files.open_read_versioned(ctx.io.interactive, path.clone(), false)).await? {
-                Ok(reader) => Ok(reader),
-                Err(err) if matches!(err.kind, mixdog_core_api::domain::fs::FsErrorKind::PermissionDenied) => {
-                    guarded(ctx, "grep", ctx.files.open_read_versioned(ctx.io.interactive, path.clone(), true)).await?
-                }
-                Err(err) => Err(err),
-            };
-            let ok = match opened {
-                Ok(Some(reader)) => {
-                    let handle_ok = match reader.opened_path() {
-                        Some(opened) => {
-                            let opened_str = opened.to_string_lossy();
-                            if super::path_admit::string_refusal(&roots, &opened_str, super::path_admit::Access::Read).is_none() {
-                                true
+        let mut stream = futures::stream::iter(pending)
+            .map(|(path, windows, mut source)| {
+                let roots = &roots;
+                async move {
+                    if ctx.cancel.is_cancelled() {
+                        return Err(super::common::cancelled());
+                    }
+                    if ctx.deadline.is_some_and(|deadline| mixdog_rt::time::Instant::from_std(deadline) <= mixdog_rt::time::Instant::now()) {
+                        return Err(super::common::deadline_exceeded("grep", false));
+                    }
+                    if !super::common::followable(ctx, &path).await {
+                        return Ok((path, None));
+                    }
+                    // Open without following a leaf link first so a swap after `followable` cannot redirect the open;
+                    // only follow a leaf link that `followable` already admitted, then verify the handle's OS-reported
+                    // path against `path_admit` before reading any chunk from that handle.
+                    let opened = match guarded(ctx, "grep", ctx.files.open_read_versioned(ctx.io.interactive, path.clone(), false)).await? {
+                        Ok(reader) => Ok(reader),
+                        Err(err) if matches!(err.kind, mixdog_core_api::domain::fs::FsErrorKind::PermissionDenied) => {
+                            guarded(ctx, "grep", ctx.files.open_read_versioned(ctx.io.interactive, path.clone(), true)).await?
+                        }
+                        Err(err) => Err(err),
+                    };
+                    let ok = match opened {
+                        Ok(Some(reader)) => {
+                            let handle_ok = match reader.opened_path() {
+                                Some(opened) => {
+                                    let opened_str = opened.to_string_lossy();
+                                    if super::path_admit::string_refusal(roots, &opened_str, super::path_admit::Access::Read).is_none() {
+                                        true
+                                    } else {
+                                        let base = ctx.cwd.as_path().to_path_buf();
+                                        let opened_owned = opened_str.into_owned();
+                                        super::common::on_interactive(ctx, move || {
+                                            let real_roots = super::path_admit::lane_roots(&base);
+                                            super::path_admit::string_refusal(&real_roots, &opened_owned, super::path_admit::Access::Read).is_none()
+                                        })
+                                        .await?
+                                    }
+                                }
+                                None => false,
+                            };
+                            if !handle_ok {
+                                false
                             } else {
-                                let base = ctx.cwd.as_path().to_path_buf();
-                                let opened_owned = opened_str.into_owned();
-                                super::common::on_interactive(ctx, move || {
-                                    let real_roots = super::path_admit::lane_roots(&base);
-                                    super::path_admit::string_refusal(&real_roots, &opened_owned, super::path_admit::Access::Read).is_none()
-                                })
-                                .await?
+                                let reader = reader.as_ref();
+                                source
+                                    .fill(&windows, line_cap, |offset, max_len| {
+                                        Box::pin(async move { Ok(guarded(ctx, "grep", reader.read_chunk(ctx.io.interactive, offset, max_len)).await?.ok()) })
+                                    })
+                                    .await?
                             }
                         }
-                        None => false,
+                        Ok(None) => {
+                            let path_ref = &path;
+                            source
+                                .fill(&windows, line_cap, |offset, max_len| {
+                                    Box::pin(async move {
+                                        if !super::common::followable(ctx, path_ref).await {
+                                            return Ok(None);
+                                        }
+                                        Ok(guarded(ctx, "grep", ctx.files.read_versioned(ctx.io.interactive, path_ref.clone(), offset, max_len)).await?.ok())
+                                    })
+                                })
+                                .await?
+                        }
+                        Err(_) => false,
                     };
-                    if !handle_ok {
-                        false
-                    } else {
-                        let reader = reader.as_ref();
-                        source
-                            .fill(&windows, line_cap, |offset, max_len| {
-                                Box::pin(async move { Ok(guarded(ctx, "grep", reader.read_chunk(ctx.io.interactive, offset, max_len)).await?.ok()) })
-                            })
-                            .await?
-                    }
+                    Ok((path, ok.then_some(source)))
                 }
-                Ok(None) => {
-                    source
-                        .fill(&windows, line_cap, |offset, max_len| {
-                            Box::pin(async move {
-                                if !super::common::followable(ctx, path).await {
-                                    return Ok(None);
-                                }
-                                Ok(guarded(ctx, "grep", ctx.files.read_versioned(ctx.io.interactive, path.clone(), offset, max_len)).await?.ok())
-                            })
-                        })
-                        .await?
-                }
-                Err(_) => false,
-            };
-            if !ok {
-                *entry = None;
-            }
+            })
+            .buffered(CONTEXT_LOAD_CONCURRENCY);
+        while let Some(result) = stream.next().await {
+            let (path, source) = result?;
+            self.0.insert(path, source);
         }
         Ok(())
     }

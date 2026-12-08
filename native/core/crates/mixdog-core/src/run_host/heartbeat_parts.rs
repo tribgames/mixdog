@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::run_host::retry::{RandomJitter, TimerWait};
 use crate::run_host::routine_host::RoutineAgents;
-use crate::run_host::summary_host::{NoApprovals, SummaryDeps, SummaryServices, maintainer_of};
+use crate::run_host::summary_host::{AcpUsageScope, NoApprovals, SummaryDeps, SummaryServices, maintainer_of};
 
 /// A session's latest transcript items, from the thread directory's own item reads.
 pub struct DirectorySessionReader {
@@ -156,7 +156,18 @@ impl MaintainerModel for HeartbeatMaintainer {
         let deps = &self.deps;
         let provider = match deps.facts.sender(Some(&serde_json::Map::new()), &route.provider).await? {
             Some(RouteSender::Provider(provider)) => provider,
-            Some(RouteSender::Agent(agent)) => return agent.ask(&route.model, system, user).await.map(|answer| answer.text),
+            Some(RouteSender::Agent(agent)) => {
+                let effort = mixdog_js::js_trim(&route.effort);
+                let effort = if effort.is_empty() { "low" } else { effort };
+                let started_at = deps.clock.now_ms();
+                let answer = agent.ask(&route.model, Some(effort), system, user).await?;
+                deps.record_acp_completion(
+                    AcpUsageScope { provider: &route.provider, model: &route.model, session_id: None, owner_session_id: None, source_type: "", started_at },
+                    &answer,
+                )
+                .await;
+                return Ok(answer.text);
+            }
             None => return Err(format!("Heartbeat provider is unavailable: {}", route.provider)),
         };
         let tool_env = ToolEnv {
@@ -321,6 +332,117 @@ mod tests {
         assert!(!page.has_older);
         assert!(page.items.iter().any(|item| item.kind == "user" && item.text == "A task reported back"), "{:?}", page.items);
         assert_eq!(reader.read_tail(thread.as_str(), 1).await.unwrap().items.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn acp_heartbeat_threads_effort_and_records_usage_in_ledger() {
+        use std::sync::Mutex;
+
+        use mixdog_agent::env::Clock;
+        use mixdog_ai::registry::accounting::{UsageRow, UsageSink};
+        use mixdog_core_api::domain::common::AbsPath;
+        use mixdog_core_api::domain::mock::{MockFileService, MockProcessManager, MockProgress};
+        use mixdog_core_api::domain::provider::Usage;
+        use mixdog_core_api::domain::tool::ToolIo;
+        use mixdog_core_ports::ports::route_facts::{AgentAnswer, AgentAsk, RouteFacts};
+        use serde_json::Map;
+
+        struct FixedClock;
+        impl Clock for FixedClock {
+            fn now_ms(&self) -> i64 {
+                1_700_000_000_000
+            }
+        }
+
+        struct RecordingLedger(Mutex<Vec<UsageRow>>);
+        #[async_trait]
+        impl UsageSink for RecordingLedger {
+            async fn record_queued(&self, row: UsageRow) -> Result<(), String> {
+                self.0.lock().unwrap().push(row);
+                Ok(())
+            }
+        }
+
+        struct RecordingAgent(Mutex<Vec<(String, Option<String>)>>);
+        #[async_trait]
+        impl AgentAsk for RecordingAgent {
+            async fn ask(&self, model: &str, effort: Option<&str>, _system: &str, _prompt: &str) -> Result<AgentAnswer, String> {
+                self.0.lock().unwrap().push((model.to_owned(), effort.map(str::to_owned)));
+                Ok(AgentAnswer {
+                    text: "heartbeat ok".into(),
+                    stop_reason: Some("end_turn".into()),
+                    usage: Some(Usage { input_tokens: 400, output_tokens: 50, cache_read_tokens: 100, cache_write_tokens: 50, ..Usage::default() }),
+                    input_excludes_cache: false,
+                })
+            }
+        }
+
+        struct AgentFacts(Arc<RecordingAgent>);
+        #[async_trait]
+        impl RouteFacts for AgentFacts {
+            fn is_known(&self, provider: &str, _: &Map<String, Value>) -> bool {
+                provider == "acp-agent"
+            }
+            async fn ensure_ready(&self, _: &Map<String, Value>, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn model_meta(&self, _: &str, _: &str) -> Value {
+                Value::Null
+            }
+            fn window_meta(&self, _: &str, _: &str, _: &Value) -> Option<Value> {
+                None
+            }
+            fn catalog_knows(&self, _: &str, _: &str) -> bool {
+                false
+            }
+            fn fast_capable(&self, _: &str, _: &Value, _: Option<&str>, _: &Value) -> bool {
+                false
+            }
+            fn ultrafast_capable(&self, _: &str, _: &Value) -> bool {
+                false
+            }
+            async fn sender(&self, _: Option<&Map<String, Value>>, provider: &str) -> Result<Option<RouteSender>, String> {
+                Ok((provider == "acp-agent").then(|| RouteSender::Agent(self.0.clone())))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let catalog = crate::run_host::compaction_world::tests::cold_catalog(dir.path()).await;
+        let ledger = Arc::new(RecordingLedger(Mutex::new(Vec::new())));
+        let agent = Arc::new(RecordingAgent(Mutex::new(Vec::new())));
+        let maintainer = HeartbeatMaintainer::new(Arc::new(SummaryDeps {
+            facts: Arc::new(AgentFacts(agent.clone())),
+            catalog,
+            config: Arc::new(Map::new),
+            env: Arc::new(|_| None),
+            clock: Arc::new(FixedClock),
+            data_dir: AbsPath::new(dir.path()).unwrap(),
+            files: Arc::new(MockFileService::default()),
+            processes: Arc::new(MockProcessManager::default()),
+            progress: Arc::new(MockProgress::default()),
+            io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+            ledger: {
+                let ledger = ledger.clone();
+                Arc::new(move || Some(ledger.clone() as Arc<dyn UsageSink>))
+            },
+        }));
+
+        let explicit = MaintainerRoute { provider: "acp-agent".into(), model: "m".into(), effort: " medium ".into(), fast: false };
+        assert_eq!(maintainer.send(&explicit, "SYS", "USER", 256).await.unwrap(), "heartbeat ok");
+
+        let blank = MaintainerRoute { provider: "acp-agent".into(), model: "m".into(), effort: String::new(), fast: false };
+        assert_eq!(maintainer.send(&blank, "SYS", "USER", 256).await.unwrap(), "heartbeat ok");
+
+        assert_eq!(*agent.0.lock().unwrap(), vec![("m".to_owned(), Some("medium".to_owned())), ("m".to_owned(), Some("low".to_owned()))]);
+
+        let rows = ledger.0.lock().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].provider, "acp-agent");
+        assert_eq!(rows[0].model, "m");
+        assert_eq!(rows[0].session_id, "");
+        assert_eq!(rows[0].source_type, "");
+        assert_eq!((rows[0].input, rows[0].output, rows[0].cache_read, rows[0].cache_write), (250.0, 50.0, 100.0, 50.0));
     }
 }
 

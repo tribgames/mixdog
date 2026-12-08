@@ -1,4 +1,13 @@
-import { Activity, type ComponentProps, type RefObject, useContext, useLayoutEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  type ComponentProps,
+  type RefObject,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { BranchChip } from './BranchChip';
 import { Composer, OrchestrationModeSelect, WorkflowSelect } from './Composer';
@@ -341,12 +350,21 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
   const contextControls = Boolean(showProjectSelector) && !agentMode;
   const railShown = Boolean(SessionRail) && railPlace.taken;
   const railHeld = useRailHeld(railShown);
-  // When rail ownership flips (shrinking or growing the composer dock),
+  // When rail ownership flips while on screen (shrinking or growing the composer dock),
   // re-measure the transcript dock inset before paint so the transcript never bounces.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `railShown` is not read inside; its flip must re-measure
+  const prevOnScreenRef = useRef(onScreen);
+  const prevRailShownRef = useRef(railShown);
   useLayoutEffect(() => {
+    const wasOnScreen = prevOnScreenRef.current;
+    prevOnScreenRef.current = onScreen;
+    if (!onScreen || !wasOnScreen) {
+      prevRailShownRef.current = railShown;
+      return;
+    }
+    if (prevRailShownRef.current === railShown) return;
+    prevRailShownRef.current = railShown;
     syncTranscriptWidths({ dockInset: true });
-  }, [railShown]);
+  }, [onScreen, railShown]);
   let projectScope = routeProject;
   if (draftMode) projectScope = activeProjectPath;
   else if (held) projectScope = '';

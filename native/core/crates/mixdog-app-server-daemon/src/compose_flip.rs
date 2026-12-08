@@ -452,6 +452,7 @@ mod tests {
                 durability: tokens.durability_io,
                 maintenance: tokens.maintenance_io,
             },
+            ledger: Arc::new(|| None),
         });
         let serde_json::Value::Object(header) = serde_json::json!({ "provider": "acp-antigravity", "model": "gemini-4-neon" }) else { unreachable!() };
         let routes = SummaryRoutes::new(summaries.host(&mixdog_core_api::ids::ThreadId::from("sess_acp".to_owned()), &header));
@@ -750,6 +751,7 @@ mod tests {
                 durability: tokens.durability_io,
                 maintenance: tokens.maintenance_io,
             },
+            ledger: Arc::new(|| None),
         });
         let serde_json::Value::Object(header) = serde_json::json!({ "provider": "acp-antigravity", "model": "gemini-4-neon" }) else { unreachable!() };
         let routes = SummaryRoutes::new(summaries.host(&mixdog_core_api::ids::ThreadId::from("sess_remote".to_owned()), &header));
@@ -759,6 +761,91 @@ mod tests {
             SummaryCall { model: route.model.clone(), max_output_tokens: None, max_output_tokens_at_most: None, fast: false, shape: CallShape::compaction() };
         let reply = route.sender.send("sys", "user", &call).await.expect("client-mode summary succeeds");
         assert_eq!(reply.text, "compact summary ok");
+    }
+
+    #[tokio::test]
+    async fn subagent_route_facts_windows_resolves_acp_agent_reported_window() {
+        use mixdog_core::run_host::agent_world::{CatalogWindows, RouteFactsWindows, RouteWindows, context_selection};
+        use std::collections::HashMap;
+
+        struct SeededWindows(mixdog_acp::agents::Windows);
+        #[async_trait::async_trait]
+        impl mixdog_acp::agents::Refusals for SeededWindows {
+            async fn read(&self) -> HashMap<String, String> {
+                HashMap::new()
+            }
+            async fn keep(&self, _: HashMap<String, String>) {}
+            async fn read_windows(&self) -> mixdog_acp::agents::Windows {
+                self.0.clone()
+            }
+            async fn keep_windows(&self, _: mixdog_acp::agents::Windows) {}
+        }
+
+        struct NoFiles;
+        #[async_trait::async_trait]
+        impl mixdog_acp::files::TextFiles for NoFiles {
+            async fn read(&self, _: mixdog_core_api::domain::common::AbsPath) -> Result<String, String> {
+                Err("unused".into())
+            }
+            async fn resolved(&self, path: mixdog_core_api::domain::common::AbsPath) -> Result<mixdog_core_api::domain::common::AbsPath, String> {
+                Ok(path)
+            }
+            async fn create(&self, _: mixdog_core_api::domain::common::AbsPath, _: String) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let builder: Arc<dyn mixdog_ai::registry::providers::ProviderBuilder> = Arc::new(SignedInOAuthBuilder { provider: "opencode-go-oauth" });
+        let (config, _, _, _) = open_loaded(dir.path(), serde_json::json!({}), builder.clone()).await;
+        let catalog = cold_catalog_in(dir.path()).await;
+        let registry = Arc::new(mixdog_ai::registry::providers::ProviderRegistry::new(builder));
+        let readiness = mixdog_ai::catalog::ProviderReadiness::new(registry.clone(), catalog.clone());
+
+        let presets = mixdog_acp::preset::builtin();
+        let antigravity = presets.iter().find(|p| p.provider == "acp-antigravity").expect("builtin antigravity preset");
+        let mut seeded = mixdog_acp::agents::Windows::new();
+        seeded.entry(antigravity.id.clone()).or_default().insert("gemini-3-flash".into(), 250_000);
+
+        let processes = Arc::new(mixdog_spawn::LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
+        let acp_agents = mixdog_acp::agents::Agents::new(mixdog_acp::agents::AgentsParts {
+            refusals: Arc::new(SeededWindows(seeded)),
+            presets: presets.clone(),
+            processes,
+            files: Arc::new(NoFiles),
+            fit: mixdog_acp::mcp::in_process_fit(),
+            enabled: Arc::new(|| true),
+            changed: Arc::new(|| {}),
+            probe_cwd: dir.path().to_path_buf(),
+            definitions: dir.path().join("defs"),
+            data_dir: dir.path().join("data"),
+            temp_dir: dir.path().join("tmp"),
+            env: Arc::new(|_| None),
+            mcp_bridge: None,
+            registry: None,
+        });
+        acp_agents.restore_windows().await;
+
+        let catalog_facts = Arc::new(mixdog_core_ports::ports::route_facts::CatalogFacts {
+            catalog: catalog.clone(),
+            readiness,
+            registry,
+            config,
+            unsupported: Arc::default(),
+        });
+        let provider_facts: Arc<dyn mixdog_core_ports::ports::route_facts::RouteFacts> =
+            Arc::new(mixdog_acp::routes::AgentRouteFacts { inner: catalog_facts, agents: acp_agents });
+
+        // CatalogWindows alone misses ACP routes; RouteFactsWindows resolves the ACP agent's reported window.
+        assert_eq!(CatalogWindows(catalog).window_meta("acp-antigravity", "gemini-3-flash"), None);
+        let windows = RouteFactsWindows(provider_facts);
+        assert_eq!(
+            windows.window_meta("acp-antigravity", "gemini-3-flash"),
+            Some(serde_json::json!({ "contextWindow": 250_000, "maxContextWindow": 250_000 }))
+        );
+        let selection = context_selection(&serde_json::json!({ "provider": "acp-antigravity", "model": "gemini-3-flash", "contextPercent": 50 }), &windows);
+        assert_eq!(selection.get("selectedContextWindow"), Some(&serde_json::json!(125_000)));
     }
 }
 
@@ -3845,6 +3932,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             durability: b.tokens.durability_io,
             maintenance: b.tokens.maintenance_io,
         },
+        ledger: ledger_source.sink(),
     }));
     // The Goal runtime was built before the providers: its title model (`wireGoalRuntime`'s `generateTitle`) is bound here.
     early.goal_titles.bind(Arc::new(summaries.title_completion()));
@@ -4810,13 +4898,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // The `stall_abort` rows of a stopped dispatch join the tool-failure log, the one buffer and file of this data directory.
     let stall_failures = Arc::clone(&agent_trace);
     let stall_log: mixdog_core::run_host::agent_world::StallLog = Arc::new(move |ctx| stall_failures.record_watchdog_abort(&ctx));
-    let agent_world = Arc::new(mixdog_core::run_host::agent_world::AgentWorld::new(
-        config.clone(),
-        Arc::new(mixdog_core::run_host::agent_world::CatalogWindows(b.catalog.clone())),
-        b.env.clone(),
-        clock_agent.clone(),
-        stall_log,
-    ));
+    let route_windows: Arc<dyn mixdog_core::run_host::agent_world::RouteWindows> =
+        Arc::new(mixdog_core::run_host::agent_world::RouteFactsWindows(provider_facts.clone()));
+    let agent_world =
+        Arc::new(mixdog_core::run_host::agent_world::AgentWorld::new(config.clone(), route_windows.clone(), b.env.clone(), clock_agent.clone(), stall_log));
     // ONE admission, shared by agents (`Pool::Agent`) and foreground shells (`Pool::Shell`).
     let agent_admission = Arc::new(mixdog_core::run_host::admission::ResourceAdmission::new(
         mixdog_core::run_host::admission::Limits::from_env(std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get), &*b.env),
@@ -4835,7 +4920,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             Some(Arc::new(crate::acp_tools::AgentAdmission(acp_agents.clone()))),
             config.clone(),
         )
-        .with_windows(Arc::new(mixdog_core::run_host::agent_world::CatalogWindows(b.catalog.clone()))),
+        .with_windows(route_windows.clone()),
     );
     let hidden_runner = Arc::new(mixdog_core::run_host::agent_dispatch::HiddenRoleRunner::new(agent_admission.clone(), dispatch_sessions, agent_world));
     let agent_dispatch = Arc::new(mixdog_core::run_host::agent_dispatch::InlineAgentDispatch::new(
@@ -5701,7 +5786,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             directory: directory.clone(),
             providers: registry.clone(),
             agents: Some(Arc::new(crate::acp_tools::AgentAdmission(acp_agents.clone()))),
-            windows: Arc::new(mixdog_core::run_host::agent_world::CatalogWindows(b.catalog.clone())),
+            windows: route_windows,
             statusline: Arc::new(gateway_routes.clone()),
             runs: unattended.clone(),
         }),

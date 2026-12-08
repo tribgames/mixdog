@@ -61,14 +61,15 @@ export const SYSTEMS = [
     maxLegs: 3,
   },
   // Windows builds and tests in one job (release-gate.yml core-tests-windows), which has no legs here (no `maxLegs`): on the
-  // project's own PC (`mixdog-pc`; `mixdog-pc2` stays free for mixdogd-build), with the PC off on the hosted runner. The
-  // hosted runner's four cores took 47 minutes for the build (run 46606774374); an archive handed from a build job to test
-  // jobs cost the PC 12 minutes to pack and 10 to upload (run 46677447914), or 20.8 to download one built elsewhere (run
-  // 46517243897).
+  // project's own PC (`mixdog-pc`), with the PC off on the hosted runner. The dev daemon (`mixdogd-windows`) and Windows
+  // lint (`core-lint (windows)`) use `mixdog-pc2` when online, falling back to `windows-2022`. The hosted runner's four cores
+  // took 47 minutes for the build (run 46606774374); an archive handed from a build job to test jobs cost the PC 12 minutes
+  // to pack and 10 to upload (run 46677447914), or 20.8 to download one built elsewhere (run 46517243897).
   {
     os: 'windows',
     runner: 'windows-2022',
     buildRunner: 'mixdog-pc',
+    daemonRunner: 'mixdog-pc2',
     nextest: 'windows-tar',
     exe: '.exe',
   },
@@ -323,13 +324,13 @@ const OWN_MACS = { macos_gate: 'mixdog-m4-build', macos_side: 'mixdog-m4-build2'
 
 // core-real's systems, with the target of the shipped mixdogd the release's call boots (release.yml `mixdogd`).
 const REAL = {
-  linux: { runner: 'ubuntu-22.04', unix: true, target: 'x86_64-unknown-linux-gnu' },
+  linux: { runner: 'ubuntu-22.04', ownRunner: 'mixdog-pc-linux2', unix: true, target: 'x86_64-unknown-linux-gnu' },
   // On mixdog-m4-gate (the one gate job allowed there): on mixdog-m4-build2 it could take the runner before release.yml's
   // aarch64 mixdogd leg and deadlock waiting for its artifact; holding mixdog-m4-gate only delays the iOS archive.
   macos: { runner: 'macos-15', ownRunner: 'mixdog-m4-gate', unix: true, target: 'aarch64-apple-darwin' },
   windows: { runner: 'windows-2022', unix: false, target: 'x86_64-pc-windows-msvc' },
 };
-function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems, ownMachines }) {
+function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems, ownMachines, release = false }) {
   // The dev daemon is its own job per system (`mixdogd-linux`, `mixdogd-windows`), beside the archive build rather than after it. The Linux entry scenarios
   // (core-entry) drive it even when no Node lane needs it. The Windows hidden-window app boot (desktop-computer) starts the
   // app against this run's Windows dev daemon.
@@ -359,17 +360,18 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
     }));
   }
   // When core-build-<os> already takes the project's own machine, keep mixdogd-<os> on the hosted runner so the two jobs run
-  // in parallel instead of queueing behind each other on the one machine. A system that names no `daemonRunner` (Windows)
-  // builds its daemon on the hosted runner always.
+  // in parallel instead of queueing behind each other on the one machine. On release calls, keep `mixdog-pc2` free for
+  // `mixdogd-build.yml`'s Windows shipping build by running `mixdogd-windows` on `windows-2022`.
   const daemonMatrixFor = (os, wanted) => {
     if (!wanted) return [];
     const system = SYSTEMS.find((entry) => entry.os === os);
     const archiveOnOwn = build[os].some((entry) => entry.runner === system.daemonRunner);
+    const reservedForRelease = release && system.daemonRunner === 'mixdog-pc2';
     return [
       {
         os: system.os,
         runner:
-          !archiveOnOwn && system.daemonRunner && ownMachines.includes(system.daemonRunner)
+          !archiveOnOwn && !reservedForRelease && system.daemonRunner && ownMachines.includes(system.daemonRunner)
             ? system.daemonRunner
             : system.runner,
         exe: system.exe,
@@ -530,6 +532,7 @@ export function selectCore({
   changed,
   all = false,
   shipped = false,
+  release = false,
   ownMachines = [],
   mixdogdDev = false,
   mixdogdWindows = false,
@@ -573,6 +576,7 @@ export function selectCore({
   const systems = all ? SYSTEMS.map((system) => system.os) : ['linux'];
   const pgMacos = all ? pgProfiles : [];
   const entry = selected.some((crate) => crate.name === 'mixdog-entry');
+  const isRelease = release || shipped;
   const { mixdogd, mixdogdLinuxMatrix, mixdogdWindowsMatrix, test, build } = jobMatrices({
     scope,
     tests,
@@ -581,20 +585,31 @@ export function selectCore({
     mixdogdWindows,
     systems,
     ownMachines,
+    release: isRelease,
   });
+  // During a release call, `mixdog-pc-linux2` builds the arm64 Linux shipping binaries in `mixdogd-build.yml`, while
+  // `core-real (linux)` only polls for and smokes the x86_64 release artifact without compiling; keep it on `ubuntu-22.04`.
   const real = (shipped ? SYSTEMS.map((system) => system.os) : systems).map((os) => {
     const { ownRunner, ...system } = REAL[os];
-    return { os, ...system, runner: ownMachines.includes(ownRunner) ? ownRunner : system.runner };
+    const useOwn = Boolean(ownRunner) && ownMachines.includes(ownRunner) && !(isRelease && ownRunner === 'mixdog-pc-linux2');
+    return { os, ...system, runner: useOwn ? ownRunner : system.runner };
   });
   // Clippy and the plain stable compile on the systems the archive is built for (the full gate's three, Linux otherwise).
   const lint =
     scope === 'none'
       ? []
       : // macOS lint runs on the M4's second build runner (`mixdog-m4-build2`), never on the archive build's runner
-        // (`mixdog-m4-build`), so it never delays core-build-macos. Linux and Windows are checked on hosted runners.
+        // (`mixdog-m4-build`), so it never delays core-build-macos. Windows lint runs on `mixdog-pc2` when online on
+        // non-release runs so a 4-vCPU hosted runner does not recompile workspace crates, and stays on `windows-2022` on
+        // release calls so `mixdog-pc2` stays free for `mixdogd-build.yml`; Linux stays on hosted `ubuntu-22.04`.
         SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner }) => ({
           os,
-          runner: os === 'macos' && ownMachines.includes(OWN_MACS.macos_side) ? OWN_MACS.macos_side : runner,
+          runner:
+            os === 'macos' && ownMachines.includes(OWN_MACS.macos_side)
+              ? OWN_MACS.macos_side
+              : os === 'windows' && !isRelease && ownMachines.includes('mixdog-pc2')
+                ? 'mixdog-pc2'
+                : runner,
         }));
   // The doctest packages (coverage/plan.json rust.doctests) the selection holds.
   const doctests = selected.filter((crate) => DOCTEST_DIRS.includes(crate.dir)).map((crate) => crate.name);
@@ -645,11 +660,12 @@ export function selectCore({
 }
 
 function parseArgs(argv) {
-  const out = { all: false, mixdogdDev: false };
+  const out = { all: false, release: false, mixdogdDev: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--all') out.all = true;
     else if (arg === '--shipped') out.shipped = true;
+    else if (arg === '--release') out.release = true;
     else if (arg === '--own-machines') out.ownMachines = argv[++i].split(',').filter(Boolean);
     else if (arg === '--changed') out.changed = argv[++i];
     else if (arg === '--mixdogd-dev') out.mixdogdDev = argv[++i] === 'true';
@@ -670,6 +686,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     changed,
     all: args.all,
     shipped: args.shipped,
+    release: args.release,
     ownMachines: args.ownMachines,
     mixdogdDev: args.mixdogdDev,
     mixdogdWindows: args.mixdogdWindows,

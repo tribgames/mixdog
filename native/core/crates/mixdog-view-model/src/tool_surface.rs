@@ -236,7 +236,7 @@ pub fn summarize_tool_args(name: &str, args: &Value, max: usize) -> String {
             if !agent_model.is_empty() {
                 return agent_model;
             }
-            let action = picked_text(&a, &["type", "action", "mode"]);
+            let action = picked_text(&a, &["action", "type", "mode"]);
             let show_target = !(action.eq_ignore_ascii_case("status") || action.eq_ignore_ascii_case("read"));
             let target = if show_target { picked_text(&a, &["tag", "sessionId", "task_id"]) } else { String::new() };
             compact_parts(&[action, target])

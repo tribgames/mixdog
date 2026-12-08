@@ -85,7 +85,18 @@ async function withList(run) {
         .sort()
         .join(' ');
     };
-    const spacerHeight = () => viewport.querySelector('.transcript-virtual-space')?.style.height ?? '';
+    const spacerHeight = () => {
+      const space = viewport.querySelector('.transcript-virtual-space');
+      if (!space) return '';
+      const top = Number.parseFloat(space.querySelector('.transcript-virtual-spacer-top')?.style.height || '0') || 0;
+      const bottom =
+        Number.parseFloat(space.querySelector('.transcript-virtual-spacer-bottom')?.style.height || '0') || 0;
+      let rowsHeight = 0;
+      for (const row of space.querySelectorAll('.transcript-virtual-row:not([data-pinned-outside="true"])')) {
+        rowsHeight += row.getBoundingClientRect().height;
+      }
+      return `${top + rowsHeight + bottom}px`;
+    };
     await run({ render, spacing, marks, heights, spacerHeight });
   } finally {
     await act(async () => root.unmount());

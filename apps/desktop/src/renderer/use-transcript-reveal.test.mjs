@@ -595,3 +595,56 @@ test('a desktop cold entry gates reveal on visible rows rather than blocking on 
   entry.tick(32);
   assert.equal(entry.revealed(), true, 'cold entry reveals once visible rows settle even with pending offscreen rows');
 });
+
+test('a normal-flow timeline stays hidden across microtask, eager, and stable frames while data-flow-layout is pending', async (t) => {
+  for (const eager of [false, true]) {
+    await t.test(`eager=${eager}`, async (sub) => {
+      const entry = mount(sub, { eager, contentHeight: 0, scrollHeight: 100 });
+      entry.ready();
+      const content = document.getElementById('content');
+      const row = document.querySelector('[data-index="0"]');
+      content.style.height = '';
+      row.style.top = '';
+      content.setAttribute('data-flow-layout', 'pending');
+      entry.visit(eager ? 'flow-pending-eager' : 'flow-pending-desktop');
+      await act(async () => {});
+      assert.equal(entry.revealed(), false, 'microtask must not reveal while flow layout is pending');
+      entry.tick(16);
+      entry.tick(32);
+      entry.tick(48);
+      assert.equal(entry.revealed(), false, 'stable frames must not reveal while flow layout is pending');
+      content.setAttribute('data-flow-layout', 'ready');
+      entry.tick(64);
+      if (!eager) entry.tick(80);
+      assert.equal(entry.revealed(), true, 'reveals once flow layout commits ready');
+    });
+  }
+});
+
+test('a cold normal-flow desktop entry waits for rAF stability while a warm revisit reveals in the commit', async (t) => {
+  const entry = mount(t, { contentHeight: 0, scrollHeight: 100 });
+  entry.ready();
+  const content = document.getElementById('content');
+  const row = document.querySelector('[data-index="0"]');
+  content.style.height = '';
+  row.style.top = '';
+  content.setAttribute('data-flow-layout', 'ready');
+  entry.visit('flow-cold-entry');
+  await act(async () => {});
+  assert.equal(
+    entry.revealed(),
+    false,
+    'cold normal-flow desktop entry must wait past the microtask so useEffect (history fill, markdown) can run'
+  );
+  entry.tick(16);
+  assert.equal(entry.revealed(), true, 'reveals on the first stable frame when nothing changed after effects');
+
+  // Switch away and return: now the timeline is warm and reveals in the commit microtask.
+  entry.visit('flow-other');
+  await act(async () => {});
+  entry.tick(32);
+  assert.equal(entry.revealed(), true);
+  entry.visit('flow-cold-entry');
+  await act(async () => {});
+  assert.equal(entry.revealed(), true, 'warm normal-flow revisit reveals in its commit microtask');
+});

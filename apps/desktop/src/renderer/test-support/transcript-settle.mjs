@@ -24,19 +24,30 @@ const offset = (value) => Number.parseFloat(value) || 0;
 export function transcriptUnsettled(viewport, content) {
   if (document.fonts?.status === 'loading') return 'the fonts are loading';
   const position = transcriptScrollPosition(viewport);
-  const inset = content.parentElement ? transcriptThreadInset(content.parentElement) : 0;
+  const inset = content.offsetTop || (content.parentElement ? transcriptThreadInset(content.parentElement) : 0);
   const top = position.top - inset;
   const bottom = top + position.viewportHeight;
   const total = offset(content.style.height);
   const endPadding = TRANSCRIPT_BOTTOM_SPACER + transcriptDockInset(viewport);
-  const rows = [...content.querySelectorAll(ROW)];
+  const rows = [...content.querySelectorAll(`${ROW}:not([data-pinned-outside="true"])`)];
+  const absoluteMode = total > 0 && rows[0]?.style.top !== '';
+  const spaceBox = absoluteMode ? null : content.getBoundingClientRect();
   const inView = new Map();
   rows.forEach((row, index) => {
-    const start = offset(row.style.top);
-    const next = rows[index + 1];
-    const end = next ? offset(next.style.top) : total;
+    if (absoluteMode) {
+      const start = offset(row.style.top);
+      const next = rows[index + 1];
+      const end = next ? offset(next.style.top) : total;
+      if (end <= top || start >= bottom) return;
+      inView.set(row, { start, end: next ? end : end - endPadding });
+      return;
+    }
+    const rect = row.getBoundingClientRect();
+    const height = ceilRowHeight(rect.height);
+    const start = rect.width > 0 || rect.height > 0 ? rect.top - spaceBox.top : row.offsetTop;
+    const end = start + height;
     if (end <= top || start >= bottom) return;
-    inView.set(row, { start, end: next ? end : end - endPadding });
+    inView.set(row, { start, end });
   });
   for (const marker of content.querySelectorAll(ROW_PENDING)) {
     const row = marker.closest(ROW);
@@ -44,10 +55,12 @@ export function transcriptUnsettled(viewport, content) {
     if (inView.has(row) && !row.querySelector(STREAMING)) return `row ${row.dataset.index} has a body or read pending`;
   }
   if (viewport.hasAttribute(TRANSCRIPT_RELEARN_ATTRIBUTE)) return 'a row estimate is being relearned';
-  for (const [row, { start, end }] of inView) {
-    const read = ceilRowHeight(row.getBoundingClientRect().height);
-    if (Math.abs(read - (end - start)) >= OFFSET_SLACK_PX) {
-      return `row ${row.dataset.index} reads ${read}px tall where the list gave it ${end - start}px`;
+  if (absoluteMode) {
+    for (const [row, { start, end }] of inView) {
+      const read = ceilRowHeight(row.getBoundingClientRect().height);
+      if (Math.abs(read - (end - start)) >= OFFSET_SLACK_PX) {
+        return `row ${row.dataset.index} reads ${read}px tall where the list gave it ${end - start}px`;
+      }
     }
   }
   return '';

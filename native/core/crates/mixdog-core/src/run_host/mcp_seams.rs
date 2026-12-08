@@ -323,7 +323,7 @@ pub struct CatalogSkillsListed(pub Arc<SkillCatalog>);
 #[async_trait]
 impl SkillsListed for CatalogSkillsListed {
     async fn any_for(&self, cwd: &Path) -> Result<bool, String> {
-        self.0.visible(cwd).await.map(|skills| !skills.is_empty()).map_err(|error| error.to_string())
+        self.0.visible_skills(cwd).await.map(|skills| !skills.is_empty()).map_err(|error| error.to_string())
     }
 }
 

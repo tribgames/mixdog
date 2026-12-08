@@ -51,6 +51,14 @@ impl RetentionMark {
     pub(crate) fn held(&self) -> bool {
         self.held.load(SeqCst) > 0
     }
+
+    pub(crate) fn pin(&self) {
+        self.held.fetch_add(1, SeqCst);
+    }
+
+    pub(crate) fn unpin(&self) {
+        self.held.fetch_sub(1, SeqCst);
+    }
 }
 
 /// What the actor compares after each step ([`RetentionMark::moved`] when it differs): the activity, the favorite mark and the tree

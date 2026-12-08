@@ -484,6 +484,12 @@ pub(crate) struct ControlCell {
     /// In-core starts of this thread waiting out the core's hold on turn starts (`SessionHandle::deferring`): the idle clock does not
     /// unload the thread under them, whose callers left their start on this cell (`agent_starts`, `routine_starts`).
     pub deferring: std::sync::atomic::AtomicUsize,
+    /// Active `SessionHandle::turn_start` calls awaiting pre-admission gates (`image-check`, `resume-tools`, `session-seat`, etc.):
+    /// keeps idle eviction and cold-record releases from unloading the thread underneath an in-flight start.
+    pub starting_turns: std::sync::atomic::AtomicUsize,
+    /// True once this loaded thread was created or opened with `for_use = true` (or promoted via `ensure_resumed_for_use`):
+    /// cold record operations and refused delete checks never release a promoted handle early.
+    pub opened_for_use: std::sync::atomic::AtomicBool,
     /// What an archive preparation holding this thread checks at its commit: moved by every attach and by every step that moved
     /// what the preparation judged; held while a preparation holds the thread (the idle deadline leaves it loaded).
     pub retention: super::archive_trees::RetentionMark,

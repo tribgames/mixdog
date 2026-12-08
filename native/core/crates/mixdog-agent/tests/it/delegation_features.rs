@@ -847,8 +847,9 @@ async fn the_agent_tool_answers_a_bad_request_as_an_error_text() {
         let (rig, caller) = (&rig, caller());
         async move { render(&rig.runtime.handle(&args, &caller).await, "") }
     };
-    assert_eq!(answer(json!({ "type": "definitely_bad_type" })).await, "Error: agent: unknown type \"definitely_bad_type\"");
-    assert_eq!(answer(json!({ "type": "read", "task_id": "task_missing" })).await, "Error: agent read/status: task \"task_missing\" not found");
+    assert_eq!(answer(json!({ "action": "definitely_bad_action" })).await, "Error: agent: unknown action \"definitely_bad_action\"");
+    assert_eq!(answer(json!({ "type": "definitely_bad_type" })).await, "Error: agent: unknown action \"definitely_bad_type\"");
+    assert_eq!(answer(json!({ "action": "read", "task_id": "task_missing" })).await, "Error: agent read/status: task \"task_missing\" not found");
 }
 
 /// The job list shows the running and the finished jobs of the scope, one row each (id, operation, status, tag).

@@ -20,7 +20,7 @@ pub struct Tuning {
     /// The prefix is rebuilt every N iterations so recent turns enter it.
     pub refresh_every_n: f64,
     pub ttl_seconds: f64,
-    /// `MIXDOG_GEMINI_EXPLICIT_CACHE` is `0`/`false`/`off`/`no`.
+    /// Explicit `cachedContents` is opt-in: disabled unless `MIXDOG_GEMINI_EXPLICIT_CACHE` is `1`/`true`/`on`/`yes`.
     pub disabled: bool,
     /// `PROVIDER_CACHE_CREATE_TOTAL_TIMEOUT_MS` (`stall-policy.mjs`): the
     /// whole `cachedContents.create`, in ms.
@@ -200,7 +200,7 @@ impl Tuning {
         Self {
             refresh_every_n: positive("MIXDOG_GEMINI_CACHE_REFRESH_EVERY", 4.0),
             ttl_seconds: positive("MIXDOG_GEMINI_CACHE_TTL_SECONDS", 300.0),
-            disabled: ["0", "false", "off", "no"].contains(&mode.as_str()),
+            disabled: !matches!(mode.as_str(), "1" | "true" | "on" | "yes"),
             create_total_ms,
             create_attempt_ms,
             retry_jitter_ratio,

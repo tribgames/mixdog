@@ -121,7 +121,11 @@ impl SessionActor {
         };
         if completions::is_notification(&next.entry) {
             // A worker's wake is its owner's agent task: that task's turn takes the batch when it starts, so none starts here.
-            if self.cell.wake_handoff.load(SeqCst) != 0 || (super::super::close::is_worker(&self.acked.header) && self.hand_wake()) {
+            if self.cell.wake_handoff.load(SeqCst) != 0 {
+                return;
+            }
+            if super::super::close::is_worker(&self.acked.header) && self.hand_wake() {
+                self.restored_queue = false;
                 return;
             }
             // A wake drains the queued completions of the selected priority as one batch in one turn (`drain.mjs` `presentBatch`,

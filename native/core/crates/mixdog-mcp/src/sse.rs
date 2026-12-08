@@ -7,6 +7,7 @@ use crate::deadlines::expired;
 use mixdog_rt::Liveness;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -71,6 +72,8 @@ pub(crate) struct EventParser {
     /// The previous chunk ended with `\r` (already emitted as `\n`), so a leading `\n` in the next
     /// chunk completes that CRLF pair and must be skipped.
     pending_cr: bool,
+    last_id: Option<String>,
+    retry: Option<Duration>,
 }
 
 fn append_normalized(dest: &mut String, pending_cr: &mut bool, mut slice: &str) {
@@ -148,6 +151,10 @@ impl EventParser {
                     name = value.trim().to_owned();
                 } else if let Some(value) = line.strip_prefix("data:") {
                     data.push(value.strip_prefix(' ').unwrap_or(value));
+                } else if let Some(value) = line.strip_prefix("id:") {
+                    self.last_id = Some(value.strip_prefix(' ').unwrap_or(value).to_owned());
+                } else if let Some(ms) = line.strip_prefix("retry:").and_then(|ms| ms.trim().parse::<u64>().ok()) {
+                    self.retry = Some(Duration::from_millis(ms));
                 }
             }
             if !data.is_empty() {
@@ -168,6 +175,14 @@ impl EventParser {
             }
         }
         events
+    }
+
+    pub(crate) fn last_id(&self) -> Option<&str> {
+        self.last_id.as_deref()
+    }
+
+    pub(crate) fn retry(&self) -> Option<Duration> {
+        self.retry
     }
 }
 

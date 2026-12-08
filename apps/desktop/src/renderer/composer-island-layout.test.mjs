@@ -236,3 +236,106 @@ test('continuous A -> B drag and post-drag content changes all snap without moti
   assert.equal(slot.style.getPropertyValue('--island-slot-height'), '212px');
   assert.equal(slot.hasAttribute('data-motion'), false, 'content change after settling snaps without easing');
 });
+
+test('unrelated composer resize (data-card toggle) before ResizeObserver does not bounce the island slot to 0px', async (t) => {
+  const animations = [];
+  let regionHeight = 130; // 46px slot + 84px composer/model-line
+  let slotHeight = 46;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    frames.clear();
+  });
+
+  function Harness() {
+    const slotRef = useRef(null);
+    const islandRef = useRef(null);
+    const heldHeightRef = useRef(0);
+    const sessionIdRef = useRef('sub-1');
+    const carriedHeightRef = useRef(0);
+    useIslandSlotPresence(slotRef, islandRef, heldHeightRef, sessionIdRef, carriedHeightRef);
+    return React.createElement(
+      'div',
+      {
+        className: 'composer-region',
+        ref: (node) => {
+          if (node) node.getBoundingClientRect = () => ({ height: regionHeight, width: 500, top: 0, left: 0, right: 500, bottom: regionHeight });
+        },
+      },
+      React.createElement(
+        'div',
+        {
+          className: 'composer-island-slot',
+          ref: (node) => {
+            slotRef.current = node;
+            if (node) {
+              node.getBoundingClientRect = () => ({ height: slotHeight, width: 500, top: 0, left: 0, right: 500, bottom: slotHeight });
+              node.animate = (keyframes) => {
+                animations.push(keyframes);
+                return { cancel() {}, pause() {}, onfinish: null };
+              };
+            }
+          },
+        },
+        React.createElement(
+          'div',
+          {
+            className: 'composer-island-stage',
+            ref: (node) => {
+              if (node) Object.defineProperty(node, 'offsetHeight', { configurable: true, get: () => 46 });
+            },
+          },
+          React.createElement(
+            'div',
+            { className: 'composer-island', 'data-mode': 'pill', ref: islandRef },
+            React.createElement(
+              'div',
+              { className: 'composer-island-pill' },
+              React.createElement('button', { type: 'button', className: 'composer-island-seg' }, 'Todo 1/2')
+            )
+          )
+        )
+      )
+    );
+  }
+
+  await act(async () => root.render(React.createElement(Harness)));
+  await act(async () => flushFrames());
+  const slot = host.querySelector('.composer-island-slot');
+  const island = host.querySelector('.composer-island');
+  assert.equal(slot.style.getPropertyValue('--island-slot-height'), '46px');
+  assert.equal(animations.length, 0);
+
+  // Composer flips data-card on (+46px, so region grows 130 -> 176) before ResizeObserver fires,
+  // and a pill mutation lands in the same microtask turn.
+  regionHeight = 176;
+  await act(async () => {
+    island.querySelector('.composer-island-seg').textContent = 'Todo 2/2';
+  });
+  assert.equal(slot.hasAttribute('data-motion'), false, 'unrelated composer growth must not animate the slot');
+  assert.equal(animations.length, 0, 'slot must not bounce 46 -> 0 -> 46 on non-approval sibling resize');
+
+  // An unsettled approval prompt hiding the composer (-130px) compensates by starting from painted + 130 = 176px.
+  regionHeight = 46; // composer (130px) hidden via CSS display:none; only 46px slot remains before animation
+  slotHeight = 46;
+  const stage = host.querySelector('.composer-island-stage');
+  Object.defineProperty(stage, 'offsetHeight', { configurable: true, get: () => 212 });
+  await act(async () => {
+    const wrap = document.createElement('div');
+    wrap.className = 'composer-island-approval';
+    const prompt = document.createElement('div');
+    prompt.className = 'approval-prompt';
+    wrap.append(prompt);
+    island.setAttribute('data-mode', 'approval');
+    island.append(wrap);
+  });
+  assert.equal(animations.length, 1, 'approval taking composer place animates smoothly');
+  assert.deepEqual(
+    animations[0],
+    [{ '--island-slot-height': '176px' }, { '--island-slot-height': '212px' }],
+    'approval entrance starts from painted slot + hidden composer height so total dock height holds'
+  );
+});

@@ -25,9 +25,10 @@ fn roots_of(input: Value, cwd: &Path) -> Option<Vec<std::path::PathBuf>> {
 }
 
 /// A cache in a temp directory that lives as long as the returned guard.
+/// Disables the freshness window so unit tests that mutate disk directly without write notices verify immediately.
 fn no_cache() -> (tempfile::TempDir, super::GraphCache) {
     let dir = tempfile::tempdir().unwrap();
-    let cache = super::GraphCache::new(dir.path().join("cache"));
+    let cache = super::GraphCache::new(dir.path().join("cache")).with_freshness_window(std::time::Duration::ZERO);
     (dir, cache)
 }
 
@@ -51,7 +52,7 @@ fn no_roots() -> super::federation::TrustSnapshot {
 
 fn run_with(input: Value, cwd: &Path) -> super::dispatch::Answer {
     let (_dir, cache) = no_cache();
-    let env = dispatch::Env { trust: &no_roots(), cache: &cache, session_cwd: cwd };
+    let env = dispatch::Env { trust: &no_roots(), cache: &cache, session_cwd: cwd, cancel: None };
     dispatch::run(&Args::parse(&input), cwd, &env).unwrap()
 }
 
@@ -141,7 +142,7 @@ fn parsed() -> usize {
 }
 
 fn ask(cache: &super::GraphCache, root: &Path, input: Value) -> super::dispatch::Answer {
-    let env = dispatch::Env { trust: &no_roots(), cache, session_cwd: root };
+    let env = dispatch::Env { trust: &no_roots(), cache, session_cwd: root, cancel: None };
     dispatch::run(&Args::parse(&input), root, &env).unwrap()
 }
 
@@ -290,7 +291,7 @@ fn a_source_that_changes_during_a_call_reparses_instead_of_failing() {
     let (_other, root) = project_with_sentinel();
     super::graph::FORCED_MISMATCHES.with(|n| n.set(1000));
     let (_dir, cache) = no_cache();
-    let env = dispatch::Env { trust: &no_roots(), cache: &cache, session_cwd: &root };
+    let env = dispatch::Env { trust: &no_roots(), cache: &cache, session_cwd: &root, cancel: None };
     let degraded = dispatch::run(&Args::parse(&input), &root, &env).expect("continuous mismatch degrades to unverified warning");
     super::graph::FORCED_MISMATCHES.with(|n| n.set(0));
     assert!(!degraded.complete && !degraded.warnings.is_empty(), "{}", degraded.text);
@@ -302,7 +303,7 @@ fn a_source_that_changes_during_a_call_reparses_instead_of_failing() {
 fn an_overview_with_an_outline_does_not_open_the_source_for_a_preview() {
     let (_tmp, root) = project_with_sentinel();
     let (_dir, cache) = no_cache();
-    let env = dispatch::Env { trust: &no_roots(), cache: &cache, session_cwd: &root };
+    let env = dispatch::Env { trust: &no_roots(), cache: &cache, session_cwd: &root, cancel: None };
     let args = Args::parse(&serde_json::json!({ "mode": "overview", "files": ["src/a.mjs"] }));
     let previous = super::graph::FORCED_MISMATCHES.with(|left| left.replace(1));
     let answer = dispatch::run(&args, &root, &env);
@@ -2837,7 +2838,7 @@ fn schema_exposes_language_and_references_hints_single_file_declaration() {
     let err = dispatch::run(
         &Args::parse(&serde_json::json!({ "mode": "references", "symbols": "a", "language": "cobol" })),
         &root,
-        &dispatch::Env { trust: &super::federation::TrustSnapshot::default(), cache: &cache, session_cwd: &root },
+        &dispatch::Env { trust: &super::federation::TrustSnapshot::default(), cache: &cache, session_cwd: &root, cancel: None },
     )
     .map(|answer| answer.text)
     .unwrap_err();
@@ -3362,4 +3363,146 @@ fn unchanged_full_walk_adopts_fresh_snapshot_after_ignored_file_removal_and_giti
     fs::write(root.join("a/b/c/d/c.mjs"), "export const cValUpdated = 4;\n").unwrap();
     let gs_edit = cache.graph(&root, std::slice::from_ref(&nested)).unwrap();
     assert!(gs_edit.node("a/b/c/d/c.mjs").unwrap().symbols.iter().any(|s| s.name == "cValUpdated"));
+}
+
+#[test]
+fn freshness_window_skips_fast_verify_until_expired_or_invalidated_by_write_notice() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    let (_tmp_a, root_a) = project_with_sentinel();
+    let (_tmp_b, root_b) = project_with_sentinel();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(AtomicU64::new(10_000));
+    let cache = super::GraphCache::new(cache_dir.path().join("cache")).with_clock(clock.clone()).with_freshness_window(Duration::from_millis(1_500));
+
+    let g_a1 = cache.graph(&root_a, &[]).unwrap();
+    let g_b1 = cache.graph(&root_b, &[]).unwrap();
+    assert_eq!(cache.builds(), 2);
+
+    // Within the 1500ms freshness window and with no write notice, warm queries skip try_fast_verify completely.
+    clock.fetch_add(500, Ordering::SeqCst);
+    let inv_before = super::graph::INVENTORIES.with(std::cell::Cell::get);
+    let g_a_warm = cache.graph(&root_a, &[]).unwrap();
+    assert!(Arc::ptr_eq(&g_a1.graph, &g_a_warm.graph));
+    assert_eq!(super::graph::INVENTORIES.with(std::cell::Cell::get) - inv_before, 0, "warm query inside freshness window must skip directory verification");
+
+    // An explicit write notice for root A immediately invalidates root A's freshness (even inside the window)
+    // without invalidating unrelated root B.
+    let a_path = root_a.join("src/a.mjs");
+    fs::write(&a_path, "export const a = 1;\nexport function edited_now() { return a; }\n").unwrap();
+    tell(&cache, &a_path);
+
+    let inv_b_before = super::graph::INVENTORIES.with(std::cell::Cell::get);
+    let g_b_warm = cache.graph(&root_b, &[]).unwrap();
+    assert!(Arc::ptr_eq(&g_b1.graph, &g_b_warm.graph));
+    assert_eq!(super::graph::INVENTORIES.with(std::cell::Cell::get) - inv_b_before, 0, "write notice for root A must not invalidate root B");
+
+    let inv_a_before = super::graph::INVENTORIES.with(std::cell::Cell::get);
+    let g_a2 = cache.graph(&root_a, &[]).unwrap();
+    assert_eq!(super::graph::INVENTORIES.with(std::cell::Cell::get) - inv_a_before, 1, "write notice must force immediate verification");
+    assert!(g_a2.node("src/a.mjs").unwrap().symbols.iter().any(|s| s.name == "edited_now"));
+
+    // Once the freshness window expires, even an outside disk write without a notice is picked up on the next query.
+    let b_path = root_b.join("src/a.mjs");
+    fs::write(&b_path, "export const a = 1;\nexport function external_edit() { return a; }\n").unwrap();
+    clock.fetch_add(1_500, Ordering::SeqCst);
+    let inv_exp_before = super::graph::INVENTORIES.with(std::cell::Cell::get);
+    let g_b2 = cache.graph(&root_b, &[]).unwrap();
+    assert_eq!(super::graph::INVENTORIES.with(std::cell::Cell::get) - inv_exp_before, 1, "expired freshness window must re-verify against disk");
+    assert!(g_b2.node("src/a.mjs").unwrap().symbols.iter().any(|s| s.name == "external_edit"));
+
+    // An unknown-location write notice immediately invalidates all roots' freshness windows.
+    cache.note_identities([None]);
+    let inv_unk_before = super::graph::INVENTORIES.with(std::cell::Cell::get);
+    let _ = cache.graph(&root_b, &[]).unwrap();
+    assert!(super::graph::INVENTORIES.with(std::cell::Cell::get) - inv_unk_before >= 1, "unknown write notice must invalidate freshness");
+}
+
+#[test]
+fn cooperative_cancel_aborts_engine_and_cache_promptly_without_corrupting_cache() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use mixdog_graph_host::wire;
+    use mixdog_graph_host::worker::{Handler, Rejection};
+
+    let (_tmp, root) = project_with_sentinel();
+    let dir = tempfile::tempdir().unwrap();
+    let worker = Arc::new(super::engine::Worker(engine_in(&dir)));
+    let overview_args = super::guard_args(serde_json::json!({ "mode": "overview" })).unwrap();
+
+    // 1. Pre-cancelled query and prewarm exit immediately without building.
+    let pre_cancelled = AtomicBool::new(true);
+    let err = worker.0.query_cancellable(&root, &overview_args, Vec::new(), Vec::new(), &pre_cancelled).unwrap_err();
+    assert!(err.contains(super::cache::CANCELLED_ERR), "{err}");
+    assert!(!worker.0.prewarm_cancellable(&root, &pre_cancelled));
+    assert_eq!(worker.0.cache().builds(), 0);
+
+    // 2. A cancelled single-flight waiter wakes and aborts via `on_cancel` while the root lock is still held.
+    let turn = worker.0.cache().hold_root(&root);
+    let guard = turn.lock().unwrap();
+    let (waiter_tx, waiter_rx) = std::sync::mpsc::channel();
+    let waiter_cancel = Arc::new(AtomicBool::new(false));
+    let leader_handle = {
+        let (worker, root, args) = (worker.clone(), root.clone(), overview_args.clone());
+        std::thread::spawn(move || {
+            Handler::query_cancellable(
+                worker.as_ref(),
+                wire::Query { session_cwd: root, args, registered: Vec::new(), selected: Vec::new() },
+                &Arc::new(AtomicBool::new(false)),
+            )
+        })
+    };
+    worker.0.cache().wait_root_flight(&root, 0);
+
+    let waiter_handle = {
+        let (worker, root, args, cancel) = (worker.clone(), root.clone(), overview_args.clone(), waiter_cancel.clone());
+        std::thread::spawn(move || {
+            let res = Handler::query_cancellable(
+                worker.as_ref(),
+                wire::Query { session_cwd: root, args, registered: Vec::new(), selected: Vec::new() },
+                &cancel,
+            );
+            let _ = waiter_tx.send(res);
+        })
+    };
+    worker.0.cache().wait_root_flight(&root, 1);
+
+    waiter_cancel.store(true, Ordering::Release);
+    Handler::on_cancel(worker.as_ref(), 1);
+    let waiter_res = waiter_rx.recv_timeout(Duration::from_secs(5)).expect("cancelled waiter must wake promptly while leader is still blocked");
+    assert!(matches!(waiter_res, Err(Rejection::Failed(_))), "{waiter_res:?}");
+
+    drop(guard);
+    assert!(leader_handle.join().unwrap().is_ok());
+    waiter_handle.join().unwrap();
+
+    // 3. A cancelled leader releases the root lock cleanly without corrupting the cache for subsequent queries.
+    let a_path = root.join("src/a.mjs");
+    fs::write(&a_path, "export const a = 1;\nexport function after_cancel_ok() { return a; }\n").unwrap();
+    tell(worker.0.cache(), &a_path);
+
+    let turn2 = worker.0.cache().hold_root(&root);
+    let guard2 = turn2.lock().unwrap();
+    let leader_cancel = Arc::new(AtomicBool::new(false));
+    let cancelled_leader = {
+        let (worker, root, cancel) = (worker.clone(), root.clone(), leader_cancel.clone());
+        std::thread::spawn(move || worker.0.cache().graph_with_cancel(&root, &[], Some(&cancel)))
+    };
+    worker.0.cache().wait_root_flight(&root, 0);
+    leader_cancel.store(true, Ordering::Release);
+    drop(guard2);
+
+    let err = match cancelled_leader.join().unwrap() {
+        Err(err) => err,
+        Ok(_) => panic!("expected cancellation error"),
+    };
+    assert!(err.contains(super::cache::CANCELLED_ERR), "{err}");
+
+    let find_args = super::guard_args(serde_json::json!({ "mode": "find_symbol", "symbols": "after_cancel_ok" })).unwrap();
+    let rendered = worker.0.query(&root, &find_args, Vec::new(), Vec::new()).unwrap();
+    assert!(rendered.text.contains("after_cancel_ok"), "{}", rendered.text);
 }
