@@ -227,12 +227,35 @@ impl SessionActor {
                 match Self::amend_transcript(&input, "appliedSkills", json!(names)) {
                     Some((record, amended)) => {
                         if let Some(run) = self.run.as_mut() {
+                            if let Some(typed) = run.typed_input.as_ref().filter(|typed| typed.iid == amended.iid)
+                                && let Some((_, typed)) = Self::amend_transcript(typed, "appliedSkills", json!(names))
+                            {
+                                run.typed_input = Some(typed);
+                            }
                             run.last_model = Some(amended);
                         }
                         self.accept_record(record, Class::Normal, Display::None, Vec::new(), vec![Effect::ItemAck(ack)]);
                     }
                     None => drop(ack.send(Err(RunError::NotApplied))),
                 }
+            }
+            ProducerMsg::AmendInput { turn, item, body, ack } => {
+                if !self.active(&turn) {
+                    let _ = ack.send(Err(RunError::NotApplied));
+                    return;
+                }
+                let mut refs = Vec::new().try_into().expect("empty list fits");
+                if let Some(run) = self.run.as_mut()
+                    && let Some(last) = run.last_model.as_mut().filter(|last| last.iid.as_str() == item.as_str())
+                {
+                    refs = last.refs.clone();
+                    if run.typed_input.is_none() {
+                        run.typed_input = Some(last.clone());
+                    }
+                    last.body = Slot::Inline(body.clone());
+                }
+                let record = Record::Amend(AmendRecord { iid: id(item.as_str()), op: None, refs, body: Slot::Inline(body) });
+                self.accept_record(record, Class::Normal, Display::None, Vec::new(), vec![Effect::ItemAck(ack)]);
             }
             ProducerMsg::ProviderState { turn, state, ack } => {
                 if !self.active(&turn) {

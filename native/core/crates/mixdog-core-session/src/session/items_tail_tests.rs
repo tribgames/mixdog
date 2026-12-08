@@ -1986,3 +1986,66 @@ async fn amend_between_chunks_restarts_and_matches_single_read() {
         drop(live);
     }
 }
+
+/// Defect caught: `turn_end_rows_for_amend` loaded full history (`usize::MAX`) including every `Form::Message` frame
+/// just to find a recent `Display` `turndone` row for a late `TurnChangesPatch::Checkpoint` or `ClearAll`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turn_end_rows_for_amend_scans_bounded_tail_and_skips_message_frames() {
+    let tokens = mixdog_rt::testing::tokens();
+    let data = tempfile::tempdir().expect("data dir");
+    let threads = Arc::new(
+        StoreThreads::over_data_dir(data.path(), index_over(data.path(), tokens).await, Arc::new(MockOwnership::default()), tokens.maintenance_io)
+            .await
+            .expect("the thread store"),
+    );
+    let store: Arc<dyn ThreadStore> = threads.clone();
+    let name = "turn-end-amend-bounded";
+    let display = |iid: &str, body: Value| {
+        commit(json!({"k":"item","iid":iid,"turn":"t0","form":"display","model":false,"visible":true,"refs":[],"body":{"inline":body}}))
+    };
+    let msg = |i: usize| {
+        commit(json!({
+            "k": "item", "iid": format!("m{i}"), "role": "assistant", "turn": "t0",
+            "form": "message", "model": true, "visible": true, "refs": [],
+            "body": { "inline": { "role": "assistant", "content": format!("reply {i}") } }
+        }))
+    };
+    let mut rows: Vec<CommitRecord> = Vec::with_capacity(204);
+    for i in 0..20 {
+        rows.push(msg(i));
+    }
+    rows.push(display("td-old", json!({"kind":"turndone","status":"done","checkpointId":"cp-old","changes":{"files":[{"path":"a.rs"}]}})));
+    rows.push(display("notice-1", json!({"kind":"notice","text":"ignored"})));
+    for i in 20..200 {
+        rows.push(msg(i));
+    }
+    rows.push(display("td-no-changes", json!({"kind":"turndone","status":"done","checkpointId":"cp-clean"})));
+    rows.push(display("td-new", json!({"kind":"turndone","status":"done","checkpointId":"cp-new","changes":{"files":[{"path":"b.rs"}]}})));
+
+    let _live = create_batched(&threads, tokens, name, rows).await;
+    let id = ThreadId::from(name);
+
+    let _ = mixdog_store::read_count::take(name);
+    let (store_cp, id_cp) = (store.clone(), id.clone());
+    let cp_rows =
+        LaneToken::submit(tokens.interactive_io, &CancellationToken::new(), move |lane| store_cp.turn_end_rows_for_amend(lane, &id_cp, Some("cp-new")))
+            .expect("io lane")
+            .await
+            .expect("job")
+            .expect("checkpoint rows");
+    let cp_reads = mixdog_store::read_count::take(name);
+    assert_eq!(cp_rows.len(), 1);
+    assert_eq!(cp_rows[0].iid.as_str(), "td-new");
+    assert!(cp_reads <= 40, "recent checkpoint lookup must stop on first tail page, touched {cp_reads}");
+
+    let (store_all, id_all) = (store.clone(), id.clone());
+    let all_rows = LaneToken::submit(tokens.interactive_io, &CancellationToken::new(), move |lane| store_all.turn_end_rows_for_amend(lane, &id_all, None))
+        .expect("io lane")
+        .await
+        .expect("job")
+        .expect("clear-all rows");
+    let all_reads = mixdog_store::read_count::take(name);
+    let iids: Vec<&str> = all_rows.iter().map(|r| r.iid.as_str()).collect();
+    assert_eq!(iids, vec!["td-old", "td-new"], "ClearAll must return only turndone rows with changes, oldest first");
+    assert!(all_reads < 260, "ClearAll must skip Form::Message frames instead of reading all 200+ frames, touched {all_reads}");
+}

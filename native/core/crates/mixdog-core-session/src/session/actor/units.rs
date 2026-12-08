@@ -165,8 +165,7 @@ impl SessionActor {
                         for key in ["toolCalls", "tool_calls"] {
                             if let Some(calls) = body.get(key).and_then(Value::as_array) {
                                 for call_id in calls.iter().filter_map(|call| call.get("id").and_then(Value::as_str)).filter(|id| !id.is_empty()) {
-                                    self.committed_tool_calls.insert(call_id.to_owned(), ordinal);
-                                    self.committed_call_records.insert(call_id.to_owned(), row.iid.as_str().to_owned());
+                                    self.record_committed_tool_call(call_id, ordinal, row.iid.as_str());
                                     self.provisional_tool_identities.remove(call_id);
                                 }
                             }
@@ -176,8 +175,7 @@ impl SessionActor {
                         if let ThreadItem::ToolCall { run, .. } = item
                             && let Some(call_id) = run.call_id.as_deref().filter(|id| !id.is_empty())
                         {
-                            self.committed_tool_calls.insert(call_id.to_owned(), ordinal);
-                            self.committed_call_records.insert(call_id.to_owned(), row.iid.as_str().to_owned());
+                            self.record_committed_tool_call(call_id, ordinal, row.iid.as_str());
                             self.provisional_tool_identities.remove(call_id);
                         }
                     }
@@ -212,7 +210,7 @@ impl SessionActor {
             Record::Run(run) if matches!(run.phase, RunPhase::Completed | RunPhase::Failed | RunPhase::Interrupted) => {
                 self.compacted.retain(|turn| turn != run.rid.as_str());
                 if !self.calls.is_empty() {
-                    for record in Arc::make_mut(&mut self.calls).turn_ended(run.rid.as_str()) {
+                    for record in Arc::make_mut(&mut self.calls).turn_ended(run.rid.as_str(), &self.detached) {
                         self.unit_job(UnitJob::Record(record));
                     }
                 }
@@ -223,7 +221,10 @@ impl SessionActor {
                     for shown in shown {
                         let Shown::Update(ThreadItem::ToolCall { run, .. }) = shown else { continue };
                         let Some(call_id) = run.call_id.as_deref() else { continue };
-                        let assistant_iid = self.committed_call_records.get(call_id).cloned().or_else(|| {
+                        if !self.calls.is_empty() {
+                            Arc::make_mut(&mut self.calls).amended(call_id);
+                        }
+                        let assistant_iid = self.committed_tool_calls.get(call_id).map(|(_, iid)| iid.clone()).or_else(|| {
                             self.acked
                                 .shown_for(match shown {
                                     Shown::Item(item) | Shown::Update(item) => item,
@@ -279,17 +280,24 @@ impl SessionActor {
             Record::Rewind(rewind) => {
                 let cut = rewind.to_ordinal;
                 self.provisional_tool_identities.clear();
-                self.committed_tool_calls.retain(|call_id, ord| {
+                let mut cut_detached = Vec::new();
+                self.committed_tool_calls.retain(|call_id, (ord, _)| {
                     if *ord < cut {
                         true
                     } else {
-                        self.detached.remove(call_id);
+                        if self.detached.remove(call_id) {
+                            cut_detached.push(call_id.clone());
+                        }
                         false
                     }
                 });
-                self.committed_call_records.retain(|call_id, _| self.committed_tool_calls.contains_key(call_id));
+                self.committed_tool_calls_prune_at = 0;
                 if !self.calls.is_empty() {
-                    Arc::make_mut(&mut self.calls).reread();
+                    let calls = Arc::make_mut(&mut self.calls);
+                    for call_id in &cut_detached {
+                        calls.released(call_id);
+                    }
+                    calls.reread();
                 }
                 self.unit_job(UnitJob::Tail);
             }
@@ -485,7 +493,7 @@ impl SessionActor {
     /// `unit` with the calls of the running turns as the session holds them ([`window::Calls`]): the unit itself when
     /// it shows none.
     pub(super) fn settled_unit(&self, unit: &Arc<StoredUnit>) -> Arc<StoredUnit> {
-        self.calls.settled(unit).map_or_else(|| unit.clone(), Arc::new)
+        self.calls.settled_arc(unit)
     }
 
     /// The stored record as it reads now: to the snapshot's tail when it belongs there, and to every positioned
@@ -614,5 +622,46 @@ impl SessionActor {
             let told = super::super::frames::frame(&Note::new(window::WINDOW_CHANGED, &params), &self.feed_id, &at.epoch, at.seq);
             Some((GrantAsk { lineage, ranges: Vec::new(), tail_from: None }, told))
         });
+    }
+
+    /// Records a durably stored assistant tool call and prunes inactive entries past the recent tail window once the
+    /// map exceeds `COMMITTED_TOOL_CALL_CAP`. Calls in `detached`, `calls` (running/unsettled), or the current `tail`
+    /// window are pinned so partial rewind cleanup and tool-result amend parent lookup never lose an active entry.
+    pub(super) fn record_committed_tool_call(&mut self, call_id: &str, ordinal: u64, record_iid: &str) {
+        const COMMITTED_TOOL_CALL_CAP: usize = 1024;
+        const COMMITTED_TOOL_CALL_KEEP: usize = 512;
+        const COMMITTED_TOOL_CALL_SLACK: usize = COMMITTED_TOOL_CALL_CAP - COMMITTED_TOOL_CALL_KEEP;
+
+        self.committed_tool_calls.insert(call_id.to_owned(), (ordinal, record_iid.to_owned()));
+        let base = COMMITTED_TOOL_CALL_CAP.saturating_add(self.detached.len()).saturating_add(self.calls.len());
+        let trigger = base.max(self.committed_tool_calls_prune_at);
+        if self.committed_tool_calls.len() <= trigger {
+            return;
+        }
+        let tail_floor = self.tail.first().map_or(u64::MAX, |unit| unit.ordinal);
+        let is_pinned = |call_id: &str, ord: u64| ord >= tail_floor || self.detached.contains(call_id) || self.calls.contains(call_id);
+        let mut unpinned: Vec<u64> = self.committed_tool_calls.iter().filter_map(|(cid, (ord, _))| (!is_pinned(cid.as_str(), *ord)).then_some(*ord)).collect();
+        if unpinned.len() <= COMMITTED_TOOL_CALL_KEEP {
+            self.committed_tool_calls_prune_at = self.committed_tool_calls.len().saturating_add(COMMITTED_TOOL_CALL_SLACK);
+            return;
+        }
+        let drop_count = unpinned.len() - COMMITTED_TOOL_CALL_KEEP;
+        let (_, cutoff_ref, _) = unpinned.select_nth_unstable(drop_count);
+        let cutoff = *cutoff_ref;
+        let strictly_newer = unpinned.iter().filter(|&&ord| ord > cutoff).count();
+        let mut keep_at_cutoff = COMMITTED_TOOL_CALL_KEEP.saturating_sub(strictly_newer);
+        let detached = &self.detached;
+        let calls = &self.calls;
+        self.committed_tool_calls.retain(|cid, (ord, _)| {
+            if *ord >= tail_floor || detached.contains(cid.as_str()) || calls.contains(cid.as_str()) || *ord > cutoff {
+                return true;
+            }
+            if *ord == cutoff && keep_at_cutoff > 0 {
+                keep_at_cutoff -= 1;
+                return true;
+            }
+            false
+        });
+        self.committed_tool_calls_prune_at = self.committed_tool_calls.len().saturating_add(COMMITTED_TOOL_CALL_SLACK);
     }
 }

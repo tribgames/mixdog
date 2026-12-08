@@ -625,6 +625,36 @@ pub trait ThreadStore: Send + Sync + 'static {
         }))
     }
 
+    /// Visible `Form::Display` `turndone` rows that may need a turn-changes amend, oldest first.
+    /// With `checkpoint_id = Some(cp)`, scans newest-first and stops at the matching checkpoint's
+    /// `turndone` row; with `None`, collects every `turndone` row carrying `"changes"`.
+    fn turn_end_rows_for_amend(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, checkpoint_id: Option<&str>) -> Result<Vec<ItemRecord>, CoreError> {
+        let target_cp = checkpoint_id.map(str::trim);
+        if target_cp == Some("") {
+            return Ok(Vec::new());
+        }
+        let (_, rows) = self.history_rows(lane, id)?;
+        let matches_turndone = |record: &ItemRecord| -> bool {
+            if record.form != mixdog_store::schema::record::Form::Display {
+                return false;
+            }
+            let mixdog_store::schema::blob::Slot::Inline(Value::Object(body)) = &record.body else {
+                return false;
+            };
+            if body.get("kind").and_then(Value::as_str) != Some("turndone") {
+                return false;
+            }
+            match target_cp {
+                Some(cp) => body.get("checkpointId").and_then(Value::as_str).map(str::trim) == Some(cp),
+                None => body.contains_key("changes"),
+            }
+        };
+        if target_cp.is_some() {
+            return Ok(rows.into_iter().rev().find(matches_turndone).into_iter().collect());
+        }
+        Ok(rows.into_iter().filter(matches_turndone).collect())
+    }
+
     /// Resolve `shown` and read the live suffix from it to the end of history across the stored
     /// lineage, **including hidden (`visible = false`) rows** and compaction-archived prompts.
     ///

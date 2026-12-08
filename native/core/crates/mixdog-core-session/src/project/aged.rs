@@ -60,7 +60,21 @@ impl<K: Eq + Hash, V: Clone> Aged<K, V> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<V, E>>,
     {
-        let slot = self.slots.lock().unwrap_or_else(PoisonError::into_inner).entry(key).or_default().clone();
+        let slot = {
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            if !slots.contains_key(&key) && !slots.is_empty() {
+                let epoch = self.epoch.load(Ordering::Acquire);
+                let ttl = self.ttl;
+                slots.retain(|_, slot| {
+                    if Arc::strong_count(slot) > 1 {
+                        return true;
+                    }
+                    let kept = slot.kept.lock().unwrap_or_else(PoisonError::into_inner);
+                    kept.as_ref().is_some_and(|(at, born, _)| born.0 == epoch && at.elapsed() < ttl)
+                });
+            }
+            slots.entry(key).or_default().clone()
+        };
         let _turn = slot.gate.acquire().await.expect("a load gate is never closed");
         let born_now = (self.epoch.load(Ordering::Acquire), version);
         if let Some((at, born, value)) = slot.kept.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
@@ -76,7 +90,18 @@ impl<K: Eq + Hash, V: Clone> Aged<K, V> {
 
     /// Drops every held answer: what they describe has changed.
     pub fn forget(&self) {
-        self.epoch.fetch_add(1, Ordering::AcqRel);
+        let next = self.epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        slots.retain(|_, slot| {
+            if Arc::strong_count(slot) > 1 {
+                let mut kept = slot.kept.lock().unwrap_or_else(PoisonError::into_inner);
+                if kept.as_ref().is_some_and(|(_, born, _)| born.0 != next) {
+                    *kept = None;
+                }
+                return true;
+            }
+            false
+        });
     }
 }
 
@@ -139,5 +164,30 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(250)).await;
         counted(&aged, &loads, "repo").await;
         assert_eq!(loads.load(Ordering::SeqCst), 3, "an answer older than the bound is loaded again");
+    }
+
+    /// Defect caught: `Aged::slots` grew without bound because `forget` left stale slots in the map and expired keys
+    /// were never pruned when new keys arrived.
+    #[tokio::test(start_paused = true)]
+    async fn forget_and_ttl_expiry_evict_idle_slots() {
+        let aged: Aged<&'static str, usize> = Aged::new(Duration::from_millis(200));
+        assert_eq!(aged.get::<(), _, _>("a", || async { Ok(1) }).await, Ok(1));
+        assert_eq!(aged.get::<(), _, _>("b", || async { Ok(2) }).await, Ok(2));
+        assert_eq!(aged.slots.lock().unwrap().len(), 2);
+
+        aged.forget();
+        assert!(aged.slots.lock().unwrap().is_empty(), "forget must evict idle slots");
+
+        assert_eq!(aged.get::<(), _, _>("k1", || async { Ok(10) }).await, Ok(10));
+        tokio::time::advance(Duration::from_millis(150)).await;
+        assert_eq!(aged.get::<(), _, _>("k2", || async { Ok(20) }).await, Ok(20));
+        assert_eq!(aged.slots.lock().unwrap().len(), 2, "unexpired k1 stays when k2 enters");
+
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert_eq!(aged.get::<(), _, _>("k3", || async { Ok(30) }).await, Ok(30));
+        let slots = aged.slots.lock().unwrap();
+        assert!(!slots.contains_key("k1"), "expired idle k1 must be pruned on new key insert");
+        assert!(slots.contains_key("k2"), "still-young k2 must stay");
+        assert!(slots.contains_key("k3"));
     }
 }

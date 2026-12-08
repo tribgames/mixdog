@@ -1045,6 +1045,14 @@ pub(crate) enum ProducerMsg {
         names: Vec<String>,
         ack: oneshot::Sender<Result<(), RunError>>,
     },
+    /// Replaces the turn's input row body in place (turn context, reminders, outgoing effort) via
+    /// an `amend` record instead of rewriting the whole model context as a `compacted` record.
+    AmendInput {
+        turn: TurnId,
+        item: ItemId,
+        body: Value,
+        ack: oneshot::Sender<Result<(), RunError>>,
+    },
     ProviderState {
         turn: TurnId,
         state: Option<ProviderState>,
@@ -1605,6 +1613,13 @@ impl RunPort {
     pub async fn applied_skills(&self, names: Vec<String>) -> Result<(), RunError> {
         let (ack, rx) = oneshot::channel();
         self.call(ProducerMsg::AppliedSkills { turn: self.turn.clone(), names, ack }, rx).await?
+    }
+
+    /// Amends the turn's input row `item` in place with `body` (carried turn context, reminders,
+    /// outgoing effort) without rewriting prior context rows. Resolves once durable (or failed).
+    pub async fn amend_input(&self, item: ItemId, body: Value) -> Result<(), RunError> {
+        let (ack, rx) = oneshot::channel();
+        self.call(ProducerMsg::AmendInput { turn: self.turn.clone(), item, body, ack }, rx).await?
     }
 
     /// Input dequeued for injection at this boundary (`createAskSteeringDrain`). First the

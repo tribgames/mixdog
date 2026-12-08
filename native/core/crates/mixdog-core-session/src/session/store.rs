@@ -3893,6 +3893,68 @@ impl ThreadStore for StoreThreads {
         }
     }
 
+    fn turn_end_rows_for_amend(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, checkpoint_id: Option<&str>) -> Result<Vec<ItemRecord>, CoreError> {
+        let target_cp = checkpoint_id.map(str::trim);
+        if target_cp == Some("") {
+            return Ok(Vec::new());
+        }
+        self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
+        let _gate = self.read_gate(id)?;
+        'read: loop {
+            let shape = self.shape(lane, id)?;
+            let mut cursor = None;
+            let mut matched = Vec::new();
+            let mut step = 0usize;
+            loop {
+                let limit = match (target_cp.is_some(), step) {
+                    (true, 0) => 16,
+                    (true, 1) => 64,
+                    _ => WINDOW_ROWS,
+                };
+                let (page, next) = match self.index.history_page_on_lane(lane, &shape.lineage, shape.base_cut, cursor, limit) {
+                    Ok(page) => page,
+                    Err(DbError::CursorStale) => continue 'read,
+                    Err(e) => return Err(internal("history", &e)),
+                };
+                for row in &page {
+                    if row.form != mixdog_store::schema::record::Form::Display {
+                        continue;
+                    }
+                    let record = self.history_item(lane, id, row)?;
+                    let Slot::Inline(Value::Object(body)) = &record.body else {
+                        continue;
+                    };
+                    if body.get("kind").and_then(Value::as_str) != Some("turndone") {
+                        continue;
+                    }
+                    match target_cp {
+                        Some(cp) => {
+                            if body.get("checkpointId").and_then(Value::as_str).map(str::trim) == Some(cp) {
+                                matched.push(record);
+                                return Ok(matched);
+                            }
+                        }
+                        None => {
+                            if body.contains_key("changes") {
+                                matched.push(record);
+                            }
+                        }
+                    }
+                }
+                match next {
+                    Some(next) => {
+                        cursor = Some(next);
+                        step += 1;
+                    }
+                    None => {
+                        matched.reverse();
+                        return Ok(matched);
+                    }
+                }
+            }
+        }
+    }
+
     fn undo_history(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<super::seams::StoredUndoRead, CoreError> {
         self.read_undo_history(lane, id, shown)
     }

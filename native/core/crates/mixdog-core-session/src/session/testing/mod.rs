@@ -1400,6 +1400,10 @@ impl ThreadStore for CallCounted {
         self.inner.any_user_message(lane, id, predicate)
     }
 
+    fn turn_end_rows_for_amend(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, checkpoint_id: Option<&str>) -> Result<Vec<ItemRecord>, CoreError> {
+        self.inner.turn_end_rows_for_amend(lane, id, checkpoint_id)
+    }
+
     fn history_page(
         &self,
         lane: &InLane<InteractiveIo>,

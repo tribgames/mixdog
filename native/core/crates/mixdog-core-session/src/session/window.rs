@@ -8,7 +8,10 @@
 //! fence, by the new grant.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use mixdog_app_protocol::v2::thread::RewindTarget;
 use mixdog_app_protocol::v2::thread::ThreadRewindTargetsListParams;
@@ -60,6 +63,14 @@ pub(crate) struct Demand {
     pub tail_from: Option<u64>,
 }
 
+const SETTLED_CACHE_CAP: usize = 128;
+
+#[derive(Default)]
+struct SettledCache {
+    generation: u64,
+    entries: HashMap<u64, (Arc<StoredUnit>, Arc<StoredUnit>)>,
+}
+
 /// The calls of the turns running now, and those of an ended turn whose stored result the record that made them is
 /// still to be read with, by call id, as the session's released entries tell them in their order: the one
 /// source of how such a call reads in a unit, whichever producer sends it (a snapshot's tail, a record sent to the
@@ -67,12 +78,27 @@ pub(crate) struct Demand {
 /// ahead of its row; a call not here reads as the records store it: with its stored result, or ended without one.
 /// A stored result is never held: it is the records' ([`reads::transcript_units`] finds it at any distance), and its call leaves
 /// once the record that made it is read with it.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct Calls {
     by_id: HashMap<String, Call>,
     /// The results shown ahead of the stored record that made their call, by call id with the call's turn: a record is
     /// shown before it is stored, and a call that ends at once is shown ended in between.
     ahead: HashMap<String, (String, Arc<ThreadItem>)>,
+    /// Monotonic overlay generation bumped on every `by_id` state change; invalidates `settled_cache`.
+    generation: u64,
+    /// Per-generation cache of settled `StoredUnit`s keyed by ordinal and verified by source `Arc::ptr_eq`.
+    settled_cache: Mutex<SettledCache>,
+}
+
+impl Clone for Calls {
+    fn clone(&self) -> Self {
+        Self {
+            by_id: self.by_id.clone(),
+            ahead: self.ahead.clone(),
+            generation: self.generation,
+            settled_cache: Mutex::new(SettledCache { generation: self.generation, entries: HashMap::new() }),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -87,36 +113,49 @@ struct Call {
 }
 
 impl Calls {
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        let cache = self.settled_cache.get_mut().unwrap_or_else(PoisonError::into_inner);
+        cache.entries.clear();
+        cache.generation = self.generation;
+    }
+
     /// The stored record `record` of the running turn `turn` made `call`: closed already when its result was shown
     /// before the record was stored.
     pub fn opened(&mut self, call: &str, turn: &str, record: &str) {
         let ended = self.ahead.remove(call).filter(|(of, _)| of == turn).map(|(_, update)| update);
         self.by_id.insert(call.to_owned(), Call { turn: turn.to_owned(), record: record.to_owned(), ended, stored: false });
+        self.invalidate();
     }
 
     /// `call` of the running turn `turn` ended with the result `update` carries; `stored`: its row is stored, else it
     /// was shown ahead of its row. The record that made the call, when it reads differently for it: a result shown
     /// ahead changes nothing of a stored one, and closes a call whose record is not stored yet once it is.
     pub fn ended(&mut self, call: &str, turn: &str, update: &ThreadItem, stored: bool) -> Option<String> {
-        let Some(held) = self.by_id.get_mut(call).filter(|held| held.turn == turn) else {
-            if !stored {
-                self.ahead.insert(call.to_owned(), (turn.to_owned(), Arc::new(update.clone())));
+        let record = {
+            let Some(held) = self.by_id.get_mut(call).filter(|held| held.turn == turn) else {
+                if !stored {
+                    self.ahead.insert(call.to_owned(), (turn.to_owned(), Arc::new(update.clone())));
+                }
+                return None;
+            };
+            if stored {
+                held.stored = true;
+            } else if held.stored {
+                return None;
+            } else {
+                held.ended = Some(Arc::new(update.clone()));
             }
-            return None;
+            held.record.clone()
         };
-        if stored {
-            held.stored = true;
-        } else if held.stored {
-            return None;
-        } else {
-            held.ended = Some(Arc::new(update.clone()));
-        }
-        Some(held.record.clone())
+        self.invalidate();
+        Some(record)
     }
 
     /// `unit` is read as the records store it: each call it shows with its stored result leaves, and each its record
     /// made that it shows no row of.
     pub fn read(&mut self, unit: &StoredUnit) {
+        let before = self.by_id.len();
         let closed = |call: &str| {
             unit.unit.items.iter().find_map(|item| match item {
                 ThreadItem::ToolCall { run, .. } if run.call_id.as_deref() == Some(call) => Some(run.result.is_some()),
@@ -124,16 +163,20 @@ impl Calls {
             })
         };
         self.by_id.retain(|call, held| !held.stored || !closed(call).unwrap_or_else(|| unit.unit.position == reads::record_position(&held.record)));
+        if self.by_id.len() != before {
+            self.invalidate();
+        }
     }
 
-    /// The turn `turn` ended: its calls no result was stored for read as the records store them from here on, ended
-    /// without one. Their records, which read differently for it. A call whose result is stored stays as it reads
-    /// until the read of its record that carries the result ([`Self::read`]).
-    pub fn turn_ended(&mut self, turn: &str) -> Vec<String> {
-        self.ahead.retain(|_, (of, _)| of != turn);
+    /// The turn `turn` ended: its calls no result was stored for (other than calls still in `detached`) read as the
+    /// records store them from here on, ended without one. Their records, which read differently for it. A call whose
+    /// result is stored stays as it reads until the read of its record that carries the result ([`Self::read`]), and
+    /// a detached call stays held until it is settled or released ([`Self::released`]).
+    pub fn turn_ended(&mut self, turn: &str, detached: &HashSet<String>) -> Vec<String> {
+        self.ahead.retain(|call, (of, _)| of != turn || detached.contains(call.as_str()));
         let mut records = Vec::new();
-        self.by_id.retain(|_, call| {
-            if call.turn != turn || call.stored {
+        self.by_id.retain(|id, call| {
+            if call.turn != turn || call.stored || detached.contains(id.as_str()) {
                 return true;
             }
             if !records.contains(&call.record) {
@@ -141,17 +184,69 @@ impl Calls {
             }
             false
         });
+        if !records.is_empty() {
+            self.invalidate();
+        }
         records
+    }
+
+    /// A detached call's final result is being amended onto its provisional row: hold it closed with `update` until
+    /// the read of its record carries the stored amend ([`Self::read`]).
+    pub fn settle_detached(&mut self, call: &str, update: &ThreadItem) {
+        if let Some(held) = self.by_id.get_mut(call) {
+            held.ended = Some(Arc::new(update.clone()));
+            held.stored = true;
+            self.invalidate();
+        }
+    }
+
+    /// A call's result was amended onto the log (`Record::Amend`): the next read of its record carries it.
+    pub fn amended(&mut self, call: &str) {
+        if let Some(held) = self.by_id.get_mut(call) {
+            held.stored = true;
+            self.invalidate();
+        }
+    }
+
+    /// A detached call was released ([`super::control::Ctl::Released`]): if no stored result is on its way for it, it
+    /// leaves and its record is returned to be read again as ended.
+    pub fn released(&mut self, call: &str) -> Option<String> {
+        self.ahead.remove(call);
+        if self.by_id.get(call).is_some_and(|held| held.stored) {
+            return None;
+        }
+        let record = self.by_id.remove(call).map(|held| held.record);
+        if record.is_some() {
+            self.invalidate();
+        }
+        record
     }
 
     /// No read of a record with its call's stored result is left to wait for: what the positioned subscriptions hold
     /// is read anew from the records (the history was cut, or a read failed and they hold nothing).
     pub fn reread(&mut self) {
+        let before = self.by_id.len();
         self.by_id.retain(|_, call| !call.stored);
+        if self.by_id.len() != before {
+            self.invalidate();
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.by_id.is_empty() && self.ahead.is_empty()
+    }
+
+    pub fn contains(&self, call: &str) -> bool {
+        self.by_id.contains_key(call) || self.ahead.contains_key(call)
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_id.len() + self.ahead.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     fn held(&self, item: &ThreadItem) -> Option<&Call> {
@@ -163,11 +258,7 @@ impl Calls {
         self.by_id.get(run.call_id.as_deref()?)
     }
 
-    /// `unit` with each of its calls held here as it stands; `None` when it shows none of them.
-    pub fn settled(&self, unit: &StoredUnit) -> Option<StoredUnit> {
-        if !unit.unit.items.iter().any(|item| self.held(item).is_some()) {
-            return None;
-        }
+    fn build_settled(&self, unit: &StoredUnit) -> StoredUnit {
         let mut settled = unit.clone();
         for item in &mut settled.unit.items {
             let Some(call) = self.held(item) else { continue };
@@ -177,7 +268,39 @@ impl Calls {
             }
         }
         settled.bytes = reads::unit_bytes(&settled.unit);
-        Some(settled)
+        settled
+    }
+
+    /// `unit` with each of its calls held here as it stands; `None` when it shows none of them.
+    pub fn settled(&self, unit: &StoredUnit) -> Option<StoredUnit> {
+        if self.by_id.is_empty() || !unit.unit.items.iter().any(|item| self.held(item).is_some()) {
+            return None;
+        }
+        Some(self.build_settled(unit))
+    }
+
+    /// `unit` with each of its held calls applied, reusing the cached `Arc<StoredUnit>` for this overlay generation.
+    pub fn settled_arc(&self, unit: &Arc<StoredUnit>) -> Arc<StoredUnit> {
+        if self.by_id.is_empty() || !unit.unit.items.iter().any(|item| self.held(item).is_some()) {
+            return Arc::clone(unit);
+        }
+        {
+            let cache = self.settled_cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if cache.generation == self.generation
+                && let Some((source, settled)) = cache.entries.get(&unit.ordinal)
+                && Arc::ptr_eq(source, unit)
+            {
+                return Arc::clone(settled);
+            }
+        }
+        let settled = Arc::new(self.build_settled(unit));
+        let mut cache = self.settled_cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache.generation != self.generation || cache.entries.len() >= SETTLED_CACHE_CAP {
+            cache.entries.clear();
+            cache.generation = self.generation;
+        }
+        cache.entries.insert(unit.ordinal, (Arc::clone(unit), Arc::clone(&settled)));
+        settled
     }
 }
 
@@ -1297,5 +1420,47 @@ mod tests {
             42,
         );
         assert!(actual_frame.len() <= budget, "emitted frame ({} bytes) must stay <= {budget}", actual_frame.len());
+    }
+
+    /// Defect caught: `Calls::settled` cloned and JSON-serialized held units on every `SessionView::build` even when
+    /// neither the source `StoredUnit` nor the call overlay generation had changed.
+    #[test]
+    fn calls_settled_arc_caches_per_generation_and_skips_unheld_units() {
+        let held_unit = Arc::new(tool_unit(10, "call:c1", "c1"));
+        let unheld_unit = Arc::new(tool_unit(11, "call:other", "other"));
+        let mut calls = Calls::default();
+
+        assert!(Arc::ptr_eq(&calls.settled_arc(&held_unit), &held_unit));
+        assert!(Arc::ptr_eq(&calls.settled_arc(&unheld_unit), &unheld_unit));
+
+        calls.opened("c1", "turn-1", "r10");
+        let gen1 = calls.generation();
+        assert!(Arc::ptr_eq(&calls.settled_arc(&unheld_unit), &unheld_unit), "unheld units never clone or serialize");
+
+        let s1 = calls.settled_arc(&held_unit);
+        assert!(!Arc::ptr_eq(&s1, &held_unit));
+        assert_eq!(s1.bytes, reads::unit_bytes(&s1.unit));
+        let s2 = calls.settled_arc(&held_unit);
+        assert!(Arc::ptr_eq(&s1, &s2), "same unit + same generation must reuse cached Arc");
+
+        let mut update = held_unit.unit.items[0].clone();
+        if let ThreadItem::ToolCall { run, .. } = &mut update {
+            run.result = Some(mixdog_protocol::MaybeBlob::Inline(mixdog_protocol::SharedText::from("done")));
+        }
+        assert!(calls.ended("c1", "turn-1", &update, false).is_some());
+        assert_ne!(calls.generation(), gen1);
+
+        let s3 = calls.settled_arc(&held_unit);
+        assert!(!Arc::ptr_eq(&s2, &s3), "generation change must invalidate cached settled unit");
+        assert_eq!(s3.bytes, reads::unit_bytes(&s3.unit));
+        let s4 = calls.settled_arc(&held_unit);
+        assert!(Arc::ptr_eq(&s3, &s4), "new generation must cache again");
+
+        let replacement = Arc::new((*held_unit).clone());
+        let s5 = calls.settled_arc(&replacement);
+        assert!(!Arc::ptr_eq(&s4, &s5), "distinct source Arc at same ordinal must recompute");
+
+        calls.turn_ended("turn-1", &HashSet::new());
+        assert!(Arc::ptr_eq(&calls.settled_arc(&held_unit), &held_unit), "ended turn releases call overlay");
     }
 }
