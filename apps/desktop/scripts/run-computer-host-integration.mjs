@@ -2,7 +2,6 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { withComputerCore } from './computer-core-runner.mjs';
-import { computerSourceEsbuildPlugin } from './computer-source-assets.mjs';
 import {
   bundleElectronEntry,
   electronProcessEnv,
@@ -17,7 +16,6 @@ await withTempWorkspace('mixdog-computer-host-integration-', async (staging) => 
   await bundleElectronEntry({
     entry: new URL('../src/main/computer/harness/integration.ts', import.meta.url),
     outfile: output,
-    plugins: [computerSourceEsbuildPlugin()],
     external: ['electron', 'ws'],
     sourcemap: 'inline',
   });

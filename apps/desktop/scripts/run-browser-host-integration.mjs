@@ -3,7 +3,6 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { computerSourceEsbuildPlugin } from './computer-source-assets.mjs';
 import {
   bundleElectronEntry,
   electronProcessEnv,
@@ -72,7 +71,6 @@ if (CORE_SUITES[entryName]) {
       await bundleElectronEntry({
         entry: new URL(`../src/main/browser/${entryName}.integration.ts`, import.meta.url),
         outfile: output,
-        plugins: [computerSourceEsbuildPlugin()],
         external: ['electron', 'ws'],
         sourcemap: 'inline',
       });

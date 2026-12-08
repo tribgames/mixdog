@@ -5,7 +5,6 @@ import { dirname, join, resolve } from 'node:path';
 
 import { optionValue } from './cli-args.mjs';
 import { repeatRequiresPass, scenarioGroupOnly } from './computer-host-repeat-policy.mjs';
-import { computerSourceEsbuildPlugin } from './computer-source-assets.mjs';
 import { withComputerCore } from './computer-core-runner.mjs';
 import { bundleElectronEntry, electronProcessEnv, spawnElectron, waitForChildExit } from './electron-harness.mjs';
 
@@ -32,7 +31,6 @@ try {
   await bundleElectronEntry({
     entry: new URL('../src/main/computer/harness/scenarios.ts', import.meta.url),
     outfile: output,
-    plugins: [computerSourceEsbuildPlugin()],
     external: ['electron', 'ws'],
     sourcemap: 'inline',
   });
