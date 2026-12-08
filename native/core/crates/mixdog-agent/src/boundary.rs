@@ -609,10 +609,11 @@ impl Run {
     ) -> Result<Ran, AgentError> {
         self.emit(RunEvent::Stage(Stage::Compacting));
         let request_tools = self.tools.definitions();
-        let make_pass = |request: Vec<AgentMessage>, tools, stage: PassStage| {
+        let pre_pass: std::sync::Arc<[AgentMessage]> = std::sync::Arc::from(self.messages.as_slice());
+        let make_pass = |request: std::sync::Arc<[AgentMessage]>, tools, stage: PassStage| {
             RunEvent::CompactPass(Box::new(CompactPass { request, tools, reactive, trigger: trigger_kind.clone(), stage }))
         };
-        self.emit(make_pass(self.messages.clone(), request_tools.clone(), PassStage::Started));
+        self.emit(make_pass(pre_pass.clone(), request_tools.clone(), PassStage::Started));
         // The one-shot reactive flag is consumed by this pass.
         if reactive {
             self.reactive_overflow_retry_pending = false;
@@ -653,11 +654,7 @@ impl Run {
                 let (CompactError::Overflow(message) | CompactError::Failed(message) | CompactError::RouteFailed(message, _)) = &error else {
                     return Err(AgentError::Aborted);
                 };
-                self.emit(make_pass(
-                    self.messages.clone(),
-                    request_tools,
-                    PassStage::Failed { message: message.clone(), duration_ms: duration(&*self.env.clock) },
-                ));
+                self.emit(make_pass(pre_pass, request_tools, PassStage::Failed { message: message.clone(), duration_ms: duration(&*self.env.clock) }));
                 self.emit(RunEvent::Compact(event(CompactStatus::Failed, before, pressure, duration(&*self.env.clock), 0, None)));
                 // Agent mode retries a failed compaction quietly once per
                 // turn: the context is still under the model's boundary and
@@ -673,7 +670,7 @@ impl Run {
             self.record_compact_usage(usage, output.input_excludes_cache);
         }
         if output.skipped {
-            self.emit(make_pass(self.messages.clone(), request_tools, PassStage::Skipped));
+            self.emit(make_pass(pre_pass, request_tools, PassStage::Skipped));
             return Ok(Ran::Unchanged);
         }
         let handoff_source = if output.summarized() { "session-local" } else { "rules" };
@@ -682,27 +679,20 @@ impl Run {
         // A fold that fails after the adoption fails the turn only once the compaction's own record is out: the session
         // counts the compaction, and the fold its write left owed is the next turn start's.
         let mut folded = Ok(());
-        let previous_messages = if changed {
-            let previous = self.adopt_compacted(output.messages, &rewrite);
+        if changed {
+            self.adopt_compacted(output.messages, &rewrite);
             compactor.adopted(&self.messages).await;
             folded = self.fold_compacted().await;
-            Some(previous)
-        } else {
-            None
-        };
+        }
         // The gauge's scale: the compacted transcript's estimate plus the request reserve (the provider
         // baseline died with the old transcript).
         compactor.prepare(&self.messages).await;
         let after_tokens = policy.estimate_with_reserve(compactor.estimate_tokens(&self.messages));
         let status = if changed { CompactStatus::Compacted } else { CompactStatus::NoChange };
-        // Move the replaced pre-compaction transcript into `CompactPass.request` instead of cloning it again,
-        // and omit `after` when nothing changed (`pass_change` only reads `after` when `changed` is true).
-        let (done_request, done_after) = match previous_messages {
-            Some(previous) => (previous, self.messages.clone()),
-            None => (self.messages.clone(), Vec::new()),
-        };
+        // Omit `after` when nothing changed (`pass_change` only reads `after` when `changed` is true).
+        let done_after = if changed { self.messages.clone() } else { Vec::new() };
         self.emit(make_pass(
-            done_request,
+            pre_pass,
             request_tools,
             PassStage::Done { changed, handoff_source, after_tokens, duration_ms: duration(&*self.env.clock), after: done_after },
         ));
@@ -767,9 +757,9 @@ impl Run {
     }
 
     /// Replaces the live transcript and resets everything keyed to the old
-    /// transcript shape, returning the replaced transcript so callers can pass it on without re-cloning.
-    fn adopt_compacted(&mut self, compacted: Vec<AgentMessage>, rewrite: &Rewrite) -> Vec<AgentMessage> {
-        let previous = std::mem::replace(&mut self.messages, compacted);
+    /// transcript shape.
+    fn adopt_compacted(&mut self, compacted: Vec<AgentMessage>, rewrite: &Rewrite) {
+        self.messages = compacted;
         self.calls_leave();
         self.env.sink.replace(&self.messages, rewrite);
         // Provider readings and the request in flight described the old shape.
@@ -796,7 +786,6 @@ impl Run {
         // Compaction starts a new loop epoch: iteration indices count from the
         // compacted transcript.
         self.iterations = 0;
-        previous
     }
 
     /// The store's history replaces the run's transcript, which a rewrite this run did not make retired: what the old

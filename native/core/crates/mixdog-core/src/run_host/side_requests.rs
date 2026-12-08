@@ -5,7 +5,7 @@ use mixdog_agent::compact::estimate::MessageMeter;
 use mixdog_agent::compact::summary::forked_compaction_prompt;
 use mixdog_agent::compact::summary_run::{SummaryFailure, SummaryResponse, SummaryRoute};
 use mixdog_agent::env::{Clock, SendTap, SendTicket};
-use mixdog_agent::fork::{forked_request, prompt_tokens, send_forked};
+use mixdog_agent::fork::{forked_prompt_tokens, forked_request, send_forked};
 use mixdog_agent::kept_messages;
 use mixdog_agent::one_shot::on_own_task;
 use mixdog_agent::response::ModelResponse;
@@ -114,6 +114,10 @@ struct Sent {
 
 impl SendTicket for Sent {
     fn settle(self: Box<Self>, response: &ModelResponse) {
+        if !self.capture.is_kept() {
+            self.side.store.settle_unkept(&self.capture, response);
+            return;
+        }
         *self.reply.lock().unwrap_or_else(PoisonError::into_inner) = Some(response.clone());
         // What a summary fork weighs against the window: the saved messages, the reply and the prompt.
         let media = MediaLowering::new(
@@ -126,7 +130,7 @@ impl SendTicket for Sent {
         );
         let owner = ProviderId::from(self.provider_name.as_str());
         let meter = MessageMeter { media: &media, replay_owner: &owner };
-        let tokens = prompt_tokens(&forked_request(&self.fork.request, Some(response), &forked_compaction_prompt()), &meter);
+        let tokens = forked_prompt_tokens(&self.fork.request, Some(response), &forked_compaction_prompt(), &meter);
         self.side.store.settle_measured(&self.capture, Some(response.clone()), tokens);
     }
 
@@ -298,6 +302,94 @@ mod tests {
         agent.begin(&request("three")).settle(&reply("ok"));
         let again = side.store.saved_request(&thread).unwrap();
         assert!(again.settled, "the agent session's send replaced nothing");
+    }
+
+    /// Defect caught: `Sent::settle` previously cloned the conversation into a summary fork and
+    /// cloned `response` into `self.reply` even for agent-owned sends (`kept = false`). Unkept
+    /// captures must skip reply/fork work while still delivering `warm.settled` with exact usage,
+    /// account, material, and send time; displaced kept captures must still settle normally.
+    #[tokio::test]
+    async fn agent_owned_send_skips_summary_fork_while_still_delivering_warm_settled() {
+        use mixdog_core_api::domain::provider::AccountRouting;
+
+        use super::super::side_question_store::SendWarmth;
+
+        #[derive(Default)]
+        struct RecordedWarmth {
+            settled: Mutex<Vec<(ThreadId, String, Arc<ModelRequest>, u64, ModelResponse)>>,
+        }
+
+        impl SendWarmth for RecordedWarmth {
+            fn sending(&self, _: &ThreadId, _: &str, _: &SideMaterial, _: u64) {}
+            fn settled(&self, thread: &ThreadId, provider_name: &str, side: &SideMaterial, sent_at: u64, reply: &ModelResponse) {
+                self.settled.lock().unwrap().push((thread.clone(), provider_name.to_owned(), side.request.clone(), sent_at, reply.clone()));
+            }
+            fn forget(&self, _: &ThreadId) {}
+            fn cancel(&self, _: &ThreadId) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let side = side(dir.path()).await;
+        let warmth = Arc::new(RecordedWarmth::default());
+        side.store.bind_warm(warmth.clone());
+
+        let provider: Arc<dyn ProviderAdapter> = Arc::new(MockProvider::new([]));
+        let shared = Arc::new(request("agent-turn"));
+        let response = ModelResponse {
+            content: "agent-reply".into(),
+            usage: Usage { input_tokens: 12_000, cache_write_tokens: 4_000, cache_write_1h_tokens: 4_000, ..Usage::default() },
+            account_routing: Some(AccountRouting { provider: "mock".into(), account_id: "acct-7".into(), session_account_id: None }),
+            ..ModelResponse::default()
+        };
+
+        // Construct a `Sent` directly with an unkept capture so we can observe `self.reply` directly.
+        let reply_slot = Arc::new(Mutex::new(None));
+        let fork = Arc::new(RequestFork {
+            thread: ThreadId::from("t"),
+            provider_name: "mock".into(),
+            provider: provider.clone(),
+            request: shared.clone(),
+            reply: reply_slot.clone(),
+        });
+        let saved = SavedRequest {
+            provider_name: "mock".into(),
+            model: shared.model.clone(),
+            cache_strategy: None,
+            catalog_supports_prompt_caching: true,
+            sent_at: 42,
+            settled: false,
+            compacted: false,
+            prompt_tokens: 0,
+            shared_prefix_messages: 1,
+        };
+        let capture = side.store.capture(&ThreadId::from("t"), saved, fork.clone(), SideMaterial { request: shared.clone(), provider }, true);
+        assert!(!capture.is_kept());
+        Box::new(Sent { side: side.clone(), run_thread: ThreadId::from("t"), provider_name: "mock".into(), capture, fork, reply: reply_slot.clone() })
+            .settle(&response);
+
+        assert!(reply_slot.lock().unwrap().is_none(), "unkept agent send must not clone response into RequestFork.reply");
+        assert!(side.store.saved_request(&ThreadId::from("t")).is_none(), "agent send keeps no store slot");
+        let settled = warmth.settled.lock().unwrap();
+        assert_eq!(settled.len(), 1, "warm.settled must still fire for agent-owned sends");
+        assert_eq!(settled[0].0, ThreadId::from("t"));
+        assert_eq!(settled[0].1, "mock");
+        assert!(Arc::ptr_eq(&settled[0].2, &shared));
+        assert_eq!(settled[0].3, 42);
+        assert_eq!(settled[0].4.content, response.content);
+        assert_eq!(settled[0].4.usage, response.usage);
+        assert_eq!(settled[0].4.account_routing, response.account_routing);
+        drop(settled);
+
+        // Kept capture displaced by a second capture must still settle and measure tokens so a discard restores it settled.
+        let mock = Arc::new(MockProvider::new([]));
+        let tap = side.tap(run(mock, false));
+        let first = tap.begin(&request("first"));
+        let second = tap.begin(&request("second"));
+        first.settle(&response);
+        second.discard();
+        let restored = side.store.saved_request(&ThreadId::from("t")).expect("displaced predecessor restored");
+        assert!(restored.settled);
+        assert!(restored.prompt_tokens > 0);
     }
 }
 

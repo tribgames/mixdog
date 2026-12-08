@@ -68,6 +68,9 @@ pub trait WarmRequest: Send + Sync {
     fn detached(&self) -> Detached {
         Detached::Keep
     }
+    /// The session rested while still loaded: drops any in-memory request payload in place when
+    /// committed history reproduces it, without disturbing the warm chain.
+    async fn release_rested(&self) {}
     /// One warm of this request ended, sent or not: what reading it opened for the warm is let go.
     fn warmed(&self) {}
 }
@@ -314,6 +317,14 @@ impl Warmer {
 
     fn forget_use(&self, session_id: &str) {
         self.touches.forget_warm_use(session_id);
+    }
+
+    /// The session rested while still loaded: lets its current chain's request demote any
+    /// in-memory payload in place without touching the chain's timer, deadline, touch, or any
+    /// in-flight warm.
+    pub async fn release_rested(&self, session_id: &str) {
+        let Some(chain) = self.state().chains.get(session_id).cloned() else { return };
+        chain.request.release_rested().await;
     }
 
     /// The session left memory (an unload): its chain goes on with the same schedule and touch, its request swapped for the one

@@ -236,7 +236,7 @@ impl CompactTrigger {
 #[derive(Clone, PartialEq, Debug)]
 pub struct CompactPass {
     /// The transcript about to go out, as the pass found it, and the request's tools.
-    pub request: Vec<AgentMessage>,
+    pub request: Arc<[AgentMessage]>,
     pub tools: Vec<mixdog_core_api::domain::provider::ToolDefinition>,
     /// A context-overflow retry was pending when the pass was decided.
     pub reactive: bool,

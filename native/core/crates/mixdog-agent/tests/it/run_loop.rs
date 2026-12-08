@@ -6717,3 +6717,57 @@ async fn a_worker_turn_whose_compactor_fails_keeps_the_cause_on_the_task() {
     assert!(task_error.contains(cause), "task error must keep compaction cause, got: {task_error:?}");
     assert_ne!(task_error, "Compact failed.");
 }
+
+/// Defect caught: `run_compaction` previously cloned the entire pre-pass transcript separately for
+/// `PassStage::Started` and for each terminal stage (`Done`, `Skipped`, `Failed`). Both events of a
+/// pass must share one immutable `Arc<[AgentMessage]>` pre-pass snapshot.
+#[tokio::test]
+async fn compaction_pass_events_share_the_pre_pass_snapshot_across_started_and_terminal_stages() {
+    use mixdog_agent::env::PassStage;
+
+    let collect_passes = |events: Vec<RunEvent>| -> Vec<mixdog_agent::env::CompactPass> {
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                RunEvent::CompactPass(pass) => Some(*pass),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Done { changed: true }
+    let mut h = Harness::new(vec![turn(vec![text("done"), done(StopReason::EndTurn)])]);
+    h.compactor = Some(Arc::new(Compactor100::default()));
+    let mut cfg = config();
+    cfg.compact = Some(compact_settings());
+    let initial = eleven_messages();
+    finish(h.run(cfg.clone(), vec![Echo::tool()], initial.clone())).await;
+    let passes = collect_passes(h.observer.events());
+    assert_eq!(passes.len(), 2);
+    assert!(matches!(passes[0].stage, PassStage::Started));
+    assert!(matches!(passes[1].stage, PassStage::Done { changed: true, .. }));
+    assert!(Arc::ptr_eq(&passes[0].request, &passes[1].request), "Started and Done must share one Arc<[AgentMessage]> snapshot");
+    assert_eq!(passes[0].request.as_ref(), initial.as_slice());
+
+    // Skipped
+    let mut h = Harness::new(vec![turn(vec![text("done"), done(StopReason::EndTurn)])]);
+    h.compactor = Some(Arc::new(Compactor100 { skip: true, ..Default::default() }));
+    finish(h.run(cfg.clone(), vec![Echo::tool()], initial.clone())).await;
+    let passes = collect_passes(h.observer.events());
+    assert_eq!(passes.len(), 2);
+    assert!(matches!(passes[0].stage, PassStage::Started));
+    assert!(matches!(passes[1].stage, PassStage::Skipped));
+    assert!(Arc::ptr_eq(&passes[0].request, &passes[1].request), "Started and Skipped must share one Arc<[AgentMessage]> snapshot");
+    assert_eq!(passes[0].request.as_ref(), initial.as_slice());
+
+    // Failed
+    let mut h = Harness::new(vec![turn(vec![text("never"), done(StopReason::EndTurn)])]);
+    h.compactor = Some(Arc::new(Compactor100 { fail: true, ..Default::default() }));
+    let _ = h.run(cfg, vec![Echo::tool()], initial.clone()).run().await.expect_err("compaction failure");
+    let passes = collect_passes(h.observer.events());
+    assert_eq!(passes.len(), 2);
+    assert!(matches!(passes[0].stage, PassStage::Started));
+    assert!(matches!(passes[1].stage, PassStage::Failed { .. }));
+    assert!(Arc::ptr_eq(&passes[0].request, &passes[1].request), "Started and Failed must share one Arc<[AgentMessage]> snapshot");
+    assert_eq!(passes[0].request.as_ref(), initial.as_slice());
+}

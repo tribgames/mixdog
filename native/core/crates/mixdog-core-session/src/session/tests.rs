@@ -3256,7 +3256,7 @@ async fn a_compaction_inside_a_turn_leaves_the_reading_pending_until_the_next_ca
             let stage =
                 mixdog_agent::env::PassStage::Done { changed: true, handoff_source: "session-local", after_tokens: 9_000, duration_ms: 1, after: Vec::new() };
             let pass = mixdog_agent::env::CompactPass {
-                request: Vec::new(),
+                request: std::sync::Arc::from(Vec::new()),
                 tools: Vec::new(),
                 reactive: false,
                 trigger: mixdog_agent::env::CompactTrigger::Auto,

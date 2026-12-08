@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::ProviderAdapter;
 use mixdog_core_api::domain::provider::ProviderError;
@@ -54,37 +55,59 @@ pub fn forked_request(saved: &ModelRequest, reply: Option<&ModelResponse>, promp
     forked_request_stubbed(saved, reply, prompt, FORK_TOOL_STUB)
 }
 
+/// The suffix appended after `kept_messages(saved)`: the settled reply (when any), one stub
+/// result per tool call in order, and the final user steering turn.
+fn fork_suffix_messages(reply: Option<&ModelResponse>, prompt: &str, tool_stub: &str) -> (Vec<Message>, bool) {
+    let mut suffix = Vec::new();
+    let reply_message = reply.and_then(|r| if r.tool_calls.is_empty() { intermediate_message(r) } else { Some(tool_call_message(r)) });
+    let has_reply = reply_message.is_some();
+    if let Some(message) = reply_message {
+        let ids = message.assistant_call_ids();
+        suffix.push(message.wire());
+        for id in ids {
+            suffix.push(AgentMessage::tool_text(id, tool_stub, ToolKind::Normal).wire());
+        }
+    }
+    // A user interjection keeps its own turn, so the prefix's last block reaches the provider unchanged.
+    suffix.push(AgentMessage::sourced(Source::Steering, prompt).wire());
+    (suffix, has_reply)
+}
+
 /// [`forked_request`] with the text that answers each tool call of the reply (a side question's own
 /// stub, `SIDE_QUESTION_TOOL_STUB`).
 pub fn forked_request_stubbed(saved: &ModelRequest, reply: Option<&ModelResponse>, prompt: &str, tool_stub: &str) -> ModelRequest {
     let mut options = fork_options(&saved.options);
     // A saved request may still carry the tail reminder it was sent with: the fork starts from the messages before it.
     let kept = crate::send::kept_messages(saved);
-    let mut messages = kept.to_vec();
-    let reply_message = reply.and_then(|r| if r.tool_calls.is_empty() { intermediate_message(r) } else { Some(tool_call_message(r)) });
-    if let (Some(message), Some(reply)) = (reply_message, reply) {
-        let ids = message.assistant_call_ids();
-        messages.push(message.wire());
-        for id in ids {
-            messages.push(AgentMessage::tool_text(id, tool_stub, ToolKind::Normal).wire());
-        }
-        if reply.provider_state.is_some() {
-            options.provider_state = reply.provider_state.clone();
-        }
+    let (suffix, has_reply) = fork_suffix_messages(reply, prompt, tool_stub);
+    if has_reply && let Some(state) = reply.and_then(|r| r.provider_state.as_ref()) {
+        options.provider_state = Some(state.clone());
     }
+    let mut messages = Vec::with_capacity(kept.len() + suffix.len());
+    messages.extend_from_slice(kept);
+    messages.extend(suffix);
     if !kept.is_empty() {
         options.shared_cache_prefix_count = Some(kept.len());
     }
-    // A user interjection keeps its own turn, so the prefix's last block reaches the provider unchanged.
-    messages.push(AgentMessage::sourced(Source::Steering, prompt).wire());
     ModelRequest { model: saved.model.clone(), messages, tools: saved.tools.clone(), options }
 }
 
 /// `estimateMessagesTokens(messages) + estimateRequestReserveTokens(tools)` of `request`: what the fork
 /// weighs against the summary route's window. The request carries no provider-native tool prefix.
 pub fn prompt_tokens(request: &ModelRequest, meter: &MessageMeter<'_>) -> u64 {
-    let messages: Vec<AgentMessage> = request.messages.iter().cloned().map(AgentMessage::new).collect();
-    meter.messages(&messages) + estimate_request_reserve_tokens(&RequestTools { native: &[], defined: &request.tools })
+    meter.wire_messages(&request.messages) + estimate_request_reserve_tokens(&RequestTools { native: &[], defined: &request.tools })
+}
+
+/// [`prompt_tokens`] of [`forked_request`] without cloning the saved request's messages, tools, or options.
+pub fn forked_prompt_tokens(saved: &ModelRequest, reply: Option<&ModelResponse>, prompt: &str, meter: &MessageMeter<'_>) -> u64 {
+    forked_prompt_tokens_stubbed(saved, reply, prompt, FORK_TOOL_STUB, meter)
+}
+
+/// [`forked_prompt_tokens`] with a custom tool-result stub text.
+pub fn forked_prompt_tokens_stubbed(saved: &ModelRequest, reply: Option<&ModelResponse>, prompt: &str, tool_stub: &str, meter: &MessageMeter<'_>) -> u64 {
+    let kept = crate::send::kept_messages(saved);
+    let (suffix, _) = fork_suffix_messages(reply, prompt, tool_stub);
+    meter.wire_messages(kept) + meter.wire_messages(&suffix) + estimate_request_reserve_tokens(&RequestTools { native: &[], defined: &saved.tools })
 }
 
 /// One provider send, folded into the whole response. Responses WebSocket recovery
@@ -117,7 +140,6 @@ pub async fn send_forked(
 #[cfg(test)]
 mod tests {
     use mixdog_core_api::domain::provider::Content;
-    use mixdog_core_api::domain::provider::Message;
     use mixdog_core_api::domain::provider::RequestOptions;
     use mixdog_core_api::domain::provider::Role;
     use mixdog_core_api::domain::provider::ToolCall;
@@ -244,5 +266,89 @@ mod tests {
         assert!(error.message.starts_with("Nothing was sent."), "{}", error.message);
         assert!(!error.message.contains("/compact"), "never prescribe /compact: {}", error.message);
         assert_eq!(seeing.attempts.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    /// Defect caught: zero-clone `forked_prompt_tokens` must agree identically with
+    /// `prompt_tokens(&forked_request(...))` across plain messages, tail reminders, tool-call
+    /// replies with stubs, media/images, tool schemas, and provider replay metadata.
+    #[test]
+    fn forked_prompt_tokens_matches_prompt_tokens_of_forked_request_across_message_shapes() {
+        use crate::compact::estimate::{MediaMeter, PartMeter};
+        use mixdog_core_api::domain::provider::{ContentPart, ImageSource, ProviderReplay, ToolDefinition};
+        use mixdog_protocol::ProviderId;
+
+        struct FixedMedia;
+        impl MediaMeter for FixedMedia {
+            fn part(&self, part: &ContentPart) -> PartMeter {
+                match part {
+                    ContentPart::Image(_) => PartMeter { text: "[image 800x600]".into(), tokens: 640 },
+                    _ => PartMeter { text: String::new(), tokens: 0 },
+                }
+            }
+        }
+
+        let owner = ProviderId::from("anthropic");
+        let meter = MessageMeter { media: &FixedMedia, replay_owner: &owner };
+
+        let mut assistant_with_replay = Message::new(Role::Assistant, Content::Text("thinking through it".into()));
+        assistant_with_replay.tool_calls =
+            vec![ToolCall { id: "c0".into(), name: "read".into(), arguments: serde_json::json!({ "path": "src/lib.rs" }), native_type: None }];
+        assistant_with_replay.push_replay(ProviderReplay {
+            owner: owner.clone(),
+            items: serde_json::json!([
+                { "type": "thinking", "thinking": "checking tokens", "signature": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/_=" }
+            ]),
+        });
+        assistant_with_replay.thinking_blocks = Some(serde_json::json!([{ "type": "thinking", "thinking": "checking" }]));
+        assistant_with_replay.assistant_blocks = Some(serde_json::json!([
+            { "type": "image", "source": { "type": "base64", "data": "AAAA" }, "width": 800, "height": 600 }
+        ]));
+
+        let mut tool_result = Message::new(Role::Tool, Content::Text("fn main() {}".into()));
+        tool_result.tool_call_id = Some("c0".into());
+
+        let media_user = Message::new(
+            Role::User,
+            Content::Parts(vec![
+                ContentPart::Text("inspect this screenshot".into(), None),
+                ContentPart::Image(ImageSource::Base64 { data: "AAAA".into(), mime_type: "image/png".into(), width: Some(800), height: Some(600) }),
+            ]),
+        );
+
+        let base = ModelRequest {
+            model: "claude-opus-4-7".into(),
+            messages: vec![Message::new(Role::User, Content::Text("hello".into())), assistant_with_replay, tool_result, media_user],
+            tools: vec![ToolDefinition {
+                name: "read".into(),
+                description: "Read a file".into(),
+                input_schema: serde_json::json!({ "type": "object", "properties": { "path": { "type": "string" } } }),
+                defer_loading: false,
+                freeform: None,
+            }],
+            options: saved().options,
+        };
+        let with_reminder = crate::send::with_tail_reminder(&base, Some("<system-reminder>stay concise</system-reminder>"));
+
+        let plain_reply = ModelResponse { content: "plain answer".into(), ..ModelResponse::default() };
+        let tool_reply = ModelResponse {
+            content: "calling two tools".into(),
+            tool_calls: vec![
+                ToolCall { id: "c1".into(), name: "read".into(), arguments: serde_json::json!({ "path": "a.rs" }), native_type: None },
+                ToolCall { id: "c2".into(), name: "read".into(), arguments: serde_json::json!({ "path": "b.rs" }), native_type: None },
+            ],
+            ..ModelResponse::default()
+        };
+
+        for request in [&base, &with_reminder] {
+            for reply in [None, Some(&plain_reply), Some(&tool_reply)] {
+                let expected = prompt_tokens(&forked_request(request, reply, "summarize now"), &meter);
+                let actual = forked_prompt_tokens(request, reply, "summarize now", &meter);
+                assert_eq!(actual, expected, "forked_prompt_tokens parity");
+
+                let custom_expected = prompt_tokens(&forked_request_stubbed(request, reply, "side question", "custom stub"), &meter);
+                let custom_actual = forked_prompt_tokens_stubbed(request, reply, "side question", "custom stub", &meter);
+                assert_eq!(custom_actual, custom_expected, "forked_prompt_tokens_stubbed parity");
+            }
+        }
     }
 }

@@ -50,6 +50,13 @@ pub struct Capture {
     previous: Option<Slot>,
 }
 
+impl Capture {
+    /// Whether this capture is kept in the side-question store (`false` for agent-owned sends).
+    pub fn is_kept(&self) -> bool {
+        self.kept
+    }
+}
+
 /// The cache warmer as the store tells it of the main loop's sends (`side-question-store.mjs`): every send, the kept or not
 /// (an agent-owned session keeps no request but is warmed like any other), its settled reply, and the end of its prefix.
 pub trait SendWarmth: Send + Sync {
@@ -155,6 +162,18 @@ impl SideQuestionStore {
         entry.reply = response;
         drop(entry);
         self.arm(capture);
+    }
+
+    /// Settles an unkept capture (an agent-owned send) by notifying the cache warmer with
+    /// `response` without storing the reply or measuring a summary fork.
+    pub fn settle_unkept(&self, capture: &Capture, response: &ModelResponse) {
+        debug_assert!(!capture.kept);
+        let Some(warm) = self.warm.get() else { return };
+        let (provider_name, side, sent_at) = {
+            let entry = lock(&capture.slot);
+            (entry.request.provider_name.clone(), entry.side.clone(), entry.request.sent_at)
+        };
+        warm.settled(&ThreadId::from(capture.thread.as_str()), &provider_name, &side, sent_at, response);
     }
 
     fn arm(&self, capture: &Capture) {

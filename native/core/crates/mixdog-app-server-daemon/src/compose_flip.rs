@@ -4412,16 +4412,25 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                             late_live_rooms.clone(),
                             session_ext_host.clone(),
                         );
-                        let (rested_reuses, rested_sides) = (reuses.clone(), side_store.clone());
+                        let (rested_reuses, rested_sides, rested_warmer) = (reuses.clone(), side_store.clone(), warmer.clone());
                         let (routes, exclusions, logins, delegated, deleted_goals) =
                             (session_routes.clone(), exclusions.clone(), session_saved_logins.clone(), session_delegated.clone(), early_goals.clone());
                         let ended_providers = registry.clone();
                         let (ended_shell_strip, deleted_shell_strip) = (forget_shell_strip.clone(), forget_shell_strip.clone());
                         mixdog_core_session::session::purge::SessionReleases {
-                            // The thread rested: drop its reusable read-text cache and cached last side-question request/response.
+                            // The thread rested: drop its reusable read-text cache, cached last side-question request/response, and any reproducible warm payload.
                             rested: vec![
                                 Arc::new(move |id: &str| rested_reuses.release_rested(id)),
                                 Arc::new(move |id: &str| rested_sides.release_rested(&mixdog_core_api::ids::ThreadId::from(id))),
+                                Arc::new(move |id: &str| {
+                                    if tokio::runtime::Handle::try_current().is_ok() {
+                                        let warmer = rested_warmer.clone();
+                                        let id = id.to_owned();
+                                        drop(mixdog_rt::spawn("cache-warm.release-rested", mixdog_rt::TaskClass::Work, async move {
+                                            warmer.release_rested(&id).await;
+                                        }));
+                                    }
+                                }),
                             ],
                             // The runtime is gone: its parked provider sockets and chains (the session's HTTP pin and throttled conversation stay until it ends), the listener on its turns, its Lead's view of its agents, its idle goal slot, idle room recent rows, and any pinned ext-host worker state.
                             unloaded: vec![

@@ -575,7 +575,7 @@ fn every_turn_gets_the_next_turn_id() {
 }
 
 fn pass(request: &[AgentMessage], stage: PassStage) -> CompactPass {
-    CompactPass { request: request.to_vec(), tools: Vec::new(), reactive: false, trigger: CompactTrigger::Auto, stage }
+    CompactPass { request: std::sync::Arc::from(request), tools: Vec::new(), reactive: false, trigger: CompactTrigger::Auto, stage }
 }
 
 #[test]
