@@ -1297,21 +1297,31 @@ jobs:
             security list-keychains -d user -s "${keep[@]}"
           fi
 
-      - name: Select Xcode 26 (App Store Connect requires the iOS 26 SDK)
+      # App Store Connect takes the iOS 26 SDK until April 2027 and the iOS 27 SDK (Xcode 27) from then on (ITMS-90725).
+      - name: Select the newest Xcode from 26 up
         run: |
           set -euo pipefail
           shopt -s nullglob
           xcode=""
-          for candidate in /Applications/Xcode.app /Applications/Xcode_26*.app; do
+          best=0
+          for candidate in /Applications/Xcode.app /Applications/Xcode_*.app; do
             [ -d "$candidate/Contents/Developer" ] || continue
             ver="$(DEVELOPER_DIR="$candidate/Contents/Developer" xcodebuild -version | awk 'NR==1 { print $2 }')"
-            case "$ver" in
-              26.*) xcode="$candidate" ;;
+            major="${ver%%.*}"
+            case "$major" in
+              ''|*[!0-9]*) continue ;;
             esac
+            if [ "$major" -ge 26 ] && [ "$major" -gt "$best" ]; then
+              best="$major"
+              xcode="$candidate"
+            fi
           done
           if [ -z "$xcode" ]; then
-            echo "::error title=Xcode 26 not found::No Xcode 26.x installation found under /Applications."
+            echo "::error title=Xcode 26 or later not found::No Xcode 26 or later installation found under /Applications."
             exit 1
+          fi
+          if [ "$best" -lt 27 ]; then
+            echo "::warning title=Xcode 27 not installed::App Store Connect refuses uploads built with Xcode $best from April 2027 (ITMS-90725). Install Xcode 27 on this runner."
           fi
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
