@@ -103,13 +103,17 @@ for (const [dpr, height] of [
     const items = rows(2);
     const rowsRef = { current: items.map((item, at) => ({ _tag: 'AssistantPart', key: `r${at}`, item })) };
     function Harness() {
-      useFlowReaderPlace({
+      const { pendingPlace, landPendingPlace } = useFlowReaderPlace({
         sessionKey: 's',
         viewport,
         rowsRef,
         hostRef: { current: host },
         deviation: { amount: () => 0 },
         syncDockInset: () => false,
+      });
+      // The list lands a pending place in its commit, once its rows are laid out.
+      React.useLayoutEffect(() => {
+        if (pendingPlace) landPendingPlace();
       });
       return null;
     }

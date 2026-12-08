@@ -150,12 +150,17 @@ async function mountTranscript(heights) {
       });
     }
   };
-  /** Every mounted row element, in document order. */
-  const mounted = () =>
-    [...viewport.querySelectorAll('.transcript-virtual-row')].map((element) => ({
-      key: element.dataset.timelineKey,
-      top: Number.parseFloat(element.style.top),
-    }));
+  /** Every mounted row element, in document order, where the flow puts it: after the top spacer and the rows before it. */
+  const mounted = () => {
+    let cursor = Number.parseFloat(viewport.querySelector('.transcript-virtual-spacer-top')?.style.height || '0') || 0;
+    return [...viewport.querySelectorAll('.transcript-virtual-row')].map((element) => {
+      const key = element.dataset.timelineKey;
+      if (element.dataset.pinnedOutside === 'true') return { key, top: Number.parseFloat(element.style.top) };
+      const top = cursor;
+      cursor += heights.get(key) ?? 0;
+      return { key, top };
+    });
+  };
   const cleanup = async () => {
     await act(async () => root.unmount());
     dom.window.close();

@@ -270,7 +270,8 @@ test('touch deviation quantizes translateY to device pixels and lands on explici
   });
   assert.equal(hookDeviation.amount(), 0);
   assert.equal(spacer.style.transform, '');
-  assert.equal(native, 218.2);
+  // The held amount is the 18.2px correction on the 2x device grid.
+  assert.equal(native, 218);
 });
 
 test('useTranscriptRowEstimates skips recording heights while a disclosure is mid-animation', async (t) => {
