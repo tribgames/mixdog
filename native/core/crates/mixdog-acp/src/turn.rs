@@ -805,9 +805,9 @@ fn outcome(option: Option<String>) -> Value {
 
 /// What a tool answer adds to the agent's context: the session's token estimate of its text blocks, as a provider
 /// session's pre-send pass prices what was appended since its last reading.
-fn answer_tokens(answer: &Value) -> u64 {
+fn answer_tokens(answer: &Value, chars_per_token: Option<f64>) -> u64 {
     let blocks = answer.get("content").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    crate::mcp::blocks_inline_tokens(blocks)
+    crate::mcp::blocks_inline_tokens(blocks, chars_per_token)
 }
 
 /// The cost reported by a `usage_update` when given in USD.
@@ -1495,8 +1495,17 @@ impl Reply<'_> {
         )
     }
 
+    fn chars_per_token(&self) -> Option<f64> {
+        self.session.preset.quirks.chars_per_token()
+    }
+
+    fn answer_tokens(&self, answer: &Value) -> u64 {
+        answer_tokens(answer, self.chars_per_token())
+    }
+
     async fn fit_answer(&mut self, name: &str, answer: &mut Value) {
         let max_bytes = self.session.preset.quirks.max_inline_text_bytes.filter(|b| *b > 0);
+        let chars_per_token = self.chars_per_token();
         let artifacts = self.context.calls.as_ref().and_then(|calls| calls.artifacts());
         if let Some(window) = self.effective_context_window() {
             let batch_budget = crate::mcp::batch_inline_token_budget(window);
@@ -1510,7 +1519,7 @@ impl Reply<'_> {
                 let remaining = usage_headroom.map_or(batch_remaining, |headroom| batch_remaining.min(headroom));
                 let in_flight = (self.running.saturating_sub(self.planning) as u64).saturating_add(1);
                 let allow = remaining / in_flight;
-                crate::mcp::enforce_answer_token_budget(answer, name, allow, batch_budget, max_bytes, artifacts.as_deref()).await;
+                crate::mcp::enforce_answer_token_budget(answer, name, allow, batch_budget, max_bytes, chars_per_token, artifacts.as_deref()).await;
                 return;
             }
         }
@@ -1536,7 +1545,7 @@ impl Reply<'_> {
     /// turn back.
     async fn send_answer(&mut self, answer_tx: tokio::sync::oneshot::Sender<Value>, name: &str, mut answer: Value) -> bool {
         self.fit_answer(name, &mut answer).await;
-        let handing = answer_tokens(&answer);
+        let handing = self.answer_tokens(&answer);
         self.batch_inline_tokens = self.batch_inline_tokens.saturating_add(handing);
         self.send_fitted_answer(answer_tx, name, answer)
     }
@@ -1682,7 +1691,7 @@ impl Reply<'_> {
             }
         }
         self.fit_answer(&reply.ask.name, &mut answer).await;
-        let handing = answer_tokens(&answer);
+        let handing = self.answer_tokens(&answer);
         self.next_request_due(handing);
         if self.is_quiet() && matches!(self.mid_turn_compact, Some(MidTurnCompact::Trigger { .. })) {
             let content = answer.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -5056,9 +5065,24 @@ mod tests {
         // Reported usage leaves trigger(256,000) - reserve(12,800) - used(242,000) = 1,200 tokens of headroom,
         // tighter than batch_inline_token_budget(256,000) = 12,800. fit_answer trims the oversized answer to <= 1,200.
         let mut oversized = crate::mcp::result_text("token ".repeat(4_000), false);
-        assert!(answer_tokens(&oversized) > 2_000);
+        assert!(reply.answer_tokens(&oversized) > 2_000);
         reply.fit_answer("read", &mut oversized).await;
-        assert!(answer_tokens(&oversized) <= 1_200, "answer must fit reported usage headroom: {}", answer_tokens(&oversized));
+        assert!(reply.answer_tokens(&oversized) <= 1_200, "answer must fit reported usage headroom: {}", reply.answer_tokens(&oversized));
+
+        // With ample headroom on the official antigravity preset (measured 3.0 chars/tok), a ~42 KB plain-text
+        // answer (~10.5k est4 tokens, ~14k tokens at 3.0) exceeds the 12,800-token batch budget and must be trimmed.
+        reply.occupancy = Some(50_000);
+        reply.appended = 0;
+        reply.batch_inline_tokens = 0;
+        let mut dense_answer = crate::mcp::result_text("alpha beta gamma delta epsil\n".repeat(1_449), false);
+        assert!(answer_tokens(&dense_answer, None) <= 12_800, "fixture fits at 4.0 floor");
+        assert!(reply.answer_tokens(&dense_answer) > 12_800, "fixture exceeds 12,800 at official 3.0 density");
+        reply.fit_answer("read", &mut dense_answer).await;
+        assert!(
+            reply.answer_tokens(&dense_answer) <= 12_800,
+            "official antigravity fit_answer must cap at 12,800 in 3.0 density: {}",
+            reply.answer_tokens(&dense_answer)
+        );
 
         // Delayed rollover-zone usage_update (252,989) arriving right after a tool answer (before assistant reply text)
         // triggers immediately instead of sitting in passive Confirmed.

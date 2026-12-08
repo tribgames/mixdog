@@ -752,9 +752,15 @@ async fn enforce_inline_text_budget(blocks: &mut Vec<Value>, tool_name: &str, ma
     let _ = truncate_blocks_range(blocks, 0, len, max_bytes, tool_name, max_bytes);
 }
 
-fn fit_text_to_token_budget(text: &str, allow_tokens: u64, max_bytes: Option<usize>) -> String {
-    let within =
-        |candidate: &str| mixdog_js::token_estimate::estimate_tokens(candidate) <= allow_tokens && max_bytes.is_none_or(|limit| candidate.len() <= limit);
+pub(crate) fn estimate_agent_tokens(text: &str, chars_per_token: Option<f64>) -> u64 {
+    match chars_per_token {
+        Some(cpt) => mixdog_js::token_estimate::estimate_tokens_with_chars_per_token(text, cpt),
+        None => mixdog_js::token_estimate::estimate_tokens(text),
+    }
+}
+
+fn fit_text_to_token_budget(text: &str, allow_tokens: u64, max_bytes: Option<usize>, chars_per_token: Option<f64>) -> String {
+    let within = |candidate: &str| estimate_agent_tokens(candidate, chars_per_token) <= allow_tokens && max_bytes.is_none_or(|limit| candidate.len() <= limit);
     if within(text) {
         return text.to_owned();
     }
@@ -795,7 +801,14 @@ fn format_file_resource_token_pointer(uri: &str, text_len: usize, allow_tokens: 
     }
 }
 
-fn truncate_blocks_to_token_budget(blocks: &mut Vec<Value>, allow_tokens: u64, batch_tokens: u64, label: &str, max_bytes: Option<usize>) {
+fn truncate_blocks_to_token_budget(
+    blocks: &mut Vec<Value>,
+    allow_tokens: u64,
+    batch_tokens: u64,
+    label: &str,
+    max_bytes: Option<usize>,
+    chars_per_token: Option<f64>,
+) {
     let mut parts = Vec::new();
     let mut first_slot = None;
     for (offset, block) in blocks.iter().enumerate() {
@@ -815,8 +828,7 @@ fn truncate_blocks_to_token_budget(blocks: &mut Vec<Value>, allow_tokens: u64, b
             "\n\n[truncated: {omitted} bytes of `{label}` output omitted — exceeded inline batch budget ({batch_tokens} tokens, {allow_tokens} available) and could not be saved to an artifact file; re-run with a narrower range]"
         )
     };
-    let fits =
-        |candidate: &str| mixdog_js::token_estimate::estimate_tokens(candidate) <= allow_tokens && max_bytes.is_none_or(|limit| candidate.len() <= limit);
+    let fits = |candidate: &str| estimate_agent_tokens(candidate, chars_per_token) <= allow_tokens && max_bytes.is_none_or(|limit| candidate.len() <= limit);
     let empty_with_suffix = make_suffix(full_text.len());
     let truncated_text = if fits(&empty_with_suffix) {
         let hi_bound = max_bytes.map_or(full_text.len(), |limit| full_text.len().min(limit));
@@ -843,7 +855,7 @@ fn truncate_blocks_to_token_budget(blocks: &mut Vec<Value>, allow_tokens: u64, b
         best
     } else {
         let short = format!("[truncated: `{label}` output exceeded {batch_tokens}-token batch budget and could not be saved; use narrower calls]");
-        fit_text_to_token_budget(&short, allow_tokens, max_bytes)
+        fit_text_to_token_budget(&short, allow_tokens, max_bytes, chars_per_token)
     };
 
     let mut replacement = Vec::with_capacity(blocks.len());
@@ -863,7 +875,15 @@ fn truncate_blocks_to_token_budget(blocks: &mut Vec<Value>, allow_tokens: u64, b
     *blocks = replacement;
 }
 
-fn format_acp_token_offload_pointer(artifact: &Artifact, label: &str, text: &str, allow_tokens: u64, batch_tokens: u64, max_bytes: Option<usize>) -> String {
+fn format_acp_token_offload_pointer(
+    artifact: &Artifact,
+    label: &str,
+    text: &str,
+    allow_tokens: u64,
+    batch_tokens: u64,
+    max_bytes: Option<usize>,
+    chars_per_token: Option<f64>,
+) -> String {
     let size_kb = text.len().div_ceil(1024).max(1);
     let path = &artifact.display_path;
     let header = format!("{OFFLOAD_PREFIX} {label} → {path} ({size_kb} KB, {} lines)]", artifact.lines);
@@ -874,7 +894,7 @@ fn format_acp_token_offload_pointer(artifact: &Artifact, label: &str, text: &str
     let preview_budget = 512usize.min(max_bytes.map_or(512, |limit| limit.saturating_sub(compact.len() + 64)));
     if let Some(preview) = offload_preview(text, preview_budget) {
         let combined = format!("{header}\n\n{preview}\n{footer}");
-        if mixdog_js::token_estimate::estimate_tokens(&combined) <= allow_tokens && max_bytes.is_none_or(|limit| combined.len() <= limit) {
+        if estimate_agent_tokens(&combined, chars_per_token) <= allow_tokens && max_bytes.is_none_or(|limit| combined.len() <= limit) {
             return combined;
         }
     }
@@ -890,8 +910,8 @@ pub(crate) fn batch_inline_token_budget(effective_window: u64) -> u64 {
 }
 
 /// Estimated tokens across all inline text blocks of an MCP answer.
-pub(crate) fn blocks_inline_tokens(blocks: &[Value]) -> u64 {
-    blocks.iter().filter_map(block_inline_text).map(mixdog_js::token_estimate::estimate_tokens).sum()
+pub(crate) fn blocks_inline_tokens(blocks: &[Value], chars_per_token: Option<f64>) -> u64 {
+    blocks.iter().filter_map(block_inline_text).map(|text| estimate_agent_tokens(text, chars_per_token)).sum()
 }
 
 /// Enforces the window-derived shared batch token budget (and any per-reply transport byte ceiling) on a finished MCP
@@ -902,29 +922,30 @@ pub(crate) async fn enforce_answer_token_budget(
     allow_tokens: u64,
     batch_tokens: u64,
     max_bytes: Option<usize>,
+    chars_per_token: Option<f64>,
     store: Option<&dyn ArtifactStore>,
 ) {
     let Some(blocks) = answer.get_mut("content").and_then(Value::as_array_mut) else {
         return;
     };
-    if blocks_inline_tokens(blocks) > allow_tokens {
+    if blocks_inline_tokens(blocks, chars_per_token) > allow_tokens {
         let mut candidates: Vec<(usize, u64)> = blocks
             .iter()
             .enumerate()
             .filter_map(|(i, block)| {
                 let text = block_inline_text(block)?;
-                (!text.starts_with(OFFLOAD_PREFIX)).then(|| (i, mixdog_js::token_estimate::estimate_tokens(text)))
+                (!text.starts_with(OFFLOAD_PREFIX)).then(|| (i, estimate_agent_tokens(text, chars_per_token)))
             })
             .collect();
         candidates.sort_by_key(|&(_, tokens)| std::cmp::Reverse(tokens));
         for (index, old_tokens) in candidates {
-            if blocks_inline_tokens(blocks) <= allow_tokens {
+            if blocks_inline_tokens(blocks, chars_per_token) <= allow_tokens {
                 break;
             }
             if let Some(uri) = resource_file_uri(&blocks[index]).map(str::to_owned) {
                 let text_len = block_inline_text(&blocks[index]).map_or(0, str::len);
                 let pointer = format_file_resource_token_pointer(&uri, text_len, allow_tokens, batch_tokens, max_bytes);
-                if mixdog_js::token_estimate::estimate_tokens(&pointer) < old_tokens {
+                if estimate_agent_tokens(&pointer, chars_per_token) < old_tokens {
                     blocks[index] = json!({ "type": "text", "text": pointer });
                 }
                 continue;
@@ -932,13 +953,13 @@ pub(crate) async fn enforce_answer_token_budget(
             let Some(store) = store else { continue };
             let Some(text) = block_inline_text(&blocks[index]).map(str::to_owned) else { continue };
             if let Some(artifact) = store.persist(&text).await {
-                let pointer = format_acp_token_offload_pointer(&artifact, tool_name, &text, allow_tokens, batch_tokens, max_bytes);
-                if mixdog_js::token_estimate::estimate_tokens(&pointer) < old_tokens {
+                let pointer = format_acp_token_offload_pointer(&artifact, tool_name, &text, allow_tokens, batch_tokens, max_bytes, chars_per_token);
+                if estimate_agent_tokens(&pointer, chars_per_token) < old_tokens {
                     blocks[index] = json!({ "type": "text", "text": pointer });
                 }
             }
         }
-        if blocks_inline_tokens(blocks) > allow_tokens
+        if blocks_inline_tokens(blocks, chars_per_token) > allow_tokens
             && let Some(store) = store
         {
             let mut parts = Vec::new();
@@ -950,7 +971,7 @@ pub(crate) async fn enforce_answer_token_budget(
                 if let Some(text) = block_inline_text(block) {
                     first_slot.get_or_insert(offset);
                     text_block_count += 1;
-                    old_tokens = old_tokens.saturating_add(mixdog_js::token_estimate::estimate_tokens(text));
+                    old_tokens = old_tokens.saturating_add(estimate_agent_tokens(text, chars_per_token));
                     if !text.starts_with(OFFLOAD_PREFIX) {
                         has_non_offloaded = true;
                     }
@@ -967,11 +988,11 @@ pub(crate) async fn enforce_answer_token_budget(
                 let combined = parts.join("\n");
                 let persisted = store.persist(&combined).await;
                 if persisted.is_none() {
-                    truncate_blocks_to_token_budget(blocks, allow_tokens, batch_tokens, tool_name, max_bytes.filter(|b| *b > 0));
+                    truncate_blocks_to_token_budget(blocks, allow_tokens, batch_tokens, tool_name, max_bytes.filter(|b| *b > 0), chars_per_token);
                 }
                 if let Some(artifact) = persisted {
-                    let pointer = format_acp_token_offload_pointer(&artifact, tool_name, &combined, allow_tokens, batch_tokens, max_bytes);
-                    if mixdog_js::token_estimate::estimate_tokens(&pointer) < old_tokens {
+                    let pointer = format_acp_token_offload_pointer(&artifact, tool_name, &combined, allow_tokens, batch_tokens, max_bytes, chars_per_token);
+                    if estimate_agent_tokens(&pointer, chars_per_token) < old_tokens {
                         let mut replacement = Vec::with_capacity(blocks.len());
                         let mut inserted = false;
                         for (offset, block) in blocks.iter().enumerate() {
@@ -989,8 +1010,8 @@ pub(crate) async fn enforce_answer_token_budget(
                 }
             }
         }
-        if blocks_inline_tokens(blocks) > allow_tokens && store.is_none() {
-            truncate_blocks_to_token_budget(blocks, allow_tokens, batch_tokens, tool_name, max_bytes.filter(|b| *b > 0));
+        if blocks_inline_tokens(blocks, chars_per_token) > allow_tokens && store.is_none() {
+            truncate_blocks_to_token_budget(blocks, allow_tokens, batch_tokens, tool_name, max_bytes.filter(|b| *b > 0), chars_per_token);
         }
     }
     if let Some(max_bytes) = max_bytes.filter(|b| *b > 0) {
@@ -1803,5 +1824,33 @@ mod tests {
             let text = blocks[0]["text"].as_str().expect("truncated text");
             assert!(text.contains("[truncated:") && text.contains("could not be saved"), "must tell agent text was cut: {text}");
         }
+    }
+
+    /// Defect caught: a ~42 KB plain-text tool result fits the 12,800-token batch budget
+    /// under the default 4.0 floor (~10,500 est4 tokens) but exceeds 12,800 at Neon's measured 3.0
+    /// chars/tok density (~14,000 real tokens). Counting in the agent's measured density must
+    /// offload it below 12,800 while leaving the default 4.0 path unchanged.
+    #[tokio::test]
+    async fn enforce_answer_token_budget_uses_measured_agent_density_without_changing_default_floor() {
+        let budget = batch_inline_token_budget(256_000);
+        assert_eq!(budget, 12_800);
+        // 42,000 ASCII chars -> 10,500 tokens at 4.0 (<= 12,800), 14,000 tokens at 3.0 (> 12,800).
+        let text = "alpha beta gamma delta epsil\n".repeat(1_449);
+        assert!(estimate_agent_tokens(&text, None) <= budget);
+        assert!(estimate_agent_tokens(&text, Some(3.0)) > budget);
+
+        let store = MemoryArtifactStore(Mutex::default());
+        let mut default_answer = result_text(text.clone(), false);
+        enforce_answer_token_budget(&mut default_answer, "read", budget, budget, Some(44 * 1024), None, Some(&store)).await;
+        assert_eq!(default_answer["content"][0]["text"].as_str(), Some(text.as_str()), "default 4.0 floor stays inline");
+        assert_eq!(store.0.lock().unwrap().len(), 0);
+
+        let mut neon_answer = result_text(text, false);
+        enforce_answer_token_budget(&mut neon_answer, "read", budget, budget, Some(44 * 1024), Some(3.0), Some(&store)).await;
+        let blocks = neon_answer["content"].as_array().expect("content array");
+        assert!(blocks_inline_tokens(blocks, Some(3.0)) <= budget, "measured 3.0 density must enforce budget");
+        let pointer = blocks[0]["text"].as_str().expect("offloaded pointer");
+        assert!(pointer.starts_with(OFFLOAD_PREFIX), "expected offload pointer at 3.0 density: {pointer}");
+        assert_eq!(store.0.lock().unwrap().len(), 1);
     }
 }

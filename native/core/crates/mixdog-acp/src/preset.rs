@@ -111,6 +111,9 @@ pub struct Quirks {
     /// Fallback context window cap used on the `"default"` route when the active model id does not match a specific
     /// prefix in [`Self::context_window_caps`].
     pub default_context_window_cap: Option<u64>,
+    /// Measured plain-text density (hundredths of chars/token, e.g. `300` = 3.00) when this agent's tokenizer is
+    /// denser than `estimate_tokens`'s default 4.0 floor; `None` uses the default 4.0 floor.
+    pub chars_per_token_x100: Option<u16>,
 }
 
 /// Which of the models an agent lists a preset runs, by the start of a model's id.
@@ -132,6 +135,11 @@ impl ModelScope {
 }
 
 impl Quirks {
+    /// Measured plain-text chars/token density for this preset, or `None` to use the default 4.0 floor.
+    pub fn chars_per_token(&self) -> Option<f64> {
+        self.chars_per_token_x100.filter(|&v| v > 0).map(|v| f64::from(v) / 100.0)
+    }
+
     /// What the agent's text chunk `chunk` tells of, where it has the form of the agent's notice of a failure of its
     /// own; whether it is one, only the prompt's end tells.
     pub fn failure_notice(&self, chunk: &str) -> Option<String> {
@@ -210,6 +218,24 @@ impl ProcessScope {
     }
 }
 
+/// One folder inside a registry agent's home that stores per-session files named `<sessionId><suffix>` directly beneath it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionFileFolder {
+    pub folder: String,
+    pub suffixes: Vec<String>,
+}
+
+/// Where a registry agent keeps per-session files and directories inside its Mixdog-owned home
+/// (`<acp data>/homes/<preset id>`), relative to that home, so Mixdog can remove a deleted session's files and
+/// reconcile unowned ones.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionStorage {
+    /// Folders holding per-session files `<sessionId><suffix>` directly beneath each folder.
+    pub files: Vec<SessionFileFolder>,
+    /// Folders holding per-session subdirectories `<sessionId>/` directly beneath each folder.
+    pub dirs: Vec<String>,
+}
+
 /// How the agent's program gets onto this machine and stays current.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Distribution {
@@ -242,6 +268,9 @@ pub enum Distribution {
         /// The files of its home, relative to it, that hold its sign-in, the credential last: all of them there is an
         /// agent signed in, and a sign-in moves them into the home.
         sign_in_files: Vec<String>,
+        /// Where per-session files and subdirectories live under the agent's home; `None` when Mixdog does not manage
+        /// on-disk session files for this preset.
+        session_storage: Option<SessionStorage>,
         /// Mixdog installs the build and keeps it current; `false` for a run that only uses the build the app installed.
         kept_current: bool,
     },
@@ -252,8 +281,8 @@ impl Distribution {
     pub fn without_mutations(self) -> Self {
         match self {
             Self::Cli { installed_at, .. } => Self::Cli { installer: None, installed_at, update_args: None },
-            Self::Registry { index_url, agent_id, allowed_archive_hosts, helpers, supported, home_env, sign_in_files, .. } => {
-                Self::Registry { index_url, agent_id, allowed_archive_hosts, helpers, supported, home_env, sign_in_files, kept_current: false }
+            Self::Registry { index_url, agent_id, allowed_archive_hosts, helpers, supported, home_env, sign_in_files, session_storage, .. } => {
+                Self::Registry { index_url, agent_id, allowed_archive_hosts, helpers, supported, home_env, sign_in_files, session_storage, kept_current: false }
             }
         }
     }
@@ -505,6 +534,7 @@ fn antigravity_quirks() -> Quirks {
         fs_read_text_file: true,
         context_window_caps: vec![("gpt-oss".into(), 128_000), ("gemini-4-".into(), 256_000), ("gemini-".into(), 256_000), ("claude-".into(), 256_000)],
         default_context_window_cap: None,
+        chars_per_token_x100: None,
     }
 }
 
@@ -585,6 +615,8 @@ pub fn builtin() -> Vec<AgentPreset> {
             // Disable fs.readTextFile on the official/Neon server so it routes file reads through Mixdog's `read` tool.
             fs_read_text_file: false,
             default_context_window_cap: Some(256_000),
+            // Measured on Gemini 4 Neon (2.86 chars/tok on 11 handoffs, 3.28-3.33 on 331 tool rounds; harness counter 3.0).
+            chars_per_token_x100: Some(mixdog_agent::compact::estimate::ACP_ANTIGRAVITY_CHARS_PER_TOKEN_X100),
             ..antigravity_quirks()
         },
         distribution: Distribution::Registry {
@@ -597,6 +629,13 @@ pub fn builtin() -> Vec<AgentPreset> {
             supported: !(cfg!(target_os = "macos") && cfg!(target_arch = "x86_64")),
             home_env: "GEMINI_HOME".into(),
             sign_in_files: vec!["antigravity-acp/settings.json".into(), "antigravity-acp/acp_token.json".into()],
+            session_storage: Some(SessionStorage {
+                files: vec![SessionFileFolder {
+                    folder: "antigravity-acp/conversations".into(),
+                    suffixes: vec![".db".into(), ".db-wal".into(), ".db-shm".into(), ".meta".into()],
+                }],
+                dirs: vec!["antigravity-acp/brain".into()],
+            }),
             kept_current: true,
         },
         // Google's own sign-in, whose page sends the browser back to the server's loopback address.
@@ -695,6 +734,7 @@ mod tests {
             assert_eq!(runs, [model.starts_with("gemini-"), !model.starts_with("gemini-")], "{model}");
         }
         assert_eq!((official.quirks.runs_default, cli.quirks.runs_default), (true, false));
+        assert_eq!((official.quirks.chars_per_token(), cli.quirks.chars_per_token()), (Some(3.0), None));
         assert_eq!([&official, &cli].map(|preset| preset.same_quota_as.as_deref()), [Some("antigravity-oauth"); 2]);
         assert_eq!(official.usage, Some(UsageReport::FromPreset { preset_id: "antigravity-cli".into() }));
         assert_eq!(

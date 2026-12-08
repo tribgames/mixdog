@@ -1066,6 +1066,7 @@ impl LogWriter {
         };
         let _writing = crate::log_epoch::writing_dir(dir);
         let start = record.base.as_ref().map_or(0, |b| b.end_ordinal_exclusive);
+        let _blob_pin = crate::blob_gc::pin_digests(session.blobs.iter().map(|b| &b.digest));
         for blob in &session.blobs {
             deps.blobs.put_unlaned(&blob.bytes, |p, b| deps.io.publish(p, b))?;
         }
@@ -1077,6 +1078,7 @@ impl LogWriter {
         revalidate(&deps)?;
         fsio::create_dir_durable(dir).map_err(AppendError::BarrierFailed)?;
         deps.io.publish(&path, &buf).map_err(AppendError::BarrierFailed)?;
+        drop(_blob_pin);
         let pos = FramePos { ordinal: start, file_no: 0, offset: 0 };
         let fold = Fold::from_session(record, header, pos);
         let (kind, op) = project(&session.record, &mut lookup).map_err(FoldError::Body)?;
@@ -1294,10 +1296,12 @@ impl LogWriter {
             (false, false) => (self.file_no, end),
         };
         let (buf, positions, lens) = frame_batch(&batch, checkpoint.as_ref(), group_file, self.fold.next_ordinal, file_no, base, batch_len);
+        let _blob_pin = crate::blob_gc::pin_digests(checkpoint.iter().chain(&batch).flat_map(|e| e.blobs.iter().map(|b| &b.digest)));
         for blob in checkpoint.iter().chain(&batch).flat_map(|e| &e.blobs) {
             deps.blobs.put_unlaned(&blob.bytes, |p, b| deps.io.publish(p, b))?;
         }
         self.write_batch(&batch, &buf, rotate, file_no, end)?;
+        drop(_blob_pin);
         let frames = self.fold_durable(&batch, checkpoint.is_some(), effects, &positions, &lens, &mut lookup);
         if checkpoint.is_some() {
             self.since_anchor = buf.len() as u64;
@@ -1576,6 +1580,7 @@ pub fn repair_damage(_lane: &InLane<DurabilityIo>, data_dir: &Path, session: &st
     use crate::schema::migration::*;
     let dir = data_dir.join("sessions").join(session);
     let _writing = crate::log_epoch::writing(session);
+    let _layout = crate::blob_gc::layout_mutation();
     let (key, qdir) = free_quarantine_key(data_dir, session, damage);
     let files = list_logs(&dir).map_err(|e| match e {
         OpenError::Io(e) => e,
@@ -1622,5 +1627,6 @@ pub fn repair_damage(_lane: &InLane<DurabilityIo>, data_dir: &Path, session: &st
         file.set_len(damage.offset).map_err(err(IoOp::Truncate, &path))?;
         fsio::sync_file(&file, &path)?;
     }
+    crate::blob_gc::note_reclaimable();
     Ok(qdir)
 }

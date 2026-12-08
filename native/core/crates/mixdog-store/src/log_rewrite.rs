@@ -11,12 +11,12 @@
 //!
 //! | Step | Kill before it completes leaves | The next start (before any session opens) | A reader in this process |
 //! |---|---|---|---|
-//! | 1 plan: replacements computed, their blobs published | the old log; maybe unreferenced redacted blobs (kept: nothing deletes a blob) | removes the rewrite folder; the marks died with the process, as Node's | reads the old log |
+//! | 1 plan: replacements computed, their blobs published | the old log; maybe unreferenced redacted blobs (reclaimed by the collector once unreferenced) | removes the rewrite folder; the marks died with the process, as Node's | reads the old log |
 //! | 2 `intent` published (the rewrite is decided) | old log + intent | builds, swaps, rebuilds the rows, clears | reads the old log |
 //! | 3 `building/` written, renamed to `new/` | old log + intent (+ partial `building/`) | drops `building/`/`new/`, builds again from the log and the intent | reads the old log |
 //! | 4 `sessions/<id>` renamed to `old/` | intent + `new/` + `old/`, no session folder | renames `new/` to `sessions/<id>` (no `new/`: `old/` back, then step 3) | waits: the store's read gate is held from here to step 8 |
 //! | 5 `new/` renamed to `sessions/<id>` | new log + intent + `old/` | rebuilds the rows, clears | waits |
-//! | 6 index rows rebuilt from the new log, WAL truncated (no blob is deleted) | new log + intent + `old/` | the same again (each part is idempotent) | waits |
+//! | 6 index rows rebuilt from the new log, WAL truncated (no blob deleted here; collector reclaims after step 8) | new log + intent + `old/` | the same again (each part is idempotent) | waits |
 //! | 7 `intent` removed | new log + `old/` | removes the rewrite folder | waits |
 //! | 8 rewrite folder removed | new log | nothing | reads the new log and the new rows |
 //!
@@ -336,6 +336,8 @@ fn plan_with(
     replace: &mut dyn FnMut(&Record) -> Option<Record>,
     hook: Hook<'_>,
 ) -> Result<bool, RewriteError> {
+    let _layout = crate::blob_gc::layout_mutation();
+    let mut blob_pin = crate::blob_gc::PinGuard::new();
     let mut frames = Vec::new();
     let dir = session_dir(data, session);
     for file_no in list_logs(&dir).map_err(log_error)? {
@@ -351,6 +353,7 @@ fn plan_with(
             let Some(next) = replace(&inline(&record, blobs).map_err(RewriteError::Log)?) else { continue };
             let encoded = encode_record(next).map_err(log_error)?;
             for blob in encoded.blobs() {
+                blob_pin.pin_one(&blob.digest);
                 blobs.put_unlaned(&blob.bytes, |p, b| io.publish(p, b)).map_err(log_error)?;
             }
             frames.push((pos.ordinal, String::from_utf8(encoded.payload().to_vec()).map_err(log_error)?));
@@ -362,12 +365,15 @@ fn plan_with(
     hook(Step::Intent)?;
     let intent = serde_json::to_vec(&Intent { v: 1, frames }).map_err(log_error)?;
     fsio::publish_file_unlaned(&stage_dir(data, session).join(INTENT_FILE), &intent)?;
+    drop(blob_pin);
     Ok(true)
 }
 
 /// Step 3: the session's log as it is now, each frame the intent names replaced and every checkpoint's positions
 /// where the frames are in the new files, written to `building/` and renamed `new/` once whole.
 fn build_with(data: &Path, session: &str, io: &dyn WriterIo, blobs: &BlobStore, hook: Hook<'_>) -> Result<(), RewriteError> {
+    let _layout = crate::blob_gc::layout_mutation();
+    let mut blob_pin = crate::blob_gc::PinGuard::new();
     let root = stage_dir(data, session);
     let intent_path = root.join(INTENT_FILE);
     let intent: Intent = serde_json::from_slice(&std::fs::read(&intent_path).map_err(err(IoOp::Read, &intent_path))?).map_err(log_error)?;
@@ -380,7 +386,7 @@ fn build_with(data: &Path, session: &str, io: &dyn WriterIo, blobs: &BlobStore, 
     let files = read_log(&session_dir(data, session))?;
     let numbers: Vec<u32> = files.iter().map(|f| f.file_no).collect();
     for file in files {
-        let rewritten = |record: &Record, pos: &FramePos, moved: &HashMap<u64, FramePos>| -> Result<Option<Vec<u8>>, RewriteError> {
+        let mut rewritten = |record: &Record, pos: &FramePos, moved: &HashMap<u64, FramePos>| -> Result<Option<Vec<u8>>, RewriteError> {
             let mut payload = replacements.get(&pos.ordinal).map(|p| p.as_bytes().to_vec());
             let replaced = payload.as_deref().map(serde_json::from_slice::<Record>).transpose().map_err(log_error)?;
             if let Record::Checkpoint(checkpoint) = replaced.as_ref().unwrap_or(record) {
@@ -389,6 +395,7 @@ fn build_with(data: &Path, session: &str, io: &dyn WriterIo, blobs: &BlobStore, 
                 if let Some(state) = moved_state(&state, moved) {
                     let encoded = encode_record(Record::Checkpoint(CheckpointRecord { state: Slot::Inline(state) })).map_err(log_error)?;
                     for blob in encoded.blobs() {
+                        blob_pin.pin_one(&blob.digest);
                         blobs.put_unlaned(&blob.bytes, |p, b| io.publish(p, b)).map_err(log_error)?;
                     }
                     payload = Some(encoded.payload().to_vec());
@@ -439,6 +446,7 @@ fn build_with(data: &Path, session: &str, io: &dyn WriterIo, blobs: &BlobStore, 
     }
     hook(Step::Built)?;
     fsio::durable_rename(&building, &new)?;
+    drop(blob_pin);
     Ok(())
 }
 
@@ -456,8 +464,10 @@ fn move_new(data: &Path, session: &str, hook: Hook<'_>) -> Result<(), RewriteErr
     Ok(())
 }
 
-/// Steps 6-8 over a session whose new log is in place. A rewrite takes references out of the log; it deletes no blob.
+/// Steps 6-8 over a session whose new log is in place. A rewrite takes references out of the log; it deletes no blob
+/// directly (unreferenced slot blobs become eligible for `blob_gc` once the rewrite folder is removed).
 fn finish_with(data: &Path, session: &str, index: IndexStep<'_>, hook: Hook<'_>) -> Result<(), RewriteError> {
+    let _layout = crate::blob_gc::layout_mutation();
     let root = stage_dir(data, session);
     hook(Step::Index)?;
     index().map_err(RewriteError::Index)?;
@@ -467,6 +477,7 @@ fn finish_with(data: &Path, session: &str, index: IndexStep<'_>, hook: Hook<'_>)
     fsio::sync_dir(&root)?;
     hook(Step::DropFolder)?;
     remove_dir(&root)?;
+    crate::blob_gc::note_reclaimable();
     Ok(())
 }
 
@@ -494,6 +505,7 @@ fn settle_with(data: &Path, session: &str, io: &dyn WriterIo, blobs: &BlobStore,
 /// Steps 3-5 from wherever the rewrite stands: what is left is step 6 on (`Swapped`) or nothing.
 fn settle_files(data: &Path, session: &str, io: &dyn WriterIo, blobs: &BlobStore, hook: Hook<'_>) -> Result<(), RewriteError> {
     let _writing = crate::log_epoch::writing(session);
+    let _layout = crate::blob_gc::layout_mutation();
     let root = stage_dir(data, session);
     match pending_unlaned(data, session)? {
         Pending::Clean | Pending::Swapped => {}
@@ -517,6 +529,7 @@ fn settle_files(data: &Path, session: &str, io: &dyn WriterIo, blobs: &BlobStore
 /// the session goes on over its old log; the intent stays and the next attempt or start builds again.
 pub fn undo_move<L: WriteLane>(_lane: &InLane<L>, data: &Path, session: &str) -> Result<(), IoError> {
     let _writing = crate::log_epoch::writing(session);
+    let _layout = crate::blob_gc::layout_mutation();
     if pending_unlaned(data, session)? == Pending::Moved {
         fsio::durable_rename(&stage_dir(data, session).join(OLD_DIR), &session_dir(data, session))?;
     }
@@ -560,6 +573,34 @@ fn recover_with(data: &Path, io: &dyn WriterIo, blobs: &BlobStore, hook: Hook<'_
 /// The second part of a start's recovery for one session [`recover`] returned: steps 6-8.
 pub fn finish<L: WriteLane>(_lane: &InLane<L>, data: &Path, session: &str, index: IndexStep<'_>) -> Result<(), RewriteError> {
     finish_with(data, session, index, &mut |_| Ok(()))
+}
+
+#[cfg(test)]
+pub(crate) fn plan_with_for_test(
+    data: &Path,
+    session: &str,
+    io: &dyn WriterIo,
+    blobs: &BlobStore,
+    replace: &mut dyn FnMut(&Record) -> Option<Record>,
+) -> Result<bool, RewriteError> {
+    plan_with(data, session, io, blobs, replace, &mut |_| Ok(()))
+}
+
+#[cfg(test)]
+pub(crate) fn plan_with_intent_hook_for_test(
+    data: &Path,
+    session: &str,
+    io: &dyn WriterIo,
+    blobs: &BlobStore,
+    replace: &mut dyn FnMut(&Record) -> Option<Record>,
+    on_intent: &mut dyn FnMut(),
+) -> Result<bool, RewriteError> {
+    plan_with(data, session, io, blobs, replace, &mut |step| {
+        if step == Step::Intent {
+            on_intent();
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

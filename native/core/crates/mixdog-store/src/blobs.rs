@@ -2,7 +2,9 @@
 //! core's own directory: no 1.4.5 code names it, and the migration gives it every 1.4.5 blob once
 //! (`mixdog_migrate::legacy_blobs`).
 //!
-//! Nothing deletes a blob (FORMAT.md §4.3), and a log rewrite deletes none, so a published blob needs no hold.
+//! Unreferenced store-internal JSON slot blobs are reclaimed only by [`crate::blob_gc::collect_blobs`] during the idle
+//! sweep (FORMAT.md §4.3); non-JSON blobs (images, attachments) and untyped JSON blobs are never deleted in Phase 1, and
+//! log rewrites delete no blob directly. Every `put_unlaned` serialises with collection per digest through `blob_gc`.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "blob file I/O runs only in lane jobs (lane proof arguments)")]
 
 use std::io::Read;
@@ -105,6 +107,9 @@ impl BlobStore {
         }
         let digest = digest_of(bytes);
         let path = self.path(&digest);
+        // Serialise put (including dedupe hits) with blob GC on the same digest and mark it active for any
+        // in-progress collection epoch.
+        let _put_lock = crate::blob_gc::lock_for_put(&digest);
         if read_verified(&path, &digest).is_err() {
             publish(&path, bytes)?;
         }

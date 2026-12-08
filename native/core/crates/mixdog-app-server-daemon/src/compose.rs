@@ -312,6 +312,8 @@ pub fn ext_host_config(js: &JsRuntime, data_dir: &Path, tokens: &LaneTokens) -> 
 }
 
 #[cfg(test)]
+mod acp_session_storage_tests;
+#[cfg(test)]
 mod acp_session_tests;
 #[cfg(test)]
 mod bot_send_tests;

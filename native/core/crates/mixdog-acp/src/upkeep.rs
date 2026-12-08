@@ -927,6 +927,8 @@ impl Agents {
     /// Starts `preset`'s server to learn what it tells of itself, in a temporary folder of its own, and closes it as the end
     /// of its input closes it. One that asks for a sign-in in the browser is signed out, and is closed at once.
     async fn probe(&self, preset: &AgentPreset, program: &Program, cwd: &AbsPath, version: String) -> Readiness {
+        self.ensure_shared_storage_lock(preset).await;
+        let _open_guard = self.begin_session_open();
         let epoch = self.account_epoch(&preset.id);
         let link = preset.login.as_ref().and_then(Login::link_line);
         let probed = async {
@@ -961,6 +963,8 @@ impl Agents {
     /// What the initialized, signed-in sign-in server `connection` of `preset` tells of itself in a session it opens, in
     /// the probe's bound; `None` where it opens none.
     pub(crate) async fn told_by_sign_in(&self, preset: &AgentPreset, connection: &Connection, capabilities: &Value) -> Option<Probed> {
+        self.ensure_shared_storage_lock(preset).await;
+        let _open_guard = self.begin_session_open();
         let cwd = AbsPath::new(self.parts.probe_cwd.clone())?;
         let version = capabilities.pointer("/agentInfo/version").and_then(Value::as_str)?.to_owned();
         let answer = mixdog_rt::time::timeout(PROBE_LIMIT, open_told(connection, &cwd, capabilities)).await;

@@ -2,6 +2,7 @@ pub mod agent_mode;
 mod archive_index;
 pub mod archive_state;
 pub mod archived_agent;
+pub mod blob_gc;
 pub mod blobs;
 pub mod compaction_view;
 pub mod completion_receipts;

@@ -1167,9 +1167,14 @@ pub struct Real {
     pub handed_tools: Arc<crate::acp_tools::AgentSessionTools>,
     /// The ACP agents: `runtime_stop_steps` closes their shared servers.
     pub acp_agents: Arc<mixdog_acp::agents::Agents>,
+    /// The reconcile of the agents' session storage the idle sweep repeats while a preset was busy; none for a core borrowing another's agent home.
+    pub acp_storage: Option<Arc<crate::acp_tools::AgentStorageReaper>>,
     /// The agent registry, as composed: a test reads the worker rows through it, as the pool and the status do.
     #[cfg(test)]
     pub agent_registry: Arc<mixdog_core_session::session::agent_registry::AgentRegistry>,
+    /// Signals once the background startup ACP session-storage reconcile task has finished (immediately `true` when skipped).
+    #[cfg(test)]
+    pub acp_storage_reconcile: tokio::sync::watch::Receiver<bool>,
 }
 
 /// How long the code graph helper may take to drain before it is killed, when it retires idle and at the stop: the budget the
@@ -1390,7 +1395,9 @@ impl Real {
     pub fn sweep_store(&self, data_dir: &std::path::Path, stop: tokio_util::sync::CancellationToken) -> Arc<crate::sweep_store::DirectorySweepStore> {
         let rows = Arc::new(crate::sweep_store::CatalogSweepRows::new(self.catalog_index.clone(), data_dir.join("sessions")));
         let scratch = crate::sweep_store::ScratchReaper::new(data_dir, self.maintenance_io);
-        Arc::new(crate::sweep_store::DirectorySweepStore::new(rows, self.directory.clone(), stop).with_scratch(scratch))
+        Arc::new(
+            crate::sweep_store::DirectorySweepStore::new(rows, self.directory.clone(), stop).with_scratch(scratch).with_agent_storage(self.acp_storage.clone()),
+        )
     }
 
     /// The very first stop step (daemon.mjs:285, `stopHeartbeat?.()`): the timers are cleared at once and no check begins after it.
@@ -2155,6 +2162,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // What earlier runs left: the servers' temporary folders of daemons gone since, builds that are not the installed one,
     // and the staging homes of sign-ins that did not end.
     acp_agents.sweep_leftovers().await;
+    if b.acp_data_dir.is_some() {
+        // `mixdog exec` borrows the host's ACP home without owning its session store: hold shared storage locks and
+        // never reconcile.
+        acp_agents.mark_shared_home().await;
+    }
     // The turn path's own request source, for the tools an agent is handed (bound to the agents once the dispatcher is).
     let acp_next = side_wiring.next();
     // A reply an agent begins with no prompt open gets a turn of its own, queued as a notification of the thread.
@@ -3467,14 +3479,36 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // Only now, with this boot's withheld set committed: waiting for every repair starts them, and one that ran before the set
     // was in would project what it withholds, or leave a session whose mark was settled just before a kill with nothing to
     // release it.
-    if catalog_index.rebuilding() {
-        let (index, log) = (catalog_index.clone(), b.log.clone());
+    #[cfg(test)]
+    let (acp_reconcile_tx, acp_storage_reconcile) = tokio::sync::watch::channel(b.acp_data_dir.is_some());
+    // A core borrowing another's agent home (`mixdog exec`) never reconciles it.
+    let acp_storage = b.acp_data_dir.is_none().then(|| {
+        Arc::new(crate::acp_tools::AgentStorageReaper::new(acp_agents.clone(), catalog_index.clone(), blobs.clone(), &b.data_dir, b.tokens.maintenance_io))
+    });
+    if catalog_index.rebuilding() || catalog_index.owes_projection() {
+        let (index, log, acp_storage, cancel, rebuilding) =
+            (catalog_index.clone(), b.log.clone(), acp_storage.clone(), b.cancel.child_token(), catalog_index.rebuilding());
         drop(mixdog_rt::spawn("catalog-index-rebuild-end", mixdog_rt::TaskClass::Work, async move {
             let ended = index.reconciled().await;
-            log.boot_mark("catalog-index-rebuild-ended");
-            if let Err(error) = ended {
-                tracing::warn!("[index] the rebuild behind the serving core ended unfinished: {error:?}");
+            if rebuilding {
+                log.boot_mark("catalog-index-rebuild-ended");
             }
+            match (ended, acp_storage) {
+                (Ok(()), Some(acp_storage)) => acp_storage.reap(&cancel).await,
+                (Ok(()), None) => {}
+                (Err(error), _) => {
+                    tracing::warn!("[index] the rebuild behind the serving core ended unfinished: {error:?}");
+                }
+            }
+            #[cfg(test)]
+            let _ = acp_reconcile_tx.send(true);
+        }));
+    } else if let Some(acp_storage) = acp_storage.clone() {
+        let cancel = b.cancel.child_token();
+        drop(mixdog_rt::spawn("acp-session-storage-reconcile", mixdog_rt::TaskClass::Work, async move {
+            acp_storage.reap(&cancel).await;
+            #[cfg(test)]
+            let _ = acp_reconcile_tx.send(true);
         }));
     }
     let mark_rewrites = MarkRewritesRun::start(owed_rewrites, b.cancel.child_token());
@@ -6171,6 +6205,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                     .collect(),
                 },
             },
+            crate::acp_usage::meter_providers(acp_agents.presets()),
         )
         .map_err(|error| {
             ComposeError::ComposeDomains(crate::compose_domains::ComposeDomainsError::Watch(mixdog_core_config::config::ConfigError::Io(
@@ -6499,8 +6534,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         #[cfg(test)]
         handed_tools: kept_handed_tools,
         acp_agents,
+        acp_storage,
         #[cfg(test)]
         agent_registry,
+        #[cfg(test)]
+        acp_storage_reconcile,
     })
 }
 

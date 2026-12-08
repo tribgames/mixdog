@@ -16,6 +16,38 @@ use serde_json::json;
 
 use crate::connection::RpcError;
 
+/// Holds an OS file lock (shared or exclusive) until dropped.
+pub struct FileLock(#[allow(dead_code)] Box<dyn Send + Sync>);
+
+impl FileLock {
+    pub fn from_file(file: std::fs::File) -> Self {
+        Self(Box::new(file))
+    }
+}
+
+/// Whether `path` itself (without following links) is a symlink or OS reparse point (including Windows junctions).
+/// Returns `Ok(false)` when `path` does not exist.
+#[allow(clippy::disallowed_methods, reason = "called inside lane jobs and tempdir tests")]
+pub(crate) fn path_is_link_or_reparse(path: &Path) -> std::io::Result<bool> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[async_trait]
 pub trait TextFiles: Send + Sync {
     async fn read(&self, path: AbsPath) -> Result<String, String>;
@@ -51,6 +83,26 @@ pub trait TextFiles: Send + Sync {
     /// The names of the folders directly in `path`; none where `path` is not there.
     async fn folders(&self, _path: AbsPath) -> Result<Vec<String>, String> {
         Err("no folder is listed here".to_owned())
+    }
+    /// The names of the regular files directly in `path`; none where `path` is not there.
+    async fn files(&self, _path: AbsPath) -> Result<Vec<String>, String> {
+        Err("no file is listed here".to_owned())
+    }
+    /// Acquires a non-blocking exclusive OS lock on `path` when its parent folder exists.
+    /// Returns `Ok(Some(lock))` when acquired, `Ok(None)` when another process holds a conflicting lock or the parent
+    /// folder does not exist. Implementations without real OS locks refuse by returning `Err`.
+    async fn try_lock_exclusive(&self, _path: AbsPath) -> Result<Option<FileLock>, String> {
+        Err("exclusive file locks are not supported here".to_owned())
+    }
+    /// Acquires a shared OS lock on `path` when its parent folder exists.
+    /// Returns `Ok(None)` when the parent folder does not exist.
+    async fn lock_shared(&self, _path: AbsPath) -> Result<Option<FileLock>, String> {
+        Ok(None)
+    }
+    /// Whether `path` itself (without following links) is a symlink or OS reparse point (such as a Windows junction).
+    /// Returns `Ok(false)` when `path` does not exist; implementations without link inspection refuse by returning `Err`.
+    async fn is_link_or_reparse(&self, _path: AbsPath) -> Result<bool, String> {
+        Err("link metadata is not available here".to_owned())
     }
     /// Puts `text` in the file at `path`, its folders made, in place of one already there: a reader finds the old text
     /// whole or the new text whole. What the agents keep of their builds and of what they told.
@@ -180,6 +232,59 @@ impl TextFiles for ServiceFiles {
             Ok(job) => job.await.map_err(|_| "the folder could not be listed".to_owned())?.map_err(|error| error.to_string()),
             Err(_) => Err("the folder could not be listed".to_owned()),
         }
+    }
+
+    async fn files(&self, path: AbsPath) -> Result<Vec<String>, String> {
+        #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "a lane job")]
+        let job = self.lane.submit(&tokio_util::sync::CancellationToken::new(), move |_| {
+            let entries = match std::fs::read_dir(path.as_path()) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                entries => entries?,
+            };
+            let mut files = Vec::new();
+            for entry in entries {
+                let entry = entry?;
+                if entry.file_type()?.is_file() {
+                    files.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+            Ok::<_, std::io::Error>(files)
+        });
+        match job {
+            Ok(job) => job.await.map_err(|_| "the folder could not be listed".to_owned())?.map_err(|error| error.to_string()),
+            Err(_) => Err("the folder could not be listed".to_owned()),
+        }
+    }
+
+    async fn try_lock_exclusive(&self, path: AbsPath) -> Result<Option<FileLock>, String> {
+        #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "a lane job")]
+        let job = move || {
+            let Some(parent) = path.as_path().parent() else { return Ok(None) };
+            std::fs::create_dir_all(parent)?;
+            let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path.as_path())?;
+            match file.try_lock() {
+                Ok(()) => Ok(Some(FileLock::from_file(file))),
+                Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+                Err(std::fs::TryLockError::Error(error)) => Err(error),
+            }
+        };
+        self.on_lane("locking the session storage", job).await
+    }
+
+    async fn lock_shared(&self, path: AbsPath) -> Result<Option<FileLock>, String> {
+        #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "a lane job")]
+        let job = move || {
+            let Some(parent) = path.as_path().parent() else { return Ok(None) };
+            std::fs::create_dir_all(parent)?;
+            let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path.as_path())?;
+            file.lock_shared()?;
+            Ok(Some(FileLock::from_file(file)))
+        };
+        self.on_lane("locking the session storage", job).await
+    }
+
+    async fn is_link_or_reparse(&self, path: AbsPath) -> Result<bool, String> {
+        self.on_lane("checking link metadata", move || path_is_link_or_reparse(path.as_path())).await
     }
 
     async fn replace(&self, path: AbsPath, text: String) -> Result<(), String> {

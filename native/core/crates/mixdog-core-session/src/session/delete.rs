@@ -184,6 +184,9 @@ pub trait DeleteSeams: Send + Sync {
     fn release_mcp_scope(&self, session_id: &str);
     /// Ends the session's external (ACP) agent process without closing the conversation or its MCP owner.
     fn release_agent_process(&self, _session_id: &str) {}
+    /// Waits for the session's external (ACP) agent process to exit and removes any on-disk agent
+    /// session files named by `header` (`acpSession`). Best-effort: never fails the delete flow.
+    async fn purge_agent_session_storage(&self, _session_id: &str, _header: &mixdog_store::schema::record::Header) {}
     /// Lets go of the session's external (ACP) agent process where its agent is idle, keeping what the session approved
     /// and holds so its next turn reopens it; an agent that is not idle keeps running.
     fn release_idle_agent_process(&self, _session_id: &str) {}
@@ -459,6 +462,7 @@ async fn removed(deps: &super::SessionDeps, thread: &ThreadId, cwds: &[String], 
         drop(deps.store.purge_deleted().await);
     }
     deps.purge.run_as(deps.turn_review.as_ref(), thread.as_str(), cwds, stored).await;
+    deps.deletion.purge_agent_session_storage(thread.as_str(), &closed.header).await;
     // The deleted session's transcript-cache book is no longer open; its waiters wake and find it gone.
     deps.cache_tail.release(thread.as_str());
     deps.deletion.thread_deleted(thread);

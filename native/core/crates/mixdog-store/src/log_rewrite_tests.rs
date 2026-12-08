@@ -113,8 +113,12 @@ fn the_rewritten_log_holds_the_marker_reads_whole_and_its_checkpoint_names_the_m
     for bytes in files(tmp.path()).unwrap() {
         assert!(!holds_secret(&bytes));
     }
-    assert!(BlobStore::new(tmp.path()).path(&plain).is_file(), "the rewrite deletes no blob");
+    assert!(BlobStore::new(tmp.path()).path(&plain).is_file(), "the rewrite itself deletes no blob directly (deferred to blob_gc)");
     assert!(!tmp.path().join(REWRITE_DIR).join(SESSION).exists());
+    // Phase 1 blob_gc leaves untyped `Item.body` blobs (`plain`) untouched even once unreferenced.
+    let report = crate::blob_gc::collect_blobs_for_test(tmp.path()).unwrap();
+    assert!(report.completed());
+    assert!(BlobStore::new(tmp.path()).path(&plain).is_file(), "Phase 1 conservatively keeps untyped Item.body blobs");
     let mut records = Vec::new();
     let mut from = FramePos { ordinal: 0, file_no: 0, offset: 0 };
     loop {

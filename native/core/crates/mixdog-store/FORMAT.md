@@ -382,23 +382,48 @@ values of one frame thus never exceed `INLINE_MAX` together, and `MAX_FRAME_PAYL
 The writer's codec (`encode::encode_record`, `encode::slot_within`) and migration apply
 the same rule.
 
-### 4.3 References
+### 4.3 References and reclamation
 
 `refs` (item, amend) lists, sorted and unique, every `sha256:` digest the record
 references: each content part's `attachmentRef` (bare 64 hex in 1.4.5 message bodies,
 kept verbatim in the body) and the record's own slot blobs (an item's `body` and
-`prompt`, an amend's `body`). The index keeps no table of references: nothing in 1.5.0 reads one, because nothing
-deletes a blob (below).
+`prompt`, an amend's `body`). The index keeps no table of references: reclamation
+(`src/blob_gc.rs`, `blob_gc::collect_blobs`, run paced from the idle sweep) scans the
+on-disk roots directly without depending on SQLite index state.
 
-**Nothing deletes a blob.** No build has a collector: no proof exists that a blob has no owner
-(originals staged for a message not yet sent, kept files outside the logs), so a blob, once
-stored, stays. A log rewrite deletes none (§13). No bookkeeping of uploads exists: a staged
-original is published and named by its digest, and a message keeps every original whose bytes
-are in the store. Nothing in 1.4.5's `prompt-attachments/` (its census files, staged-original
-holds, cut writes) is read or written; the tracked Node tree (`src/runtime/attachments/`) has no
-census or staging either. Development builds of the index (`user_version` 17, 18) kept `blob_refs`,
-`refs_unknown` and `refs_backfill` tables; they are no longer made or read, an index that still has them ignores
-them, and a version 17 one is rebuilt from the logs.
+**Phase 1 reclamation (JSON slot blobs only).** Only unreferenced, single-link (`nlink == 1`)
+regular files larger than `INLINE_MAX` whose bytes parse strictly (`deny_unknown_fields`) as
+a store-exclusive JSON slot schema (`CheckpointState`, non-empty `Vec<ReplacementEntry>` with
+object bodies, `HeaderChange`, or `ModelSwitchEntry`) are reclaimed. Non-JSON blobs (images
+in `image-vault`, attachments, staged originals), untyped JSON blobs (user uploads and
+arbitrary `Value` slots whose namespace is shared with `blob/put` and attachments), and
+hard-linked legacy names (`nlink > 1`) are never deleted in Phase 1. A log rewrite deletes no
+blob directly (§13); its unreferenced slot blobs become eligible for the collector once the
+rewrite folder is removed.
+
+**Soundness invariants.** A pass runs only under the daemon's ownership lock
+(`daemon-owner.lock`, revalidated before scan, after scan, and before every unlink) and with
+no incomplete migration (`migration/manifest.json` without `complete.json`, or `behind` still
+running). The mark phase scans only an explicit set of log roots under `<D>`: `sessions/`,
+`sessions-rewrite/*` (`intent`, `old/`, `new/`, `building/`), `migration/stage/`,
+`quarantine/`, and top-level `sessions-backup*` sibling copies of `sessions/` placed directly
+beside `sessions/`. It traces `CheckpointState::header_blobs` inside out-of-line checkpoint
+state blobs. Non-root folders under `<D>` are never stat'd or walked and cannot fail a pass.
+Any scan error, unexpected symlink/junction/non-regular entry under a scanned root, or
+concurrent directory move (`log_rewrite`, `repair_damage`) aborts the pass and deletes
+nothing. In-process writers serialise per-digest puts (including dedupe hits) with collection
+deletes and hold a digest pin from before `put` until the frame or rewrite artifact is durable
+on disk. Deletion renames a reclaimed blob to a non-hex `.gc-<16 hex>` tombstone in the same
+shard directory before unlinking it so Windows open handles never leave the digest name
+delete-pending; readers ignore tombstones and later passes remove any leftover tombstone. A
+crash or cancellation during deletion leaves only unreferenced files, and the next pass
+finishes.
+
+Nothing in 1.4.5's `prompt-attachments/` (its census files, staged-original holds, cut writes)
+is read or written; the tracked Node tree (`src/runtime/attachments/`) has no census or staging
+either. Development builds of the index (`user_version` 17, 18) kept `blob_refs`,
+`refs_unknown` and `refs_backfill` tables; they are no longer made or read, an index that still
+has them ignores them, and a version 17 one is rebuilt from the logs.
 
 ### 4.4 Publication order
 
@@ -408,8 +433,9 @@ a blob without a reference is garbage, never corruption.
 
 ### 4.5 A blob a record names is missing or corrupt
 
-Not produced by this version (§4.3), but present in data a 1.5.0 census collected. A body
-whose blob is missing or corrupt (`BlobError::Missing`/`Corrupt`; an I/O error is no loss
+Not produced by the store's own collector (which only unlinks unreferenced Phase 1 slot blobs,
+§4.3), but possible in data a 1.5.0 census collected or after external deletion/corruption. A
+body whose blob is missing or corrupt (`BlobError::Missing`/`Corrupt`; an I/O error is no loss
 and fails the read as before) never stops a read of the log:
 
 - **Fold** (open, rebuild, reconcile; `fold::fold_salvaging`): a lost `session.header`
@@ -1223,7 +1249,9 @@ old/        the session's former folder, until step 8
 Steps: (1) replacements and their blobs; (2) `intent`; (3) `building/` from the session's log
 as it is then, renamed `new/`; (4) `sessions/<id>` renamed `old/`; (5) `new/` renamed
 `sessions/<id>`; (6) the index rows rebuilt from the new log (`secure_delete` on, the WAL
-truncated after), and no blob is deleted (§4.3); (7) `intent` removed; (8) the folder removed. The session
+truncated after), and no blob is deleted directly during the rewrite (unreferenced slot blobs
+become eligible for the collector after step 8, §4.3); (7) `intent` removed; (8) the folder
+removed. The session
 folder is replaced as one directory, so a reader that knows nothing of this format sees the
 old log whole, the new log whole, or (a stop between 4 and 5) no folder. `SqliteStore::open`
 settles every rewrite before any session opens: no `intent` → the folder goes; `intent` and

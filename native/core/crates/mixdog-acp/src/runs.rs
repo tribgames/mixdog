@@ -306,11 +306,16 @@ pub fn is_wake(input: &Value) -> bool {
     input.pointer("/meta/source").and_then(Value::as_str) == Some("task-notification") && prompt_text(input).contains(WAKE_TEXT)
 }
 
+/// The `(agent_id, stored)` recorded in `header`'s [`SESSION_KEY`], without trimming.
+pub fn parse_stored_session<H: mixdog_store::schema::shared_header::HeaderFields + ?Sized>(header: &H) -> Option<(String, Stored)> {
+    let (agent, session_id, prompt) = mixdog_store::sqlite::acp_sessions::parse_acp_session_header(header)?;
+    Some((agent.to_owned(), Stored { session_id: session_id.to_owned(), prompt: prompt.map(str::to_owned) }))
+}
+
 /// The session of `preset`'s agent the conversation holds, if its header holds one of that agent's.
 pub fn stored_session(header: &Header, preset: &AgentPreset) -> Option<Stored> {
-    let stored = header.get(SESSION_KEY)?;
-    let text = |key: &str| stored.get(key).and_then(Value::as_str).map(str::to_owned);
-    (text("agent").as_deref() == Some(preset.id.as_str())).then(|| text("sessionId")).flatten().map(|session_id| Stored { session_id, prompt: text("prompt") })
+    let (agent, stored) = parse_stored_session(header)?;
+    (agent == preset.id).then_some(stored)
 }
 
 /// What one turn of a thread on an agent is asked with.
@@ -423,9 +428,9 @@ async fn file_block(part: &Value, embedded: bool, attachments: &dyn Attachments,
 }
 
 /// The session's token estimate of the text prompt `blocks` carry, an embedded file's included.
-fn sent_tokens(blocks: &[Value]) -> u64 {
+fn sent_tokens(blocks: &[Value], chars_per_token: Option<f64>) -> u64 {
     let text = |block: &Value| block.get("text").or_else(|| block.pointer("/resource/text")).and_then(Value::as_str).map(str::to_owned);
-    blocks.iter().filter_map(text).map(|text| mixdog_js::token_estimate::estimate_tokens(&text)).sum()
+    blocks.iter().filter_map(text).map(|text| crate::mcp::estimate_agent_tokens(&text, chars_per_token)).sum()
 }
 
 /// Pure syntactic check of whether `input` has any part that could produce a prompt block when `images` is allowed.
@@ -1326,7 +1331,7 @@ async fn begin(
         (Some(_), Some(_)) => Some((made_for, prompt_blocks_with_attachments(&input, made_for, attachments.as_ref()).await)),
         _ => None,
     };
-    let sending = made.as_ref().map_or(0, |(_, (blocks, ..))| sent_tokens(blocks));
+    let sending = made.as_ref().map_or(0, |(_, (blocks, ..))| sent_tokens(blocks, preset.quirks.chars_per_token()));
     if let (Some(_), Some(due)) =
         (&stored, pre_turn_compaction_due(agents, preset, &thread, context, last_context_tokens, context_window, conversation.as_ref(), sending))
     {
@@ -1940,6 +1945,8 @@ pub async fn ask_once<'a>(
     let cwd = AbsPath::new(agents.parts.probe_cwd.clone()).ok_or_else(|| "the agents have no folder to start a question's session in".to_owned())?;
     // Held to the answer: the CLI is not replaced under a process no session holds.
     let (program, _starting) = agents.ready_program(preset).await.map_err(|refusal| refusal.message(preset))?;
+    agents.ensure_shared_storage_lock(preset).await;
+    let open_guard = agents.begin_session_open();
     let open = crate::session::Open {
         preset,
         program: &program,
@@ -1979,6 +1986,7 @@ pub async fn ask_once<'a>(
         }
     };
     let session = owned.session().clone();
+    let _ephemeral_guard = open_guard.into_live_ephemeral(preset.id.clone(), session.session_id.clone());
     let answered = async {
         if model != DEFAULT_MODEL {
             let provider_effort = agents.provider_effort(&preset.provider);

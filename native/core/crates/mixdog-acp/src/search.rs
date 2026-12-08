@@ -111,6 +111,10 @@ impl TextFiles for SearchNoReadFiles {
         self.0.folders(path).await
     }
 
+    async fn files(&self, path: AbsPath) -> Result<Vec<String>, String> {
+        self.0.files(path).await
+    }
+
     async fn replace(&self, path: AbsPath, text: String) -> Result<(), String> {
         self.0.replace(path, text).await
     }
@@ -366,6 +370,8 @@ impl AgentWebSearch {
         let cwd = sandbox.path().clone();
         let wake: crate::session::Wake = Arc::new(|| {});
         let no_read_files: Arc<dyn TextFiles> = Arc::new(SearchNoReadFiles(self.agents.parts.files.clone()));
+        self.agents.ensure_shared_storage_lock(preset).await;
+        let _open_guard = self.agents.begin_session_open();
         let open_session = async {
             match preset.scope {
                 ProcessScope::PerSession => {

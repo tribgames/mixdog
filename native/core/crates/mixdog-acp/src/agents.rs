@@ -2,10 +2,14 @@
 //! agent of every session that runs on one. Everything here is behind the feature's switch.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use mixdog_ai::accounts::Account;
@@ -442,6 +446,22 @@ pub struct Agents {
     /// The sessions' tools, handed to every agent started once they are bound; unbound, an agent is handed none.
     tools: OnceLock<Arc<dyn crate::mcp::SessionTools>>,
     cancel_close_grace_ms: AtomicU64,
+    /// Monotonic counter incremented before any agent session begins opening, so startup reconcile can detect
+    /// concurrent session starts without arbitrary sleeps.
+    pub(crate) session_open_seq: AtomicU64,
+    /// Number of agent session opens currently in flight before their session id is registered.
+    pub(crate) in_flight_opens: AtomicUsize,
+    /// Active ephemeral sessions (e.g. `ask_once`) not stored in `sessions`, keyed by token id as `(preset_id, session_id)`.
+    pub(crate) live_ephemeral: Mutex<HashMap<u64, (String, String)>>,
+    /// True when this `Agents` instance borrows another daemon's ACP home (e.g. `mixdog exec`), so it holds
+    /// shared OS locks on preset session storage and never runs reconcile.
+    pub(crate) shared_home: AtomicBool,
+    /// Shared OS locks held by a shared-home (`mixdog exec`) instance per preset id until shutdown/drop.
+    pub(crate) shared_storage_locks: Mutex<HashMap<String, crate::files::FileLock>>,
+    /// Exit tokens of `Host::Own` (`PerSession`) processes released by thread id, so delete cleanup can await exit.
+    pub(crate) exiting_own: Mutex<HashMap<ThreadId, CancellationToken>>,
+    #[cfg(any(test, feature = "test-support"))]
+    exiting_own_awaited: Mutex<HashMap<ThreadId, CancellationToken>>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -545,7 +565,118 @@ impl Agents {
             provider_effort: OnceLock::new(),
             tools: OnceLock::new(),
             cancel_close_grace_ms: AtomicU64::new(CANCEL_CLOSE_GRACE.as_millis() as u64),
+            session_open_seq: AtomicU64::new(0),
+            in_flight_opens: AtomicUsize::new(0),
+            live_ephemeral: Mutex::default(),
+            shared_home: AtomicBool::new(false),
+            shared_storage_locks: Mutex::default(),
+            exiting_own: Mutex::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            exiting_own_awaited: Mutex::default(),
         })
+    }
+
+    pub(crate) fn note_session_open_start(&self) {
+        self.session_open_seq.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Marks the start of an agent session open, bumping `session_open_seq` and incrementing `in_flight_opens`
+    /// until the returned guard is dropped or transitioned into a [`LiveEphemeralGuard`].
+    pub(crate) fn begin_session_open<'a>(&'a self) -> SessionOpenGuard<'a> {
+        self.session_open_seq.fetch_add(1, Ordering::SeqCst);
+        self.in_flight_opens.fetch_add(1, Ordering::SeqCst);
+        SessionOpenGuard { agents: self, active: true }
+    }
+
+    /// Lock file path coordinating cross-process access to `preset`'s session storage between host daemon reconcile
+    /// (exclusive) and `mixdog exec` runs sharing the host's ACP home (shared).
+    pub(crate) fn storage_lock_path(&self, preset_id: &str) -> Option<AbsPath> {
+        AbsPath::new(self.parts.data_dir.join("locks").join(format!("{preset_id}.session-storage.lock")))
+    }
+
+    /// Marks this `Agents` instance as borrowing the host's ACP home (`mixdog exec`) and acquires shared OS locks
+    /// for all presets with managed session storage so a concurrent host daemon reconcile cannot remove exec files.
+    pub async fn mark_shared_home(&self) {
+        self.shared_home.store(true, Ordering::SeqCst);
+        let presets: Vec<AgentPreset> = self.parts.presets.iter().filter(|preset| preset.session_storage().is_some()).cloned().collect();
+        for preset in presets {
+            self.ensure_shared_storage_lock(&preset).await;
+        }
+    }
+
+    /// When running against a shared ACP home (`mixdog exec`), ensures a shared OS lock is held for `preset`'s
+    /// session storage before spawning or opening a session.
+    pub(crate) async fn ensure_shared_storage_lock(&self, preset: &AgentPreset) {
+        if !self.shared_home.load(Ordering::SeqCst) || preset.session_storage().is_none() {
+            return;
+        }
+        if lock(&self.shared_storage_locks).contains_key(&preset.id) {
+            return;
+        }
+        let Some(path) = self.storage_lock_path(&preset.id) else { return };
+        match self.parts.files.lock_shared(path).await {
+            Ok(Some(file_lock)) => {
+                lock(&self.shared_storage_locks).entry(preset.id.clone()).or_insert(file_lock);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!("[acp] could not acquire shared session-storage lock for {}: {error}", preset.id);
+            }
+        }
+    }
+
+    /// Collects all live agent session ids for `preset_id`. Returns `None` if any unregistered open is currently
+    /// in flight (making the live id set potentially incomplete).
+    pub(crate) fn live_session_ids_for(&self, preset_id: &str) -> Option<HashSet<String>> {
+        if self.in_flight_opens.load(Ordering::SeqCst) > 0 {
+            return None;
+        }
+        if !lock(&self.opening).is_empty() || !lock(&self.resuming).is_empty() {
+            return None;
+        }
+        let mut live = HashSet::new();
+        for session in lock(&self.sessions).values() {
+            if session.preset.id == preset_id && !session.gone().is_cancelled() {
+                live.insert(session.session_id.clone());
+            }
+        }
+        for slot in lock(&self.own_servers).values() {
+            if slot.preset() != preset_id {
+                continue;
+            }
+            match slot {
+                crate::host::OwnHostSlot::Starting { .. } => return None,
+                crate::host::OwnHostSlot::Running(host) => {
+                    if let Some(session_id) = host.session_id() {
+                        live.insert(session_id);
+                    }
+                }
+            }
+        }
+        {
+            let shared = lock(&self.shared);
+            if let Some(slot) = shared.get(preset_id) {
+                match slot {
+                    crate::shared::SharedSlot::Starting { .. } => return None,
+                    crate::shared::SharedSlot::Running(server) => {
+                        if server.live_session_ids(&mut live) {
+                            return None;
+                        }
+                    }
+                }
+            }
+            for server in lock(&self.draining).iter() {
+                if server.preset() == preset_id && server.live_session_ids(&mut live) {
+                    return None;
+                }
+            }
+        }
+        for (preset, session_id) in lock(&self.live_ephemeral).values() {
+            if preset == preset_id {
+                live.insert(session_id.clone());
+            }
+        }
+        Some(live)
     }
 
     /// Binds the reader for `providers.<id>.reasoningEffort` so ACP turns and picker rows honor
@@ -1213,6 +1344,8 @@ impl Agents {
             || self.tools.get().map(|tools| crate::mcp::Handover { thread: thread.clone(), tools: tools.clone(), bridge: self.parts.mcp_bridge.clone() });
         let (stored, held) = stored.map(|stored| (stored.session_id, stored.prompt)).unzip();
         let held = held.flatten();
+        self.ensure_shared_storage_lock(preset).await;
+        let _open_guard = self.begin_session_open();
         let opened = match preset.scope {
             ProcessScope::PerSession => {
                 let open = Open {
@@ -1580,9 +1713,42 @@ impl Agents {
             sessions.remove(thread)
         };
         if let Some(session) = session {
+            if let Some(exited) = session.own_connection_exited()
+                && !exited.is_cancelled()
+            {
+                let mut exiting = lock(&self.exiting_own);
+                exiting.retain(|_, token| !token.is_cancelled());
+                exiting.insert(thread.clone(), exited);
+            }
             session.end();
         }
         self.close_thread_own_servers(thread);
+    }
+
+    /// Releases `thread`'s agent session and waits until its own process tree (`PerSession` or `PerSessionServer`)
+    /// has exited.
+    pub(crate) async fn release_and_await(&self, thread: &ThreadId) {
+        self.release(thread);
+        let own_exited = lock(&self.exiting_own).remove(thread);
+        if let Some(exited) = own_exited {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(awaited) = lock(&self.exiting_own_awaited).remove(thread) {
+                awaited.cancel();
+            }
+            exited.cancelled().await;
+        }
+        self.await_released_thread_stops(thread).await;
+    }
+
+    /// Registers a synthetic exiting own-process token for `thread` and returns `(exit_token, awaiting_exit)`.
+    /// `awaiting_exit` is cancelled once `release_and_await` begins waiting on `exit_token`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_hold_exiting_own(&self, thread: &ThreadId) -> (CancellationToken, CancellationToken) {
+        let exit_token = CancellationToken::new();
+        let awaiting = CancellationToken::new();
+        lock(&self.exiting_own).insert(thread.clone(), exit_token.clone());
+        lock(&self.exiting_own_awaited).insert(thread.clone(), awaiting.clone());
+        (exit_token, awaiting)
     }
 
     /// Ends every agent, shared server, check and sign-in: the feature was turned off.
@@ -1627,6 +1793,47 @@ pub(crate) enum AheadSlot {
     Held(crate::shared::Ahead),
 }
 
+/// RAII guard held while an agent session open is in flight and its session id is not yet registered.
+pub(crate) struct SessionOpenGuard<'a> {
+    agents: &'a Agents,
+    active: bool,
+}
+
+impl<'a> SessionOpenGuard<'a> {
+    /// Transitions this opening guard into a [`LiveEphemeralGuard`] without leaving a gap where the session id
+    /// is neither in-flight nor registered.
+    pub(crate) fn into_live_ephemeral(mut self, preset_id: String, session_id: String) -> LiveEphemeralGuard<'a> {
+        let token = self.agents.next_check.fetch_add(1, Ordering::Relaxed);
+        lock(&self.agents.live_ephemeral).insert(token, (preset_id, session_id));
+        if self.active {
+            self.active = false;
+            self.agents.in_flight_opens.fetch_sub(1, Ordering::SeqCst);
+        }
+        LiveEphemeralGuard { agents: self.agents, token }
+    }
+}
+
+impl Drop for SessionOpenGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.active = false;
+            self.agents.in_flight_opens.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// RAII guard keeping an ephemeral agent session's id visible to reconcile until the run finishes.
+pub(crate) struct LiveEphemeralGuard<'a> {
+    agents: &'a Agents,
+    token: u64,
+}
+
+impl Drop for LiveEphemeralGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.agents.live_ephemeral).remove(&self.token);
+    }
+}
+
 impl mixdog_core_session::session::purge::SessionAgentProcesses for Agents {
     fn release(&self, session_id: &str) {
         Agents::release(self, &ThreadId::from(session_id));
@@ -1638,6 +1845,20 @@ impl mixdog_core_session::session::purge::SessionAgentProcesses for Agents {
 
     fn unloaded(&self, session_id: &str) {
         Agents::unloaded(self, &ThreadId::from(session_id));
+    }
+
+    fn purge_session_storage<'a>(
+        &'a self,
+        session_id: &'a str,
+        header: &'a mixdog_store::schema::record::Header,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let Some((preset, agent_session_id)) = self.managed_storage_target(header) else {
+                return;
+            };
+            self.release_and_await(&ThreadId::from(session_id)).await;
+            self.purge_session_files(&preset, &agent_session_id).await;
+        })
     }
 }
 

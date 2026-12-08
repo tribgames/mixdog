@@ -683,3 +683,33 @@ async fn only_a_clean_exit_of_the_host_resets_the_restart_backoff() {
     assert_eq!(f.provider.restart_count(), 0, "the clean exit reset it");
     drop((model, next, f));
 }
+
+/// Overlapping requests wait asynchronously on the per-host semaphore before claiming a CPU-bulk worker,
+/// cancelling a queued caller does not disturb the host, and concurrent requests complete without interleaving.
+#[tokio::test(flavor = "multi_thread")]
+async fn overlapping_embeds_serialize_asynchronously_before_cpu_bulk_submission() {
+    let f = fixture().await;
+    let model = f.provider.warmup().await.unwrap().unwrap();
+    let (mut stream, _) = peer(&f).await;
+
+    let held = model.inner.exchange.clone().try_acquire_owned().expect("single permit starts free");
+    let mut cancelled = Box::pin(model.embed("cancelled", InputType::Document));
+    let mut waiter = Box::pin(model.embed("waiter", InputType::Document));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(cancelled.as_mut().poll(&mut cx).is_pending(), "first queued caller waits on semaphore");
+    assert!(waiter.as_mut().poll(&mut cx).is_pending(), "second queued caller waits on semaphore");
+
+    drop(cancelled);
+    assert_eq!(model.inner.exchange.available_permits(), 0);
+    drop(held);
+    assert_eq!(waiter.await.unwrap().as_slice(), [6.0, 0.0, 0.25]);
+    assert!(model.alive());
+
+    let (a, b, c) =
+        tokio::join!(model.embed("alpha", InputType::Query), model.embed("beta-2", InputType::Document), model.embed("gamma-34", InputType::Query),);
+    assert_eq!(a.unwrap().as_slice(), [5.0, 1.0, 0.25]);
+    assert_eq!(b.unwrap().as_slice(), [6.0, 0.0, 0.25]);
+    assert_eq!(c.unwrap().as_slice(), [8.0, 1.0, 0.25]);
+    drop((model, f));
+    ended(&mut stream).await;
+}

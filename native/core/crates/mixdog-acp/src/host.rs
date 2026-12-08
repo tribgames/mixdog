@@ -238,11 +238,13 @@ struct State {
     stopping: bool,
     /// Standby delivery payload while unclaimed or still initializing.
     standby: StandbyState,
+    /// The agent's session id once `session/new` or `session/resume` succeeds on this host.
+    session_id: Option<String>,
 }
 
 impl State {
     fn new(owner: OwnHostOwner) -> Self {
-        Self { owner, holds: 0, initialized: false, close_requested: false, stopping: false, standby: StandbyState::None }
+        Self { owner, holds: 0, initialized: false, close_requested: false, stopping: false, standby: StandbyState::None, session_id: None }
     }
 }
 
@@ -261,6 +263,14 @@ pub(crate) struct OwnServer {
 impl OwnServer {
     pub(crate) fn owner(&self) -> OwnHostOwner {
         lock(&self.state).owner.clone()
+    }
+
+    pub(crate) fn session_id(&self) -> Option<String> {
+        lock(&self.state).session_id.clone()
+    }
+
+    pub(crate) fn set_session_id(&self, session_id: String) {
+        lock(&self.state).session_id = Some(session_id);
     }
 
     fn is_thread(&self, thread: &ThreadId) -> bool {
@@ -616,6 +626,8 @@ impl Agents {
         wake: Wake,
         on_exit: Box<dyn FnOnce() + Send>,
     ) -> Result<OwnedSession, Fault> {
+        self.ensure_shared_storage_lock(preset).await;
+        let _open_guard = self.begin_session_open();
         let launch_cwd = AbsPath::new(self.parts.probe_cwd.clone())
             .ok_or_else(|| Fault::Start(format!("{} is not an absolute folder to start the agent in", self.parts.probe_cwd.display())))?;
         let id = self.next_check.fetch_add(1, Ordering::Relaxed);
@@ -1155,6 +1167,7 @@ impl Agents {
     /// Atomically claims a standby reserved for `thread` (preferred) or an idle ready/starting standby of `preset` for
     /// `thread` on `expected_epoch`. Never claims ephemeral, logout, or another thread's reserved host.
     fn claim_standby(&self, preset: &AgentPreset, thread: &ThreadId, opening: OpeningId, expected_epoch: u64) -> Option<ClaimedStandby> {
+        self.note_session_open_start();
         let mut stale_running = Vec::new();
         let claimed = {
             let _shared = lock(&self.shared);
@@ -1511,6 +1524,55 @@ impl Agents {
     /// Closes every dedicated server of `thread` currently starting or running (called when `thread` is released).
     pub(crate) fn close_thread_own_servers(&self, thread: &ThreadId) {
         drop(self.close_matching_own_servers(false, |slot| slot.is_thread(thread) || slot.is_reserved_for(thread)));
+    }
+
+    /// Awaits every start cancellation and tracked stop of `thread`'s dedicated server(s), including `JoinHandle`
+    /// completion, so the process tree has exited before its session files are removed.
+    pub(crate) async fn await_released_thread_stops(&self, thread: &ThreadId) {
+        loop {
+            let starting_done = self.close_matching_own_servers(false, |slot| slot.is_thread(thread) || slot.is_reserved_for(thread));
+            let (pending, finishing): (Vec<CancellationToken>, Vec<JoinHandle<()>>) = {
+                let mut stops = lock(&self.stops);
+                stops.retain(|stop| !stop.done.is_cancelled() || !stop.handle.is_finished());
+                let mut pending = Vec::new();
+                let mut finishing = Vec::new();
+                let mut idx = 0;
+                while idx < stops.len() {
+                    let is_target = stops[idx].owner.as_ref().and_then(OwnHostOwner::thread) == Some(thread);
+                    if is_target {
+                        if stops[idx].done.is_cancelled() {
+                            finishing.push(stops.swap_remove(idx).handle);
+                            continue;
+                        }
+                        pending.push(stops[idx].done.clone());
+                    }
+                    idx += 1;
+                }
+                (pending, finishing)
+            };
+            let held_closing: Vec<CancellationToken> = lock(&self.own_servers)
+                .values()
+                .filter_map(|slot| match slot {
+                    OwnHostSlot::Running(host) if host.is_thread(thread) => Some(host.connection.exited().clone()),
+                    _ => None,
+                })
+                .collect();
+            if starting_done.is_empty() && pending.is_empty() && finishing.is_empty() && held_closing.is_empty() {
+                return;
+            }
+            for done in starting_done {
+                done.cancelled().await;
+            }
+            for done in pending {
+                done.cancelled().await;
+            }
+            for handle in finishing {
+                let _ = handle.await;
+            }
+            for exited in held_closing {
+                exited.cancelled().await;
+            }
+        }
     }
 
     /// Closes every active dedicated server of `thread` superseded by a newer opening, leaving any fresh

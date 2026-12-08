@@ -9,7 +9,8 @@
 //! read is never swept: the store answers `Err` for the whole listing and nothing happens.
 //!
 //! After the verdicts, a session scratch folder whose session is not stored any more is removed
-//! (`SweepStore::reap_scratch`; Node had no such step and kept those folders for good).
+//! (`SweepStore::reap_scratch`; Node had no such step and kept those folders for good), and a
+//! paced pass reclaims unreferenced Phase 1 JSON slot blobs (`SweepStore::reap_blobs`).
 //!
 //! What this port leaves to others: the sub-agent tree retention (three days archive, seven
 //! delete; `sub-agent-retention.mjs`) is `session_retention`'s; the summary-index repair, the
@@ -79,6 +80,11 @@ pub trait SweepStore: Send + Sync {
     /// lists is the store's to say, not the pass's: a session the pass could not judge still
     /// exists. A store without scratch folders does nothing.
     async fn reap_scratch(&self) {}
+    /// Reclaims unreferenced Phase 1 JSON slot blobs under the store's purge and migration gates.
+    /// Paced by the store so idle ticks do not re-read every log every five minutes.
+    async fn reap_blobs(&self) {}
+    /// Removes the agents' session files no stored session owns, when the start's pass found their storage busy.
+    async fn reap_agent_storage(&self) {}
 }
 
 /// What one pass did (`sweepStaleSessions`' tally).
@@ -171,6 +177,8 @@ pub async fn sweep_once(store: &dyn SweepStore, now: i64) -> Result<Tally, Strin
     }
     prune_open(store, now, candidates, &mut tally).await;
     store.reap_scratch().await;
+    store.reap_blobs().await;
+    store.reap_agent_storage().await;
     Ok(tally)
 }
 

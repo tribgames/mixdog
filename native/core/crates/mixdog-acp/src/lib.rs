@@ -29,6 +29,7 @@ pub mod rows;
 pub mod runs;
 pub mod search;
 pub mod session;
+pub mod session_storage;
 mod shared;
 pub mod surface;
 pub mod tiers;

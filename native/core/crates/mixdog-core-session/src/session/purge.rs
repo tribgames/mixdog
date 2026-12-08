@@ -428,6 +428,11 @@ pub trait SessionAgentProcesses: Send + Sync {
     /// A turn of the session, one that can start sub-agents, began: what the agents its sub-agents run on need before
     /// a session opens is started now, and held until the session is let go of.
     fn turn_under_way(&self, _session_id: &str) {}
+    /// Ends the session's agent process, waits until its own process tree exits, and removes any on-disk
+    /// agent session files named by `header` (`acpSession`). Best-effort: never fails the delete flow.
+    fn purge_session_storage<'a>(&'a self, _session_id: &'a str, _header: &'a Header) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// `purgeAgentDefinition(agentId)` over the process's agent definitions.
@@ -461,6 +466,12 @@ impl DeleteSeams for SessionDeletion {
     fn release_agent_process(&self, session_id: &str) {
         if let Some(agents) = &self.agent_processes {
             agents.release(session_id);
+        }
+    }
+
+    async fn purge_agent_session_storage(&self, session_id: &str, header: &Header) {
+        if let Some(agents) = &self.agent_processes {
+            agents.purge_session_storage(session_id, header).await;
         }
     }
 

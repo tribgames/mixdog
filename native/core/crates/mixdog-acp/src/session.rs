@@ -687,6 +687,7 @@ impl AgentSession {
         };
         let (session, answer) = Self::open_session(open, on, wake).await?;
         let (own, capabilities) = server.disarm();
+        own.set_session_id(session.session_id.clone());
         let owned = OwnedSession::new(session.clone());
         drop(mixdog_rt::spawn("acp.route.own", mixdog_rt::TaskClass::Work, route_own(session.clone(), incoming, tools, files, on_exit)));
         own.first_answered(&session.preset, &capabilities, &answer).await;
@@ -887,6 +888,11 @@ impl AgentSession {
     /// Records that a prompt (carrying any required conversation handoff) has been sent on this session.
     pub fn mark_handoff_sent(&self) {
         self.handoff_pending.store(false, Ordering::SeqCst);
+    }
+
+    /// Exit token of this session's dedicated `Host::Own` process (`None` for shared or own-server hosts).
+    pub(crate) fn own_connection_exited(&self) -> Option<CancellationToken> {
+        matches!(self.host, Host::Own).then(|| self.connection.exited().clone())
     }
 
     /// Ends the session's own process, closes its dedicated managed server tree via stdin EOF, or takes the session

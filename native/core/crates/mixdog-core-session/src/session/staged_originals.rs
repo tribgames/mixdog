@@ -1,8 +1,9 @@
 //! Originals staged ahead of a message (`thread/stageAttachmentOriginal`): a composer that resized an image for the model
 //! hands the file as picked over first, and the message that follows names it (`originalRef`).
 //!
-//! A stage only publishes the bytes in the shared blob store. Nothing deletes a blob in this release (mixdog-store
-//! FORMAT.md §4.3), so staged bytes need no hold, and no bookkeeping decides what a message holds: a message keeps every
+//! A stage only publishes the bytes in the shared blob store. Phase 1 blob reclamation only deletes unreferenced
+//! store-internal JSON slot blobs and never deletes images or arbitrary uploads (mixdog-store FORMAT.md §4.3), so staged
+//! originals need no hold yet, and no bookkeeping decides what a message holds: a message keeps every
 //! original whose bytes are in the store when it is accepted ([`drop_missing`]), however often it is retried, from
 //! whichever window, and whether or not the same bytes were staged or sent before.
 

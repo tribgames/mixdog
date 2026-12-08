@@ -1,5 +1,6 @@
-//! Nothing deletes a blob (FORMAT.md §4.3): a log rewrite and a purge leave every blob in place. And a session whose
-//! blobs a past census deleted opens and lists as far as its data allows (§4.5).
+//! Phase 1 blob reclamation (FORMAT.md §4.3): a log rewrite deletes no blob directly, and `blob_gc::collect_blobs`
+//! reclaims unreferenced strict JSON slot blobs once the rewrite folder is removed; a session whose blobs are missing
+//! or corrupt still opens and lists as far as its data allows (§4.5).
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test-only file and index checks")]
 
 use std::path::Path;
@@ -207,21 +208,37 @@ impl Env {
     }
 }
 
-/// A rewrite deletes nothing: the blob only the rewritten-away record named stays, and so does the one the new log names.
+/// A rewrite deletes no blob directly; once the rewrite settles (its `sessions-rewrite/<id>` folder is gone),
+/// `blob_gc::collect_blobs` reclaims an unreferenced strict JSON slot blob (`HeaderChange`) while keeping both the
+/// blob the rewritten log still names and untyped JSON blobs (`Run.detail`) that Phase 1 leaves alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rewrite_deletes_no_blob() {
+async fn a_rewrite_leaves_its_unreferenced_slot_blob_for_collection() {
     let env = Env::new();
     let w = env.create("s1", session("s1", None, json!({"title": "t"}))).await;
-    let secret = run("r1", &big("secret 482913"));
-    let gone = secret.blobs()[0].digest.clone();
+    let secret_meta = meta("secret", &big("secret 482913"));
+    let gone_slot = secret_meta.blobs()[0].digest.clone();
+    let secret_run = run("r1", &big("secret 482913"));
+    let untyped_run = secret_run.blobs()[0].digest.clone();
     let change = meta("note", &big("kept change"));
     let kept = change.blobs()[0].digest.clone();
-    let w = env.commit(w, vec![secret, change]).await;
+    let w = env.commit(w, vec![secret_meta, secret_run, change]).await;
     drop(w);
-    // A sensitive rewrite: the run's detail replaced by one that fits inline. The index step after the files.
+    // A sensitive rewrite: the secret meta and run detail are replaced inline. The index step after the files.
     let (data, blobs) = (env.data.clone(), BlobStore::new(&env.data));
     on_lane(move |l| {
         let planned = crate::log_rewrite::plan(l, &data, "s1", &OsIo, &blobs, &mut |record: &Record| match record {
+            Record::Meta(m) => match &m.change {
+                Slot::Inline(c) if c.set.contains_key("secret") => {
+                    let mut m = m.clone();
+                    m.change = Slot::Inline(crate::schema::record::HeaderChange {
+                        set: [("secret".to_owned(), json!("[redacted]"))].into_iter().collect(),
+                        unset: Vec::new(),
+                        patch: std::collections::BTreeMap::new(),
+                    });
+                    Some(Record::Meta(m))
+                }
+                _ => None,
+            },
             Record::Run(r) => {
                 let mut r = r.clone();
                 r.detail = Some(Slot::Inline(json!({"note": "[redacted]"})));
@@ -236,8 +253,16 @@ async fn a_rewrite_deletes_no_blob() {
     .await;
     let rewrite = Rewritten { data: env.data.clone(), session: "s1".into(), dirty: DirtyMark::Clear };
     env.store.reproject(rewrite).await.unwrap();
-    assert!(BlobStore::new(&env.data).path(&gone).is_file(), "the rewrite deletes no blob");
+    // Step 6-8 of the rewrite itself deletes no blob directly.
+    assert!(BlobStore::new(&env.data).path(&gone_slot).is_file(), "the rewrite itself deletes no blob directly");
     assert!(BlobStore::new(&env.data).path(&kept).is_file(), "the change the new log still names stays");
+    // The collector reclaims the unreferenced strict slot blob (`HeaderChange`) and keeps the live and untyped ones.
+    let report = crate::blob_gc::collect_blobs_for_test(&env.data).unwrap();
+    assert!(report.completed());
+    assert_eq!(report.deleted_files, 1);
+    assert!(!BlobStore::new(&env.data).path(&gone_slot).exists(), "collector reclaims unreferenced HeaderChange slot blob");
+    assert!(BlobStore::new(&env.data).path(&kept).is_file(), "the change the new log still names stays");
+    assert!(BlobStore::new(&env.data).path(&untyped_run).is_file(), "Phase 1 conservatively leaves untyped Run.detail JSON alone");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

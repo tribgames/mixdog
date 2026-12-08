@@ -377,7 +377,7 @@ async fn serve(executors: &Arc<Executors>, tokens: LaneTokens, desktop_confirmat
     for line in daemon_log::ready_lines(serving.discovery.rpc_port().unwrap_or(0), std::process::id(), ready_ms) {
         ready_log.log(&line);
     }
-    start_after_ready_tasks(&core, &started, &stop, &sweep_dir, behind, &ready_log);
+    start_after_ready_tasks(&core, &started, &stop, &sweep_dir, tokens.maintenance_io, behind, &ready_log);
     // The report-only stall monitor (LR §5.4): the runtime probe and the lanes' wedge watch. It lives as long as the process serves.
     let _stall_monitor = serving.watch_stalls(executors.clone(), core.stall_description());
     // A stop that arrived on the way is handed over now: the watcher has been live since boot.
@@ -398,6 +398,7 @@ fn start_after_ready_tasks(
     started: &startup::Started,
     stop: &mixdog_rt::CancellationToken,
     sweep_dir: &std::path::Path,
+    maintenance_io: mixdog_rt::MaintenanceIo,
     behind: Option<boot::Behind>,
     ready_log: &daemon_log::DaemonLog,
 ) {
@@ -405,12 +406,13 @@ fn start_after_ready_tasks(
     // lines land after the redirect, stamped, as Node's do.
     // The webhook event queue ticks from here: it takes the proof that startup finished.
     mixdog_rt::spawn("event-pipeline", mixdog_rt::TaskClass::Work, core.event_pipeline().clone().run(started.clone(), stop.clone()));
+    // Blob reclamation shares the migration `behind` gate with sub-agent retention: nothing is reaped while the earlier
+    // version's sessions are still converting.
+    let migration_ready = Arc::new(std::sync::atomic::AtomicBool::new(behind.is_none()));
+    let sweep = core.sweep_store(sweep_dir, stop.clone());
+    sweep.attach_blobs(sweep_store::BlobReaper::new(sweep_dir, maintenance_io, started.ownership().clone(), migration_ready.clone()));
     // Node's idle cleanup starts with the session runtime (`runtime-bootstrap.mjs:97`): first cycle one interval after the start, then every interval; it ends with the run token.
-    mixdog_rt::spawn(
-        "idle-sweep",
-        mixdog_rt::TaskClass::Work,
-        session_sweep::run(started.clone(), core.sweep_store(sweep_dir, stop.clone()), session_sweep::CLEANUP_INTERVAL, stop.clone()),
-    );
+    mixdog_rt::spawn("idle-sweep", mixdog_rt::TaskClass::Work, session_sweep::run(started.clone(), sweep, session_sweep::CLEANUP_INTERVAL, stop.clone()));
     // The sub-agent retention is part of that same cycle in Node (`_retainSubAgents`): same start, same first delay, ended by the stop procedure before the directory shuts down.
     // While the earlier version's sessions convert it would judge a tree by the members converted so far (an old parent before its recently used child): it starts when
     // the conversion has run to its completion marker, and a conversion that ends early leaves it to the start that resumes it.
@@ -438,7 +440,11 @@ fn start_after_ready_tasks(
             },
             {
                 let core = core.clone();
-                move || core.start_sub_agent_retention()
+                let migration_ready = migration_ready.clone();
+                move || {
+                    core.start_sub_agent_retention();
+                    migration_ready.store(true, std::sync::atomic::Ordering::Release);
+                }
             },
         )
     {

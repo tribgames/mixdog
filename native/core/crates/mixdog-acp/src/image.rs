@@ -200,6 +200,10 @@ impl TextFiles for ImageNoReadFiles {
         self.0.folders(path).await
     }
 
+    async fn files(&self, path: AbsPath) -> Result<Vec<String>, String> {
+        self.0.files(path).await
+    }
+
     async fn replace(&self, path: AbsPath, text: String) -> Result<(), String> {
         self.0.replace(path, text).await
     }
@@ -610,6 +614,8 @@ impl AgentImageGen {
         let cwd = sandbox.path().clone();
         let wake: crate::session::Wake = Arc::new(|| {});
         let no_read_files: Arc<dyn TextFiles> = Arc::new(ImageNoReadFiles(self.agents.parts.files.clone()));
+        self.agents.ensure_shared_storage_lock(preset).await;
+        let _open_guard = self.agents.begin_session_open();
         let open_session = async {
             match preset.scope {
                 ProcessScope::PerSession => {
@@ -1034,7 +1040,7 @@ fn session_brain_dir(home: &Path, session_id: &str) -> Option<AbsPath> {
 
 /// Where the sign-in files `sign_in_files` of `home` are as the file system resolves them, one not there yet
 /// included; `None` where one has no place to tell.
-async fn sign_in_places(files: &dyn TextFiles, sign_in_files: &[String], home: &AbsPath) -> Option<Vec<PathBuf>> {
+pub(crate) async fn sign_in_places(files: &dyn TextFiles, sign_in_files: &[String], home: &AbsPath) -> Option<Vec<PathBuf>> {
     let mut places = Vec::with_capacity(sign_in_files.len());
     for rel in sign_in_files {
         places.push(crate::files::resolved(files, AbsPath::new(home.as_path().join(rel))?).await?.0);

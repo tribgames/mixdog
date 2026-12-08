@@ -10,10 +10,22 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::Instant;
 
 use async_trait::async_trait;
+use mixdog_core_api::CoreError;
+use mixdog_core_api::domain::ownership::Ownership;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_session::session::SessionDirectory;
+use mixdog_store::blob_gc::BlobReapReport;
+use mixdog_store::blob_gc::BlobReapSkip;
+use mixdog_store::blob_gc::collect_blobs;
+use mixdog_store::blob_gc::reclaim_work_seq;
 use mixdog_store::sqlite::SqliteStore;
 use mixdog_store::sqlite::listing::RecordStamp;
 use tokio_util::sync::CancellationToken;
@@ -141,17 +153,30 @@ pub struct DirectorySweepStore {
     /// The sweep's shutdown: a delete not yet admitted is refused once it fires.
     cancel: CancellationToken,
     scratch: Option<ScratchReaper>,
+    blobs: OnceLock<BlobReaper>,
+    agent_storage: Option<Arc<crate::acp_tools::AgentStorageReaper>>,
 }
 
 impl DirectorySweepStore {
     pub fn new(rows: Arc<dyn SweepRows>, sessions: Arc<dyn GuardedSessions>, cancel: CancellationToken) -> Self {
-        Self { rows, sessions, cancel, scratch: None }
+        Self { rows, sessions, cancel, scratch: None, blobs: OnceLock::new(), agent_storage: None }
+    }
+
+    /// The store also finishes the reconcile of the agents' session storage a busy start left.
+    pub fn with_agent_storage(mut self, agent_storage: Option<Arc<crate::acp_tools::AgentStorageReaper>>) -> Self {
+        self.agent_storage = agent_storage;
+        self
     }
 
     /// The store also removes the session scratch folders no stored session owns.
     pub fn with_scratch(mut self, scratch: ScratchReaper) -> Self {
         self.scratch = Some(scratch);
         self
+    }
+
+    /// Attaches the blob reaper once the daemon has its migration gate ready.
+    pub fn attach_blobs(&self, blobs: BlobReaper) {
+        let _ = self.blobs.set(blobs);
     }
 }
 
@@ -188,6 +213,16 @@ impl SweepStore for DirectorySweepStore {
         if !removed.is_empty() {
             tracing::debug!(removed = removed.len(), "idle sweep: session scratch folders without a session");
         }
+    }
+
+    async fn reap_blobs(&self) {
+        let Some(blobs) = self.blobs.get() else { return };
+        blobs.reap(&self.cancel).await;
+    }
+
+    async fn reap_agent_storage(&self) {
+        let Some(agent_storage) = &self.agent_storage else { return };
+        agent_storage.reap(&self.cancel).await;
     }
 }
 
@@ -237,6 +272,120 @@ impl ScratchReaper {
             removed
         };
         mixdog_core_base::support::on_lane(self.lane, cancel, job).await.unwrap_or_default()
+    }
+}
+
+/// Minimum interval between completed blob-reap passes when sessions were purged or rewritten.
+const BLOB_REAP_WORK_COOLDOWN: Duration = Duration::from_secs(60 * 60);
+/// Periodic fallback interval when no purges or rewrites occurred (reclaims orphans from failed writes).
+const BLOB_REAP_FALLBACK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Backoff after a scan error or concurrent rewrite/repair aborted a pass.
+const BLOB_REAP_RETRY_BACKOFF: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Default)]
+pub(crate) struct BlobReapPacer {
+    completed: Option<(Instant, u64)>,
+    retry_after: Option<Instant>,
+}
+
+impl BlobReapPacer {
+    pub(crate) fn should_run(&self, now: Instant, work_seq: u64) -> bool {
+        if let Some(until) = self.retry_after
+            && now < until
+        {
+            return false;
+        }
+        let Some((last_at, last_seq)) = self.completed else {
+            // First eligible pass after boot clears any pre-existing backlog.
+            return true;
+        };
+        let elapsed = now.saturating_duration_since(last_at);
+        if work_seq != last_seq { elapsed >= BLOB_REAP_WORK_COOLDOWN } else { elapsed >= BLOB_REAP_FALLBACK_INTERVAL }
+    }
+
+    pub(crate) fn record_completed(&mut self, now: Instant, work_seq: u64) {
+        self.completed = Some((now, work_seq));
+        self.retry_after = None;
+    }
+
+    pub(crate) fn record_backoff(&mut self, now: Instant) {
+        self.retry_after = Some(now + BLOB_REAP_RETRY_BACKOFF);
+    }
+}
+
+/// Reclaims unreferenced Phase 1 JSON slot blobs during the idle sweep under the migration
+/// (`behind` + `complete.json`) and daemon ownership (`daemon-owner.lock`) gates, paced so idle
+/// ticks do not re-scan every five minutes.
+pub struct BlobReaper {
+    data_dir: PathBuf,
+    lane: mixdog_rt::MaintenanceIo,
+    ownership: Arc<dyn Ownership>,
+    migration_ready: Arc<AtomicBool>,
+    pacer: Mutex<BlobReapPacer>,
+}
+
+impl BlobReaper {
+    pub fn new(data_dir: &std::path::Path, lane: mixdog_rt::MaintenanceIo, ownership: Arc<dyn Ownership>, migration_ready: Arc<AtomicBool>) -> Self {
+        Self { data_dir: data_dir.to_path_buf(), lane, ownership, migration_ready, pacer: Mutex::default() }
+    }
+
+    pub async fn reap(&self, cancel: &CancellationToken) -> Option<BlobReapReport> {
+        if cancel.is_cancelled() || !self.migration_ready.load(Ordering::Acquire) {
+            return None;
+        }
+        let now = Instant::now();
+        let work_before = reclaim_work_seq();
+        if !self.pacer.lock().unwrap_or_else(|e| e.into_inner()).should_run(now, work_before) {
+            return None;
+        }
+        let data = self.data_dir.clone();
+        let ownership = self.ownership.clone();
+        let job_cancel = cancel.clone();
+        let outcome = mixdog_core_base::support::on_lane(self.lane, cancel, move |lane| collect_blobs(lane, &data, ownership.as_ref(), &job_cancel)).await;
+        let result = match outcome {
+            Ok(result) => result,
+            Err(CoreError::Cancelled { .. }) => return None,
+            Err(error) => {
+                // Refused (queue full) or lost (lane wedged / shut down / dropped) job: apply the
+                // retry backoff so idle ticks do not hammer the maintenance lane every five minutes.
+                self.pacer.lock().unwrap_or_else(|e| e.into_inner()).record_backoff(Instant::now());
+                tracing::warn!(%error, "idle sweep: blob reap maintenance job did not run");
+                return None;
+            }
+        };
+        match result {
+            Ok(report) => {
+                let finished = Instant::now();
+                let mut pacer = self.pacer.lock().unwrap_or_else(|e| e.into_inner());
+                match report.skipped {
+                    None => {
+                        pacer.record_completed(finished, work_before);
+                        if report.deleted_files > 0 {
+                            tracing::info!(
+                                deleted_files = report.deleted_files,
+                                deleted_bytes = report.deleted_bytes,
+                                skipped_hardlinked = report.skipped_hardlinked,
+                                skipped_non_slot = report.skipped_non_slot,
+                                skipped_active = report.skipped_active,
+                                live_digests = report.live_digests,
+                                "idle sweep: reclaimed unreferenced JSON slot blobs"
+                            );
+                        }
+                    }
+                    Some(BlobReapSkip::ConcurrentMutation) => {
+                        pacer.record_backoff(finished);
+                        tracing::debug!("idle sweep: blob reap deferred (concurrent rewrite or repair)");
+                    }
+                    Some(BlobReapSkip::MigrationIncomplete | BlobReapSkip::OwnershipLost | BlobReapSkip::Cancelled) => {}
+                }
+                Some(report)
+            }
+            Err(error) => {
+                self.pacer.lock().unwrap_or_else(|e| e.into_inner()).record_backoff(Instant::now());
+                tracing::warn!(%error, "idle sweep: blob reap scan failed; deleted nothing");
+                None
+            }
+        }
     }
 }
 
@@ -448,5 +597,73 @@ mod tests {
         let rows = CatalogSweepRows::new(index, data.join("sessions"));
         assert!(rows.rows().await.unwrap().is_empty(), "no log yet: not judged");
         assert_eq!(rows.known_ids().await.unwrap(), ["sess_converting"]);
+    }
+
+    #[test]
+    fn blob_reap_pacer_paces_by_work_cooldown_fallback_and_backoff() {
+        let mut pacer = BlobReapPacer::default();
+        let t0 = Instant::now();
+        assert!(pacer.should_run(t0, 0), "first eligible pass after boot runs");
+
+        pacer.record_completed(t0, 5);
+        assert!(!pacer.should_run(t0 + Duration::from_secs(30 * 60), 5), "idle within 24h fallback");
+        assert!(!pacer.should_run(t0 + Duration::from_secs(30 * 60), 6), "work occurred, still inside 1h cooldown");
+        assert!(pacer.should_run(t0 + BLOB_REAP_WORK_COOLDOWN, 6), "work occurred and 1h cooldown elapsed");
+        assert!(!pacer.should_run(t0 + BLOB_REAP_WORK_COOLDOWN, 5), "no new work: waits for 24h fallback");
+        assert!(pacer.should_run(t0 + BLOB_REAP_FALLBACK_INTERVAL, 5), "24h fallback elapsed");
+
+        pacer.record_backoff(t0 + BLOB_REAP_FALLBACK_INTERVAL);
+        assert!(!pacer.should_run(t0 + BLOB_REAP_FALLBACK_INTERVAL + Duration::from_secs(5 * 60), 7), "inside 15m backoff");
+        assert!(pacer.should_run(t0 + BLOB_REAP_FALLBACK_INTERVAL + BLOB_REAP_RETRY_BACKOFF, 7), "15m backoff elapsed");
+    }
+
+    /// `sweep_once` skips blob reclamation while `migration_ready` is false, runs once it flips true,
+    /// reclaims unreferenced Phase 1 slot blobs, and paces subsequent ticks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sweep_once_reaps_unreferenced_slot_blobs_behind_migration_gate_and_pacer() {
+        use mixdog_core_api::domain::mock::MockOwnership;
+        use mixdog_protocol::INLINE_MAX;
+        use mixdog_rt::testing::tokens;
+        use mixdog_store::blobs::BlobStore;
+        use mixdog_store::blobs::digest_of;
+        use mixdog_store::schema::record::HeaderChange;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().to_path_buf();
+        let blobs = BlobStore::new(&data);
+        let seed_blob = |bytes: &[u8]| {
+            let d = digest_of(bytes);
+            let p = blobs.path(&d);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, bytes).unwrap();
+            d
+        };
+
+        let mut set = serde_json::Map::new();
+        set.insert("k".into(), serde_json::json!("x".repeat(INLINE_MAX + 128)));
+        let bytes = serde_json::to_vec(&HeaderChange { set, unset: Vec::new(), patch: std::collections::BTreeMap::new() }).unwrap();
+        let dead = seed_blob(&bytes);
+
+        let migration_ready = Arc::new(AtomicBool::new(false));
+        let runtime = Arc::new(Runtime::default());
+        let store = store(&runtime, Vec::new());
+        store.attach_blobs(BlobReaper::new(&data, tokens().maintenance_io, Arc::new(MockOwnership::default()), migration_ready.clone()));
+
+        // While migration is still running, sweep_once deletes nothing.
+        sweep_once(&store, NOW).await.unwrap();
+        assert!(blobs.path(&dead).is_file(), "migration gate prevents blob deletion");
+
+        // Once migration finishes, the next sweep_once pass reclaims `dead`.
+        migration_ready.store(true, SeqCst);
+        sweep_once(&store, NOW).await.unwrap();
+        assert!(!blobs.path(&dead).exists(), "unreferenced slot blob reclaimed after migration gate opens");
+
+        // Immediate second tick is paced (does not re-scan every 5 minutes).
+        let mut set2 = serde_json::Map::new();
+        set2.insert("k2".into(), serde_json::json!("y".repeat(INLINE_MAX + 128)));
+        let bytes2 = serde_json::to_vec(&HeaderChange { set: set2, unset: Vec::new(), patch: std::collections::BTreeMap::new() }).unwrap();
+        let dead2 = seed_blob(&bytes2);
+        sweep_once(&store, NOW).await.unwrap();
+        assert!(blobs.path(&dead2).is_file(), "pacer skips immediate back-to-back scan");
     }
 }

@@ -18,6 +18,7 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::Instant;
 
+pub mod acp_sessions;
 #[cfg(test)]
 mod batch_tests;
 mod gate;
@@ -251,9 +252,10 @@ fn open_writer(path: &Path, ddl: Option<&str>) -> Result<Connection, DbError> {
     // The index has one writer in this process, and the data dir one process: a lock this connection meets is a foreign
     // one (a tool's, a test's). It is waited for inside SQLite, where a failed transaction would lose what it held.
     conn.busy_timeout(LOCK_WAIT)?;
-    // Every index a writer opens holds it, a projection's included, so a rebuilt index and a fresh projection have the
-    // same tables.
+    // Every index a writer opens holds these sidecar tables, a projection's included, so a rebuilt index and a fresh
+    // projection have the same tables without bumping `user_version`.
     conn.execute_batch(withheld::WITHHELD_DDL)?;
+    conn.execute_batch(acp_sessions::ACP_SESSIONS_DDL)?;
     Ok(conn)
 }
 
@@ -732,7 +734,8 @@ const PURGEABLE_ALL_SQL: &str = "SELECT id FROM sessions s WHERE deleted = 1
     AND NOT EXISTS (SELECT 1 FROM withheld_sessions w WHERE w.id = s.id) LIMIT 1";
 
 /// The tables holding a session's rows, with their keys: a purge step deletes by key.
-const PURGE_TABLES: [(&str, &str); 19] = [
+const PURGE_TABLES: [(&str, &str); 20] = [
+    ("acp_sessions", "session"),
     ("offload_refs", "source, session"),
     ("offload_known", "session"),
     ("offload_marks", "session"),
@@ -900,6 +903,7 @@ fn upsert_edge(
     write_offload_refs(tx, head)?;
     // A fork whose inherited state is still being computed keeps its row until it is done.
     if crate::message_index::has_pending_view(tx, &head.session)? {
+        acp_sessions::write_acp_session(tx, &head.session, &head.header)?;
         return Ok((0, None));
     }
     let with_incoming = crate::agent_mode::wants_incoming_tail(&head.session);
@@ -908,6 +912,9 @@ fn upsert_edge(
     resolve_archive(&mut row, archive);
     let before = if watch { stored_row(tx, &row.id)? } else { None };
     write_row(tx, &row, dirty, labels)?;
+    // Must follow `write_row`: `acp_sessions_invalidate_*` triggers clear the sidecar row on `sessions` header
+    // upserts so older builds that do not write `acp_sessions` invalidate stale rows automatically.
+    acp_sessions::write_acp_session(tx, &head.session, &head.header)?;
     tx.prepare_cached("DELETE FROM archived_agents WHERE session = ?1")?.execute([&head.session])?;
     for child in crate::archived_agent::children(&head.header) {
         tx.prepare_cached("INSERT INTO archived_agents (session, child) VALUES (?1, ?2)")?.execute([&head.session, &child])?;
@@ -1022,7 +1029,7 @@ type RepairAck = mpsc::Sender<Result<(), DbError>>;
 pub type Committed = std::pin::Pin<Box<dyn Future<Output = Result<(), DbError>> + Send>>;
 
 /// A session whose log a sensitive rewrite replaced (`log_rewrite`'s step 6): its rows to rebuild under `<data>/sessions`.
-/// The rewrite deletes no blob (the ownership ledger's roots change, `log_rewrite::finish`).
+/// The rewrite deletes no blob directly (unreferenced slot blobs become eligible for `blob_gc` after `log_rewrite::finish`).
 pub struct Rewritten {
     pub data: PathBuf,
     pub session: String,
@@ -1072,6 +1079,17 @@ enum Command {
         session: String,
         ordinal: i64,
         sources: Vec<String>,
+        ack: Ack,
+    },
+    /// Backfills `acp_sessions` for existing sessions that lacked a row before the sidecar table existed.
+    BackfillAcpSessions {
+        entries: Vec<(String, Option<(String, String)>)>,
+        ack: Ack,
+    },
+    /// Test support: removes one (`Some(session)`) or all (`None`) rows from `acp_sessions`.
+    #[cfg(any(test, feature = "test-support"))]
+    ClearAcpSessions {
+        session: Option<String>,
         ack: Ack,
     },
     /// A pending row takes the identity of the log that is there now ([`Adopting::arrived`]).
@@ -1543,6 +1561,18 @@ fn apply_small(
         }
         Command::OffloadScan { session, ordinal, sources, ack } => {
             record_offload_scan(tx, &session, ordinal, &sources)?;
+            acks.push(ack);
+        }
+        Command::BackfillAcpSessions { entries, ack } => {
+            acp_sessions::backfill_acp_sessions_on(tx, &entries)?;
+            acks.push(ack);
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        Command::ClearAcpSessions { session, ack } => {
+            match session {
+                Some(id) => tx.prepare_cached("DELETE FROM acp_sessions WHERE session = ?1")?.execute([id])?,
+                None => tx.prepare_cached("DELETE FROM acp_sessions")?.execute([])?,
+            };
             acks.push(ack);
         }
         Command::Arrived { session, log_id, base_session, ack } => {
@@ -2359,6 +2389,7 @@ impl Writer {
             remove_session_dir(lane, &data.join("sessions").join(&session))?;
             while !self.purge_rows(&session, false)? {}
             forget_keys(&self.conn, &session)?;
+            crate::blob_gc::note_reclaimable();
         }
     }
 
@@ -4165,6 +4196,7 @@ impl SqliteStore {
             lane.submit_wait(&CancellationToken::new(), move |lane| remove_session_dir(lane, &dir)).await.map_err(lane_unrun)?.await.map_err(lane_lost)??;
             let id = session.clone();
             self.ask_of(&session, |ack| Command::Purge { session: id, ack }).await?;
+            crate::blob_gc::note_reclaimable();
             purged.push(session);
         }
     }
@@ -5933,6 +5965,236 @@ pub(crate) const ROW_AMENDS_SQL: &str = "SELECT ordinal, file_no, frame_offset, 
      WHERE session = ?1 AND target_ordinal = ?2 AND ordinal < ?3 AND (superseded_rev IS NULL OR superseded_rev >= ?3)
      ORDER BY ordinal ASC";
 
+/// Batched counterpart to [`ROW_AMENDS_SQL`] across a page's amended `target_ordinal`s.
+pub(crate) const BATCH_ROW_AMENDS_SQL: &str = "SELECT target_ordinal, ordinal, file_no, frame_offset, frame_len
+     FROM amends INDEXED BY amends_target
+     WHERE session = ?1
+       AND target_ordinal IN (SELECT value FROM json_each(?2))
+       AND ordinal < ?3 AND (superseded_rev IS NULL OR superseded_rev >= ?3)";
+
+/// Whether session `?1` has any live compaction above `?2` and below `?3`: lets a page skip `BATCH_KEPT_SQL` when
+/// no compaction follows its rows.
+pub(crate) const HAS_COMPACTION_AFTER_SQL: &str = "SELECT 1 FROM compactions
+     WHERE session = ?1 AND ordinal > ?2 AND ordinal < ?3
+       AND (superseded_rev IS NULL OR superseded_rev >= ?3)
+     LIMIT 1";
+
+/// Batched counterpart to [`KEPT_SQL`] across a page's model-message `iid`s. The join order is fixed (`CROSS JOIN`):
+/// left to itself the planner starts from the compactions, and probes each one after the page for each of its rows.
+pub(crate) const BATCH_KEPT_SQL: &str = "SELECT m.iid, c.ordinal, c.file_no, c.frame_offset, c.frame_len, m.idx
+     FROM message_rows m INDEXED BY message_rows_iid
+     CROSS JOIN compactions c ON c.session = m.session AND c.ordinal = m.ordinal
+     WHERE m.session = ?1
+       AND m.iid IN (SELECT value FROM json_each(?2))
+       AND m.ordinal > ?3 AND m.ordinal < ?4 AND m.ver = m.ordinal
+       AND (m.superseded_rev IS NULL OR m.superseded_rev >= ?4)
+       AND (c.superseded_rev IS NULL OR c.superseded_rev >= ?4)";
+
+/// Batched counterpart to [`MODEL_SWITCHES_SQL`] over one page's `[?2, ?3]` anchor-ordinal range, in index order.
+pub(crate) const BATCH_MODEL_SWITCHES_SQL: &str = "SELECT anchor_ordinal, anchor_iid, provider, model_id, at
+     FROM model_switches INDEXED BY model_switches_anchor
+     WHERE session = ?1 AND anchor_ordinal >= ?2 AND anchor_ordinal <= ?3 AND ordinal < ?4
+     ORDER BY anchor_ordinal, ordinal";
+
+struct RawHistoryRow {
+    ordinal: u64,
+    iid: String,
+    turn: Option<String>,
+    form: Form,
+    model: bool,
+    pos: FramePos,
+    frame_len: u64,
+    amend: Option<(FramePos, u64)>,
+    facets: Option<crate::message_facets::Facets>,
+    end: Option<TurnEndForm>,
+}
+
+enum PendingUnit {
+    Boundary(Divider),
+    Item(RawHistoryRow),
+}
+
+fn raw_history_row(r: &rusqlite::Row<'_>, frame: RowFrame) -> rusqlite::Result<RawHistoryRow> {
+    let (frame_len, amend) = frame;
+    let ordinal = r.get::<_, i64>(0)? as u64;
+    let iid: String = r.get(1)?;
+    let turn: Option<String> = r.get(2)?;
+    let form = if r.get::<_, i64>(3)? == 1 { Form::Display } else { Form::Message };
+    let model: bool = r.get(4)?;
+    let pos = FramePos { ordinal, file_no: r.get(5)?, offset: r.get::<_, i64>(6)? as u64 };
+    let facets: Option<String> = r.get(12)?;
+    let facets = if model && form == Form::Message { facets.and_then(|f| serde_json::from_str::<crate::message_facets::Facets>(&f).ok()) } else { None };
+    let end = (r.get::<_, i64>(13)? == 1).then_some(TurnEndForm::Display);
+    Ok(RawHistoryRow { ordinal, iid, turn, form, model, pos, frame_len, amend, facets, end })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hydrate_page_units(
+    c: &Connection,
+    lineage: &[LineageLevel],
+    level: usize,
+    floor: i64,
+    bound: i64,
+    compactions: &mut crate::archive_index::Compactions<'_>,
+    pending: Vec<PendingUnit>,
+    out: &mut Vec<UnitRow>,
+) -> Result<(), DbError> {
+    let mut min_ord = u64::MAX;
+    let mut max_ord = 0u64;
+    let mut has_items = false;
+    let mut min_model_ord = u64::MAX;
+    let mut amend_ordinals: Vec<i64> = Vec::new();
+    let mut verdicts: HashMap<usize, crate::archive_index::Verdict> = HashMap::new();
+    let mut kept_by_iid: HashMap<String, Vec<KeptCopy>> = HashMap::new();
+
+    let session = &lineage[level].session;
+    {
+        let mut model_iids: Vec<&str> = Vec::new();
+        let mut seen_model_iids: HashSet<&str> = HashSet::new();
+        let mut verdict_items: Vec<(usize, u64, &str, &crate::message_facets::Facets)> = Vec::new();
+
+        for (idx, unit) in pending.iter().enumerate() {
+            let PendingUnit::Item(row) = unit else { continue };
+            has_items = true;
+            min_ord = min_ord.min(row.ordinal);
+            max_ord = max_ord.max(row.ordinal);
+            if row.model && row.form == Form::Message {
+                min_model_ord = min_model_ord.min(row.ordinal);
+                if seen_model_iids.insert(row.iid.as_str()) {
+                    model_iids.push(row.iid.as_str());
+                }
+                if let Some(facets) = row.facets.as_ref() {
+                    verdict_items.push((idx, row.ordinal, row.iid.as_str(), facets));
+                }
+            }
+            if row.amend.is_some() {
+                amend_ordinals.push(clamp_i64(row.ordinal));
+            }
+        }
+
+        if has_items {
+            if !verdict_items.is_empty() {
+                let batch_args: Vec<(u64, &str, &crate::message_facets::Facets)> =
+                    verdict_items.iter().map(|&(_, ord, iid, facets)| (ord, iid, facets)).collect();
+                let resolved = compactions.verdicts_batch(level, &batch_args)?;
+                for ((idx, _, _, _), verdict) in verdict_items.into_iter().zip(resolved) {
+                    verdicts.insert(idx, verdict);
+                }
+            }
+
+            if !model_iids.is_empty() {
+                let has_compaction =
+                    c.prepare_cached(HAS_COMPACTION_AFTER_SQL)?.query_row(params![session, clamp_i64(min_model_ord), floor], |_| Ok(())).optional()?.is_some();
+                if has_compaction {
+                    let iids_json = serde_json::to_string(&model_iids).expect("strings serialize");
+                    let mut stmt = c.prepare_cached(BATCH_KEPT_SQL)?;
+                    let mut rows = stmt.query(params![session, iids_json, clamp_i64(min_model_ord), floor])?;
+                    while let Some(k) = rows.next()? {
+                        let iid: String = k.get(0)?;
+                        kept_by_iid.entry(iid).or_default().push(KeptCopy {
+                            compaction: FramePos { ordinal: k.get::<_, i64>(1)? as u64, file_no: k.get(2)?, offset: k.get::<_, i64>(3)? as u64 },
+                            frame_len: k.get::<_, i64>(4)? as u64,
+                            idx: k.get(5)?,
+                        });
+                    }
+                    for copies in kept_by_iid.values_mut() {
+                        copies.sort_by_key(|copy| copy.compaction.ordinal);
+                    }
+                }
+            }
+        }
+    }
+
+    if !has_items {
+        for unit in pending {
+            if let PendingUnit::Boundary(mark) = unit {
+                out.push(UnitRow::Boundary(mark));
+            }
+        }
+        return Ok(());
+    }
+
+    let mut switches_by_anchor: HashMap<(u64, String), Vec<ModelSwitchEntry>> = HashMap::new();
+    for holder in lineage[..=level].iter().rev() {
+        let end = holder.end.map_or(i64::MAX, |e| e as i64);
+        let mut stmt = c.prepare_cached(BATCH_MODEL_SWITCHES_SQL)?;
+        let mut rows = stmt.query(params![holder.session, clamp_i64(min_ord), clamp_i64(max_ord), end])?;
+        while let Some(s) = rows.next()? {
+            let anchor_ordinal = s.get::<_, i64>(0)? as u64;
+            let anchor_iid: String = s.get(1)?;
+            switches_by_anchor.entry((anchor_ordinal, anchor_iid)).or_default().push(ModelSwitchEntry {
+                provider: s.get(2)?,
+                model_id: s.get(3)?,
+                at: s.get(4)?,
+            });
+        }
+    }
+
+    let mut amends_by_target: HashMap<u64, Vec<(FramePos, u64)>> = HashMap::new();
+    if amend_ordinals.len() == 1 {
+        let target = amend_ordinals[0];
+        let mut stmt = c.prepare_cached(ROW_AMENDS_SQL)?;
+        let mut rows = stmt.query(params![session, target, bound])?;
+        let mut list = Vec::new();
+        while let Some(a) = rows.next()? {
+            list.push((FramePos { ordinal: a.get::<_, i64>(0)? as u64, file_no: a.get(1)?, offset: a.get::<_, i64>(2)? as u64 }, a.get::<_, i64>(3)? as u64));
+        }
+        amends_by_target.insert(target as u64, list);
+    } else if amend_ordinals.len() > 1 {
+        let targets_json = serde_json::to_string(&amend_ordinals).expect("ordinals serialize");
+        let mut stmt = c.prepare_cached(BATCH_ROW_AMENDS_SQL)?;
+        let mut rows = stmt.query(params![session, targets_json, bound])?;
+        while let Some(a) = rows.next()? {
+            let target = a.get::<_, i64>(0)? as u64;
+            amends_by_target
+                .entry(target)
+                .or_default()
+                .push((FramePos { ordinal: a.get::<_, i64>(1)? as u64, file_no: a.get(2)?, offset: a.get::<_, i64>(3)? as u64 }, a.get::<_, i64>(4)? as u64));
+        }
+        for list in amends_by_target.values_mut() {
+            list.sort_by_key(|(pos, _)| pos.ordinal);
+        }
+    }
+
+    for (idx, unit) in pending.into_iter().enumerate() {
+        match unit {
+            PendingUnit::Boundary(mark) => out.push(UnitRow::Boundary(mark)),
+            PendingUnit::Item(row) => {
+                let verdict = verdicts.remove(&idx).unwrap_or_default();
+                let kept = if row.model && row.form == Form::Message {
+                    kept_by_iid
+                        .get(&row.iid)
+                        .map(|copies| copies.iter().filter(|copy| copy.compaction.ordinal > row.ordinal).cloned().collect())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let model_switches = switches_by_anchor.remove(&(row.ordinal, row.iid.clone())).unwrap_or_default();
+                let amends = amends_by_target.remove(&row.ordinal).unwrap_or_default();
+                out.push(UnitRow::Item(HistoryRow {
+                    session: session.clone(),
+                    ordinal: row.ordinal,
+                    iid: row.iid,
+                    turn: row.turn,
+                    form: row.form,
+                    model: row.model,
+                    pos: row.pos,
+                    frame_len: row.frame_len,
+                    amend: row.amend,
+                    amends,
+                    archived: verdict.archived,
+                    dropped_text: verdict.text,
+                    dropped_calls: verdict.calls,
+                    kept,
+                    model_switches,
+                    end: row.end,
+                }));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The history row of a `PAGE_SQL` row of `lineage[level]`; `frame` is its frame's length and live amend as read, at the
 /// amend version bound `bound`.
 #[allow(clippy::too_many_arguments)]
@@ -6031,6 +6293,8 @@ fn unit_page_on(
     limit: usize,
     boundaries: bool,
 ) -> Result<(Vec<UnitRow>, Option<PageCursor>), DbError> {
+    let own = read_snapshot(c)?;
+    let c: &Connection = own.as_deref().unwrap_or(c);
     let rev = history_rev_on(c, lineage)?;
     let mut cur = match cursor {
         Some(c) if c.history_rev != rev => return Err(DbError::CursorStale),
@@ -6043,37 +6307,40 @@ fn unit_page_on(
     while cur.level < lineage.len() && out.len() < limit {
         let level = &lineage[cur.level];
         let (before, floor) = level_bounds(lineage, cut, cur.level, cur.before);
+        let bound = amend_bound(lineage, cut, cur.level);
         let want = (limit - out.len()) as i64;
         let marks = if boundaries { boundaries_on(c, lineage, cur.level, (0, clamp_i64(before)), floor, want, true)? } else { Vec::new() };
         let marks_full = marks.len() as i64 == want;
         let mut marks = marks.into_iter().peekable();
         let mut stmt = c.prepare_cached(PAGE_SQL)?;
-        let mut rows = stmt.query(params![level.session, clamp_i64(before), floor, want, amend_bound(lineage, cut, cur.level)])?;
+        let mut rows = stmt.query(params![level.session, clamp_i64(before), floor, want, bound])?;
         let mut got = 0;
         let mut stopped = false;
+        let mut pending = Vec::new();
         while let Some(r) = rows.next()? {
             got += 1;
             #[cfg(any(test, feature = "test-support"))]
             crate::read_count::add(&lineage[0].session, 1);
             let ordinal = r.get::<_, i64>(0)? as u64;
             // The boundaries newer than the row come before it.
-            while out.len() < limit
+            while out.len() + pending.len() < limit
                 && let Some(mark) = marks.next_if(|mark| mark.pos.ordinal > ordinal)
             {
                 cur.before = mark.pos.ordinal;
-                out.push(UnitRow::Boundary(mark));
+                pending.push(PendingUnit::Boundary(mark));
             }
             let (frame, cost) = row_frame(r)?;
-            if out.len() >= limit || (!out.is_empty() && bytes + cost > PAGE_MAX_BYTES) {
+            if out.len() + pending.len() >= limit || (!(out.is_empty() && pending.is_empty()) && bytes + cost > PAGE_MAX_BYTES) {
                 stopped = true;
                 break;
             }
             bytes += cost;
-            let row = history_row(c, lineage, cur.level, floor, amend_bound(lineage, cut, cur.level), &mut compactions, r, frame)?;
-            cur.before = row.ordinal;
-            out.push(UnitRow::Item(row));
+            let raw = raw_history_row(r, frame)?;
+            cur.before = raw.ordinal;
+            pending.push(PendingUnit::Item(raw));
         }
         drop(rows);
+        hydrate_page_units(c, lineage, cur.level, floor, bound, &mut compactions, pending, &mut out)?;
         if stopped {
             break;
         }
@@ -6178,6 +6445,8 @@ fn unit_page_after_on(
     limit: usize,
     boundaries: bool,
 ) -> Result<(Vec<UnitRow>, Option<AfterCursor>), DbError> {
+    let own = read_snapshot(c)?;
+    let c: &Connection = own.as_deref().unwrap_or(c);
     let rev = history_rev_on(c, lineage)?;
     let mut cur = match cursor {
         Some(c) if c.history_rev != rev => return Err(DbError::CursorStale),
@@ -6191,37 +6460,40 @@ fn unit_page_after_on(
     while left && out.len() < limit {
         let level = &lineage[cur.level];
         let (before, floor) = level_bounds(lineage, cut, cur.level, u64::MAX);
+        let bound = amend_bound(lineage, cut, cur.level);
         let want = (limit - out.len()) as i64;
         let marks = if boundaries { boundaries_on(c, lineage, cur.level, (clamp_i64(cur.from), clamp_i64(before)), floor, want, false)? } else { Vec::new() };
         let marks_full = marks.len() as i64 == want;
         let mut marks = marks.into_iter().peekable();
         let mut stmt = c.prepare_cached(PAGE_AFTER_SQL)?;
-        let mut rows = stmt.query(params![level.session, clamp_i64(before), floor, want, clamp_i64(cur.from), amend_bound(lineage, cut, cur.level)])?;
+        let mut rows = stmt.query(params![level.session, clamp_i64(before), floor, want, clamp_i64(cur.from), bound])?;
         let mut got = 0;
         let mut stopped = false;
+        let mut pending = Vec::new();
         while let Some(r) = rows.next()? {
             got += 1;
             #[cfg(any(test, feature = "test-support"))]
             crate::read_count::add(&lineage[0].session, 1);
             let ordinal = r.get::<_, i64>(0)? as u64;
             // The boundaries older than the row come before it.
-            while out.len() < limit
+            while out.len() + pending.len() < limit
                 && let Some(mark) = marks.next_if(|mark| mark.pos.ordinal < ordinal)
             {
                 cur.from = mark.pos.ordinal + 1;
-                out.push(UnitRow::Boundary(mark));
+                pending.push(PendingUnit::Boundary(mark));
             }
             let (frame, cost) = row_frame(r)?;
-            if out.len() >= limit || (!out.is_empty() && bytes + cost > PAGE_MAX_BYTES) {
+            if out.len() + pending.len() >= limit || (!(out.is_empty() && pending.is_empty()) && bytes + cost > PAGE_MAX_BYTES) {
                 stopped = true;
                 break;
             }
             bytes += cost;
-            let row = history_row(c, lineage, cur.level, floor, amend_bound(lineage, cut, cur.level), &mut compactions, r, frame)?;
-            cur.from = row.ordinal + 1;
-            out.push(UnitRow::Item(row));
+            let raw = raw_history_row(r, frame)?;
+            cur.from = raw.ordinal + 1;
+            pending.push(PendingUnit::Item(raw));
         }
         drop(rows);
+        hydrate_page_units(c, lineage, cur.level, floor, bound, &mut compactions, pending, &mut out)?;
         if stopped {
             break;
         }

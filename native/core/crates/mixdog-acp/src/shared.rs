@@ -287,6 +287,25 @@ fn named_id(message: &Incoming) -> Option<&str> {
 }
 
 impl SharedServer {
+    pub(crate) fn preset(&self) -> &str {
+        &self.preset
+    }
+
+    /// Collects live and reopening session ids on this shared server into `out`.
+    /// Returns `true` when an open (`opening > 0`) is in flight whose assigned session id may not yet be known.
+    pub(crate) fn live_session_ids(&self, out: &mut HashSet<String>) -> bool {
+        let state = lock(&self.state);
+        for (id, weak) in &state.sessions {
+            if weak.upgrade().is_some_and(|session| !session.gone.is_cancelled()) {
+                out.insert(id.clone());
+            }
+        }
+        for id in state.asked.values().flatten() {
+            out.insert(id.clone());
+        }
+        state.opening > 0
+    }
+
     /// Starts `preset`'s server from `program` in a temporary folder of its own, and has it answer `initialize`; `None` for
     /// a start `stop` ended first, whose server is closed as the end of its input closes it.
     async fn start(agents: &Arc<Agents>, preset: &AgentPreset, program: &Program, stop: &CancellationToken) -> Result<Option<Arc<Self>>, Fault> {
@@ -729,6 +748,8 @@ impl Agents {
     /// needs the server meanwhile waits for. The lease, an open's, holds the server open until the session is registered
     /// with it. The returned boolean is `true` when the lease came from an already-running shared server.
     pub(crate) async fn shared_server(self: &Arc<Self>, preset: &AgentPreset, program: &Program) -> Result<(Lease, bool), Fault> {
+        self.ensure_shared_storage_lock(preset).await;
+        let _open_guard = self.begin_session_open();
         loop {
             let mut started = {
                 let mut shared = lock(&self.shared);
@@ -1102,6 +1123,7 @@ impl Agents {
                 for stop in finished {
                     let _ = stop.await;
                 }
+                lock(&self.shared_storage_locks).clear();
                 return;
             }
             for done in pending {

@@ -94,7 +94,7 @@ fn launch(config: &EmbedConfig) -> Result<HostLaunch> {
 
 struct Inner {
     pipes: Pipes,
-    exchange: Mutex<()>,
+    exchange: Arc<tokio::sync::Semaphore>,
     device: &'static str,
     model_id: String,
     dtype: String,
@@ -159,7 +159,7 @@ impl Embedder {
             Ok(Self {
                 inner: Arc::new(Inner {
                     pipes,
-                    exchange: Mutex::new(()),
+                    exchange: Arc::new(tokio::sync::Semaphore::new(1)),
                     device: match device.as_str() {
                         "cpu" => "cpu",
                         "dml" => "dml",
@@ -208,10 +208,13 @@ impl Embedder {
     }
 
     pub async fn embed(&self, text: &str, input_type: InputType) -> Result<Arc<Vec<f32>>> {
+        // Serialize per-host exchanges asynchronously before claiming a CPU-bulk worker; move the permit
+        // into the lane job so dropping this future cannot release the pipe while an exchange is in flight.
+        let permit = Arc::clone(&self.inner.exchange).acquire_owned().await.map_err(|_| error("exchange semaphore closed"))?;
         let request = Request { text: text.to_owned(), query: input_type == InputType::Query };
         let this = self.clone();
         run_pipe_job(self.inner.lane, move || {
-            let _exchange = this.inner.exchange.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _permit = permit;
             // A host that never answers would hold the exchange for good: the alarm ends the host, which ends the wait below.
             // The alarm kills only the exchange it was armed for: the check and the kill are one step under `armed`, which the exchange's end also takes,
             // so a callback already dispatched when the reply returns finds another identity (or none) and does nothing.

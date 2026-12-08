@@ -13,9 +13,21 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, params};
 
-use crate::compaction_view::{ArchiveRow, ArchivedRows, DropMode, Dropped, IdSets};
+use crate::compaction_view::{ArchiveRow, ArchivedRows, DropMode, Dropped, IdSets, Identities};
 use crate::message_facets::Facets;
 use crate::sqlite::LineageLevel;
+
+struct RefIds<'a>(&'a IdSets);
+
+impl Identities for RefIds<'_> {
+    fn has_message(&self, id: &str) -> bool {
+        self.0.messages.contains(id)
+    }
+
+    fn has_call(&self, id: &str) -> bool {
+        self.0.calls.contains(id)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Compaction {
@@ -37,6 +49,19 @@ pub struct Verdict {
 
 /// Whether `iid` is an entry of the replacement of the compaction at `ordinal` of `session`: a row it kept.
 const KEPT_ENTRY_SQL: &str = "SELECT EXISTS (SELECT 1 FROM message_rows WHERE session = ?1 AND ordinal = ?2 AND ver = ordinal AND iid = ?3)";
+
+/// Batched counterpart to [`KEPT_ENTRY_SQL`] for one session across a page's `iids`: every replacement entry of theirs
+/// from the compaction at `?3` on. It walks the copies those rows have, not each compaction for each row.
+pub(crate) const BATCH_KEPT_ENTRY_SQL: &str = "SELECT m.ordinal, m.iid
+     FROM message_rows m INDEXED BY message_rows_iid
+     WHERE m.session = ?1
+       AND m.iid IN (SELECT value FROM json_each(?2))
+       AND m.ordinal >= ?3
+       AND m.ver = m.ordinal";
+
+/// Batched `compaction_dropped` lookup for one session and kind (`0` message id, `1` call id).
+pub(crate) const BATCH_DROPPED_SQL: &str = "SELECT id, ordinal FROM compaction_dropped
+     WHERE session = ?1 AND kind = ?2 AND id IN (SELECT value FROM json_each(?3))";
 
 /// The ordinal bound of rows of lineage level `i` for a reader with `cut`.
 pub(crate) fn level_bound(lineage: &[LineageLevel], cut: Option<u64>, i: usize) -> i64 {
@@ -141,6 +166,17 @@ impl<'a> Compactions<'a> {
         Ok(hits)
     }
 
+    /// Pre-loads all live compactions applying to rows at or above `min_ordinal` of `level`, so subsequent
+    /// per-row lookups on the page hit memory instead of stepping `compactions` back one row at a time.
+    pub fn prefetch(&mut self, level: usize, min_ordinal: u64) -> rusqlite::Result<()> {
+        let above = min_ordinal.min(i64::MAX as u64) as i64;
+        for j in 0..=level {
+            let floor = if j == level { above } else { -1 };
+            let _ = self.level(j, floor)?;
+        }
+        Ok(())
+    }
+
     /// The verdict for the model message row `iid` at `ordinal` of lineage level `level`.
     pub fn verdict(&mut self, level: usize, ordinal: u64, iid: &str, facets: &Facets) -> rusqlite::Result<Verdict> {
         let parts = facets.rows(iid);
@@ -165,7 +201,7 @@ impl<'a> Compactions<'a> {
             let hits = self.dropped_by_ids(&ids, iid, facets, parts.text.is_some())?;
             for comp in &ids {
                 let Some(sets) = hits.get(&(comp.session_level, comp.ordinal)) else { continue };
-                let rows = |row: &ArchiveRow| ArchivedRows::new(Dropped::Ids(sets.clone())).archived(row);
+                let rows = |row: &ArchiveRow| ArchivedRows::new(Dropped::Ids(RefIds(sets))).archived(row);
                 if let Some(row) = &parts.text {
                     text |= rows(row);
                 }
@@ -177,5 +213,137 @@ impl<'a> Compactions<'a> {
         let archived = (parts.text.is_none() || text) && calls.iter().all(|d| *d);
         let dropped_calls = facets.calls.iter().zip(&calls).filter(|(_, d)| **d).map(|(id, _)| id.clone()).collect();
         Ok(Verdict { archived, text, calls: dropped_calls })
+    }
+
+    /// Batched [`Self::verdict`] across a page's model message rows at `level`: prefetches the level's
+    /// compactions once and resolves `DropMode::All` kept entries and `DropMode::Ids` dropped sets in
+    /// batched queries instead of per-row queries.
+    pub fn verdicts_batch(&mut self, level: usize, rows: &[(u64, &str, &Facets)]) -> rusqlite::Result<Vec<Verdict>> {
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let min_ordinal = rows.iter().map(|(ord, _, _)| *ord).min().unwrap_or(0);
+        self.prefetch(level, min_ordinal)?;
+
+        let mut per_row: Vec<(Vec<Compaction>, Vec<Compaction>)> = Vec::with_capacity(rows.len());
+        let mut all_iids: Vec<&str> = Vec::new();
+        let mut seen_all_iids: HashSet<&str> = HashSet::new();
+        let mut all_comps_by_level: HashMap<usize, Vec<i64>> = HashMap::new();
+        let mut seen_all_comps: HashSet<(usize, u64)> = HashSet::new();
+        let clamp = |v: u64| v.min(i64::MAX as u64) as i64;
+
+        for &(ordinal, iid, _) in rows {
+            let (all, ids) = self.later_than(level, ordinal)?;
+            if !all.is_empty() {
+                if seen_all_iids.insert(iid) {
+                    all_iids.push(iid);
+                }
+                for comp in &all {
+                    if seen_all_comps.insert((comp.session_level, comp.ordinal)) {
+                        all_comps_by_level.entry(comp.session_level).or_default().push(clamp(comp.ordinal));
+                    }
+                }
+            }
+            per_row.push((all, ids));
+        }
+
+        let mut kept_entries: HashMap<(usize, u64), HashSet<String>> = HashMap::new();
+        if !all_iids.is_empty() {
+            let iids_json = serde_json::to_string(&all_iids).expect("strings serialize");
+            for (comp_level, comp_ordinals) in all_comps_by_level {
+                let first = comp_ordinals.iter().copied().min().unwrap_or(0);
+                let mut stmt = self.c.prepare_cached(BATCH_KEPT_ENTRY_SQL)?;
+                let mut found = stmt.query(params![self.lineage[comp_level].session, iids_json, first])?;
+                while let Some(r) = found.next()? {
+                    let ord = r.get::<_, i64>(0)? as u64;
+                    let iid: String = r.get(1)?;
+                    kept_entries.entry((comp_level, ord)).or_default().insert(iid);
+                }
+            }
+        }
+
+        let mut parts_list = Vec::with_capacity(rows.len());
+        let mut everything_flags = Vec::with_capacity(rows.len());
+        let mut id_sessions: HashSet<usize> = HashSet::new();
+        let mut msg_ids: Vec<&str> = Vec::new();
+        let mut seen_msg_ids: HashSet<&str> = HashSet::new();
+        let mut call_ids: Vec<&str> = Vec::new();
+        let mut seen_call_ids: HashSet<&str> = HashSet::new();
+
+        for (&(_, iid, facets), (all, ids)) in rows.iter().zip(&per_row) {
+            let parts = facets.rows(iid);
+            let everything = all.iter().any(|comp| !kept_entries.get(&(comp.session_level, comp.ordinal)).is_some_and(|kept| kept.contains(iid)));
+            if !everything && !ids.is_empty() {
+                for comp in ids {
+                    id_sessions.insert(comp.session_level);
+                }
+                if parts.text.is_some() {
+                    let mid = facets.id_of(iid);
+                    if seen_msg_ids.insert(mid) {
+                        msg_ids.push(mid);
+                    }
+                }
+                for cid in &facets.calls {
+                    if seen_call_ids.insert(cid.as_str()) {
+                        call_ids.push(cid.as_str());
+                    }
+                }
+            }
+            parts_list.push(parts);
+            everything_flags.push(everything);
+        }
+
+        let mut hits: HashMap<(usize, u64), IdSets> = HashMap::new();
+        if !id_sessions.is_empty() {
+            if !msg_ids.is_empty() {
+                let msg_json = serde_json::to_string(&msg_ids).expect("strings serialize");
+                for &j in &id_sessions {
+                    let mut stmt = self.c.prepare_cached(BATCH_DROPPED_SQL)?;
+                    let mut found = stmt.query(params![self.lineage[j].session, 0i64, msg_json])?;
+                    while let Some(r) = found.next()? {
+                        let id: String = r.get(0)?;
+                        let ord = r.get::<_, i64>(1)? as u64;
+                        hits.entry((j, ord)).or_default().messages.insert(id);
+                    }
+                }
+            }
+            if !call_ids.is_empty() {
+                let call_json = serde_json::to_string(&call_ids).expect("strings serialize");
+                for &j in &id_sessions {
+                    let mut stmt = self.c.prepare_cached(BATCH_DROPPED_SQL)?;
+                    let mut found = stmt.query(params![self.lineage[j].session, 1i64, call_json])?;
+                    while let Some(r) = found.next()? {
+                        let id: String = r.get(0)?;
+                        let ord = r.get::<_, i64>(1)? as u64;
+                        hits.entry((j, ord)).or_default().calls.insert(id);
+                    }
+                }
+            }
+        }
+
+        let mut out = Vec::with_capacity(rows.len());
+        for (((&(_, _, facets), parts), everything), (_, ids)) in rows.iter().zip(parts_list).zip(everything_flags).zip(per_row) {
+            let mut text = false;
+            let mut calls = vec![false; parts.calls.len()];
+            if everything {
+                text = parts.text.is_some();
+                calls.iter_mut().for_each(|d| *d = true);
+            } else if !ids.is_empty() {
+                for comp in &ids {
+                    let Some(sets) = hits.get(&(comp.session_level, comp.ordinal)) else { continue };
+                    let rows_fn = |row: &ArchiveRow| ArchivedRows::new(Dropped::Ids(RefIds(sets))).archived(row);
+                    if let Some(row) = &parts.text {
+                        text |= rows_fn(row);
+                    }
+                    for (done, row) in calls.iter_mut().zip(&parts.calls) {
+                        *done |= rows_fn(row);
+                    }
+                }
+            }
+            let archived = (parts.text.is_none() || text) && calls.iter().all(|d| *d);
+            let dropped_calls = facets.calls.iter().zip(&calls).filter(|(_, d)| **d).map(|(id, _)| id.clone()).collect();
+            out.push(Verdict { archived, text, calls: dropped_calls });
+        }
+        Ok(out)
     }
 }
