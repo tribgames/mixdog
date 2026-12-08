@@ -3482,7 +3482,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     #[cfg(test)]
     let (acp_reconcile_tx, acp_storage_reconcile) = tokio::sync::watch::channel(b.acp_data_dir.is_some());
     // A core borrowing another's agent home (`mixdog exec`) never reconciles it.
-    let acp_storage = b.acp_data_dir.is_none().then(|| {
+    let acp_storage = (crate::acp_tools::DELETES_STORED_DATA && b.acp_data_dir.is_none()).then(|| {
         Arc::new(crate::acp_tools::AgentStorageReaper::new(acp_agents.clone(), catalog_index.clone(), blobs.clone(), &b.data_dir, b.tokens.maintenance_io))
     });
     if catalog_index.rebuilding() || catalog_index.owes_projection() {

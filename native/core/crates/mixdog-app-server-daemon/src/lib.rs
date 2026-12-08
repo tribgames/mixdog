@@ -410,7 +410,9 @@ fn start_after_ready_tasks(
     // version's sessions are still converting.
     let migration_ready = Arc::new(std::sync::atomic::AtomicBool::new(behind.is_none()));
     let sweep = core.sweep_store(sweep_dir, stop.clone());
-    sweep.attach_blobs(sweep_store::BlobReaper::new(sweep_dir, maintenance_io, started.ownership().clone(), migration_ready.clone()));
+    if acp_tools::DELETES_STORED_DATA {
+        sweep.attach_blobs(sweep_store::BlobReaper::new(sweep_dir, maintenance_io, started.ownership().clone(), migration_ready.clone()));
+    }
     // Node's idle cleanup starts with the session runtime (`runtime-bootstrap.mjs:97`): first cycle one interval after the start, then every interval; it ends with the run token.
     mixdog_rt::spawn("idle-sweep", mixdog_rt::TaskClass::Work, session_sweep::run(started.clone(), sweep, session_sweep::CLEANUP_INTERVAL, stop.clone()));
     // The sub-agent retention is part of that same cycle in Node (`_retainSubAgents`): same start, same first delay, ended by the stop procedure before the directory shuts down.

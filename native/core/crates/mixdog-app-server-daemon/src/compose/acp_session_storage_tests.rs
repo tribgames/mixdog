@@ -385,7 +385,16 @@ fn storage_busy_at_the_start_is_reconciled_by_the_idle_sweep() {
         assert_agent_session_exists(&host_acp_data, id_unowned, true);
 
         stop_core(exec_core).await;
-        daemon.real.sweep_store(&host_data, mixdog_rt::CancellationToken::new()).reap_agent_storage().await;
+        let sweep = daemon.real.sweep_store(&host_data, mixdog_rt::CancellationToken::new());
+        // A pass the catalog cannot answer whole (a loaded session's row is incomplete) leaves the reconcile owed too.
+        let open = ThreadId::from("sess_open");
+        let header = json!({ "cwd": dir.path().to_string_lossy() }).as_object().cloned().unwrap();
+        daemon.real.directory.create_with_id(open.clone(), header, json!({})).await.expect("create sess_open");
+        sweep.reap_agent_storage().await;
+        assert_agent_session_exists(&host_acp_data, id_unowned, true);
+        daemon.real.directory.release(&open).await;
+        daemon.real.directory.unload_settled(&open).await;
+        sweep.reap_agent_storage().await;
         assert_agent_session_exists(&host_acp_data, id_unowned, false);
 
         stop_core(daemon).await;

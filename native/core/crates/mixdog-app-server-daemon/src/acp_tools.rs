@@ -425,6 +425,12 @@ impl Attachments for Stored {
     }
 }
 
+/// Whether this core deletes stored data on its own: an agent's session files (at a session's delete, at the start and
+/// in the idle sweep) and unreferenced JSON slot blobs. Off in a shipped core until what decides ownership is closed
+/// against a catalog still converting, a damaged header read, an agent session two threads name, and an upload whose
+/// bytes have a slot's shape; the tests keep the paths exercised.
+pub(crate) const DELETES_STORED_DATA: bool = cfg!(test);
+
 /// The sessions' side of the ACP agents: a session's own agent process, and the agents its sub-agents run on.
 pub struct SessionAgents {
     pub agents: Arc<Agents>,
@@ -445,6 +451,9 @@ impl mixdog_core_session::session::purge::SessionAgentProcesses for SessionAgent
     }
 
     fn purge_session_storage<'a>(&'a self, session_id: &'a str, header: &'a Header) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        if !DELETES_STORED_DATA {
+            return Box::pin(async {});
+        }
         <Agents as mixdog_core_session::session::purge::SessionAgentProcesses>::purge_session_storage(&self.agents, session_id, header)
     }
 
@@ -755,7 +764,8 @@ pub async fn read_owned_agent_sessions(
 /// Never fails boot: runs behind serving, backfills any missing `acp_sessions` rows in small resumable chunks
 /// without holding the storage lock, then reconciles against `acp_sessions` with one SQLite query (zero log opens
 /// once backfill is complete). Errors (including partial/damaged catalogs) are logged once and remove nothing.
-/// Answers whether a preset was busy (a session opening, another process holding its storage): a later pass cleans it.
+/// Answers whether a later pass is still owed: a preset was busy (a session opening, another process holding its
+/// storage), or the catalog could not be read whole (a loaded session's row is incomplete until it unloads).
 pub async fn reconcile_session_storage(
     agents: &Arc<Agents>,
     catalog_index: &mixdog_store::sqlite::SqliteStore,
@@ -766,27 +776,33 @@ pub async fn reconcile_session_storage(
 ) -> bool {
     if let Err(error) = backfill_acp_sessions(catalog_index, blobs, data_dir, lane, cancel).await {
         tracing::warn!("[acp.storage] skipped session storage reconcile: {error}");
-        return false;
+        return true;
     }
     match agents.reconcile_session_storage(|| read_owned_agent_sessions(catalog_index)).await {
         Ok(report) => {
+            // The daemon's log keeps only what is written to it directly: these are the trace of what was deleted.
             if report.removed_files > 0 || report.removed_dirs > 0 {
-                tracing::info!("[acp.storage] reconciled session storage: removed {} file(s) and {} folder(s)", report.removed_files, report.removed_dirs);
+                mixdog_rt::node_stderr!(
+                    "[acp.storage] reconciled session storage: removed {} file(s) and {} folder(s)",
+                    report.removed_files,
+                    report.removed_dirs
+                );
             }
             if !report.busy_presets.is_empty() {
-                tracing::info!("[acp.storage] session storage of {} is in use: left for the next idle sweep", report.busy_presets.join(", "));
+                mixdog_rt::node_stderr!("[acp.storage] session storage of {} is in use: left for the next idle sweep", report.busy_presets.join(", "));
             }
             !report.busy_presets.is_empty()
         }
         Err(error) => {
             tracing::warn!("[acp.storage] skipped session storage reconcile: {error}");
-            false
+            true
         }
     }
 }
 
 /// The reconcile of the agents' session storage as the start and the idle sweep share it: it runs until one pass
-/// found no preset busy, then not again in this process (a deleted session removes its own files).
+/// read the catalog whole and found no preset busy, then not again in this process (a deleted session removes its
+/// own files).
 pub struct AgentStorageReaper {
     agents: Arc<Agents>,
     catalog_index: mixdog_store::sqlite::SqliteStore,
