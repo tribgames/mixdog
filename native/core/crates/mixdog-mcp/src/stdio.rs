@@ -492,12 +492,15 @@ async fn stderr_loop(mut stderr: tokio::process::ChildStderr, mut sink: StderrSi
     }
 }
 
+/// The task that reads or writes one of the server's pipes, where the pipe exists.
+type PipeTask = Option<tokio::task::JoinHandle<()>>;
+
 async fn supervise(
     mut child: Child,
     containment: Containment,
     (io, shutdown, close_stdin): (SpawnIo, CancellationToken, CancellationToken),
     grace: Duration,
-    (reader, stderr_reader, writer): (Option<tokio::task::JoinHandle<()>>, Option<tokio::task::JoinHandle<()>>, Option<tokio::task::JoinHandle<()>>),
+    (reader, stderr_reader, writer): (PipeTask, PipeTask, PipeTask),
     (tail, ended): (Arc<Mutex<String>>, Arc<Mutex<Option<String>>>),
     tx: IncomingTx,
 ) {
@@ -675,7 +678,9 @@ impl Transport for StdioTransport {
         bytes.push(b'\n');
         self.outgoing.send(bytes).map_err(|_| match self.ended.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             Some(reason) => TransportError::Other(reason),
-            None => TransportError::Closed,
+            None if self.shutdown.is_cancelled() => TransportError::Closed,
+            // The queue went before the process's end was read: the supervisor's task was dropped unrun.
+            None => TransportError::Other("transport closed: the server's supervisor did not run".to_owned()),
         })
     }
 

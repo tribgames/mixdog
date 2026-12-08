@@ -4071,8 +4071,10 @@ mod tests {
             steer_ready.notify_one();
 
             if !block_stdin {
+                // The queue and its unacknowledged count are published one after the other: the flushed entry is awaited out of both.
                 wait_on(handle.stepped(), &rig.store.committed, || {
                     rig.feeds.frames(id.as_str()).iter().any(|(_, m, p)| m == "turn/completed" && p["turn"]["status"] == "completed")
+                        && handle.queue_durable_counts() == (0, 0)
                 })
                 .await;
                 assert!(flushed_hook_called.load(std::sync::atomic::Ordering::SeqCst), "on_flushed must run once prompt flushes");
@@ -5741,8 +5743,10 @@ mod tests {
                 .await
                 .expect("queue");
 
+            // The queue and its unacknowledged count are published one after the other: the injected entry is awaited out of both.
             wait_until_notified(handle.stepped(), &rig.store.committed, || {
                 rig.feeds.frames(id.as_str()).iter().any(|(_, m, p)| m == "turn/completed" && p["turn"]["status"] == "completed")
+                    && (!expect_injected || handle.queue_durable_counts() == (0, 0))
             })
             .await;
 
