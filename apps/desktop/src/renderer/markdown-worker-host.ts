@@ -13,11 +13,11 @@ interface PendingMarkdownRequest {
   reject(error: Error): void;
 }
 
-const DEFAULT_IDLE_TIMEOUT_MS = 0;
+export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 
 /** Owns only worker lifetime and delivery; cache/fallback policy stays in the
- * client. Spawns lazily on first parse and stays warm during active use;
- * callers reclaim it via `terminateIdle()` or an explicit `idleTimeoutMs`. */
+ * client. Spawns lazily on first parse, terminates after idle inactivity, and
+ * respawns cleanly on the next parse. */
 export class MarkdownWorkerHost {
   private worker: Worker | null = null;
   private failure: Error | null = null;
@@ -33,7 +33,7 @@ export class MarkdownWorkerHost {
         name: 'mixdog-markdown-parser',
       });
     },
-    private readonly idleTimeoutMs: number = DEFAULT_IDLE_TIMEOUT_MS
+    private idleTimeoutMs: number = DEFAULT_IDLE_TIMEOUT_MS
   ) {}
 
   /** False once the worker failed; nothing should be sent speculatively then. */
@@ -60,6 +60,12 @@ export class MarkdownWorkerHost {
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });
+  }
+
+  /** Updates the idle timeout and re-arms the single idle timer when idle. */
+  setIdleTimeoutMs(ms: number): void {
+    this.idleTimeoutMs = ms;
+    if (this.worker && this.pending.size === 0) this.armIdleTimer();
   }
 
   /** Terminates the worker when no parse is in flight without marking it failed. */

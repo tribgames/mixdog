@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
-import { MarkdownWorkerHost } from './markdown-worker-host.ts';
+import { DEFAULT_IDLE_TIMEOUT_MS, MarkdownWorkerHost } from './markdown-worker-host.ts';
 
 class FakeWorker {
   handlers = new Map();
@@ -70,21 +70,32 @@ test('the parser starts lazily on demand, terminates after idle inactivity, and 
   assert.equal(host.active, false);
   assert.equal(host.available, true);
 
-  // Default host stays warm during active use (does not self-terminate after 30s idle).
-  const warmWorkers = [];
-  const warmHost = new MarkdownWorkerHost(() => {
+  // Default host terminates after DEFAULT_IDLE_TIMEOUT_MS of idle inactivity and respawns lazily on the next parse.
+  assert.equal(DEFAULT_IDLE_TIMEOUT_MS, 60_000);
+  const defaultWorkers = [];
+  const defaultHost = new MarkdownWorkerHost(() => {
     const worker = new FakeWorker();
-    warmWorkers.push(worker);
+    defaultWorkers.push(worker);
     return worker;
   });
-  const warmParse = warmHost.parse('warm');
-  warmWorkers[0].reply(0);
-  assert.equal((await warmParse).children[0].value, 'warm');
-  t.mock.timers.tick(120_000);
-  assert.equal(warmWorkers[0].terminated, 0, 'default worker stays warm during active app use');
-  assert.equal(warmHost.active, true);
-  assert.equal(warmHost.terminateIdle(), true, 'explicit memory pressure still reclaims the idle worker');
-  assert.equal(warmHost.active, false);
+  const firstDefault = defaultHost.parse('default-1');
+  defaultWorkers[0].reply(0);
+  assert.equal((await firstDefault).children[0].value, 'default-1');
+  t.mock.timers.tick(DEFAULT_IDLE_TIMEOUT_MS - 1);
+  assert.equal(defaultWorkers[0].terminated, 0, 'default worker stays alive until idle timeout elapses');
+  assert.equal(defaultHost.active, true);
+  t.mock.timers.tick(1);
+  assert.equal(defaultWorkers[0].terminated, 1, 'default worker terminates cleanly when idle timeout elapses');
+  assert.equal(defaultHost.active, false);
+  assert.equal(defaultHost.available, true);
+
+  const respawnedDefault = defaultHost.parse('default-2');
+  assert.equal(defaultWorkers.length, 2, 'next parse lazily respawns a fresh worker after default idle shutdown');
+  assert.equal(defaultHost.active, true);
+  defaultWorkers[1].reply(0);
+  assert.equal((await respawnedDefault).children[0].value, 'default-2');
+  assert.equal(defaultHost.terminateIdle(), true, 'explicit memory pressure still reclaims the idle worker early');
+  assert.equal(defaultHost.active, false);
 });
 
 for (const type of ['error', 'messageerror']) {
@@ -282,7 +293,7 @@ test('client parses off-main-thread via lazy worker, deduplicates concurrent req
         assert.equal(workers[1].terminated, 1, 'idle worker terminates once re-armed hidden timer elapses');
         assert.equal(isMarkdownWorkerActive(), false);
 
-        // Spawning a fresh worker while already hidden also arms reclaim on settlement, cancelled if visible returns.
+        // Spawning a fresh worker while already hidden arms the shorter hidden timeout; returning to visible switches cleanly to the visible idle timeout.
         const spawnedHidden = parseStreamingMarkdownAst('hidden-spawn-1');
         assert.equal(workers.length, 3);
         workers[2].reply(0);
@@ -290,8 +301,19 @@ test('client parses off-main-thread via lazy worker, deduplicates concurrent req
         sub.mock.timers.tick(HIDDEN_WORKER_RECLAIM_MS - 1);
         emitVisibility('visible');
         sub.mock.timers.tick(HIDDEN_WORKER_RECLAIM_MS);
-        assert.equal(workers[2].terminated, 0, 'returning to visible cancels the pending hidden reclaim timer');
+        assert.equal(workers[2].terminated, 0, 'returning to visible cancels the shorter hidden reclaim timer');
         assert.equal(isMarkdownWorkerActive(), true);
+        sub.mock.timers.tick(DEFAULT_IDLE_TIMEOUT_MS - HIDDEN_WORKER_RECLAIM_MS);
+        assert.equal(workers[2].terminated, 1, 'visible idle worker terminates after DEFAULT_IDLE_TIMEOUT_MS');
+        assert.equal(isMarkdownWorkerActive(), false);
+
+        // Next uncached parse after idle shutdown lazily respawns a fresh worker while AST cache stays intact.
+        assert.ok(readCachedStreamingMarkdownAst('hidden-spawn-1'));
+        const respawnedVisible = parseStreamingMarkdownAst('visible-respawn-1');
+        assert.equal(workers.length, 4);
+        assert.equal(isMarkdownWorkerActive(), true);
+        workers[3].reply(0);
+        await respawnedVisible;
       });
     } finally {
       if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
