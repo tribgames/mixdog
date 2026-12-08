@@ -1,8 +1,11 @@
 import { VISUALIZE_INLINE_KINDS } from '../shared/visualize';
+import { shortMachineId, TOOL_ACTIVITY_ROUTINE_RESULT } from '../shared/tool-output-facts';
 import { t } from './i18n';
 import { asRecord, formatElapsed, oneLine } from './text-format';
 import { boundedTextOf } from './transcript-tool-core';
 import { visualizeInlineKindLabel } from './visualize-card-model';
+
+export { shortMachineId, TOOL_ACTIVITY_ROUTINE_RESULT };
 
 // Getters: each read resolves in the ACTIVE language, not the boot language.
 export const TOOL_DETAIL_LABELS = {
@@ -168,17 +171,6 @@ export function toolActivityIsOperationalArg(normalizedName: string, key: string
   return (
     TOOL_ACTIVITY_OPERATIONAL_ARGS.has(key) || Boolean(TOOL_ACTIVITY_OPERATIONAL_ARGS_BY_TOOL[normalizedName]?.has(key))
   );
-}
-
-const MACHINE_ID = /\b[a-z]+_\d{10,}_([0-9a-f]{4,})\b/gi;
-const TOOL_USE_ID = /\b(?:task-)?toolu_[A-Za-z0-9]{10,}([A-Za-z0-9]{6})\b/g;
-
-/** `job_1790959235138_971b88` reads as `971b88`, and a tool-use task id
- *  (`task-toolu_01Ghcu…W1Sk2`) by its last six characters: the prefix is
- *  noise and the suffix is what tells two background tasks apart. Short ids
- *  (`a1`) are already readable and stay as they are. */
-export function shortMachineId(text: string): string {
-  return text.replace(MACHINE_ID, '$1').replace(TOOL_USE_ID, '$1');
 }
 
 /** Raw action names the rows of github, browser, office, computer and media
@@ -699,8 +691,6 @@ export const TOOL_ACTIVITY_BULK_ARGS = new Set([
 ]);
 
 const TOOL_ACTIVITY_SECRET_ARG = /(?:password|secret|token|api[_-]?key|authorization|cookie)/i;
-export const TOOL_ACTIVITY_ROUTINE_RESULT =
-  /^(?:ok|done|success(?:ful)?|completed|finished|updated|written|applied|saved|loaded|cancelled)[.!]?$/i;
 export const TOOL_ACTIVITY_MEANINGLESS_RESULT =
   /^(?:ok|done|success(?:ful)?|completed|finished|updated|written|applied|loaded)[.!]?$/i;
 

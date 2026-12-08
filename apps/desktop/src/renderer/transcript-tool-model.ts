@@ -1,5 +1,5 @@
 import type { TranscriptItem } from './desktop-types';
-import { t, tExisting } from './i18n';
+import { t, tExisting, uiFormatLocale } from './i18n';
 import {
   diffSectionNames,
   mergePatchDigests,
@@ -25,17 +25,23 @@ import {
   carriedOutputFacts,
   toolCallOutcome,
   toolItemDone,
-  toolOutputBasicsOf,
   uiDiffDigest,
   type ToolCallOutcome,
-  type ToolOutputBasics,
 } from './transcript-tool-core';
+import {
+  extractToolOutputBody,
+  isCompletePatch,
+  outputFactsOf as sharedOutputFactsOf,
+  shellFailureOutput,
+  type DeferredText,
+  type ToolOutputFacts,
+  type ToolOutputFactsFormatters,
+} from '../shared/tool-output-facts';
 import {
   TOOL_ACTIVITY_BULK_ARGS,
   TOOL_ACTIVITY_INTERNAL_ARGS,
   TOOL_ACTIVITY_MEANINGLESS_RESULT,
   toolActivityIsOperationalArg,
-  TOOL_ACTIVITY_ROUTINE_RESULT,
   toolActivityCodeLanguage,
   toolActivityCommand,
   toolActivityFieldLabel,
@@ -57,14 +63,13 @@ import { remoteOutputNotice } from './remote-output-notes';
 import {
   localizeToolFailureReason,
   localizeToolHeaderFailure,
+  toolActivityBackgroundFailureHint,
   toolActivityBackgroundTask,
   toolActivityCleanOutput,
-  toolActivityErrorSummary,
   toolActivityIsCompleted,
   toolActivityOutputText,
   toolActivityResultValue,
   toolActivityLocalizeTaskList,
-  toolActivityShellFailureFacts,
   toolActivityShellFailureLabel,
   toolActivityStripInstructions,
   toolActivityStructuredRows,
@@ -72,16 +77,17 @@ import {
   type ToolActivityStructuredRow,
 } from './transcript-tool-result';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { extractErrorCause, formatToolSurface } from '../../../../packages/protocol-client/src/rows/tool-surface.mjs';
+import { formatToolSurface } from '../../../../packages/protocol-client/src/rows/tool-surface.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { agentActionTitle, agentResponseTitle, deriveToolCardModel, resultTerminalStatus, stripLeadingStatusMarkerFromText } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
+import { resultTerminalStatus, stripLeadingStatusMarkerFromText } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { readRowsForDisplay } from '../../../../packages/protocol-client/src/rows/read-row-numbers.mjs';
 
 export * from './transcript-tool-core';
 export * from './transcript-tool-format';
 export * from './transcript-tool-result';
+export type { DeferredText, ToolOutputFacts };
 
 /** Tools whose successful output is never worth showing. */
 const QUIET_SUCCESS_TOOLS = new Set(['load_tool', 'skill', 'skill_execute', 'skill_view', 'skills_list', 'use_skill']);
@@ -206,55 +212,6 @@ interface PresentationCardModel {
   displayedResultBodyText?: string;
 }
 
-/** A phrase the extractor leaves for the renderer to put in the active
- *  language: `text` holds \uE000<n>\uE001 where part n goes, each part the
- *  catalog key, English original and options the shared summary passed. */
-export interface DeferredText {
-  text: string;
-  parts: [key: string, original: string, options?: Record<string, unknown>][];
-}
-
-/** Everything the collapsed row and its group summary read from a call's
- *  output, as plain data: numbers, flags, enums, raw output text and deferred
- *  translations. A phone's copy of a cut row carries the whole output's
- *  wherever its cut text gives other ones. */
-export interface ToolOutputFacts extends ToolOutputBasics {
-  /** The shared card model's result summary as the runtime writes it, and deferred for display. */
-  summary: string | null;
-  summaryDisplay: DeferredText | null;
-  /** The card model's header summary, terminal status and failure line (header failure, else detail). */
-  summaryText: string;
-  terminalStatus: string;
-  failure: string;
-  failureInfo?: import('./transcript-tool-core').ToolHeaderFailure | null;
-  agentResponse: boolean;
-  /** An agent call's title as the runtime writes it (localized by `localizeAgentTitle`). */
-  agentTitle: string;
-  /** The displayed output of a call with no `result` (its background body). */
-  bodyFallback?: string;
-  /** Read from the displayed output: a routine "ok", an image marker, its
-   *  error summary, its text on one line (only when that is one of the
-   *  labels it is compared with), a git "staged", and a failed command's
-   *  exit code and reason. */
-  routine: boolean;
-  image: boolean;
-  errorSummary: string;
-  line: string;
-  staged: boolean;
-  shellFailure: { exit: string; reason: string };
-  /** A git command's output that is a whole patch: the lines it adds and removes. */
-  patchCounts: { additions: number; deletions: number } | null;
-}
-
-function deferredTranslation() {
-  const parts: DeferredText['parts'] = [];
-  const translate = (key: string, original: string, options?: Record<string, unknown>) => {
-    parts.push(options ? [key, original, options] : [key, original]);
-    return `\uE000${parts.length - 1}\uE001`;
-  };
-  return { parts, translate };
-}
-
 /** A deferred phrase in the active language (a marker a truncation split is dropped). */
 function formatDeferred(value: DeferredText | null | undefined): string | null {
   if (!value) return null;
@@ -266,112 +223,31 @@ function formatDeferred(value: DeferredText | null | undefined): string | null {
     .replace(/\uE000\d*\uE001?/g, '');
 }
 
-const outputFactsCache = new WeakMap<object, { nowMs: number; facts: ToolOutputFacts }>();
+const rendererFactsFormatters: ToolOutputFactsFormatters = {
+  formatNonString: (value) => toolActivityFieldValue('output', value),
+  formatBackgroundFailure: toolActivityBackgroundFailureHint,
+  formatTaskList: toolActivityLocalizeTaskList,
+};
+
+/** The facts of the row's own output alone, preserving active-locale formatting
+ *  for renderer display while delegating all parsing to `shared/tool-output-facts`. */
+export function outputFactsOf(wireItem: TranscriptItem, nowMs = Date.now()): ToolOutputFacts {
+  return sharedOutputFactsOf(wireItem, nowMs, rendererFactsFormatters);
+}
+
+const outputFactsCache = new WeakMap<object, { nowMs: number; locale: string; facts: ToolOutputFacts }>();
 
 /** The row's output facts: its own (`outputFactsOf`), with the ones a phone's
- *  cut copy carries in their place. One per row object; a row without a
- *  finish time is read again at a new `nowMs` (its card model counts elapsed time). */
+ *  cut copy carries in their place. One per row object and active locale; a row
+ *  without a finish time is read again at a new `nowMs` (its card model counts elapsed time). */
 export function toolOutputFacts(wireItem: TranscriptItem, nowMs = Date.now()): ToolOutputFacts {
   const stable = wireItem.completedAt != null || !Number(wireItem.startedAt);
+  const locale = uiFormatLocale();
   const cached = outputFactsCache.get(wireItem);
-  if (cached && (stable || cached.nowMs === nowMs)) return cached.facts;
+  if (cached && cached.locale === locale && (stable || cached.nowMs === nowMs)) return cached.facts;
   const facts = { ...outputFactsOf(wireItem, nowMs), ...carriedOutputFacts(wireItem) } as ToolOutputFacts;
-  outputFactsCache.set(wireItem, { nowMs, facts });
+  outputFactsCache.set(wireItem, { nowMs, locale, facts });
   return facts;
-}
-
-/** What a failed command's label reads: its output, or its raw result's when
- *  only that keeps the `[exit code: N]` marker (the live result drops it). */
-function shellFailureOutput(rawResult: string, outputText: string): string {
-  if (!/^\[exit(?: code)?:\s*-?\d+\]/m.test(rawResult) || /^\[exit(?: code)?:/m.test(outputText)) return outputText;
-  return toolActivityCleanOutput(toolActivityOutputText(rawResult))
-    .replace(/\r\n?/g, '\n')
-    .replace(/[ \t]+$/gm, '');
-}
-
-/** The facts of the row's own output alone, read once by the same code
- *  whichever side runs it (the host compares a cut copy's against the whole one's). */
-export function outputFactsOf(wireItem: TranscriptItem, nowMs = Date.now()): ToolOutputFacts {
-  const identity = desktopToolDisplayIdentity(wireItem.name, wireItem.args);
-  const item: TranscriptItem = identity.via ? { ...wireItem, name: identity.name, args: identity.args } : wireItem;
-  const modeledName = desktopToolActivityModeledName(String(item.name || 'tool'), item.args);
-  const surface = formatToolSurface(modeledName, item.args);
-  const normalizedName = String(surface.normalizedName);
-  const args = asRecord(surface.args) ?? asRecord(item.args) ?? {};
-  const done = toolItemDone(item);
-  const deferred = deferredTranslation();
-  const model = deriveToolCardModel(
-    {
-      name: modeledName,
-      args: item.args,
-      result: item.result,
-      rawResult: item.rawResult,
-      isError: item.isError,
-      errorCount: item.errorCount,
-      callErrorCount: item.callErrorCount,
-      exitErrorCount: item.exitErrorCount,
-      count: 1,
-      completedCount: done ? 1 : 0,
-      startedAt: item.startedAt,
-      completedAt: item.completedAt,
-      headerFinalized: item.headerFinalized,
-      nowMs,
-    },
-    { translate: deferred.translate }
-  ) as Record<string, unknown>;
-  const bodyFallback = String(model.displayedResultBodyText ?? '');
-  const raw = presentationRawOutput(item, bodyFallback, normalizedName, args);
-  const { rawOutputText, backgroundTask, restoredNotice, taskWait } = raw;
-  const body = presentationOutputBody({
-    normalizedName,
-    outputText: rawOutputText,
-    backgroundTask,
-    restoredNotice,
-    taskWait,
-  }).outputText;
-  const text = body.trim();
-  let display = model.resultSummaryDisplay;
-  let summary = model.resultSummary == null ? null : String(model.resultSummary);
-  // A failure presented by what it failed on alone (`[https://…]`) keeps its
-  // reason further down the raw output ("(error: HTTP 500)").
-  const rawCause =
-    item.isError && summary && /^\[[^\]]*\]$/.test(summary) && typeof item.rawResult === 'string'
-      ? String(extractErrorCause(item.rawResult))
-      : '';
-  if (rawCause) {
-    summary = rawCause;
-    display = null;
-  }
-  const failure = oneLine(String(model.headerFailureText || model.detailLine || ''));
-  const errorSummary = toolActivityErrorSummary(body);
-  // The output on one line is only ever compared with a result label, and a
-  // label is one of these: kept only when it is one of them.
-  const line = oneLine(body);
-  const labels = [oneLine(summary ?? ''), errorSummary, failure, 'Failed', 'Staged'];
-  const labelLine = labels.some((label) => label.toLocaleLowerCase() === line.toLocaleLowerCase()) ? line : '';
-  return {
-    ...toolOutputBasicsOf(item),
-    summary,
-    summaryDisplay: display == null ? null : { text: String(display), parts: deferred.parts },
-    summaryText: String(model.summaryText || ''),
-    terminalStatus: String(model.terminalStatus || ''),
-    failure,
-    failureInfo: (model.failureInfo ?? model.headerFailure ?? null) as
-      | import('./transcript-tool-core').ToolHeaderFailure
-      | null,
-    agentResponse: Boolean(model.isAgentResponse),
-    agentTitle: presentationAgentTitle(normalizedName, args, item, Boolean(model.isAgentResponse)),
-    ...(item.result == null ? { bodyFallback } : {}),
-    routine: TOOL_ACTIVITY_ROUTINE_RESULT.test(text),
-    image: /^\[image:/i.test(text),
-    errorSummary,
-    line: labelLine,
-    staged: /^staged\b/i.test(text),
-    shellFailure: toolActivityShellFailureFacts(
-      shellFailureOutput(typeof item.rawResult === 'string' ? item.rawResult : '', body)
-    ),
-    patchCounts: normalizedName === 'git' && isCompletePatch(body) ? patchLineCounts(body) : null,
-  };
 }
 
 type PresentationBackgroundTask = ReturnType<typeof toolActivityBackgroundTask>;
@@ -418,46 +294,6 @@ const LITERAL_OUTPUT_CATEGORIES = new Set(['Read', 'Search', 'Git', 'Shell', 'Pa
 const CODE_SUBJECT_TOOLS = /^(?:shell|bash|bash_session|shell_command|job_wait|git|grep|glob|find|code_graph)$/;
 const SECTION_TOOLS = new Set(['read', 'grep', 'code_graph']);
 const LISTING_TOOLS = new Set(['glob', 'find', 'list', 'ls']);
-
-const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
-
-/** A unified diff whose every hunk carries the line counts its header states.
- *  Output cut at a limit fails this and stays terminal text: the diff view
- *  cannot draw half a hunk. */
-function isCompletePatch(text: string): boolean {
-  if (!/^diff --git /.test(text)) return false;
-  let hunks = 0;
-  let oldLeft = 0;
-  let newLeft = 0;
-  for (const line of text.split('\n')) {
-    const header = HUNK_HEADER.exec(line);
-    if (header) {
-      if (oldLeft || newLeft) return false;
-      hunks += 1;
-      oldLeft = Number(header[1] ?? 1);
-      newLeft = Number(header[2] ?? 1);
-      continue;
-    }
-    if (!oldLeft && !newLeft) {
-      if (
-        hunks &&
-        line &&
-        !/^(?:diff --git |index |--- |\+\+\+ |new file|deleted file|similarity|rename|old mode|new mode|\\)/.test(line)
-      ) {
-        return false;
-      }
-      continue;
-    }
-    if (line.startsWith('+')) newLeft -= 1;
-    else if (line.startsWith('-')) oldLeft -= 1;
-    else if (line.startsWith(' ') || line === '') {
-      oldLeft -= 1;
-      newLeft -= 1;
-    } else if (!line.startsWith('\\')) return false;
-    if (oldLeft < 0 || newLeft < 0) return false;
-  }
-  return hunks > 0 && !oldLeft && !newLeft;
-}
 
 function targetSectionMatcher(targetPath: string, root = ''): ((names: string[]) => boolean) | null {
   const isWindows = (path: string) => /^[A-Za-z]:|^[\\/]{2}/.test(path) || path.includes('\\');
@@ -575,19 +411,6 @@ function presentationCall(wireItem: TranscriptItem, item: TranscriptItem, nowMs:
   return { name, originalName, normalizedName, args, model, facts };
 }
 
-/** An agent call's title; empty for every other tool. */
-function presentationAgentTitle(
-  normalizedName: string,
-  args: Record<string, unknown>,
-  item: TranscriptItem,
-  isAgentResponse: boolean
-): string {
-  if (normalizedName !== 'agent') return '';
-  // A response is only a completion notification; status/read are checks.
-  const resultText = String(item.result ?? item.rawResult ?? '');
-  return isAgentResponse ? agentResponseTitle(args, 1, resultText) : agentActionTitle(args, resultText);
-}
-
 /** The row subject: an agent call's title, a visualize call's tab, else the
  *  tool's own subject; inline secrets are redacted. */
 function presentationSubject(
@@ -698,19 +521,20 @@ function presentationOutputBody(input: {
   taskWait: boolean;
 }): { outputText: string; outputNote: string } {
   const { normalizedName, backgroundTask, restoredNotice, taskWait } = input;
-  let { outputText } = input;
-  let waitingForOutput = false;
-  if (backgroundTask) outputText = backgroundTask.body;
-  else if (TASK_ENVELOPE_TOOLS.test(normalizedName) || restoredNotice) {
-    // A read of a live job has no lines yet: its whole result is that one
-    // label, so say so instead of showing it as output.
-    waitingForOutput = /^Job still running; \d+ new lines?\.?$/i.test(outputText.trim());
-    outputText = waitingForOutput ? '' : toolActivityStripInstructions(outputText, false, taskWait);
-  }
-  if (backgroundTask?.running && !outputText.trim()) waitingForOutput = true;
+  const extracted = extractToolOutputBody({
+    normalizedName,
+    outputText: input.outputText,
+    backgroundTaskBody: backgroundTask ? backgroundTask.body : null,
+    backgroundTaskRunning: Boolean(backgroundTask?.running),
+    restoredNotice,
+    taskWait,
+  });
   // The card is a snapshot of the call: the note must stay true after the job ends.
-  const outputNote = waitingForOutput ? t('Running in the background · a notice appears when it completes') : '';
-  if (normalizedName === 'task') outputText = toolActivityLocalizeTaskList(outputText);
+  const outputNote = extracted.waitingForOutput
+    ? t('Running in the background · a notice appears when it completes')
+    : '';
+  const outputText =
+    normalizedName === 'task' ? toolActivityLocalizeTaskList(extracted.outputText) : extracted.outputText;
   return { outputText, outputNote };
 }
 

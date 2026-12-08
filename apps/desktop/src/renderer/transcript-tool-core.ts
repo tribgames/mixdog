@@ -1,31 +1,43 @@
 import type { TranscriptItem } from './desktop-types';
 import type { PatchSectionDigest } from './renderer-logic.mjs';
 import { t, uiFormatLocale } from './i18n';
-import { asRecord, oneLine } from './text-format';
+import { asRecord } from './text-format';
 import { textIdentity } from '../shared/tool-output-revision';
+import {
+  boundedTextOf,
+  carriedOutputFacts,
+  desktopToolActivityModeledName,
+  desktopToolDisplayIdentity,
+  REMOTE_OUTPUT_FACTS_FIELD,
+  toolItemDone,
+  toolOutputBasicsOf,
+  type ToolHeaderFailure,
+  type ToolOutputBasics,
+} from '../shared/tool-output-facts';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { aggregateToolCategoryEntry, classifyToolCategory, formatToolSurface, toolLoadingTargets } from '../../../../packages/protocol-client/src/rows/tool-surface.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { parseMcpToolName, titleCaseMcpServer, toolCallDisplayIdentity } from '../../../../packages/protocol-client/src/rows/tool-primitives.mjs';
+import { parseMcpToolName, titleCaseMcpServer } from '../../../../packages/protocol-client/src/rows/tool-primitives.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { bridgeDescribeResult, deriveToolOutcomeTone, resultTerminalStatus } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
+import { deriveToolOutcomeTone } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { cancelledCallWasStopped, toolResultControlStatus } from '../../../../packages/protocol-client/src/rows/tool-status.mjs';
-// @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { isEmptyLookupResult } from '../../../../packages/protocol-client/src/rows/tool-result-summary.mjs';
 
-export interface ToolHeaderFailure {
-  kind: 'failed' | 'timeout' | 'stale' | 'cancelled';
-  head?: string;
-  reasonKind?: 'context_too_large' | 'no_first_response' | 'no_progress' | '';
-  duration?: string;
-  reason?: string;
-  label?: string;
-}
+export {
+  boundedTextOf,
+  carriedOutputFacts,
+  desktopToolActivityModeledName,
+  desktopToolDisplayIdentity,
+  REMOTE_OUTPUT_FACTS_FIELD,
+  toolItemDone,
+  toolOutputBasicsOf,
+  type ToolHeaderFailure,
+  type ToolOutputBasics,
+};
 
 export interface ToolCardModel {
   pending: boolean;
@@ -39,79 +51,14 @@ export interface ToolCardModel {
   terminalStatus: string;
 }
 
-export function boundedTextOf(value: unknown, maxLength = 100_000) {
-  if (typeof value === 'string') return value.length > maxLength ? `${value.slice(0, maxLength)}\n…truncated` : value;
-  let visited = 0;
-  try {
-    const text =
-      JSON.stringify(
-        value,
-        (_key, nested) => {
-          visited += 1;
-          if (visited > 2_000) return '…truncated';
-          if (typeof nested === 'string' && nested.length > 20_000) return `${nested.slice(0, 20_000)}…`;
-          return nested;
-        },
-        2
-      ) || '';
-    return text.length > maxLength ? `${text.slice(0, maxLength)}\n…truncated` : text;
-  } catch {
-    return oneLine(String(value), maxLength);
-  }
-}
-
-function toolResultText(item: TranscriptItem) {
-  return [item.result, item.rawResult]
-    .filter((value, index, values) => value != null && (index === 0 || value !== values[0]))
-    .map(String)
-    .join('\n')
-    .trim();
-}
-
 export function isHookApprovalDenialToolItem(item: TranscriptItem) {
   return Boolean(item.isError) && toolOutputBasics(item).hookDenied;
-}
-
-/** Set on a phone's copy of a row whose output the host cut
- *  (main/remote-transcript.ts): the facts its whole output gives
- *  (`toolOutputFacts`). Plain data, never words in a language. */
-export const REMOTE_OUTPUT_FACTS_FIELD = 'remoteOutputFacts';
-
-export function carriedOutputFacts(item: TranscriptItem): Record<string, unknown> | null {
-  return asRecord((item as Record<string, unknown>)[REMOTE_OUTPUT_FACTS_FIELD]);
-}
-
-/** What a row's tone and its group's summary read from the call's output. */
-export interface ToolOutputBasics {
-  /** The status the result itself states (`resultTerminalStatus`). */
-  resultStatus: string;
-  /** The output is a hook's approval denial. */
-  hookDenied: boolean;
-  /** A bridge load_tool's described / missing / blocked names. */
-  described: { described: string[]; missing: string[]; blocked: string[] } | null;
-  /** The output is the runtime's note for a lookup that returned no entry. */
-  foundNothing: boolean;
 }
 
 /** The output facts of `toolOutputFacts` that tone and summary read: from the
  *  row's own output, with the whole output's where a phone's cut copy carries them. */
 function toolOutputBasics(item: TranscriptItem): ToolOutputBasics {
   return { ...toolOutputBasicsOf(item), ...(carriedOutputFacts(item) as Partial<ToolOutputBasics> | null) };
-}
-
-/** `toolOutputBasics` of the row's own output alone. */
-export function toolOutputBasicsOf(item: TranscriptItem): ToolOutputBasics {
-  // Only a failed call can be a denial; its text is read only then.
-  const text = item.isError ? toolResultText(item) : '';
-  const resultValue = item.result ?? item.rawResult;
-  return {
-    resultStatus: String(resultTerminalStatus(resultValue) || ''),
-    hookDenied:
-      /^Error:\s*tool\s*"[^"]*"\s*(?:denied by hook|was not approved)\b/im.test(text) ||
-      /denied by hook:\s*approval required but no approval UI is available/i.test(text),
-    described: desktopToolDescribeResult(item.name, item.args, resultValue),
-    foundNothing: isEmptyLookupResult(resultValue),
-  };
 }
 
 /** The diff a phone's copy of a call carries instead of its text: one digest
@@ -155,15 +102,6 @@ export function toolRowRevision(item: TranscriptItem): string {
 /** The call changed something: it holds a diff, or (on a phone) the digest of one. */
 export function toolItemHasDiff(item: TranscriptItem): boolean {
   return (typeof item.uiDiff === 'string' && Boolean(item.uiDiff.trim())) || uiDiffDigest(item) !== null;
-}
-
-export function toolItemDone(item: TranscriptItem): boolean {
-  return (
-    item.completedAt != null ||
-    (item.completedCount === undefined
-      ? item.result != null || item.rawResult != null
-      : item.completedCount >= (item.count || 1))
-  );
 }
 
 export type ToolCallTone = 'error' | 'warning' | 'neutral';
@@ -468,48 +406,6 @@ export function flattenedToolActivityItems(items: readonly TranscriptItem[]): Tr
     });
   }
   return flattened;
-}
-
-const DESKTOP_TOOL_ACTIVITY_ALIASES = new Map([
-  ['webfetch', 'web_fetch'],
-  ['websearch', 'web_search'],
-  ['patch', 'apply_patch'],
-  ['write', 'edit'],
-  ['question', 'request_user_input'],
-  ['ask_user', 'request_user_input'],
-  ['todowrite', 'update_plan'],
-]);
-
-export function desktopToolActivityModeledName(name: unknown, args: unknown): string {
-  const surface = formatToolSurface(String(name || 'tool'), args);
-  return DESKTOP_TOOL_ACTIVITY_ALIASES.get(surface.normalizedName) ?? String(name || 'tool');
-}
-
-/** The tool a call shows as: a `call_tool` bridge request is the tool it runs
- *  (its own arguments, `via: 'call_tool'`); every other call is itself. Every
- *  desktop category, title and argument derivation starts from this. */
-export function desktopToolDisplayIdentity(
-  name: unknown,
-  args: unknown
-): { name: string; args: unknown; via?: 'call_tool' } {
-  const identity = toolCallDisplayIdentity(name, args) as { name: unknown; args: unknown; via?: 'call_tool' };
-  return {
-    name: String(identity.name || 'tool'),
-    args: identity.args,
-    ...(identity.via ? { via: identity.via } : {}),
-  };
-}
-
-/** A bridge load_tool result (described / missing / blocked), or null. */
-function desktopToolDescribeResult(
-  name: unknown,
-  args: unknown,
-  result: unknown
-): { described: string[]; missing: string[]; blocked: string[] } | null {
-  if (result == null) return null;
-  const identity = desktopToolDisplayIdentity(name, args);
-  if (formatToolSurface(identity.name, identity.args).normalizedName !== 'load_tool') return null;
-  return bridgeDescribeResult(typeof result === 'string' ? result : boundedTextOf(result));
 }
 
 /** Canonical surface name and arguments after the desktop aliases (`write` → `edit`). */

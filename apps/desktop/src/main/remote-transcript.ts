@@ -1,7 +1,7 @@
-import { patchSectionDigests } from '../renderer/renderer-logic.mjs';
+import { patchSectionDigests } from '../shared/patch-digests.mjs';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { normalizeToolName } from '../../../../packages/protocol-client/src/rows/tool-primitives.mjs';
-import { outputFactsOf, REMOTE_OUTPUT_FACTS_FIELD } from '../renderer/tool-output-facts.mjs';
+import { outputFactsOf, REMOTE_OUTPUT_FACTS_FIELD } from '../shared/tool-output-facts';
 import { REMOTE_TRANSCRIPT_TAIL_BYTES } from '../shared/desktop-transcript-limits';
 import { cutOutputStatsOf, paddedToWholeLines } from '../../../../packages/protocol-client/src/rows/cut-output';
 import { REMOTE_TOOL_OUTPUT_DISPLAY } from '../shared/remote-tool-output-display';
@@ -88,7 +88,9 @@ function wholeOutputFacts(whole: Record<string, unknown>, cut: Record<string, un
   const nowMs = Date.now();
   const before = outputFactsOf(whole, nowMs);
   const after = outputFactsOf(cut, nowMs);
-  const changed = Object.entries(before).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(after[key]));
+  const changed = Object.entries(before).filter(
+    ([key, value]) => JSON.stringify(value) !== JSON.stringify(after[key as keyof typeof after])
+  );
   return changed.length ? Object.fromEntries(changed) : null;
 }
 

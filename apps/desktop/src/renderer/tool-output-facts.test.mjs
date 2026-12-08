@@ -88,3 +88,30 @@ test('a row reads its own facts, and a cut copy the whole output ones it carries
     );
   });
 });
+
+test('renderer output facts preserve Korean localization for background failures and booleans', async () => {
+  const bgFailed = tool(
+    'bg-exit-2',
+    'task',
+    { action: 'wait', task_id: 'job_1790959235138_971b88' },
+    'background task\ntask_id: job_1790959235138_971b88\nstatus: completed\nexit_code: 2\n'
+  );
+  const boolTrue = tool('bool-true', 'custom_check', {}, true);
+  const boolFalse = tool('bool-false', 'custom_check', {}, false);
+
+  await inLanguage('ko', () => {
+    const bgFacts = outputFactsOf(bgFailed);
+    assert.equal(bgFacts.errorSummary, '종료 코드 2로 실패');
+    assert.equal(outputFactsOf(boolTrue).errorSummary, '예');
+    assert.equal(outputFactsOf(boolFalse).errorSummary, '아니요');
+
+    const presented = desktopToolActivityItemPresentation(bgFailed, 1e13);
+    assert.equal(presented.outputText, '종료 코드 2로 실패');
+    assert.equal(presented.resultLabel, '실패 · 종료 2');
+  });
+
+  // Switching back to English invalidates the locale-keyed cache and restores English strings.
+  assert.equal(toolOutputFacts(bgFailed).errorSummary, 'with exit code 2');
+  assert.equal(toolOutputFacts(boolTrue).errorSummary, 'Yes');
+  assert.equal(toolOutputFacts(boolFalse).errorSummary, 'No');
+});

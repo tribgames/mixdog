@@ -225,3 +225,48 @@ test('two revisions of a row that differ only in the text its copy leaves out do
   assert.equal(typeof one.remoteOutputRevision, 'string');
   assert.notEqual(one.remoteOutputRevision, two.remoteOutputRevision);
 });
+
+test('long git diffs digest per section and history-cut shell rows keep raw exit facts', () => {
+  const bigSection = (file, added) =>
+    [
+      `diff --git a/${file} b/${file}`,
+      `--- a/${file}`,
+      `+++ b/${file}`,
+      `@@ -1,1 +1,${added + 1} @@`,
+      ' keep',
+      ...Array.from({ length: added }, (_, i) => `+line ${i} ${'x'.repeat(30)}`),
+    ].join('\n');
+  const diff = `${bigSection('src/a.ts', 160)}\n${bigSection('src/b.ts', 120)}`;
+  const editRow = {
+    id: 'e1',
+    kind: 'tool',
+    name: 'edit',
+    args: { file_path: 'src/a.ts' },
+    result: 'ok',
+    uiDiff: diff,
+    completedAt: 10,
+  };
+  const shellBody = `${Array.from({ length: 40 }, (_, i) => `step ${i}: running`).join('\n')}\n[exit code: 2]`;
+  const shellRow = {
+    id: 's1',
+    kind: 'tool',
+    name: 'shell',
+    args: { command: 'npm test' },
+    result: shellBody,
+    rawResult: shellBody,
+    isError: true,
+    exitErrorCount: 1,
+    completedAt: 20,
+  };
+  const projected = remoteTranscriptSnapshot({ items: [editRow, shellRow] }, 2);
+  const projectedEdit = projected.items[0];
+  assert.equal('uiDiff' in projectedEdit, false);
+  assert.equal(projectedEdit.uiDiffSummary.sections.length, 2);
+  assert.deepEqual(projectedEdit.uiDiffSummary.sections[0].names, ['src/a.ts', 'src/a.ts']);
+  assert.deepEqual(projectedEdit.uiDiffSummary.sections[0].counts, { additions: 160, deletions: 0 });
+  assert.deepEqual(projectedEdit.uiDiffSummary.sections[1].names, ['src/b.ts', 'src/b.ts']);
+  assert.deepEqual(projectedEdit.uiDiffSummary.sections[1].counts, { additions: 120, deletions: 0 });
+
+  const projectedShell = projected.items[1];
+  assert.deepEqual(projectedShell.remoteOutputFacts.shellFailure, { exit: '2', reason: 'step 0: running' });
+});
