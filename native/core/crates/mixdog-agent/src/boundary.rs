@@ -162,11 +162,7 @@ impl PreparedTranscriptKey {
                 }
             }
         }
-        Self {
-            compactor_ptr: (compactor as *const dyn Compactor as *const ()).addr(),
-            len: messages.len(),
-            digest: h.finish(),
-        }
+        Self { compactor_ptr: (compactor as *const dyn Compactor as *const ()).addr(), len: messages.len(), digest: h.finish() }
     }
 }
 
@@ -201,15 +197,8 @@ async fn eval_reduces_memo(
     {
         return false;
     }
-    let request = CompactRequest {
-        messages,
-        budget_tokens,
-        trigger,
-        require_reduction,
-        reference_latest_attachments: false,
-        active_turn: true,
-        latest_user_prefix: "",
-    };
+    let request =
+        CompactRequest { messages, budget_tokens, trigger, require_reduction, reference_latest_attachments: false, active_turn: true, latest_user_prefix: "" };
     match compactor.reduces_checked(&request).await {
         Ok(true) => {
             *memo = None;
@@ -663,23 +652,9 @@ impl Run {
         self.prepared_transcript = Some(key);
     }
 
-    async fn compactor_reduces(
-        &mut self,
-        compactor: &dyn Compactor,
-        budget_tokens: u64,
-        trigger: CompactTrigger,
-        require_reduction: bool,
-    ) -> bool {
-        eval_reduces_memo(
-            &mut self.irreducible_compact,
-            &mut self.prepared_transcript,
-            compactor,
-            &self.messages,
-            budget_tokens,
-            trigger,
-            require_reduction,
-        )
-        .await
+    async fn compactor_reduces(&mut self, compactor: &dyn Compactor, budget_tokens: u64, trigger: CompactTrigger, require_reduction: bool) -> bool {
+        eval_reduces_memo(&mut self.irreducible_compact, &mut self.prepared_transcript, compactor, &self.messages, budget_tokens, trigger, require_reduction)
+            .await
     }
 
     /// Repairs the transcript, then runs the compaction pass until the
@@ -1159,14 +1134,10 @@ mod memo_tests {
         ba.insert("b".into(), json!(2));
         ba.insert("a".into(), json!(1));
 
-        let m_ab = vec![AgentMessage::assistant(
-            "run",
-            vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: Value::Object(ab), native_type: None }],
-        )];
-        let m_ba = vec![AgentMessage::assistant(
-            "run",
-            vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: Value::Object(ba), native_type: None }],
-        )];
+        let m_ab =
+            vec![AgentMessage::assistant("run", vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: Value::Object(ab), native_type: None }])];
+        let m_ba =
+            vec![AgentMessage::assistant("run", vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: Value::Object(ba), native_type: None }])];
         let m_arg2 = vec![AgentMessage::assistant(
             "run",
             vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: json!({"a": 1, "b": 3}), native_type: None }],

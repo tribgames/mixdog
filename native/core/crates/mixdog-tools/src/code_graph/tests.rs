@@ -3461,11 +3461,8 @@ fn cooperative_cancel_aborts_engine_and_cache_promptly_without_corrupting_cache(
     let waiter_handle = {
         let (worker, root, args, cancel) = (worker.clone(), root.clone(), overview_args.clone(), waiter_cancel.clone());
         std::thread::spawn(move || {
-            let res = Handler::query_cancellable(
-                worker.as_ref(),
-                wire::Query { session_cwd: root, args, registered: Vec::new(), selected: Vec::new() },
-                &cancel,
-            );
+            let res =
+                Handler::query_cancellable(worker.as_ref(), wire::Query { session_cwd: root, args, registered: Vec::new(), selected: Vec::new() }, &cancel);
             let _ = waiter_tx.send(res);
         })
     };

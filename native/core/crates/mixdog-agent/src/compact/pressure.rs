@@ -350,11 +350,9 @@ fn insert_signature_chain(cache: &mut VecDeque<CachedChain>, chain: CachedChain,
     }
     let existing = if matched > 0 && matched <= chain.steps.len() {
         let anchor = &chain.steps[matched - 1];
-        cache.iter().position(|entry| {
-            entry.replay_owner == chain.replay_owner
-                && entry.steps.len() == matched
-                && Arc::ptr_eq(&entry.steps[matched - 1], anchor)
-        })
+        cache
+            .iter()
+            .position(|entry| entry.replay_owner == chain.replay_owner && entry.steps.len() == matched && Arc::ptr_eq(&entry.steps[matched - 1], anchor))
     } else {
         None
     };
@@ -440,8 +438,7 @@ impl TranscriptSigner<'_> {
             cache
                 .iter()
                 .filter(|chain| {
-                    chain.replay_owner == *self.meter.replay_owner
-                        && chain.steps.first().is_some_and(|step| step.key.matches(&messages[0].message))
+                    chain.replay_owner == *self.meter.replay_owner && chain.steps.first().is_some_and(|step| step.key.matches(&messages[0].message))
                 })
                 .map(|chain| chain.steps.clone())
                 .collect()
@@ -504,9 +501,9 @@ impl TranscriptSigner<'_> {
             let images = self.images.images(msg);
             hash_message_identity(&mut hash, kind, self.meter, msg, &images);
             if cacheable {
-                let base_bytes = std::mem::size_of::<CachedStep>()
-                    .saturating_add(crate::prefix_guard::approx_message_bytes(&msg.message))
-                    .saturating_add(images.iter().fold(0usize, |acc, img| acc.saturating_add(img.identity.len()).saturating_add(img.detail.len()).saturating_add(48)));
+                let base_bytes = std::mem::size_of::<CachedStep>().saturating_add(crate::prefix_guard::approx_message_bytes(&msg.message)).saturating_add(
+                    images.iter().fold(0usize, |acc, img| acc.saturating_add(img.identity.len()).saturating_add(img.detail.len()).saturating_add(48)),
+                );
                 if chain_bytes.saturating_add(base_bytes) > MAX_SIGNATURE_CACHE_BYTES {
                     cacheable = false;
                     new_steps.clear();
@@ -1040,10 +1037,7 @@ mod tests {
 
         let mut msgs = vec![
             AgentMessage::user("order-test"),
-            AgentMessage::assistant(
-                "call",
-                vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: val_ab, native_type: None }],
-            ),
+            AgentMessage::assistant("call", vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: val_ab, native_type: None }]),
         ];
         let exact_ab = signer.exact(&msgs);
         let shape_ab = signer.shape(&msgs);

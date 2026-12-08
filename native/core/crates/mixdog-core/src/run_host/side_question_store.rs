@@ -757,11 +757,8 @@ mod tests {
         assert!(provider.sent.lock().unwrap().is_empty(), "uncached saved request makes no provider attempt");
         assert!(!side.cancel(&thread()), "no side run was started");
 
-        let tail_off = SavedRequest {
-            cache_strategy: Some(serde_json::json!({ "messages": "none" })),
-            catalog_supports_prompt_caching: true,
-            ..request(2_000)
-        };
+        let tail_off =
+            SavedRequest { cache_strategy: Some(serde_json::json!({ "messages": "none" })), catalog_supports_prompt_caching: true, ..request(2_000) };
         let capture = store.capture(&thread(), tail_off, Arc::new(Tagged("b")), material(provider.clone()), false);
         store.settle(&capture, Some(ModelResponse::default()));
         assert!(!side.background_cache_eligible(&thread()), "messages:none tail strategy is not cache-eligible");

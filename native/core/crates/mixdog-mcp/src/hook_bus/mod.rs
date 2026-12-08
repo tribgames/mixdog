@@ -617,9 +617,7 @@ impl HookBus {
     /// problem never changes the result.
     pub async fn post_tool(&self, call: &ToolCall<'_>, result: &Value) -> Dispatched {
         let mut dispatched = self
-            .dispatch_lazy("PostToolUse", call.cwd, Some(call.name), || {
-                build_payload_owned("PostToolUse", call, (!result.is_null()).then(|| result.clone()))
-            })
+            .dispatch_lazy("PostToolUse", call.cwd, Some(call.name), || build_payload_owned("PostToolUse", call, (!result.is_null()).then(|| result.clone())))
             .await;
         dispatched.updated_tool_output = dispatched.updated_tool_output.map(after::normalize_updated_tool_output);
         dispatched
@@ -629,9 +627,7 @@ impl HookBus {
     /// observer nor a matching `PostToolUse` handler needs it.
     pub(crate) async fn post_tool_text(&self, call: &ToolCall<'_>, result: &str) -> Dispatched {
         let mut dispatched = self
-            .dispatch_lazy("PostToolUse", call.cwd, Some(call.name), || {
-                build_payload_owned("PostToolUse", call, Some(Value::String(result.to_owned())))
-            })
+            .dispatch_lazy("PostToolUse", call.cwd, Some(call.name), || build_payload_owned("PostToolUse", call, Some(Value::String(result.to_owned()))))
             .await;
         dispatched.updated_tool_output = dispatched.updated_tool_output.map(after::normalize_updated_tool_output);
         dispatched
@@ -660,7 +656,10 @@ impl HookBus {
         if batch.tool_count == 0 {
             return None;
         }
-        Some(self.dispatch_lazy("PostToolBatch", batch.cwd, None, || Value::Object(base_payload("PostToolBatch", batch.session_id, batch.cwd, batch.common))).await)
+        Some(
+            self.dispatch_lazy("PostToolBatch", batch.cwd, None, || Value::Object(base_payload("PostToolBatch", batch.session_id, batch.cwd, batch.common)))
+                .await,
+        )
     }
 
     /// `SubagentStart` / `SubagentStop` (`onSubagentEvent`): a worker session began or finished.
@@ -1111,9 +1110,8 @@ mod payload_tests {
         let dir = tempfile::tempdir().unwrap();
         let bus = HookBus::new(dir.path().to_path_buf(), tokens.maintenance_io, Arc::new(NoProcesses), None, None, None);
 
-        let dispatched = bus
-            .dispatch_lazy("PostToolUse", dir.path(), Some("read"), || panic!("payload must not be built without observer or matching handlers"))
-            .await;
+        let dispatched =
+            bus.dispatch_lazy("PostToolUse", dir.path(), Some("read"), || panic!("payload must not be built without observer or matching handlers")).await;
         assert_eq!(dispatched, Dispatched::default());
 
         let observer = Arc::new(RecordingObserver(Mutex::new(Vec::new())));

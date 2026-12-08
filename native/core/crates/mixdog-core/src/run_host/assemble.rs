@@ -1673,7 +1673,11 @@ impl RunParts for HostRunParts {
         Ok(migrated.map(|header| super::factory::system_messages(&header)))
     }
 
-    async fn migrate_exposure_with_pending(&self, thread: &ThreadId, pending_tools: bool) -> Result<Option<Vec<mixdog_agent::message::AgentMessage>>, TurnError> {
+    async fn migrate_exposure_with_pending(
+        &self,
+        thread: &ThreadId,
+        pending_tools: bool,
+    ) -> Result<Option<Vec<mixdog_agent::message::AgentMessage>>, TurnError> {
         let migrated = self.services.turn_settings.migrate_exposure_with_pending(thread, pending_tools).await.map_err(refuse)?;
         Ok(migrated.map(|header| super::factory::system_messages(&header)))
     }
@@ -2003,8 +2007,7 @@ impl HostRunParts {
                 let _ = route.refresh_has_fallbacks().await;
             }
         };
-        let (provider_state, tool_set, judged, image_overlay, ()) =
-            tokio::join!(provider_state_fut, tools_fut, judged_fut, overlay_fut, fallbacks_fut);
+        let (provider_state, tool_set, judged, image_overlay, ()) = tokio::join!(provider_state_fut, tools_fut, judged_fut, overlay_fut, fallbacks_fut);
         let tool_set = tool_set?;
         let RequestParts { provider, cwd, tool_set, settings, mut options } = self.finish_request_parts(
             RequestSource {

@@ -27,6 +27,7 @@ import {
   transcriptThreadInset,
 } from './transcript-list-geometry';
 import { takeParkedGrowthAbove } from './markdown-block-parking';
+import { TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT } from './transcript-disclosure-toggle';
 import { useMarkdownPrefetch } from './transcript-list-markdown-prefetch';
 import { type FlowReaderHost, holdsReaderTop, useFlowReaderPlace } from './transcript-list-reader-place';
 import { registerTranscriptWidthSync } from './transcript-list-resize-patch';
@@ -1251,7 +1252,8 @@ export function TranscriptList({
       } else {
         compensateReadingAnchor(!wasLaidOut || widthChanged, widthChanged);
       }
-      if ((!wasLaidOut || measuredChanged) && rows.length > 0) {
+      // Rows added while the reader stands off the end change no mounted row's size: the window is taken again for them.
+      if ((!wasLaidOut || measuredChanged || rowsChanged) && rows.length > 0) {
         commitWindowIfChanged(pendingIndex, wasLaidOut);
       }
       syncLayoutReadiness();
@@ -1453,6 +1455,25 @@ export function TranscriptList({
     };
     root.addEventListener('scroll', onScroll, { passive: true });
 
+    // A disclosure the reader toggles changes its row under the toggled header: that row's top is the edge kept, ahead
+    // of the rows below it. Heard on the document, after the follow hook on the viewport has let go of the end.
+    const onDisclosureToggle = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof Element) || !root.contains(target)) return;
+      const rowEl = target.closest<HTMLDivElement>('.transcript-virtual-row');
+      const index = Number(rowEl?.dataset.index);
+      const row = rowsRef.current[index];
+      if (!rowEl || !row || rowEl.dataset.pinnedOutside === 'true') return;
+      const documentEdge =
+        root.scrollTop + deviation.amount() + (rowEl.getBoundingClientRect().top - root.getBoundingClientRect().top);
+      anchorRef.current = [
+        { key: row.key, index, documentEdge, edge: 'top' },
+        ...anchorRef.current.filter((candidate) => candidate.key !== row.key),
+      ];
+    };
+    const ownerDocument = root.ownerDocument;
+    ownerDocument.addEventListener(TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT, onDisclosureToggle);
+
     const unregisterGeometry = registerTranscriptScrollGeometry(root, {
       viewportHeight: () => root.clientHeight || lastHeightRef.current,
       contentHeight: () =>
@@ -1584,6 +1605,7 @@ export function TranscriptList({
         mutationObserver?.disconnect();
         mutationObserving = false;
         root.removeEventListener('scroll', onScroll);
+        ownerDocument.removeEventListener(TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT, onDisclosureToggle);
         unregisterGeometry();
       },
     };

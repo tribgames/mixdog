@@ -203,14 +203,7 @@ fn cap_output(text: &str, cap: Cap, skipped_untracked: Option<SkippedUntracked>)
         None => format!("{} more lines ({omitted_chars} chars) omitted", lines.len() - shown),
     };
     Capped {
-        text: append_text(
-            &head,
-            &cap_marker(
-                &format!("{} chars", cap.chars),
-                &omitted,
-                "narrow the command (-- <path>, -n/--skip) to page",
-            ),
-        ),
+        text: append_text(&head, &cap_marker(&format!("{} chars", cap.chars), &omitted, "narrow the command (-- <path>, -n/--skip) to page")),
         truncated: true,
     }
 }
@@ -526,7 +519,16 @@ diff --git a/a.txt b/a.txt
         for i in 0..520 {
             diff.push_str(&format!("+line {i}\n"));
         }
-        let run = GitRun { code: Some(0), stdout: diff.into_bytes(), stderr: Vec::new(), error: None, retries: 0, retry_ms: 0, not_utf8: false, skipped_untracked: None };
+        let run = GitRun {
+            code: Some(0),
+            stdout: diff.into_bytes(),
+            stderr: Vec::new(),
+            error: None,
+            retries: 0,
+            retry_ms: 0,
+            not_utf8: false,
+            skipped_untracked: None,
+        };
         let untrimmed = command_result(&plan, &run, Cap { lines: 600, chars: COMMAND_CHAR_BUDGET });
         assert!(!untrimmed.text.contains(LARGE_DIFF_HINT), "hint should not appear when nothing was cut");
         let trimmed = command_result(&plan, &run, Cap { lines: 500, chars: COMMAND_CHAR_BUDGET });
@@ -570,7 +572,16 @@ impl Runner<'_> {
         spec.max_output = MAX_CAPTURE_BYTES;
         // `runGit`: `startGit(env, ...)`, the git PATH resolves to with its launcher's environment.
         match mixdog_scm::git::start_git(self.exec, self.lane, spec, self.cancel).await {
-            Ok(out) => GitRun { code: out.code, stdout: out.stdout, stderr: out.stderr, error: None, retries: 0, retry_ms: 0, not_utf8: false, skipped_untracked: None },
+            Ok(out) => GitRun {
+                code: out.code,
+                stdout: out.stdout,
+                stderr: out.stderr,
+                error: None,
+                retries: 0,
+                retry_ms: 0,
+                not_utf8: false,
+                skipped_untracked: None,
+            },
             Err(ScmFailure::Unavailable { .. }) => GitRun::failed(RunError::NotFound),
             Err(ScmFailure::Cancelled) => GitRun::failed(RunError::Aborted),
             Err(ScmFailure::TimedOut { .. }) => GitRun::failed(RunError::TimedOut),

@@ -210,27 +210,14 @@ async fn harness_with(flags: &[&str], queue_capacity: usize, command: impl FnOnc
     harness_with_concurrency(flags, queue_capacity, MAX_IN_FLIGHT, command).await
 }
 
-async fn harness_with_concurrency(
-    flags: &[&str],
-    queue_capacity: usize,
-    max_in_flight: usize,
-    command: impl FnOnce(OwnedCommand) -> OwnedCommand,
-) -> Harness {
+async fn harness_with_concurrency(flags: &[&str], queue_capacity: usize, max_in_flight: usize, command: impl FnOnce(OwnedCommand) -> OwnedCommand) -> Harness {
     let barrier = Barrier::bind().await;
     // A build reused from an archive runs elsewhere than it was compiled: the run names the moved fixture.
     let fixture = std::env::var("CARGO_BIN_EXE_graph_host_fixture").unwrap_or_else(|_| env!("CARGO_BIN_EXE_graph_host_fixture").to_owned());
     let command = command(OwnedCommand::new(fixture).arg("--barrier").arg(&barrier.address).args(flags.iter().copied()));
     let clock = Arc::new(ManualClock::new());
     let events = Arc::new(Recorder::default());
-    let config = HostConfig {
-        command,
-        queue_capacity,
-        max_in_flight,
-        idle: IDLE,
-        drain_limit: DRAIN,
-        clock: clock.clone(),
-        observer: Some(events.observer()),
-    };
+    let config = HostConfig { command, queue_capacity, max_in_flight, idle: IDLE, drain_limit: DRAIN, clock: clock.clone(), observer: Some(events.observer()) };
     let (host, driver) = GraphHost::new(config);
     tokio::spawn(driver);
     Harness { host: Arc::new(host), clock, events, barrier }

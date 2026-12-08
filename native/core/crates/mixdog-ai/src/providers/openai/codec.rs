@@ -240,8 +240,7 @@ impl OpenAiCodec {
         let built = build_with(&self.config, request, effort);
         let known_tools = map_tool_names(&built.map, ToolNames::Named);
         let tool_names = map_rejection_tool_names(&built.map);
-        let sent_updates =
-            if request.options.effort_projection.is_some() { SentUpdates::of(built.map.get("input")) } else { SentUpdates::default() };
+        let sent_updates = if request.options.effort_projection.is_some() { SentUpdates::of(built.map.get("input")) } else { SentUpdates::default() };
         let body = serde_json::to_vec(&Value::Object(built.map)).expect("a JSON object with string keys always serializes");
         let wire = WireRequest {
             transport: TransportKind::Http1,

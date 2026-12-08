@@ -540,11 +540,14 @@ try {
             )
             if ($PrepareOnly) {
                 # Shared VPS + local snapshot (deploy-remote.ps1): includes apps/relay and full native/core for Docker relay builds.
-                $snapshotPaths += @('apps/relay', 'native/core')
+                $snapshotPaths += @('apps/relay', 'apps/mobile', 'native/core')
             }
             else {
-                # Local Windows deploy snapshot: exclude apps/mobile, apps/relay, and vendored crates not read inside the snapshot.
+                # Local Windows deploy snapshot: of apps/relay and apps/mobile only the sources the desktop app imports,
+                # and no vendored crate the snapshot does not read.
                 $snapshotPaths += @(
+                    'apps/relay/lib',
+                    'apps/mobile/src',
                     'native/core/Cargo.toml',
                     'native/core/Cargo.lock',
                     'native/core/.cargo',
@@ -624,10 +627,10 @@ try {
             'packages', 'LICENSES', 'changelog'
         )
         if ($PrepareOnly) {
-            $sparsePaths += @('apps/relay', 'native/core')
+            $sparsePaths += @('apps/relay', 'apps/mobile', 'native/core')
         }
         else {
-            $sparsePaths += @('native/core/crates', 'native/core/vendor/icu_collator', 'native/core/.cargo')
+            $sparsePaths += @('apps/relay/lib', 'apps/mobile/src', 'native/core/crates', 'native/core/vendor/icu_collator', 'native/core/.cargo')
         }
         & git -C $snapshotRoot sparse-checkout set --cone @sparsePaths | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "git sparse-checkout exited with $LASTEXITCODE" }

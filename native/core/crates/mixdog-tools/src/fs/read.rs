@@ -164,12 +164,7 @@ impl RetainBudget {
             if next > self.cap {
                 return None;
             }
-            match self.used.compare_exchange_weak(
-                current,
-                next,
-                std::sync::atomic::Ordering::AcqRel,
-                std::sync::atomic::Ordering::Relaxed,
-            ) {
+            match self.used.compare_exchange_weak(current, next, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Relaxed) {
                 Ok(_) => return Some(RetainedAllocation { budget: self.clone(), bytes }),
                 Err(actual) => current = actual,
             }
@@ -215,17 +210,8 @@ enum RetainedRead {
 }
 
 enum DecodedOutcome {
-    Binary {
-        out: String,
-        meta: SnapshotMeta,
-        bytes_hash: Option<String>,
-    },
-    Text {
-        numbered: String,
-        meta: SnapshotMeta,
-        bytes_hash: Option<String>,
-        retained: Option<Box<DecodedRead>>,
-    },
+    Binary { out: String, meta: SnapshotMeta, bytes_hash: Option<String> },
+    Text { numbered: String, meta: SnapshotMeta, bytes_hash: Option<String>, retained: Option<Box<DecodedRead>> },
 }
 
 /// One entry's result: text, or text plus media parts.
@@ -2020,19 +2006,7 @@ impl ReadTool {
                     ctx,
                     "read",
                     on_interactive(ctx, move || {
-                        decode_and_render_bytes(
-                            bytes,
-                            entry,
-                            shown,
-                            file_len,
-                            version,
-                            key_path_for_job,
-                            cacheable,
-                            mode,
-                            output_max,
-                            need_hash,
-                            retain,
-                        )
+                        decode_and_render_bytes(bytes, entry, shown, file_len, version, key_path_for_job, cacheable, mode, output_max, need_hash, retain)
                     }),
                 )
                 .await??;
@@ -2179,7 +2153,14 @@ impl ReadTool {
     }
 
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn child_read(&self, ctx: &ToolContext, e: &Entry, pages: Option<&JsonValue>, mode: Mode, retain: Option<RetainBudget>) -> Result<ChildResult, ToolError> {
+    async fn child_read(
+        &self,
+        ctx: &ToolContext,
+        e: &Entry,
+        pages: Option<&JsonValue>,
+        mode: Mode,
+        retain: Option<RetainBudget>,
+    ) -> Result<ChildResult, ToolError> {
         match self.read_one(ctx, e, pages, mode, retain).await {
             Ok(body) => {
                 let plain = body.parts.len() == 1 && matches!(body.parts[0], ToolPart::Text(_));
@@ -2309,19 +2290,7 @@ impl ReadTool {
             ctx,
             "read",
             on_interactive(ctx, move || {
-                decode_and_render_bytes(
-                    bytes,
-                    entry_owned,
-                    shown_for_job,
-                    file_len,
-                    version,
-                    key_path_for_job,
-                    cacheable,
-                    mode,
-                    output_max,
-                    need_hash,
-                    retain,
-                )
+                decode_and_render_bytes(bytes, entry_owned, shown_for_job, file_len, version, key_path_for_job, cacheable, mode, output_max, need_hash, retain)
             }),
         )
         .await??;

@@ -56,6 +56,9 @@ impl Drop for CompactionEnding {
     }
 }
 
+/// Those waiting on the background question in flight, each with the operation it answers.
+type BackgroundWaiters = Vec<(Option<OpId>, Waiter)>;
+
 /// The side questions in flight on the session, which has one side run.
 #[derive(Default)]
 pub(super) struct SideAsks {
@@ -64,7 +67,7 @@ pub(super) struct SideAsks {
     /// Turn generation bound to background suggestion coalescing and late completions.
     generation: u64,
     /// The one a client asked on its own: `(generation, waiters)` for the in-flight background job.
-    background: Option<(u64, Vec<(Option<OpId>, Waiter)>)>,
+    background: Option<(u64, BackgroundWaiters)>,
     /// The answer to the last one, until the next turn starts: a surface that asks again gets it without another call.
     answered: Option<Value>,
     /// Whether the most recently settled turn completed normally (`None` before a turn settles or while one runs).

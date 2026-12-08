@@ -921,10 +921,7 @@ mod tests {
         // Kelvin sign (U+212A) folds to ASCII 'k' under `to_lowercase()` on Windows.
         let persisted = "{\"/dir/\u{212a}ey.txt\":{\"mtimeMs\":1,\"size\":10}}".to_owned();
         let escaped = vec![json_escaped_inner("/dir/key.txt")];
-        assert!(
-            may_contain_any_path(&persisted, &escaped),
-            "non-ASCII persisted content must take the conservative full JSON-parse path"
-        );
+        assert!(may_contain_any_path(&persisted, &escaped), "non-ASCII persisted content must take the conservative full JSON-parse path");
         let store = Arc::new(CountingPersist {
             files: Mutex::new(vec![("kelvin".to_owned(), persisted.clone())]),
             scopes_calls: std::sync::atomic::AtomicUsize::new(0),

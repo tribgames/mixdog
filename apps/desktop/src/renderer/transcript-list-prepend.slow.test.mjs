@@ -1036,6 +1036,41 @@ test('an appended row is laid out at its real size before any observer delivery'
   }
 });
 
+test('rows appended while the reader stands just off the end are mounted without a scroll', async () => {
+  const { projectSettledTranscriptRows } = await import('./transcript-rows.ts');
+  const { transcriptTurnKeys } = await import('./renderer-logic.mjs');
+  const project = (items) => {
+    const { rows } = projectSettledTranscriptRows({
+      sessionKey: 'append-off-end',
+      items,
+      turnKeys: transcriptTurnKeys(items),
+      failedTurns: new Set(),
+    });
+    return rows;
+  };
+  const items = turnItems(3);
+  const first = project(items.slice(0, 12));
+  const appended = project(items);
+  const heights = new Map(appended.map((row) => [row.key, rowHeight(row)]));
+  const mount = await mountTranscript(heights, 'append-off-end');
+  try {
+    await mount.render(first);
+    await mount.settle();
+    await mount.scrollTo(Number.MAX_SAFE_INTEGER);
+    // A few lines above the end: the end is in view, and nothing follows it.
+    await mount.scrollTo(mount.viewport.scrollTop - 20);
+    const inFlow = (index) =>
+      mount.viewport.querySelector(`.transcript-virtual-row[data-index="${index}"]:not([data-pinned-outside="true"])`);
+    assert.ok(inFlow(first.length - 1), 'the last row is in view');
+    // A turn this pane did not send lands; its first rows start inside the view.
+    await mount.render(appended);
+    await mount.measure();
+    assert.ok(inFlow(first.length), 'the first appended row is laid out in the flow');
+  } finally {
+    await mount.cleanup();
+  }
+});
+
 test('a tool group keeps its row key when a page supplies the tools cut off its head', async () => {
   const { createSettledProjector } = await import('./transcript-rows.ts');
   const { transcriptTurnKeys } = await import('./renderer-logic.mjs');

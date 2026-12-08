@@ -452,7 +452,7 @@ pub async fn ask_in_background(side: &dyn SideQuestions, thread: &ThreadId, prom
     }
     let Some(run) = side.begin_free(thread) else { return Ok(String::new()) };
     let cancel = run.cancel.clone();
-    let reply = match tokio::time::timeout(BACKGROUND_SIDE_TIMEOUT, send_side_question(side, thread, text, false, true, run)).await {
+    let reply = match mixdog_rt::time::timeout(BACKGROUND_SIDE_TIMEOUT, send_side_question(side, thread, text, false, true, run)).await {
         Ok(result) => result?,
         Err(_) => {
             cancel.cancel();

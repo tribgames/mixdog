@@ -429,7 +429,8 @@ mod agent_calls {
             }
         }
 
-        for args in [json!({ "action": "integrate", "tag": "w1" }), json!({ "action": "spawn", "agent": "worker", "prompt": "edit", "isolation": "worktree" })] {
+        for args in [json!({ "action": "integrate", "tag": "w1" }), json!({ "action": "spawn", "agent": "worker", "prompt": "edit", "isolation": "worktree" })]
+        {
             // Pre-cancelled fails immediately before reaching port.
             let pre = ctx();
             pre.cancel.cancel();

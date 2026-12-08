@@ -1093,8 +1093,7 @@ impl GraphCache {
     /// Wakes single-flight waiters so cancelled callers exit promptly instead of waiting for the
     /// in-flight leader to finish.
     pub(super) fn wake_waiters(&self) {
-        let flights: Vec<Arc<RootFlight>> =
-            self.roots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().cloned().collect();
+        let flights: Vec<Arc<RootFlight>> = self.roots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().cloned().collect();
         for flight in flights {
             let _state = flight.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             flight.cv.notify_all();

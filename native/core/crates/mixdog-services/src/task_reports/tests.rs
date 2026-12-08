@@ -233,6 +233,21 @@ fn conversation(name: &str) -> Vec<Value> {
     };
     messages.as_array().unwrap().clone()
 }
+/// A call that only views agents starts nothing: its result names no task, and the chain stays decidable.
+#[test]
+fn an_agent_call_that_views_tasks_does_not_make_the_chain_ambiguous() {
+    let messages = json!([
+        {"content": "go", "meta": {"transcript": {"checkpointId": "r1"}}, "role": "user"},
+        {"content": "", "role": "assistant", "toolCalls": [{"arguments": {"action": "spawn"}, "id": "c1", "name": "agent"}]},
+        {"agentTaskIds": ["t1"], "content": "started", "role": "tool", "toolCallId": "c1"},
+        {"content": "", "role": "assistant", "toolCalls": [{"arguments": {"action": "status"}, "id": "c2", "name": "agent"}]},
+        {"content": "t1 running", "role": "tool", "toolCallId": "c2"},
+        {"content": "waiting", "meta": {"transcript": {"at": 50, "completion": {"status": "done"}}}, "role": "assistant"}
+    ]);
+    let chain = turn_chain(messages.as_array().unwrap(), "r1").expect("the submission's chain");
+    assert!(!chain.ambiguous);
+    assert_eq!(chain.task_ids, HashSet::from(["t1".to_owned()]));
+}
 /// The final report is delivered by the timer task that found the answer final: stopping the
 /// follow from there must not cancel the delivery when it yields.
 #[tokio::test(start_paused = true)]

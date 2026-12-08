@@ -99,15 +99,7 @@ pub struct HostConfig {
 
 impl HostConfig {
     pub fn new(command: OwnedCommand, drain_limit: Duration) -> Self {
-        Self {
-            command,
-            queue_capacity: QUEUE_CAPACITY,
-            max_in_flight: MAX_IN_FLIGHT,
-            idle: IDLE,
-            drain_limit,
-            clock: Arc::new(RuntimeClock),
-            observer: None,
-        }
+        Self { command, queue_capacity: QUEUE_CAPACITY, max_in_flight: MAX_IN_FLIGHT, idle: IDLE, drain_limit, clock: Arc::new(RuntimeClock), observer: None }
     }
 }
 

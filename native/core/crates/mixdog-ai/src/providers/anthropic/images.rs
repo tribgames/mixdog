@@ -788,8 +788,7 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 
         // Base64 image in map: refits in place without JSON round-trip.
-        let mut img_map: serde_json::Map<String, Value> =
-            serde_json::from_value(json!({ "messages": [user(json!([image("QUFB")]))] })).unwrap();
+        let mut img_map: serde_json::Map<String, Value> = serde_json::from_value(json!({ "messages": [user(json!([image("QUFB")]))] })).unwrap();
         assert!(fitter.fit_map(&request(), &mut img_map).await.unwrap());
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let parts = img_map["messages"][0]["content"].as_array().unwrap();

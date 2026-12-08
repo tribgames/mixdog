@@ -607,13 +607,9 @@ pub fn known_tool_names(
     schemas: Option<&SchemaMemo>,
 ) -> std::collections::HashSet<String> {
     let fallback_memo = SchemaMemo::default();
-    let accepted = schemas.unwrap_or(&fallback_memo).accepted_wire_tools_except(
-        &request.tools,
-        Rule::OpenAi,
-        tool_label,
-        &mut |_| {},
-        &|tool| custom_tools && is_freeform(tool),
-    );
+    let accepted = schemas
+        .unwrap_or(&fallback_memo)
+        .accepted_wire_tools_except(&request.tools, Rule::OpenAi, tool_label, &mut |_| {}, &|tool| custom_tools && is_freeform(tool));
     let mut tools: Vec<Value> = crate::providers::hosted::responses_tools(&request.options);
     tools.extend(declare_tools(lowering, custom_tools, &accepted));
     crate::providers::leak::tool_names_from_values(&tools, crate::providers::leak::ToolNames::Named)

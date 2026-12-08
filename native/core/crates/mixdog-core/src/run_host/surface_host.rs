@@ -1117,28 +1117,20 @@ impl LeadSurfaceHost {
             let mut live_arcs: Option<Vec<Arc<dyn Tool>>> = None;
             if !initial {
                 if tool_gen.is_some() {
-                    let unchanged = self
-                        .mcp_state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .get(thread.as_str())
-                        .is_some_and(|cached| cached.connecting == connecting && cached.tool_generation == tool_gen && header_matches_mcp_state(&header, &cached.value));
+                    let unchanged = self.mcp_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread.as_str()).is_some_and(|cached| {
+                        cached.connecting == connecting && cached.tool_generation == tool_gen && header_matches_mcp_state(&header, &cached.value)
+                    });
                     if unchanged {
                         return Ok(header);
                     }
                 } else {
                     let arcs = s.mcp.tools(scope, &cwd);
-                    let unchanged = self
-                        .mcp_state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .get(thread.as_str())
-                        .is_some_and(|cached| {
-                            cached.connecting == connecting
-                                && cached.tool_generation.is_none()
-                                && same_tool_arcs(&cached.live_tools, &arcs)
-                                && header_matches_mcp_state(&header, &cached.value)
-                        });
+                    let unchanged = self.mcp_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread.as_str()).is_some_and(|cached| {
+                        cached.connecting == connecting
+                            && cached.tool_generation.is_none()
+                            && same_tool_arcs(&cached.live_tools, &arcs)
+                            && header_matches_mcp_state(&header, &cached.value)
+                    });
                     if unchanged {
                         return Ok(header);
                     }
@@ -1208,13 +1200,7 @@ impl LeadSurfaceHost {
             return None;
         }
         let current = Self::mcp_state_of(session, live);
-        if self
-            .mcp_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(thread.as_str())
-            .is_some_and(|cached| cached.value == current)
-        {
+        if self.mcp_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread.as_str()).is_some_and(|cached| cached.value == current) {
             return Some(current);
         }
         surface.reconcile_mcp_catalog(session, live);

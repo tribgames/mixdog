@@ -342,8 +342,11 @@ enum Decision {
 enum PrejudgeCache {
     None,
     Run,
-    Skip(AgentMessage),
+    Skip(Box<AgentMessage>),
 }
+
+/// The file a call's repeat guard reads and the pair of keys it judges the call by.
+type GuardKey = (std::path::PathBuf, Arc<(String, String)>);
 
 /// Of these tools only the first call of an assistant turn runs. A constant of the loop, not a setting.
 pub(crate) fn is_single_call_per_turn_tool(name: &str) -> bool {
@@ -366,7 +369,7 @@ pub(crate) struct StepCalls {
     invalidates_reuse: Vec<bool>,
     malformed: Vec<std::sync::OnceLock<bool>>,
     prejudge: Vec<Mutex<Option<PrejudgeCache>>>,
-    guard_keys: Vec<Mutex<Option<(std::path::PathBuf, Arc<(String, String)>)>>>,
+    guard_keys: Vec<Mutex<Option<GuardKey>>>,
 }
 
 impl StepCalls {
@@ -564,12 +567,7 @@ impl Run {
 
     /// Whether an earlier call of `step` that may run and invalidate result reuse has not yet finished.
     fn has_unfinished_reuse_invalidator(&self, step: &StepCalls, decided: Decided<'_>, k: usize) -> bool {
-        (0..k).any(|i| {
-            step.invalidates_reuse[i]
-                && !decided.is_finished(i)
-                && decided.of(i) != Some(false)
-                && self.prejudge_runs(step, i) != Some(false)
-        })
+        (0..k).any(|i| step.invalidates_reuse[i] && !decided.is_finished(i) && decided.of(i) != Some(false) && self.prejudge_runs(step, i) != Some(false))
     }
 
     /// Whether the call `i` of `step` has finished: its outcome is in, or its early run settled for good.
@@ -849,7 +847,7 @@ impl Run {
         let cached = slot.get_or_insert_with(|| match self.compute_prejudge(step, i) {
             None => PrejudgeCache::None,
             Some(Decision::Run) => PrejudgeCache::Run,
-            Some(Decision::Skip(message)) => PrejudgeCache::Skip(message),
+            Some(Decision::Skip(message)) => PrejudgeCache::Skip(Box::new(message)),
         });
         match cached {
             PrejudgeCache::None => None,
@@ -866,12 +864,12 @@ impl Run {
         let cached = slot.get_or_insert_with(|| match self.compute_prejudge(step, i) {
             None => PrejudgeCache::None,
             Some(Decision::Run) => PrejudgeCache::Run,
-            Some(Decision::Skip(message)) => PrejudgeCache::Skip(message),
+            Some(Decision::Skip(message)) => PrejudgeCache::Skip(Box::new(message)),
         });
         match cached {
             PrejudgeCache::None => None,
             PrejudgeCache::Run => Some(Decision::Run),
-            PrejudgeCache::Skip(message) => Some(Decision::Skip(message.clone())),
+            PrejudgeCache::Skip(message) => Some(Decision::Skip(message.as_ref().clone())),
         }
     }
 

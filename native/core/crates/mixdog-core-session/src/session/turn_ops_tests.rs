@@ -689,10 +689,14 @@ async fn a_hung_background_side_question_times_out_and_cancels_its_run() {
     assert_eq!(hung.await.expect("joined").expect("answered"), json!({ "text": "" }));
 
     turn(&handle, "work", "t-2").await;
-    eventually_on!(&[&handle.cell.stepped], || (super::tests::runs_started(&rig, &handle.id) == 1 && idle(&handle) && !handle.cell.busy.load(SeqCst)).then_some(()))
-        .await;
+    eventually_on!(&[&handle.cell.stepped], || (super::tests::runs_started(&rig, &handle.id) == 1 && idle(&handle) && !handle.cell.busy.load(SeqCst))
+        .then_some(()))
+    .await;
     *super::testing::lock(&rig.side.reply) = Some(reply("run tests", false));
-    assert_eq!(call(&handle, "thread/askSide", json!({ "question": "guess", "background": true }), "t-3").await.expect("answered"), json!({ "text": "run tests" }));
+    assert_eq!(
+        call(&handle, "thread/askSide", json!({ "question": "guess", "background": true }), "t-3").await.expect("answered"),
+        json!({ "text": "run tests" })
+    );
     assert!(begun(2), "timed-out run cancelled its token so a later background guess can run");
 }
 

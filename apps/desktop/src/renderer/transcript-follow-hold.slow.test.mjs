@@ -368,6 +368,44 @@ test('a tool group or tool row the reader toggles at the followed end stays unde
   assert.deepEqual(errors, []);
 });
 
+test('a tool row the reader opens in a group that runs past the top of the view stays under the pointer', async (t) => {
+  const { page, errors } = await openPage(t);
+  const settled = { items: [...history, prompt, ...tools('t0-', 5, 2_010), reply('r0', 900, 2_100)], busy: false };
+  await page.evaluate((s) => window.fixture.mount(s), settled);
+  await page.mouse.move(600, 300);
+  await page.mouse.wheel({ deltaY: -1600 });
+  await page.evaluate(() => window.fixture.toggle('.tool-activity-header'));
+  // The reader scrolls the open group's head just past the top: its rows and the reply under it stay in view.
+  const placed = await page.evaluate(async () => {
+    const view = document.querySelector('.transcript');
+    const row = view.querySelector('.tool-activity-header').closest('.transcript-virtual-row');
+    view.scrollTop += row.getBoundingClientRect().top - view.getBoundingClientRect().top + 20;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const box = row.getBoundingClientRect();
+    const viewBox = view.getBoundingClientRect();
+    return {
+      top: box.top - viewBox.top,
+      bottom: box.bottom - viewBox.top,
+      height: viewBox.height,
+      ...window.fixture.sample(),
+    };
+  });
+  assert.equal(placed.following, false, 'the reader stands off the end');
+  assert.ok(placed.top < 0, `the group starts ${placed.top}px above the view`);
+  assert.ok(placed.bottom > 0 && placed.bottom < placed.height, 'the group ends inside the view, rows under it');
+  const row = '.tool-activity-item-header[data-disclosure="true"]';
+  const { before, frames } = await page.evaluate((s) => window.fixture.toggle(s), row);
+  assert.ok(before > 0, 'the toggled row is in view');
+  assert.ok(frames.at(-1).scrollHeight > placed.scrollHeight, 'the row opened');
+  for (const [at, frame] of frames.entries()) {
+    assert.ok(
+      frame.top !== null && Math.abs(frame.top - before) <= 1,
+      `frame ${at}: the toggled header moved from ${before} to ${frame.top}`
+    );
+  }
+  assert.deepEqual(errors, []);
+});
+
 test('a tool group the reader closes at the followed end while a reply streams keeps follow and the end in view', async (t) => {
   const { page, errors } = await openPage(t);
   const done = [...history, prompt, reply('r0', 90, 2_000), ...tools('t0-', 5, 2_010)];

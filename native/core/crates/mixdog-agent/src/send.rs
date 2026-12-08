@@ -1767,10 +1767,7 @@ impl Run {
     async fn on_context_overflow(&mut self, error: ProviderError, replay_safe: bool) -> Result<Recovery, AgentError> {
         let (policy, context_window) = {
             let settings = self.config.compact.as_ref();
-            (
-                settings.and_then(CompactPolicy::resolve),
-                settings.and_then(|s| s.context_window).filter(|window| *window > 0),
-            )
+            (settings.and_then(CompactPolicy::resolve), settings.and_then(|s| s.context_window).filter(|window| *window > 0))
         };
         if !self.context_overflow_retry_used && policy.is_some() && replay_safe {
             self.context_overflow_retry_used = true;

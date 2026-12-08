@@ -696,12 +696,10 @@ async fn batch_read_runs_concurrently_and_does_not_reread_over_budget_files() {
         barrier_files,
         vec![("c1.txt".into(), b"one\n".to_vec()), ("c2.txt".into(), b"two\n".to_vec()), ("c3.txt".into(), b"three\n".to_vec())],
     );
-    let concurrent = mixdog_rt::time::timeout(
-        std::time::Duration::from_secs(5),
-        run(&tool, &ctx2, serde_json::json!({ "file_path": ["c1.txt", "c2.txt", "c3.txt"] })),
-    )
-    .await
-    .expect("batch read must run entries concurrently");
+    let concurrent =
+        mixdog_rt::time::timeout(std::time::Duration::from_secs(5), run(&tool, &ctx2, serde_json::json!({ "file_path": ["c1.txt", "c2.txt", "c3.txt"] })))
+            .await
+            .expect("batch read must run entries concurrently");
     let c1 = concurrent.find("c1.txt [ok]").expect("c1");
     let c2 = concurrent.find("c2.txt [ok]").expect("c2");
     let c3 = concurrent.find("c3.txt [ok]").expect("c3");

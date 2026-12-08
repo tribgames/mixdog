@@ -670,6 +670,7 @@ impl OpenAiAdapter {
     /// One exchange on a pooled socket. `handshake` carries the upgrade headers
     /// for a new socket and `body` is the pre-built `response.create` payload map;
     /// the frame actually sent is the delta against the socket's last response when it extends it.
+    #[allow(clippy::too_many_arguments)]
     async fn open_ws(
         &self,
         request: &ModelRequest,
@@ -2037,8 +2038,10 @@ mod idle_tests {
             let (adapter, wire) = codex(http.clone());
             let identity = SendIdentity::default();
             let began = tokio::time::Instant::now();
-            let opened =
-                adapter.open_http(&adapter.codec, &request(&identity), wire, "", std::collections::HashSet::new()).await.expect("the plain request is answered");
+            let opened = adapter
+                .open_http(&adapter.codec, &request(&identity), wire, "", std::collections::HashSet::new())
+                .await
+                .expect("the plain request is answered");
             assert!(matches!(opened, Opened::Stream(_)), "{label}: the plain request succeeded");
             assert_eq!(*http.encodings.lock().unwrap(), [Some("zstd".to_owned()), None], "{label}: compressed, then plain");
             if label == "stalled" {
@@ -2138,11 +2141,7 @@ mod idle_tests {
         let codec = OpenAiCodec::new(config, TransportKind::Http1);
         let send_identity = SendIdentity::default();
 
-        let cases = [
-            (false, None, ""),
-            (true, None, "priority"),
-            (true, Some(serde_json::json!({ "serviceTier": "ultrafast" })), "ultrafast"),
-        ];
+        let cases = [(false, None, ""), (true, None, "priority"), (true, Some(serde_json::json!({ "serviceTier": "ultrafast" })), "ultrafast")];
         for (fast, params, expected_speed) in cases {
             let mut req = request(&send_identity);
             req.options.fast = fast;

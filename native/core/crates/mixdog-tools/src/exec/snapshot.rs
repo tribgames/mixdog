@@ -452,20 +452,18 @@ mod tests {
         fn new() -> (Arc<Self>, tokio::sync::watch::Receiver<usize>, tokio::sync::watch::Sender<bool>) {
             let (spawn_tx, spawn_rx) = tokio::sync::watch::channel(0usize);
             let (release_tx, release_rx) = tokio::sync::watch::channel(false);
-            let this = Arc::new(Self {
-                spawns: std::sync::atomic::AtomicUsize::new(0),
-                spawn_tx,
-                release_rx,
-                senders: Mutex::default(),
-                receivers: Mutex::default(),
-            });
+            let this =
+                Arc::new(Self { spawns: std::sync::atomic::AtomicUsize::new(0), spawn_tx, release_rx, senders: Mutex::default(), receivers: Mutex::default() });
             (this, spawn_rx, release_tx)
         }
     }
 
     #[async_trait::async_trait]
     impl ProcessManager for SingleFlightProcesses {
-        async fn spawn(&self, request: SpawnRequest) -> Result<mixdog_core_api::domain::process::SpawnedProcess, mixdog_core_api::domain::process::ProcessError> {
+        async fn spawn(
+            &self,
+            request: SpawnRequest,
+        ) -> Result<mixdog_core_api::domain::process::SpawnedProcess, mixdog_core_api::domain::process::ProcessError> {
             let CommandSpec::Argv { args, .. } = &request.command else { panic!("expected argv") };
             let script = args.get(2).expect("snapshot script");
             let path = script
@@ -482,10 +480,8 @@ mod tests {
             let mut release = self.release_rx.clone();
             tokio::spawn(async move {
                 let _ = release.wait_for(|ready| *ready).await;
-                let _ = tx.send(ProcessEvent::Exited {
-                    seq: 0,
-                    exit: mixdog_core_api::domain::process::ProcessExit { status: ExitStatus::Code(0), killed: None },
-                });
+                let _ =
+                    tx.send(ProcessEvent::Exited { seq: 0, exit: mixdog_core_api::domain::process::ProcessExit { status: ExitStatus::Code(0), killed: None } });
             });
             Ok(mixdog_core_api::domain::process::SpawnedProcess { handle: request.handle, pid: n as u32 })
         }

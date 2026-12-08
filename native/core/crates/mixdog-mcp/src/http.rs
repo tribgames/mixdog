@@ -357,10 +357,7 @@ mod tests {
         }
         assert_eq!(
             messages,
-            vec![
-                serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}),
-                serde_json::json!({"jsonrpc": "2.0", "id": 2, "text": "café"}),
-            ]
+            vec![serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}), serde_json::json!({"jsonrpc": "2.0", "id": 2, "text": "café"}),]
         );
     }
 

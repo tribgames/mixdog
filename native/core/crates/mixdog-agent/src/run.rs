@@ -108,8 +108,8 @@ pub struct RunConfig {
     /// Where the run reloads the session's history when a rewrite it did not make retired its transcript. Without one such a
     /// request ends the turn.
     pub history: Option<std::sync::Arc<dyn crate::env::StoredHistory>>,
-    /// The session's image choices ("continue without", "replace", "new branch without prior context"), read afresh for every
-    /// request so a choice made after a refusal applies to the very next send. They are a projection of the history that
+    /// The session's image choices ("continue without", "replace", "new branch without prior context"), read once as the
+    /// turn is assembled: a choice made while the turn runs applies from the next turn. They are a projection of the history that
     /// goes on the wire: the transcript itself is never rewritten by them.
     pub image_overlay: Option<ImageOverlayLoad>,
 }

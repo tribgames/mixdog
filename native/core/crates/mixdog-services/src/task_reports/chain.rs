@@ -249,7 +249,12 @@ pub fn turn_chain(messages: &[Value], run_id: &str) -> Option<Chain> {
                         .filter(|n| !n.is_null())
                         .or_else(|| call.get("function").and_then(|f| f.get("name")))
                         .map_or_else(String::new, value_to_string);
-                    let kind = call_arguments(call).get("type").filter(|t| truthy(Some(t))).map_or_else(|| "spawn".to_owned(), value_to_string);
+                    let arguments = call_arguments(call);
+                    // `type` is what a session stored before the argument was renamed holds.
+                    let kind = ["action", "type"]
+                        .into_iter()
+                        .find_map(|key| arguments.get(key).filter(|t| truthy(Some(t))))
+                        .map_or_else(|| "spawn".to_owned(), value_to_string);
                     if name == "agent"
                         && STARTING_AGENT_CALLS.contains(&js_trim(&kind))
                         && let Some(call_id) = call.get("id").filter(|i| truthy(Some(i)))

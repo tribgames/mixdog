@@ -12413,8 +12413,7 @@ async fn non_self_compacting_agent_rolls_over_once_at_trigger() {
 }
 
 /// ACP runtime tool delivery follows native `mixdog-agent`'s offload budget policy (per-tool thresholds and the
-/// 200,000-char aggregate batch ceiling for non-excluded tools, with context-window headroom as a safety net) rather
-/// than compaction's `tool_history_budget`:
+/// 200,000-char aggregate batch ceiling for non-excluded tools) rather than compaction's `tool_history_budget`:
 /// 1. Three parallel ~14 KB calls on a 256k window all stay inline without `in_flight` splitting offload.
 /// 2. Five parallel ~44 KB non-excluded (`slow`) calls (~220k chars > `MESSAGE_MAX = 200_000`) offload cleanly to
 ///    `ArtifactStore` so their full content remains reachable on disk.

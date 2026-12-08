@@ -236,13 +236,7 @@ mod tests {
             }
         }
         fn make_prefix<'a>(tools: &'a [Value], effort: Option<&'a str>) -> Prefix<'a> {
-            Prefix {
-                model: "gpt-5.4",
-                instructions: "Be concise.",
-                tools,
-                effort,
-                service_tier: Some("priority"),
-            }
+            Prefix { model: "gpt-5.4", instructions: "Be concise.", tools, effort, service_tier: Some("priority") }
         }
 
         let tools = vec![json!({

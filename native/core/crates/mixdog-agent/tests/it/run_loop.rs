@@ -6791,24 +6791,17 @@ async fn decide_phase_refreshes_distinct_tool_policies_concurrently() {
 
     let refreshes = Arc::new(AtomicU64::new(0));
     let mut h = Harness::new(vec![
-        turn(vec![
-            call("c1", "alpha", json!({"n": 1})),
-            call("c2", "alpha", json!({"n": 2})),
-            call("c3", "beta", json!({"n": 3})),
-            done(StopReason::ToolUse),
-        ]),
+        turn(vec![call("c1", "alpha", json!({"n": 1})), call("c2", "alpha", json!({"n": 2})), call("c3", "beta", json!({"n": 3})), done(StopReason::ToolUse)]),
         turn(vec![text("done"), done(StopReason::EndTurn)]),
     ]);
     h.gate = Arc::new(ConcurrentRefreshGate { barrier: Arc::new(tokio::sync::Barrier::new(2)), refreshes: refreshes.clone() });
     let mut cfg = config();
     // Capped turn ensures policy refresh runs in the batch decide phase rather than eagerly during streaming.
     cfg.limits = Some(TurnLimits { max_tool_calls: Some(10), ..TurnLimits::default() });
-    let output = tokio::time::timeout(
-        Duration::from_secs(5),
-        finish(h.run(cfg, vec![Echo::named("alpha"), Echo::named("beta")], vec![AgentMessage::user("go")])),
-    )
-    .await
-    .expect("distinct tool policy refreshes must run concurrently without deadlocking");
+    let output =
+        tokio::time::timeout(Duration::from_secs(5), finish(h.run(cfg, vec![Echo::named("alpha"), Echo::named("beta")], vec![AgentMessage::user("go")])))
+            .await
+            .expect("distinct tool policy refreshes must run concurrently without deadlocking");
     assert_eq!(output.response.content, "done");
     assert_eq!(refreshes.load(Ordering::SeqCst), 2, "duplicate tool names in one decide pass refresh once");
 }
@@ -6826,12 +6819,7 @@ async fn mcp_catalog_refreshes_once_per_mcp_or_deferred_call_and_never_for_plain
     ]);
     let counter = Arc::new(CountMcp(AtomicU64::new(0)));
     h.mcp = Some(counter.clone());
-    let output = finish(h.run(
-        config(),
-        vec![Echo::tool(), Echo::named("load_tool"), Echo::named("mcp__srv__ping")],
-        vec![AgentMessage::user("go")],
-    ))
-    .await;
+    let output = finish(h.run(config(), vec![Echo::tool(), Echo::named("load_tool"), Echo::named("mcp__srv__ping")], vec![AgentMessage::user("go")])).await;
     assert_eq!(output.response.content, "done");
     // 1 (request 1 boundary) + 0 (echo) + 1 (load_tool) + 1 (mcp__srv__ping, no double refresh) + 1 (request 2 boundary) = 4.
     assert_eq!(counter.0.load(Ordering::SeqCst), 4);

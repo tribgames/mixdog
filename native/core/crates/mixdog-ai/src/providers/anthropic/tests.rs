@@ -991,9 +991,7 @@ async fn an_anthropic_sends_ledger_row_keeps_the_cache_out_of_its_input() {
 
 #[test]
 fn anthropic_plain_map_and_decoder_propagate_speed_and_tool_names_without_reparse() {
-    let mut cfg = AnthropicConfig::new(Arc::new(|model: &str| {
-        (model == "claude-sonnet-4-6").then(|| ModelCaps { fast_mode: true, ..sonnet_caps() })
-    }));
+    let mut cfg = AnthropicConfig::new(Arc::new(|model: &str| (model == "claude-sonnet-4-6").then(|| ModelCaps { fast_mode: true, ..sonnet_caps() })));
     cfg.base_url = "https://api.anthropic.com".to_owned();
     let codec = AnthropicCodec::new(Flavor::ApiKey, cfg);
 

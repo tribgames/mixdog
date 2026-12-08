@@ -1659,13 +1659,7 @@ impl AnthropicAdapter {
             (None, None)
         };
         Ok(Plain {
-            wire: WireRequest {
-                transport: TransportKind::Http1,
-                method: "POST".to_owned(),
-                url: built.url,
-                headers: built.headers,
-                body: body_bytes,
-            },
+            wire: WireRequest { transport: TransportKind::Http1, method: "POST".to_owned(), url: built.url, headers: built.headers, body: body_bytes },
             prefix: built.prefix,
             manifest,
             body,

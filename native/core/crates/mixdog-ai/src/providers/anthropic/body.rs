@@ -526,10 +526,8 @@ pub fn anthropic_tool_exclusion(tool: &ToolDefinition, provider: &str) -> Option
 /// The exact set of tool names that [`build_body_map`] puts in the wire `tools` array, without lowering messages
 /// or serializing JSON.
 pub(crate) fn known_tool_names(request: &ModelRequest, provider_name: &str) -> HashSet<String> {
-    let mut names = crate::providers::leak::tool_names_from_values(
-        &crate::providers::hosted::anthropic_tools(&request.options),
-        crate::providers::leak::ToolNames::Named,
-    );
+    let mut names =
+        crate::providers::leak::tool_names_from_values(&crate::providers::hosted::anthropic_tools(&request.options), crate::providers::leak::ToolNames::Named);
     let native = native_provider(provider_name);
     for tool in &request.tools {
         if !tool.name.is_empty() && input_schema(tool, native).is_ok() {

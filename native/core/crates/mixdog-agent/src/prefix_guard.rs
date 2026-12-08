@@ -197,9 +197,9 @@ pub(crate) fn content_eq_ordered(a: &Content, b: &Content) -> bool {
 
 pub(crate) fn tool_calls_eq_ordered(a: &[ToolCall], b: &[ToolCall]) -> bool {
     a.len() == b.len()
-        && a.iter().zip(b.iter()).all(|(ca, cb)| {
-            ca.id == cb.id && ca.name == cb.name && ca.native_type == cb.native_type && json_eq_ordered(&ca.arguments, &cb.arguments)
-        })
+        && a.iter()
+            .zip(b.iter())
+            .all(|(ca, cb)| ca.id == cb.id && ca.name == cb.name && ca.native_type == cb.native_type && json_eq_ordered(&ca.arguments, &cb.arguments))
 }
 
 pub(crate) fn provider_replay_eq_ordered(a: &[ProviderReplay], b: &[ProviderReplay]) -> bool {
@@ -268,9 +268,11 @@ pub(crate) fn approx_message_bytes(m: &Message) -> usize {
         .saturating_add(m.assistant_blocks.as_ref().map_or(0, approx_json_bytes))
         .saturating_add(m.native_tool_search.as_ref().map_or(0, approx_json_bytes))
         .saturating_add(m.gemini_metadata.as_ref().map_or(0, approx_json_bytes))
-        .saturating_add(m.provider_replay().iter().fold(0usize, |acc, r| {
-            acc.saturating_add(r.owner.as_str().len()).saturating_add(approx_json_bytes(&r.items)).saturating_add(48)
-        }))
+        .saturating_add(
+            m.provider_replay()
+                .iter()
+                .fold(0usize, |acc, r| acc.saturating_add(r.owner.as_str().len()).saturating_add(approx_json_bytes(&r.items)).saturating_add(48)),
+        )
 }
 
 fn same_wire_message(a: &Message, b: &Message) -> bool {
@@ -349,10 +351,7 @@ impl SnapshotCache {
         let len = previous.message_hashes.len();
         let found = {
             let caches = SETTLED_SNAPSHOT_CACHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            caches
-                .iter()
-                .find(|entry| entry.entries.len() == len && entry.entries.last().is_some_and(|(_, hash, _)| hash == tail_hash))
-                .cloned()
+            caches.iter().find(|entry| entry.entries.len() == len && entry.entries.last().is_some_and(|(_, hash, _)| hash == tail_hash)).cloned()
         };
         if let Some(found) = found {
             self.entries = found.entries.as_ref().to_vec();
@@ -374,13 +373,7 @@ fn is_anthropic(provider: &str) -> bool {
     provider.eq_ignore_ascii_case("anthropic") || provider.eq_ignore_ascii_case("anthropic-oauth")
 }
 
-fn snapshot_with_hashes<N: std::fmt::Debug>(
-    message_hashes: Vec<String>,
-    tools: &[ToolDefinition],
-    native: &[N],
-    provider: &str,
-    model: &str,
-) -> Snapshot {
+fn snapshot_with_hashes<N: std::fmt::Debug>(message_hashes: Vec<String>, tools: &[ToolDefinition], native: &[N], provider: &str, model: &str) -> Snapshot {
     let anthropic = is_anthropic(provider);
     let relevant: Vec<&ToolDefinition> = tools.iter().filter(|tool| !anthropic || !tool.defer_loading).collect();
     let mut prefix_hasher = Sha256::new();

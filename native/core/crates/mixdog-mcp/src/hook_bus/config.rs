@@ -562,11 +562,8 @@ pub(crate) fn load_config_fast(
 /// by the migration and the record is not read for them. The rules file is repaired only when it is not reached through a
 /// link; through one, a damaged rules file is read from its backup ([`read_in_place`]).
 pub fn load_config(lane: &InLane<MaintenanceIo>, data_dir: &Path, cwd: &Path, env_file: Option<&Path>, previous: Option<Arc<HookConfig>>) -> Loaded {
-    let (trusted, plugins) = if env_file.is_some() {
-        (HashSet::new(), Vec::new())
-    } else {
-        (read_trusted_projects(lane, data_dir), read_registry(lane, data_dir))
-    };
+    let (trusted, plugins) =
+        if env_file.is_some() { (HashSet::new(), Vec::new()) } else { (read_trusted_projects(lane, data_dir), read_registry(lane, data_dir)) };
     let entries = config_entries(&HookSources { env_file, data_dir, project_dir: cwd, trusted_projects: &trusted, plugins: &plugins });
     #[allow(clippy::disallowed_methods, reason = "runs as a maintenance-lane job (InLane proof)")]
     let project_exists = cwd.exists();

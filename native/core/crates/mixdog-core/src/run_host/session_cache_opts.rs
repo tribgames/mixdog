@@ -186,8 +186,7 @@ fn refreshed_with_env(header: &Header, env_ttl: &str) -> Option<Value> {
     }
     let agent = Some(text(header, "agent")).filter(|agent| !agent.is_empty());
     let allowed = string_list(header.get("schemaAllowedTools"));
-    let next = opts_with(&CacheRoute::of(header), maintenance_of(agent.as_deref(), allowed.as_deref()), is_agent_owner(header), env_ttl)
-        .unwrap_or(Value::Null);
+    let next = opts_with(&CacheRoute::of(header), maintenance_of(agent.as_deref(), allowed.as_deref()), is_agent_owner(header), env_ttl).unwrap_or(Value::Null);
     (header.get("providerCacheOpts").unwrap_or(&Value::Null) != &next).then_some(next)
 }
 
@@ -230,10 +229,7 @@ mod tests {
 
         let mut worker = lead(held.clone());
         worker.insert("owner".into(), json!("agent"));
-        assert_eq!(
-            refreshed_with_env(&worker, ""),
-            Some(json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "5m" } }))
-        );
+        assert_eq!(refreshed_with_env(&worker, ""), Some(json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "5m" } })));
         worker.insert("providerCacheOptsOverride".into(), json!(true));
         assert_eq!(refreshed_with_env(&worker, ""), None);
 

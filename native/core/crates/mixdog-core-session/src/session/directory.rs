@@ -1890,6 +1890,7 @@ impl DirInner {
         Arc::new(view)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn control_cell(
         &self,
         id: &ThreadId,

@@ -280,10 +280,8 @@ fn lower_messages_with_meta(
             attach_reasoning(dialect, owner, message, &mut msg);
         }
         out.push(JsonValue::Object(msg));
-        non_tool_meta.push(LoweredMeta {
-            is_env: message.cache_tier == Some(CacheTier::Env),
-            is_tail_reminder: message.source == Some(MessageSource::TailReminder),
-        });
+        non_tool_meta
+            .push(LoweredMeta { is_env: message.cache_tier == Some(CacheTier::Env), is_tail_reminder: message.source == Some(MessageSource::TailReminder) });
     }
     if !pending_media.is_empty() {
         out.push(json!({"role": "user", "content": pending_media}));
@@ -295,13 +293,7 @@ fn lower_messages_with_meta(
     let mut meta_iter = non_tool_meta.into_iter();
     let meta = out
         .iter()
-        .map(|msg| {
-            if msg.get("role").and_then(JsonValue::as_str) == Some("tool") {
-                LoweredMeta::default()
-            } else {
-                meta_iter.next().unwrap_or_default()
-            }
-        })
+        .map(|msg| if msg.get("role").and_then(JsonValue::as_str) == Some("tool") { LoweredMeta::default() } else { meta_iter.next().unwrap_or_default() })
         .collect();
     debug_assert!(meta_iter.next().is_none());
     Ok((out, meta))
@@ -398,9 +390,7 @@ fn last_markable_text_part(content: &JsonValue) -> Option<Option<usize>> {
 }
 
 fn is_system_markable(msg: &JsonValue, meta: LoweredMeta) -> bool {
-    !meta.is_env
-        && msg.get("role").and_then(JsonValue::as_str) == Some("system")
-        && msg.get("content").and_then(last_markable_text_part).is_some()
+    !meta.is_env && msg.get("role").and_then(JsonValue::as_str) == Some("system") && msg.get("content").and_then(last_markable_text_part).is_some()
 }
 
 fn is_conversation_markable(msg: &JsonValue, meta: LoweredMeta) -> bool {
@@ -418,15 +408,7 @@ fn auto_marker_indices(messages: &[JsonValue], meta: &[LoweredMeta]) -> Vec<usiz
     if let Some(sys_idx) = messages.iter().zip(meta).rposition(|(msg, m)| is_system_markable(msg, *m)) {
         indices.push(sys_idx);
     }
-    indices.extend(
-        messages
-            .iter()
-            .zip(meta)
-            .enumerate()
-            .rev()
-            .filter_map(|(idx, (msg, m))| is_conversation_markable(msg, *m).then_some(idx))
-            .take(2),
-    );
+    indices.extend(messages.iter().zip(meta).enumerate().rev().filter_map(|(idx, (msg, m))| is_conversation_markable(msg, *m).then_some(idx)).take(2));
     indices
 }
 

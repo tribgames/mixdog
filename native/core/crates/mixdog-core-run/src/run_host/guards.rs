@@ -139,8 +139,7 @@ pub fn is_git_mutation(name: &str, args: &JsonValue) -> bool {
 
 fn is_agent_work(name: &str, args: &JsonValue) -> bool {
     strip_mcp(name).eq_ignore_ascii_case("agent")
-        && mixdog_tools::orch::agent::resolve_agent_action(args)
-            .is_some_and(|a| a.eq_ignore_ascii_case("spawn") || a.eq_ignore_ascii_case("send"))
+        && mixdog_tools::orch::agent::resolve_agent_action(args).is_some_and(|a| a.eq_ignore_ascii_case("spawn") || a.eq_ignore_ascii_case("send"))
 }
 
 /// `_isMutationTool(name, args) || _isShellTool(name)`: the work a todo list tracks — file

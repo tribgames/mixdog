@@ -753,11 +753,7 @@ mod unloading {
             }
         }
 
-        let prompt = Arc::new(CountingPrompt {
-            meta: Mutex::new("v1".to_owned()),
-            sections_calls: AtomicUsize::new(0),
-            rebuild_calls: AtomicUsize::new(0),
-        });
+        let prompt = Arc::new(CountingPrompt { meta: Mutex::new("v1".to_owned()), sections_calls: AtomicUsize::new(0), rebuild_calls: AtomicUsize::new(0) });
         let config_rev = Arc::new(AtomicU64::new(1));
         let store = Arc::new(Store(Mutex::new(compacted(json!({})))));
         let sources = SurfaceSources {
@@ -822,8 +818,8 @@ mod unloading {
     /// relevant header fields are unchanged, or failing to update promptly when generation advances.
     #[tokio::test]
     async fn fold_fast_path_skips_tool_doc_when_generation_and_header_unchanged_and_updates_on_advance() {
-        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
         use mixdog_core_api::domain::tool::{StoredTool, ToolAnnotations, ToolContext, ToolOutcome, ToolOutput, ToolSpec};
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
         struct CountingMcpTool {
             spec: ToolSpec,

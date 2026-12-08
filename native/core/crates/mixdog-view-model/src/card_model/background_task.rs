@@ -162,7 +162,7 @@ fn background_task_meta_from_args(args: &Value) -> Option<BackgroundMeta> {
         finished_at: supplied(args, &["finishedAt", "finished"]),
         body: String::new(),
         error: supplied(args, &["error"]),
-        kind: Some(supplied(args, &["type", "action"])),
+        kind: Some(supplied(args, &["action", "type"])),
         has_response: false,
     })
 }
@@ -288,7 +288,7 @@ pub fn is_background_task_response_args(normalized_name: &str, args: &Value) -> 
     if !is_background_task_tool(normalized_name) {
         return false;
     }
-    let kind = js_to_lowercase(&text_or_empty(first_truthy(args, &["type", "action"])));
+    let kind = js_to_lowercase(&text_or_empty(first_truthy(args, &["action", "type"])));
     let status = js_to_lowercase(&text_or_empty(field(args, "status")));
     if LIVE_STATUS.is_match(&status) {
         return false;

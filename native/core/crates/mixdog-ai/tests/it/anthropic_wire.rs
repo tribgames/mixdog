@@ -342,13 +342,9 @@ fn a_fork_whose_prefix_is_not_in_the_request_marks_nothing() {
 
 #[test]
 fn the_breakpoints_are_capped_at_four_and_the_system_layer_comes_first() {
-    let system_marked = |body: &Value| {
-        body["system"].as_array().unwrap().iter().map(|b| b.get("cache_control").is_some()).collect::<Vec<_>>()
-    };
+    let system_marked = |body: &Value| body["system"].as_array().unwrap().iter().map(|b| b.get("cache_control").is_some()).collect::<Vec<_>>();
     let message_marked = |body: &Value| body["messages"].as_array().unwrap().iter().map(marked).collect::<Vec<_>>();
-    let total_marks = |body: &Value| {
-        system_marked(body).into_iter().filter(|m| *m).count() + message_marked(body).into_iter().filter(|m| *m).count()
-    };
+    let total_marks = |body: &Value| system_marked(body).into_iter().filter(|m| *m).count() + message_marked(body).into_iter().filter(|m| *m).count();
 
     // 2 Tier::System + 1 Tier::Tier3 + 1 Tier::Env -> 2 system breakpoints (last System, Tier3) + 2 message breakpoints = 4.
     let mut tier3 = text(Role::System, "session_marker_core");
@@ -437,10 +433,8 @@ fn a_thinking_block_is_never_the_one_that_carries_the_breakpoint() {
 
     // A thinking-only assistant turn is skipped; the two message breakpoints land on the surrounding user turns.
     let mut thinking_only = text(Role::Assistant, "");
-    thinking_only.push_replay(ProviderReplay {
-        owner: ProviderId::from("anthropic"),
-        items: json!([{ "type": "thinking", "thinking": "hmm", "signature": "sig" }]),
-    });
+    thinking_only
+        .push_replay(ProviderReplay { owner: ProviderId::from("anthropic"), items: json!([{ "type": "thinking", "thinking": "hmm", "signature": "sig" }]) });
     let with_thinking = messages_of(&api(), vec![text(Role::User, "q1"), thinking_only, text(Role::User, "q2")], RequestOptions::default());
     assert_eq!(with_thinking.iter().map(marked).collect::<Vec<_>>(), [true, false, true]);
 }

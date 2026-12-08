@@ -478,10 +478,7 @@ impl McpHub {
         });
         if !retired.is_empty() {
             let retired_ptrs: HashSet<usize> = retired.iter().map(|server| Arc::as_ptr(server) as usize).collect();
-            self.tools_cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .retain(|(ptr, cached_scope), _| !(cached_scope == &scope && retired_ptrs.contains(ptr)));
+            self.tools_cache.lock().unwrap_or_else(|e| e.into_inner()).retain(|(ptr, cached_scope), _| !(cached_scope == &scope && retired_ptrs.contains(ptr)));
         }
         let closing = unheld(&mut shared, &self.servers.load(), &scope, retired);
         let closing = closing

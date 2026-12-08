@@ -102,10 +102,7 @@ mod tests {
 
     fn assistant_calls(ids: &[&str]) -> AgentMessage {
         let mut msg = Message::new(Role::Assistant, Content::Text(String::new().into()));
-        msg.tool_calls = ids
-            .iter()
-            .map(|id| ToolCall { id: (*id).to_owned(), name: "read".to_owned(), arguments: json!({}), native_type: None })
-            .collect();
+        msg.tool_calls = ids.iter().map(|id| ToolCall { id: (*id).to_owned(), name: "read".to_owned(), arguments: json!({}), native_type: None }).collect();
         AgentMessage::new(msg)
     }
 

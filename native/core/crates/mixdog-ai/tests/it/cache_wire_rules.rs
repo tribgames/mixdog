@@ -159,12 +159,7 @@ fn lookup_tool() -> ToolDefinition {
 }
 
 fn cache_control_of(msg: &Value) -> Vec<&Value> {
-    msg["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|part| part.get("cache_control"))
-        .collect()
+    msg["content"].as_array().into_iter().flatten().filter_map(|part| part.get("cache_control")).collect()
 }
 
 #[test]
@@ -202,12 +197,7 @@ fn openrouter_chat_auto_marks_claude_only_skipping_tool_messages() {
         let total_markers: usize = msgs.iter().map(|m| cache_control_of(m).len()).sum();
         assert_eq!(total_markers, 3, "{model}");
 
-        let disabled = body(
-            &CompatChatCodec::new(CompatProfile::openrouter(), CompatConfig::default())
-                .with_cache_control(Some(false))
-                .encode(&req)
-                .unwrap(),
-        );
+        let disabled = body(&CompatChatCodec::new(CompatProfile::openrouter(), CompatConfig::default()).with_cache_control(Some(false)).encode(&req).unwrap());
         assert!(disabled["messages"].as_array().unwrap().iter().all(|m| cache_control_of(m).is_empty()), "{model}: opt-out leaves no markers");
     }
 
@@ -215,10 +205,7 @@ fn openrouter_chat_auto_marks_claude_only_skipping_tool_messages() {
     let multipart_req = ModelRequest {
         model: "anthropic/claude-sonnet-4".into(),
         messages: vec![
-            Message::new(
-                Role::System,
-                Content::Parts(vec![ContentPart::Text("base".into(), None), ContentPart::Text("overlay".into(), None)]),
-            ),
+            Message::new(Role::System, Content::Parts(vec![ContentPart::Text("base".into(), None), ContentPart::Text("overlay".into(), None)])),
             Message::new(Role::User, Content::Text("hello".into())),
         ],
         tools: vec![lookup_tool()],
@@ -313,12 +300,8 @@ fn non_openrouter_chat_cache_control_forwards_explicit_markers_without_auto_mark
     assert_eq!(forwarded["messages"][3]["content"], json!("second"));
 
     // Opting out on OpenRouter disables both explicit forwarding and auto-marking.
-    let disabled = body(
-        &CompatChatCodec::new(CompatProfile::openrouter(), CompatConfig::default())
-            .with_cache_control(Some(false))
-            .encode(&explicit_req)
-            .unwrap(),
-    );
+    let disabled =
+        body(&CompatChatCodec::new(CompatProfile::openrouter(), CompatConfig::default()).with_cache_control(Some(false)).encode(&explicit_req).unwrap());
     assert_eq!(disabled["messages"][0]["content"], json!("rules\ntail"));
     assert!(disabled["messages"].as_array().unwrap().iter().all(|m| cache_control_of(m).is_empty()));
 }

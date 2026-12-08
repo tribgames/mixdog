@@ -181,13 +181,7 @@ pub fn serve<H: Handler>(handler: Arc<H>, input: impl Read, output: impl Write +
     }
 }
 
-fn enqueue_build<H: Handler>(
-    pool: &Arc<BuildPool>,
-    handler: &Arc<H>,
-    output: &Arc<Output>,
-    workers: &mut Vec<JoinHandle<()>>,
-    build: Build,
-) -> bool {
+fn enqueue_build<H: Handler>(pool: &Arc<BuildPool>, handler: &Arc<H>, output: &Arc<Output>, workers: &mut Vec<JoinHandle<()>>, build: Build) -> bool {
     if let Some(worker_index) = pool.submit(build) {
         let (pool_ref, handler, output) = (pool.clone(), handler.clone(), output.clone());
         match std::thread::Builder::new().name(format!("graph-build-{worker_index}")).spawn(move || run_builds(&pool_ref, &*handler, &output)) {
@@ -327,10 +321,18 @@ fn run_builds(pool: &BuildPool, handler: &impl Handler, output: &Output) {
                             if cancelled.load(Ordering::Acquire) { Reply::Cancelled } else { Reply::Answer { answer } }
                         }
                         Err(Rejection::Refused(refusal)) => {
-                            if cancelled.load(Ordering::Acquire) { Reply::Cancelled } else { Reply::Refused { refusal } }
+                            if cancelled.load(Ordering::Acquire) {
+                                Reply::Cancelled
+                            } else {
+                                Reply::Refused { refusal }
+                            }
                         }
                         Err(Rejection::Failed(failure)) => {
-                            if cancelled.load(Ordering::Acquire) { Reply::Cancelled } else { Reply::Failed { failure } }
+                            if cancelled.load(Ordering::Acquire) {
+                                Reply::Cancelled
+                            } else {
+                                Reply::Failed { failure }
+                            }
                         }
                     }
                 }
@@ -343,7 +345,11 @@ fn run_builds(pool: &BuildPool, handler: &impl Handler, output: &Output) {
                         }
                     }
                     Err(failure) => {
-                        if cancelled.load(Ordering::Acquire) { Reply::Cancelled } else { Reply::Failed { failure } }
+                        if cancelled.load(Ordering::Acquire) {
+                            Reply::Cancelled
+                        } else {
+                            Reply::Failed { failure }
+                        }
                     }
                 },
             }

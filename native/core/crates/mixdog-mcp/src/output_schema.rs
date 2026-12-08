@@ -131,9 +131,7 @@ impl Slot {
                         .name("mcp-ajv-walk".to_owned())
                         .stack_size(crate::ajv_stack::WALK_STACK)
                         .spawn_scoped(scope, || {
-                            fancy_regex::interrupt::checking(Arc::clone(stop), || {
-                                crate::ajv_stack::validation_overflows(&docs, structured, &self.keywords)
-                            })
+                            fancy_regex::interrupt::checking(Arc::clone(stop), || crate::ajv_stack::validation_overflows(&docs, structured, &self.keywords))
                         })
                         .expect("a thread for the validation walk")
                         .join()
@@ -144,13 +142,16 @@ impl Slot {
     }
 }
 
+/// A keyword's validator, or `None` for one that does not compile.
+type BuiltKeyword = Option<Arc<jsonschema::Validator>>;
+
 /// The validation walk's cached answers for single keywords ([`crate::ajv_stack::Keywords`]): each keyword alone, built
 /// as the result's validator is (`for_engine`, Ajv's formats, `uniqueItems` and `multipleOf`), once per schema node and
 /// keyword across calls on the same [`Slot`].
 struct KeywordCache {
     registered: Arc<HashMap<String, Value>>,
-    built: RwLock<HashMap<usize, HashMap<String, Option<Arc<jsonschema::Validator>>>>>,
-    patterns: RwLock<HashMap<String, Option<Arc<jsonschema::Validator>>>>,
+    built: RwLock<HashMap<usize, HashMap<String, BuiltKeyword>>>,
+    patterns: RwLock<HashMap<String, BuiltKeyword>>,
     #[cfg(test)]
     compilations: AtomicUsize,
 }
