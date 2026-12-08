@@ -2019,6 +2019,39 @@ async fn an_authentication_notice_the_reply_ends_on_fails_the_turn_and_signs_the
     assert_eq!(error.provider_error.map(|detail| (detail.provider, detail.kind)), Some((world.preset.provider.clone(), "auth".to_owned())));
 }
 
+/// An agent that answers a prompt its spent quota refused with its quota notice, in place of a failure, fails the turn as
+/// a spent quota does; the same words with quota left, and any other answer, stay the answer.
+#[tokio::test]
+async fn an_answer_that_is_the_agents_quota_notice_fails_as_a_spent_quota() {
+    use mixdog_acp::agents::QuotaCheck;
+
+    let notice = "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 3 days, 8 hours.";
+    let (now_ms, stop) = (1_700_000_000_000, CancellationToken::new());
+    let check = || QuotaCheck { model: "gemini-3-pro", current: None, now_ms, stop: &stop };
+
+    let full = r#"{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.0,"reset_time":"2030-01-01T05:00:00Z"}]}]}"#;
+    let world = World::new(&[("FAKE_AGENT_USAGE", full)]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let mut preset = world.preset.clone();
+    preset.quota_notice = Some("Usage Limit Reached".into());
+
+    let spent = world.agents.answered_quota_notice(&preset, notice, check()).await.expect("the notice on a spent quota");
+    assert_eq!(spent.provider_error.as_ref().map(|detail| detail.kind.as_str()), Some("quota_exhausted"));
+    assert_eq!(spent.data["providerFacts"]["quotaExhausted"]["resetAt"], json!(1_893_474_000_000_u64));
+
+    let reads = world.logged("usage");
+    assert!(world.agents.answered_quota_notice(&preset, "The usage limit reached last week was raised.", check()).await.is_none());
+    assert!(world.agents.answered_quota_notice(&world.preset, notice, check()).await.is_none(), "an agent with no notice of its own");
+    assert_eq!(world.logged("usage"), reads, "neither reads the quota");
+
+    let left = r#"{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.4,"reset_time":"2030-01-01T05:00:00Z"}]}]}"#;
+    let world = World::new(&[("FAKE_AGENT_USAGE", left)]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let mut preset = world.preset.clone();
+    preset.quota_notice = Some("Usage Limit Reached".into());
+    assert!(world.agents.answered_quota_notice(&preset, notice, check()).await.is_none(), "the words alone, with quota left");
+}
+
 /// A failure is a spent quota only when the agent reported it for the prompt and the account's quota, read now, shows the
 /// window of the model the agent is on exhausted: every other failure starts no CLI and stays as it is.
 #[tokio::test]

@@ -303,18 +303,29 @@ impl Agents {
         if code == Some(AUTH_REQUIRED) {
             return auth_turn_error(message, &preset.provider, data);
         }
-        // The window is the one of the model the agent runs; the stop is the route's, which the session names.
-        let stopped = async {
-            let check = check?;
-            let on = if check.model == DEFAULT_MODEL { check.current? } else { check.model };
-            let report = self.usage_until(preset, check.stop).await?.ok()?;
-            exhausted_until(&report, on, check.now_ms).map(|(reset_at, scope)| (check.model, reset_at, scope))
-        }
-        .await;
-        match stopped {
-            Some((model, reset_at, scope)) => quota_turn_error(message, &preset.provider, model, reset_at, scope, data),
+        match self.spent_quota(preset, &message, &data, check).await {
+            Some(spent) => spent,
             None => classified_turn_error(message, &preset.provider, data),
         }
+    }
+
+    /// The failure of a turn the agent ended as answered, when its answer is `preset`'s quota notice and the account's
+    /// quota, read now, shows the window of `check.model` exhausted. Any other answer reads nothing.
+    pub async fn answered_quota_notice(self: &Arc<Self>, preset: &AgentPreset, answer: &str, check: QuotaCheck<'_>) -> Option<TurnError> {
+        let notice = preset.quota_notice.as_deref()?;
+        if answer.trim_start().lines().next().map(str::trim) != Some(notice) {
+            return None;
+        }
+        self.spent_quota(preset, answer.trim(), &json!({ "reason": "acpAgent" }), Some(check)).await
+    }
+
+    /// The window is the one of the model the agent runs; the stop is the route's, which the session names.
+    async fn spent_quota(self: &Arc<Self>, preset: &AgentPreset, message: &str, data: &Value, check: Option<QuotaCheck<'_>>) -> Option<TurnError> {
+        let check = check?;
+        let on = if check.model == DEFAULT_MODEL { check.current? } else { check.model };
+        let report = self.usage_until(preset, check.stop).await?.ok()?;
+        let (reset_at, scope) = exhausted_until(&report, on, check.now_ms)?;
+        Some(quota_turn_error(message.to_owned(), &preset.provider, check.model, reset_at, scope, data.clone()))
     }
 }
 

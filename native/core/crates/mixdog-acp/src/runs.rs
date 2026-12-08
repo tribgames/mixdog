@@ -1834,6 +1834,14 @@ pub async fn drive(agents: &Arc<Agents>, preset: &AgentPreset, now_ms: Arc<dyn F
             }
             RunOutcome::Failed(agents.failure(preset, message, code, data, check).await)
         }
+        (TurnEnd::Completed { text, stop_reason, tool_calls }, _) => {
+            let current = agents.running(&thread_id).and_then(|session| session.models().current);
+            let check = crate::agents::QuotaCheck { model: &model, current: current.as_deref(), now_ms: clock(), stop: &stop };
+            match agents.answered_quota_notice(preset, &text, check).await {
+                Some(spent) => RunOutcome::Failed(spent),
+                None => outcome(&preset.provider, TurnEnd::Completed { text, stop_reason, tool_calls }, transcript.as_ref()),
+            }
+        }
         (end, _) => outcome(&preset.provider, end, transcript.as_ref()),
     }
 }
