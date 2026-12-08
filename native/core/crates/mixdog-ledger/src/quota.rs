@@ -698,37 +698,138 @@ fn first_after(events: &[Event], time: f64) -> usize {
 }
 
 /// Records written before accounts were recorded carry none. They were made through the
-/// account the provider was used through when recording began: the one on its earliest record
-/// that names an account.
-fn legacy_account_owner(conn: &Connection, provider: &str) -> Result<Option<String>> {
+/// account the meter was used through when recording began: the one on the earliest record
+/// of any provider sharing the meter that names an account.
+fn legacy_account_owner(conn: &Connection, providers: &[String]) -> Result<Option<String>> {
     let mut routes = conn.prepare_cached(
         "SELECT id,json_extract(signature,'$[8]') FROM usage_routes
          WHERE json_extract(signature,'$[0]')=?1 AND COALESCE(json_extract(signature,'$[8]'),'')<>''",
     )?;
-    let named: Vec<(i64, String)> = routes.query_map([provider], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
     let mut earliest = conn.prepare_cached("SELECT MIN(ts) FROM usage_events WHERE route=?1")?;
     let mut best: Option<(i64, String)> = None;
-    for (route, account) in named {
-        let ts: Option<i64> = earliest.query_row([route], |r| r.get(0))?;
-        if let Some(ts) = ts
-            && best.as_ref().is_none_or(|(held, _)| ts < *held)
-        {
-            best = Some((ts, account));
+    for provider in providers {
+        let named: Vec<(i64, String)> = routes.query_map([provider.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+        for (route, account) in named {
+            let ts: Option<i64> = earliest.query_row([route], |r| r.get(0))?;
+            if let Some(ts) = ts
+                && best.as_ref().is_none_or(|(held, _)| ts < *held)
+            {
+                best = Some((ts, account));
+            }
         }
     }
     Ok(best.map(|(_, account)| account))
 }
 
-/// Anthropic's scoped weekly labels are model-family limits, not the whole subscription: the model prefix such a
-/// label selects, else "".
-fn model_family_scope(selection: &Selection) -> String {
+enum ModelScope {
+    All,
+    Prefix(String),
+    /// Antigravity's `5H`/`7D` Gemini windows: Gemini models (minus Argon in windows where a
+    /// separate `7D Argon` bucket was reported), plus `"default"` turns whose preset (`acp-antigravity`)
+    /// runs Gemini by default.
+    AntigravityGemini {
+        argon_excluded: Vec<(f64, f64)>,
+    },
+    Tokens(&'static [&'static str]),
+}
+
+fn model_separator(c: char) -> bool {
+    matches!(c, '-' | '_' | '/' | '.' | '@')
+}
+
+fn names_model(model: &str, tokens: &[&str]) -> bool {
+    tokens.iter().any(|token| {
+        model.char_indices().any(|(at, _)| {
+            model[at..].starts_with(token) && {
+                let before = model[..at].chars().next_back();
+                let after = model[at + token.len()..].chars().next();
+                before.is_none_or(model_separator) && after.is_none_or(model_separator)
+            }
+        })
+    })
+}
+
+impl ModelScope {
+    fn matches(&self, model: &str, ts: f64) -> bool {
+        let model = model.to_lowercase();
+        match self {
+            Self::All => true,
+            Self::Prefix(prefix) => model == *prefix || model.starts_with(&format!("{prefix}-")),
+            Self::AntigravityGemini { argon_excluded } => {
+                if model == "default" {
+                    return true;
+                }
+                if !names_model(&model, &["gemini"]) {
+                    return false;
+                }
+                if !names_model(&model, &["argon"]) {
+                    return true;
+                }
+                !argon_excluded.iter().any(|&(start, end)| (start < end && ts > start && ts <= end) || (start == end && ts == start))
+            }
+            Self::Tokens(include) => names_model(&model, include),
+        }
+    }
+}
+
+fn is_antigravity_provider(provider: &str) -> bool {
+    matches!(provider, "antigravity-oauth" | "acp-antigravity" | "acp-antigravity-cli")
+}
+
+/// Windows among `windows` during which a separate `7D Argon` bucket was reported for the same
+/// `(provider, account)`: Argon turns in those windows belong to `7D Argon` rather than `5H`/`7D`.
+fn argon_excluded_windows(conn: &Connection, selection: &Selection, windows: &[&Instance]) -> Result<Vec<(f64, f64)>> {
+    if !is_antigravity_provider(&selection.provider) {
+        return Ok(Vec::new());
+    }
+    let label = mixdog_js::js_trim(&selection.label);
+    if !label.eq_ignore_ascii_case("5H") && !label.eq_ignore_ascii_case("7D") {
+        return Ok(Vec::new());
+    }
+    let argon_rows = read_quota_rows(conn, selection, "7D Argon")?;
+    if argon_rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(windows
+        .iter()
+        .filter(|w| w.rows.first().is_some_and(|first| argon_rows.iter().any(|r| r.until >= first.ts && r.ts <= w.last_at)))
+        .map(|w| (w.start_ms, w.end_ms))
+        .collect())
+}
+
+/// Model-family limits meter one family rather than the whole subscription: Anthropic's
+/// `7D <family>` labels and Antigravity's per-family Gemini, Argon and Claude/GPT windows.
+fn model_family_scope(selection: &Selection, argon_excluded: Vec<(f64, f64)>) -> ModelScope {
     if selection.provider == "anthropic-oauth" && selection.label.starts_with("7D ") {
         let tail = mixdog_js::js_trim(&selection.label[3..]).to_lowercase();
         let separators = mixdog_js::JsRegex::new_static(r"[\s_]+", "g");
-        format!("claude-{}", separators.replace_all_with(&tail, |_| "-".to_string()))
-    } else {
-        String::new()
+        return ModelScope::Prefix(format!("claude-{}", separators.replace_all_with(&tail, |_| "-".to_string())));
     }
+    if is_antigravity_provider(&selection.provider) {
+        let label = mixdog_js::js_trim(&selection.label);
+        if label.eq_ignore_ascii_case("5H") || label.eq_ignore_ascii_case("7D") {
+            return ModelScope::AntigravityGemini { argon_excluded };
+        }
+        if label.eq_ignore_ascii_case("7D Argon") {
+            return ModelScope::Tokens(&["argon"]);
+        }
+        if label.eq_ignore_ascii_case("5H Claude/GPT") || label.eq_ignore_ascii_case("7D Claude/GPT") {
+            return ModelScope::Tokens(&["claude", "gpt"]);
+        }
+    }
+    ModelScope::All
+}
+
+fn providers_for_meter(selection: &Selection, meter_providers: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut providers = vec![selection.provider.clone()];
+    if let Some(peers) = meter_providers.get(&selection.provider) {
+        for peer in peers {
+            if !peer.is_empty() && !providers.contains(peer) {
+                providers.push(peer.clone());
+            }
+        }
+    }
+    providers
 }
 
 /// `YYYY-MM-DD` of a record's `day` (`YYYYMMDD`).
@@ -779,17 +880,24 @@ fn quota_events_sql() -> String {
     )
 }
 
-/// The provider account's token records whose runs reach into [from_ms, to_ms], summed per end, run and model,
-/// keeping the best-ranked origin per day and model like the usage rollups. Records without an
-/// account belong to the legacy owner only, or to every account while no record names one.
-fn read_quota_events(conn: &Connection, selection: &Selection, from_ms: f64, to_ms: f64) -> Result<Vec<Event>> {
-    let provider = selection.provider.as_str();
-    let owner = legacy_account_owner(conn, provider)?;
+/// The token records of every provider sharing `selection`'s meter whose runs reach into
+/// [from_ms, to_ms], summed per end, run and model, keeping the best-ranked origin per provider,
+/// day and model like the usage rollups. Records without an account belong to the legacy owner
+/// only, or to every account while no record names one.
+fn read_quota_events(
+    conn: &Connection,
+    selection: &Selection,
+    providers: &[String],
+    argon_excluded: Vec<(f64, f64)>,
+    from_ms: f64,
+    to_ms: f64,
+) -> Result<Vec<Event>> {
+    let owner = legacy_account_owner(conn, providers)?;
     let unlabeled = match &owner {
         Some(o) if *o != selection.account => selection.account.as_str(),
         _ => "",
     };
-    let scope = model_family_scope(selection);
+    let scope = model_family_scope(selection, argon_excluded);
     let sql = quota_events_sql();
     struct Raw {
         ts: i64,
@@ -808,67 +916,73 @@ fn read_quota_events(conn: &Connection, selection: &Selection, from_ms: f64, to_
         tier: SpeedTier,
         span_ms: f64,
     }
-    let mut stmt = conn.prepare_cached(&sql)?;
-    let raws: Vec<Raw> = stmt
-        .query_map(params![provider, selection.account, unlabeled, from_ms, to_ms], |r| {
-            Ok(Raw {
-                ts: r.get(0)?,
-                day: r.get(1)?,
-                model: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                rank: r.get(3)?,
-                turns: r.get::<_, i64>(4)? as f64,
-                input: r.get(5)?,
-                output: r.get(6)?,
-                cache_read: r.get(7)?,
-                cache_write: r.get(8)?,
-                cost_usd: r.get(9)?,
-                priced: r.get::<_, i64>(10)? as f64,
-                speed_output: r.get(11)?,
-                speed_ms: r.get(12)?,
-                tier: r.get(13)?,
-                span_ms: r.get::<_, f64>(14)?,
-            })
-        })?
-        .collect::<std::result::Result<_, _>>()?;
-    // A record's day is the one it ended on: for a record still running at `to_ms`, a day past it.
-    let (Some(first_day), Some(last_day)) = (raws.iter().map(|r| r.day).min(), raws.iter().map(|r| r.day).max()) else {
-        return Ok(Vec::new());
-    };
-    let best = best_origin_ranks(conn, provider, &day_text(first_day), &day_text(last_day))?;
-    let unmeasuring = is_unmeasuring_provider(provider);
-    let mut events = Vec::with_capacity(raws.len());
-    for row in raws {
-        let model = row.model.to_lowercase();
-        if !scope.is_empty() && model != scope && !model.starts_with(&format!("{scope}-")) {
-            continue;
-        }
-        let key = format!("{}\u{0}{}", day_text(row.day), row.model);
-        if best.get(&key) != Some(&row.rank) {
-            continue;
-        }
-        // `usage.x || 0`: the measurement normalization, then NaN and absent read as zero.
-        let (input, cache_read, cache_write, cost_usd, known, unmeasured) = if unmeasuring {
-            (0.0, 0.0, 0.0, 0.0, 0.0, row.turns)
-        } else {
-            (row.input.unwrap_or(0.0), row.cache_read.unwrap_or(0.0), row.cache_write.unwrap_or(0.0), row.cost_usd.unwrap_or(0.0), row.priced, 0.0)
+    let mut events = Vec::new();
+    for provider in providers {
+        let raws: Vec<Raw> = {
+            let mut stmt = conn.prepare_cached(&sql)?;
+            stmt.query_map(params![provider.as_str(), selection.account, unlabeled, from_ms, to_ms], |r| {
+                Ok(Raw {
+                    ts: r.get(0)?,
+                    day: r.get(1)?,
+                    model: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    rank: r.get(3)?,
+                    turns: r.get::<_, i64>(4)? as f64,
+                    input: r.get(5)?,
+                    output: r.get(6)?,
+                    cache_read: r.get(7)?,
+                    cache_write: r.get(8)?,
+                    cost_usd: r.get(9)?,
+                    priced: r.get::<_, i64>(10)? as f64,
+                    speed_output: r.get(11)?,
+                    speed_ms: r.get(12)?,
+                    tier: r.get(13)?,
+                    span_ms: r.get::<_, f64>(14)?,
+                })
+            })?
+            .collect::<std::result::Result<_, _>>()?
         };
-        let output = row.output.unwrap_or(0.0);
-        events.push(Event {
-            ts: row.ts as f64,
-            model: row.tier.key(&row.model),
-            turns: row.turns,
-            input,
-            output,
-            cache_read,
-            cache_write,
-            cost_usd,
-            cost_known_turns: known,
-            unmeasured_turns: unmeasured,
-            speed_output: row.speed_output.unwrap_or(0.0),
-            speed_ms: row.speed_ms.unwrap_or(0.0),
-            tokens: input + output + cache_read + cache_write,
-            span_ms: row.span_ms,
-        });
+        // A record's day is the one it ended on: for a record still running at `to_ms`, a day past it.
+        let (Some(first_day), Some(last_day)) = (raws.iter().map(|r| r.day).min(), raws.iter().map(|r| r.day).max()) else {
+            continue;
+        };
+        let best = best_origin_ranks(conn, provider, &day_text(first_day), &day_text(last_day))?;
+        let unmeasuring = is_unmeasuring_provider(provider);
+        events.reserve(raws.len());
+        for row in raws {
+            if !scope.matches(&row.model, row.ts as f64) {
+                continue;
+            }
+            let key = format!("{}\u{0}{}", day_text(row.day), row.model);
+            if best.get(&key) != Some(&row.rank) {
+                continue;
+            }
+            // `usage.x || 0`: the measurement normalization, then NaN and absent read as zero.
+            let (input, cache_read, cache_write, cost_usd, known, unmeasured) = if unmeasuring {
+                (0.0, 0.0, 0.0, 0.0, 0.0, row.turns)
+            } else {
+                (row.input.unwrap_or(0.0), row.cache_read.unwrap_or(0.0), row.cache_write.unwrap_or(0.0), row.cost_usd.unwrap_or(0.0), row.priced, 0.0)
+            };
+            let output = row.output.unwrap_or(0.0);
+            events.push(Event {
+                ts: row.ts as f64,
+                model: row.tier.key(&row.model),
+                turns: row.turns,
+                input,
+                output,
+                cache_read,
+                cache_write,
+                cost_usd,
+                cost_known_turns: known,
+                unmeasured_turns: unmeasured,
+                speed_output: row.speed_output.unwrap_or(0.0),
+                speed_ms: row.speed_ms.unwrap_or(0.0),
+                tokens: input + output + cache_read + cache_write,
+                span_ms: row.span_ms,
+            });
+        }
+    }
+    if providers.len() > 1 {
+        events.sort_by(|a, b| a.ts.total_cmp(&b.ts));
     }
     Ok(events)
 }
@@ -1184,11 +1298,21 @@ fn finer_windows(conn: &Connection, selection: &Selection, from_ms: f64, to_ms: 
 /// records behind it; a finer rise no record covers is use that did not come through Mixdog. The records are read over
 /// the finer windows whole, so a finer rise that began before the range or ended after it is judged by every record
 /// that ran in it.
-fn read_records_and_finer_rises(conn: &Connection, selection: &Selection, from_ms: f64, to_ms: f64, now: f64) -> Result<(Vec<Event>, Vec<Interval>)> {
+fn read_records_and_finer_rises(
+    conn: &Connection,
+    selection: &Selection,
+    providers: &[String],
+    series_windows: &[&Instance],
+    from_ms: f64,
+    to_ms: f64,
+    now: f64,
+) -> Result<(Vec<Event>, Vec<Interval>)> {
     let windows = finer_windows(conn, selection, from_ms, to_ms, now)?;
     let from = windows.iter().fold(from_ms, |m, w| min(m, w.start_ms));
     let to = windows.iter().fold(to_ms, |m, w| max(m, w.end_ms));
-    let events = read_quota_events(conn, selection, from, to)?;
+    let all_windows: Vec<&Instance> = series_windows.iter().copied().chain(windows.iter()).collect();
+    let argon_excluded = argon_excluded_windows(conn, selection, &all_windows)?;
+    let events = read_quota_events(conn, selection, providers, argon_excluded, from, to)?;
     let finer = windows.iter().flat_map(|w| window_intervals(w, &events, &[])).collect();
     Ok((events, finer))
 }
@@ -1535,6 +1659,8 @@ pub struct QuotaHistoryQuery {
     pub label: String,
     /// provider -> the account its pool has in use.
     pub in_use: BTreeMap<String, String>,
+    /// meter provider -> every provider whose turns count against that meter.
+    pub meter_providers: BTreeMap<String, Vec<String>>,
     /// `window` (the default) or a statistics view.
     pub view: String,
     pub anchor: Option<String>,
@@ -1645,7 +1771,9 @@ pub(crate) fn read_quota_history(conn: &Connection, query: &QuotaHistoryQuery, n
     let calibrated = calibrated_windows(&instances, &listed, &shown);
     let from = calibrated.iter().fold(domain_from, |m, &i| min(m, instances[i].start_ms));
     let to = shown.iter().fold(domain_to, |m, &i| max(m, instances[i].end_ms));
-    let (events, finer) = read_records_and_finer_rises(conn, &selection, from, to, now)?;
+    let providers = providers_for_meter(&selection, &query.meter_providers);
+    let calibrated_refs: Vec<&Instance> = calibrated.iter().map(|&i| &instances[i]).collect();
+    let (events, finer) = read_records_and_finer_rises(conn, &selection, &providers, &calibrated_refs, from, to, now)?;
     let (pieces, outside) = allocate_quota(&mut instances, &shown, &events, &finer, &listed);
     let shown_refs: Vec<&Instance> = shown.iter().map(|&i| &instances[i]).collect();
     let points = quota_points(&shown_refs);
@@ -1824,6 +1952,7 @@ pub struct QuotaWindowsQuery {
     pub account: String,
     pub label: String,
     pub in_use: BTreeMap<String, String>,
+    pub meter_providers: BTreeMap<String, Vec<String>>,
     pub page: f64,
 }
 
@@ -1857,7 +1986,9 @@ pub(crate) fn read_quota_windows(conn: &Connection, query: &QuotaWindowsQuery, n
     let calibrated = calibrated_windows(&instances, &chronological, &shown);
     let from = calibrated.iter().fold(f64::INFINITY, |m, &i| min(m, instances[i].start_ms));
     let to = shown.iter().fold(f64::NEG_INFINITY, |m, &i| max(m, instances[i].end_ms));
-    let (events, finer) = read_records_and_finer_rises(conn, &selection, from, to, now)?;
+    let providers = providers_for_meter(&selection, &query.meter_providers);
+    let calibrated_refs: Vec<&Instance> = calibrated.iter().map(|&i| &instances[i]).collect();
+    let (events, finer) = read_records_and_finer_rises(conn, &selection, &providers, &calibrated_refs, from, to, now)?;
     allocate_quota(&mut instances, &shown, &events, &finer, &chronological);
     base.insert("page".into(), index.into());
     base.insert("pageCount".into(), page_count.into());
@@ -1892,6 +2023,9 @@ pub struct QuotaHistoryOptions {
     pub start_time: Option<String>,
     #[serde(default)]
     pub end_time: Option<String>,
+    /// Meter provider -> every provider whose turns count against that meter.
+    #[serde(skip)]
+    pub meter_providers: BTreeMap<String, Vec<String>>,
 }
 
 /// Request text is cut to 200 UTF-16 units, like the service's `quotaText`.
@@ -1906,7 +2040,11 @@ pub(crate) fn get_quota_history(conn: &Connection, options: &QuotaHistoryOptions
     let account = quota_text(options.account.as_deref());
     let label = quota_text(options.window.as_deref());
     if let Some(page) = options.page {
-        return read_quota_windows(conn, &QuotaWindowsQuery { provider, account, label, in_use: in_use.clone(), page }, now);
+        return read_quota_windows(
+            conn,
+            &QuotaWindowsQuery { provider, account, label, in_use: in_use.clone(), meter_providers: options.meter_providers.clone(), page },
+            now,
+        );
     }
     let view = options.view.clone().filter(|v| v != "window").unwrap_or_else(|| "window".to_string());
     let period = if view == "window" {
@@ -1932,6 +2070,7 @@ pub(crate) fn get_quota_history(conn: &Connection, options: &QuotaHistoryOptions
             account,
             label,
             in_use: in_use.clone(),
+            meter_providers: options.meter_providers.clone(),
             view,
             anchor: (!anchor.is_empty() && period.is_none()).then_some(anchor),
             from_ms: period.as_ref().and_then(|p| p["fromMs"].as_f64()),
@@ -2139,8 +2278,9 @@ mod tests {
     fn records_of_one_millisecond_keep_their_own_durations() {
         let ts = 1_795_500_000_000.0;
         let conn = ledger(&[(ts, 0.0), (ts, 600_000.0)]);
+        let sel = selection("5H");
 
-        let events = read_quota_events(&conn, &selection("5H"), ts - 1.0, ts + 1.0).unwrap();
+        let events = read_quota_events(&conn, &sel, std::slice::from_ref(&sel.provider), Vec::new(), ts - 1.0, ts + 1.0).unwrap();
 
         let mut spans: Vec<f64> = events.iter().map(|e| e.span_ms).collect();
         spans.sort_by(f64::total_cmp);
@@ -2175,8 +2315,9 @@ mod tests {
     fn a_record_running_past_midnight_is_read_with_the_day_it_ended_on() {
         let midnight = local_ms(chrono::NaiveDate::from_ymd_opt(2026, 11, 24).unwrap().and_hms_opt(0, 0, 0).unwrap()) as f64;
         let conn = ledger(&[(midnight + 5.0 * MIN_MS, 10.0 * MIN_MS)]);
+        let sel = selection("5H");
 
-        let events = read_quota_events(&conn, &selection("5H"), midnight - HOUR_MS, midnight - MIN_MS).unwrap();
+        let events = read_quota_events(&conn, &sel, std::slice::from_ref(&sel.provider), Vec::new(), midnight - HOUR_MS, midnight - MIN_MS).unwrap();
 
         assert_eq!(events.len(), 1, "the record ran before midnight");
         assert!((events[0].fraction_in(midnight - HOUR_MS, midnight - MIN_MS) - 0.4).abs() < 1e-9);
@@ -2215,7 +2356,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let query = QuotaWindowsQuery { provider: "prov".into(), account: "acc".into(), label: "7D".into(), in_use: BTreeMap::new(), page: 0.0 };
+        let query = QuotaWindowsQuery { provider: "prov".into(), account: "acc".into(), label: "7D".into(), ..QuotaWindowsQuery::default() };
 
         let page = read_quota_windows(&conn, &query, (t0 + 2.0 * HOUR_MS) as i64).unwrap();
 
@@ -2312,5 +2453,294 @@ mod tests {
 
         assert!(plan.iter().any(|row| row.starts_with("SEARCH e ") && row.contains("ts>? AND ts<?")), "{plan:?}");
         assert!(plan.iter().any(|row| row.contains("usage_events_route_duration (route=?)")), "{plan:?}");
+    }
+
+    fn insert_turn(conn: &Connection, id: u8, route_id: i64, provider: &str, model: &str, account: Option<&str>, rank: i64, ts: f64, duration: f64) {
+        let account_json = account.map_or_else(|| "null".to_string(), |a| format!("\"{a}\""));
+        let sig = format!(r#"["{provider}","{model}","acp","acp","subscription",null,"live",{rank},{account_json}]"#);
+        conn.execute("INSERT OR IGNORE INTO usage_routes(id,signature) VALUES (?1,?2)", params![route_id, sig]).unwrap();
+        conn.execute("INSERT OR IGNORE INTO usage_sessions(id,value) VALUES (1,'s')", []).unwrap();
+        let day = day_key(ts as i64);
+        conn.execute("INSERT OR IGNORE INTO daily VALUES (?1,?2,?3,?4,'live','subscription',0,2,2,2,2,2,2,0,0)", params![&day, rank, provider, model]).unwrap();
+        conn.execute(
+            "INSERT INTO usage_events VALUES (?1,?2,?3,?4,1,1,1,1,0,0.5,?5)",
+            params![vec![2u8, id], ts as i64, day.replace('-', "").parse::<i64>().unwrap(), route_id, duration],
+        )
+        .unwrap();
+    }
+
+    fn sample_for(provider: &str, account: &str, label: &str, ts: f64, used_pct: f64, reset_at: f64) -> QuotaReading {
+        QuotaReading {
+            provider: provider.into(),
+            account: account.into(),
+            label: label.into(),
+            rolling: false,
+            sample: QuotaSample { ts: ts as i64, used_pct, reset_at: Some(reset_at as i64) },
+        }
+    }
+
+    #[test]
+    fn turns_under_a_second_provider_sharing_a_meter_count_against_it() {
+        let t0 = 1_795_500_000_000.0;
+        let reset = t0 + 5.0 * HOUR_MS;
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&mut conn).unwrap();
+        insert_turn(&conn, 1, 1, "acp-antigravity", "gemini-4-neon", None, 0, t0 + 15.0 * MIN_MS, 5.0 * MIN_MS);
+        insert_turn(&conn, 2, 1, "acp-antigravity", "gemini-4-neon", None, 0, t0 + 25.0 * MIN_MS, 5.0 * MIN_MS);
+        record_quota_samples(
+            &mut conn,
+            &[
+                sample_for("acp-antigravity-cli", "default", "5H", t0 + 10.0 * MIN_MS, 0.0, reset),
+                sample_for("acp-antigravity-cli", "default", "5H", t0 + 30.0 * MIN_MS, 10.0, reset),
+                sample_for("other-provider", "default", "5H", t0 + 10.0 * MIN_MS, 0.0, reset),
+                sample_for("other-provider", "default", "5H", t0 + 29.0 * MIN_MS, 10.0, reset),
+            ],
+        )
+        .unwrap();
+        let now = (t0 + HOUR_MS) as i64;
+        let shared = BTreeMap::from([("acp-antigravity-cli".to_string(), vec!["acp-antigravity-cli".to_string(), "acp-antigravity".to_string()])]);
+
+        // Without the shared provider set, the meter misses the second provider's turns and marks the rise outside.
+        let unshared = read_quota_history(
+            &conn,
+            &QuotaHistoryQuery { provider: "acp-antigravity-cli".into(), account: "default".into(), label: "5H".into(), ..QuotaHistoryQuery::default() },
+            now,
+        )
+        .unwrap();
+        assert_eq!(unshared["totals"]["turns"].as_f64(), Some(0.0), "{unshared}");
+        assert_eq!(unshared["summary"]["outside"].as_f64(), Some(10.0), "{unshared}");
+
+        // With the shared set, history totals, models, hover slots and the window list all count them.
+        let history = read_quota_history(
+            &conn,
+            &QuotaHistoryQuery {
+                provider: "acp-antigravity-cli".into(),
+                account: "default".into(),
+                label: "5H".into(),
+                meter_providers: shared.clone(),
+                ..QuotaHistoryQuery::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(history["totals"]["turns"].as_f64(), Some(2.0), "{history}");
+        assert_eq!(history["totals"]["tokens"].as_f64(), Some(6.0), "{history}");
+        assert_eq!(history["totals"]["costUsd"].as_f64(), Some(1.0), "{history}");
+        assert_eq!(history["summary"]["outside"].as_f64(), Some(0.0), "{history}");
+        assert_eq!(history["models"][0]["model"].as_str(), Some("gemini-4-neon"), "{history}");
+        let slot_turns: f64 = history["slots"].as_array().unwrap().iter().filter_map(|s| s["turns"].as_f64()).sum();
+        assert!((slot_turns - 2.0).abs() < 1e-6, "{history}");
+
+        let windows = read_quota_windows(
+            &conn,
+            &QuotaWindowsQuery {
+                provider: "acp-antigravity-cli".into(),
+                account: "default".into(),
+                label: "5H".into(),
+                meter_providers: shared.clone(),
+                ..QuotaWindowsQuery::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(windows["windows"][0]["turns"].as_f64(), Some(2.0), "{windows}");
+        assert_eq!(windows["windows"][0]["outside"].as_f64(), Some(0.0), "{windows}");
+
+        // Service-level options carry the map through even when the caller names no provider.
+        let via_options = get_quota_history(
+            &conn,
+            &QuotaHistoryOptions { window: Some("5H".into()), meter_providers: shared.clone(), ..Default::default() },
+            &BTreeMap::new(),
+            now,
+        )
+        .unwrap();
+        assert_eq!(via_options["selection"]["provider"].as_str(), Some("acp-antigravity-cli"), "{via_options}");
+        assert_eq!(via_options["totals"]["turns"].as_f64(), Some(2.0), "{via_options}");
+
+        // A provider that shares nothing is unaffected.
+        let unrelated = read_quota_history(
+            &conn,
+            &QuotaHistoryQuery {
+                provider: "other-provider".into(),
+                account: "default".into(),
+                label: "5H".into(),
+                meter_providers: shared,
+                ..QuotaHistoryQuery::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(unrelated["totals"]["turns"].as_f64(), Some(0.0), "{unrelated}");
+    }
+
+    #[test]
+    fn antigravity_windows_scope_each_model_family_to_its_own_meter() {
+        let t0 = 1_795_500_000_000.0;
+        let reset_5h = t0 + 5.0 * HOUR_MS;
+        let reset_7d = t0 + 7.0 * 24.0 * HOUR_MS;
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&mut conn).unwrap();
+        // Shared ACP Antigravity meter: Gemini turns on `acp-antigravity`, Claude/GPT turns on `acp-antigravity-cli`.
+        insert_turn(&conn, 1, 1, "acp-antigravity", "gemini-4-neon", None, 0, t0 + 15.0 * MIN_MS, 5.0 * MIN_MS);
+        insert_turn(&conn, 2, 2, "acp-antigravity-cli", "claude-opus-5-5", None, 0, t0 + 16.0 * MIN_MS, 5.0 * MIN_MS);
+        insert_turn(&conn, 3, 3, "acp-antigravity-cli", "gpt-oss-120b-medium", None, 0, t0 + 17.0 * MIN_MS, 5.0 * MIN_MS);
+        // Antigravity OAuth meter with a separate `7D Argon` bucket.
+        insert_turn(&conn, 4, 4, "antigravity-oauth", "gemini-4-neon", Some("acct"), 0, t0 + 15.0 * MIN_MS, 5.0 * MIN_MS);
+        insert_turn(&conn, 5, 5, "antigravity-oauth", "gemini-4-argon-high", Some("acct"), 0, t0 + 16.0 * MIN_MS, 5.0 * MIN_MS);
+        insert_turn(&conn, 6, 6, "antigravity-oauth", "claude-opus-5-5", Some("acct"), 0, t0 + 17.0 * MIN_MS, 5.0 * MIN_MS);
+        record_quota_samples(
+            &mut conn,
+            &[
+                sample_for("acp-antigravity-cli", "default", "5H", t0 + 20.0 * MIN_MS, 5.0, reset_5h),
+                sample_for("acp-antigravity-cli", "default", "5H Claude/GPT", t0 + 20.0 * MIN_MS, 5.0, reset_5h),
+                sample_for("antigravity-oauth", "acct", "7D", t0 + 20.0 * MIN_MS, 5.0, reset_7d),
+                sample_for("antigravity-oauth", "acct", "7D Argon", t0 + 20.0 * MIN_MS, 5.0, reset_7d),
+                sample_for("antigravity-oauth", "acct", "7D Claude/GPT", t0 + 20.0 * MIN_MS, 5.0, reset_7d),
+            ],
+        )
+        .unwrap();
+        let now = (t0 + HOUR_MS) as i64;
+        let shared = BTreeMap::from([("acp-antigravity-cli".to_string(), vec!["acp-antigravity-cli".to_string(), "acp-antigravity".to_string()])]);
+        let models_of = |provider: &str, account: &str, label: &str| -> Vec<String> {
+            let history = read_quota_history(
+                &conn,
+                &QuotaHistoryQuery {
+                    provider: provider.into(),
+                    account: account.into(),
+                    label: label.into(),
+                    meter_providers: shared.clone(),
+                    ..QuotaHistoryQuery::default()
+                },
+                now,
+            )
+            .unwrap();
+            let mut names: Vec<String> = history["models"].as_array().unwrap().iter().filter_map(|m| m["model"].as_str().map(str::to_string)).collect();
+            names.sort();
+            names
+        };
+
+        assert_eq!(models_of("acp-antigravity-cli", "default", "5H"), vec!["gemini-4-neon"]);
+        assert_eq!(models_of("acp-antigravity-cli", "default", "5H Claude/GPT"), vec!["claude-opus-5-5", "gpt-oss-120b-medium"]);
+        assert_eq!(models_of("antigravity-oauth", "acct", "7D"), vec!["gemini-4-neon"]);
+        assert_eq!(models_of("antigravity-oauth", "acct", "7D Argon"), vec!["gemini-4-argon-high"]);
+        assert_eq!(models_of("antigravity-oauth", "acct", "7D Claude/GPT"), vec!["claude-opus-5-5"]);
+    }
+
+    #[test]
+    fn acp_antigravity_default_model_turns_count_in_gemini_windows_only() {
+        let t0 = 1_795_500_000_000.0;
+        let reset_5h = t0 + 5.0 * HOUR_MS;
+        let reset_7d = t0 + 7.0 * 24.0 * HOUR_MS;
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&mut conn).unwrap();
+        insert_turn(&conn, 1, 1, "acp-antigravity", "default", None, 0, t0 + 15.0 * MIN_MS, 5.0 * MIN_MS);
+        record_quota_samples(
+            &mut conn,
+            &[
+                sample_for("acp-antigravity-cli", "default", "5H", t0 + 10.0 * MIN_MS, 0.0, reset_5h),
+                sample_for("acp-antigravity-cli", "default", "5H", t0 + 20.0 * MIN_MS, 10.0, reset_5h),
+                sample_for("acp-antigravity-cli", "default", "7D", t0 + 10.0 * MIN_MS, 0.0, reset_7d),
+                sample_for("acp-antigravity-cli", "default", "7D", t0 + 20.0 * MIN_MS, 10.0, reset_7d),
+                sample_for("acp-antigravity-cli", "default", "5H Claude/GPT", t0 + 10.0 * MIN_MS, 0.0, reset_5h),
+                sample_for("acp-antigravity-cli", "default", "5H Claude/GPT", t0 + 20.0 * MIN_MS, 10.0, reset_5h),
+                sample_for("acp-antigravity-cli", "default", "7D Claude/GPT", t0 + 10.0 * MIN_MS, 0.0, reset_7d),
+                sample_for("acp-antigravity-cli", "default", "7D Claude/GPT", t0 + 20.0 * MIN_MS, 10.0, reset_7d),
+            ],
+        )
+        .unwrap();
+        let now = (t0 + HOUR_MS) as i64;
+        let shared = BTreeMap::from([("acp-antigravity-cli".to_string(), vec!["acp-antigravity-cli".to_string(), "acp-antigravity".to_string()])]);
+        let query = |label: &str| {
+            read_quota_history(
+                &conn,
+                &QuotaHistoryQuery {
+                    provider: "acp-antigravity-cli".into(),
+                    account: "default".into(),
+                    label: label.into(),
+                    meter_providers: shared.clone(),
+                    ..QuotaHistoryQuery::default()
+                },
+                now,
+            )
+            .unwrap()
+        };
+
+        for label in ["5H", "7D"] {
+            let h = query(label);
+            assert_eq!(h["totals"]["turns"].as_f64(), Some(1.0), "{label}: {h}");
+            assert_eq!(h["summary"]["outside"].as_f64(), Some(0.0), "{label}: {h}");
+            assert_eq!(h["models"][0]["model"].as_str(), Some("default"), "{label}: {h}");
+        }
+        for label in ["5H Claude/GPT", "7D Claude/GPT"] {
+            let h = query(label);
+            assert_eq!(h["totals"]["turns"].as_f64(), Some(0.0), "{label}: {h}");
+            assert_eq!(h["summary"]["outside"].as_f64(), Some(10.0), "{label}: {h}");
+            assert!(h["models"].as_array().unwrap().is_empty(), "{label}: {h}");
+        }
+    }
+
+    #[test]
+    fn antigravity_argon_exclusion_applies_only_to_windows_where_7d_argon_was_reported() {
+        let week = 7.0 * 24.0 * HOUR_MS;
+        let w1_start = 1_794_000_000_000.0;
+        let w1_reset = w1_start + week;
+        let w2_start = w1_reset;
+        let w2_reset = w2_start + week;
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&mut conn).unwrap();
+        // Window 1 (before 7D Argon existed): both Neon and Argon belong to 7D.
+        insert_turn(&conn, 1, 1, "antigravity-oauth", "gemini-4-neon", Some("acct"), 0, w1_start + HOUR_MS, 5.0 * MIN_MS);
+        insert_turn(&conn, 2, 2, "antigravity-oauth", "gemini-4-argon-high", Some("acct"), 0, w1_start + 2.0 * HOUR_MS, 5.0 * MIN_MS);
+        // Window 2 (7D Argon reported): only Neon belongs to 7D; Argon belongs to 7D Argon.
+        insert_turn(&conn, 3, 1, "antigravity-oauth", "gemini-4-neon", Some("acct"), 0, w2_start + HOUR_MS, 5.0 * MIN_MS);
+        insert_turn(&conn, 4, 2, "antigravity-oauth", "gemini-4-argon-high", Some("acct"), 0, w2_start + 2.0 * HOUR_MS, 5.0 * MIN_MS);
+        record_quota_samples(
+            &mut conn,
+            &[
+                sample_for("antigravity-oauth", "acct", "7D", w1_start + 3.0 * HOUR_MS, 10.0, w1_reset),
+                sample_for("antigravity-oauth", "acct", "7D", w2_start + 3.0 * HOUR_MS, 10.0, w2_reset),
+                sample_for("antigravity-oauth", "acct", "7D Argon", w2_start + 3.0 * HOUR_MS, 5.0, w2_reset),
+            ],
+        )
+        .unwrap();
+        let now = (w2_start + 4.0 * HOUR_MS) as i64;
+
+        let windows = read_quota_windows(
+            &conn,
+            &QuotaWindowsQuery { provider: "antigravity-oauth".into(), account: "acct".into(), label: "7D".into(), ..QuotaWindowsQuery::default() },
+            now,
+        )
+        .unwrap();
+        let rows = windows["windows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{windows}");
+        // Newest first: rows[0] is w2 (Argon excluded), rows[1] is w1 (Argon included).
+        assert_eq!(rows[0]["turns"].as_f64(), Some(1.0), "w2 excludes Argon: {windows}");
+        assert_eq!(rows[1]["turns"].as_f64(), Some(2.0), "w1 predates 7D Argon so keeps Argon: {windows}");
+
+        let w1_key = rows[1]["key"].as_str().unwrap().to_owned();
+        let w1_history = read_quota_history(
+            &conn,
+            &QuotaHistoryQuery {
+                provider: "antigravity-oauth".into(),
+                account: "acct".into(),
+                label: "7D".into(),
+                anchor: Some(w1_key),
+                ..QuotaHistoryQuery::default()
+            },
+            now,
+        )
+        .unwrap();
+        let mut w1_models: Vec<&str> = w1_history["models"].as_array().unwrap().iter().filter_map(|m| m["model"].as_str()).collect();
+        w1_models.sort_unstable();
+        assert_eq!(w1_models, vec!["gemini-4-argon-high", "gemini-4-neon"], "{w1_history}");
+
+        let w2_history = read_quota_history(
+            &conn,
+            &QuotaHistoryQuery { provider: "antigravity-oauth".into(), account: "acct".into(), label: "7D".into(), ..QuotaHistoryQuery::default() },
+            now,
+        )
+        .unwrap();
+        let w2_models: Vec<&str> = w2_history["models"].as_array().unwrap().iter().filter_map(|m| m["model"].as_str()).collect();
+        assert_eq!(w2_models, vec!["gemini-4-neon"], "{w2_history}");
     }
 }

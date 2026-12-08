@@ -3,6 +3,7 @@
 //! The CLI's report is never waited for: a dashboard carries what the last read found, and a read that ends later is
 //! published as the `usage` section's dashboard, the entry the window follows.
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -136,6 +137,23 @@ fn usage_target_id(preset: &AgentPreset) -> Option<&str> {
 
 fn reports_own_usage(preset: &AgentPreset) -> bool {
     matches!(preset.usage, Some(UsageReport::Command { .. }))
+}
+
+/// Each meter-owning agent's provider mapped to every provider that reads its quota from it:
+/// the meter's own provider followed by each preset whose `UsageReport::FromPreset` points at it.
+/// Meters no other preset shares are omitted.
+pub fn meter_providers(presets: &[AgentPreset]) -> BTreeMap<String, Vec<String>> {
+    let by_id: HashMap<&str, &AgentPreset> = presets.iter().map(|preset| (preset.id.as_str(), preset)).collect();
+    let mut shared: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for preset in presets {
+        let Some(UsageReport::FromPreset { preset_id }) = &preset.usage else { continue };
+        let Some(target) = by_id.get(preset_id.as_str()).copied().filter(|target| reports_own_usage(target)) else { continue };
+        let entry = shared.entry(target.provider.clone()).or_insert_with(|| vec![target.provider.clone()]);
+        if !entry.contains(&preset.provider) {
+            entry.push(preset.provider.clone());
+        }
+    }
+    shared
 }
 
 /// The dashboard windows of a CLI's quota report, read as the provider that meters the same quota reads the
@@ -968,5 +986,29 @@ mod tests {
         rig.cli.signed_in.store(false, Ordering::SeqCst);
         rig.account_changed(AccountEvent::Left);
         assert!(rig.section.nth(3).await.is_empty(), "signed-out CLI surfaces no error row in usage");
+    }
+
+    #[test]
+    fn meter_providers_groups_each_from_preset_with_the_meter_it_reads() {
+        let builtin = mixdog_acp::preset::builtin();
+        let map = meter_providers(&builtin);
+        assert_eq!(map, BTreeMap::from([("acp-antigravity-cli".to_owned(), vec!["acp-antigravity-cli".to_owned(), "acp-antigravity".to_owned()])]));
+        assert!(!map.contains_key("antigravity-oauth"), "same_quota_as is not a FromPreset meter");
+
+        // A standalone meter is omitted, a valid FromPreset joins its target, and a chained or unknown target is ignored.
+        let mut standalone = builtin.iter().find(|p| p.id == "antigravity-cli").unwrap().clone();
+        standalone.id = "solo".into();
+        standalone.provider = "acp-solo".into();
+        let mut chained = builtin.iter().find(|p| p.id == "antigravity").unwrap().clone();
+        chained.id = "chained".into();
+        chained.provider = "acp-chained".into();
+        chained.usage = Some(UsageReport::FromPreset { preset_id: "antigravity".into() });
+        let mut dangling = chained.clone();
+        dangling.id = "dangling".into();
+        dangling.provider = "acp-dangling".into();
+        dangling.usage = Some(UsageReport::FromPreset { preset_id: "missing".into() });
+        let mut presets = builtin;
+        presets.extend([standalone, chained, dangling]);
+        assert_eq!(meter_providers(&presets), map);
     }
 }

@@ -690,7 +690,7 @@ fn a_rolling_window_stays_one_window_as_its_use_ages_out_and_its_reset_slides() 
     let polls = [(10.0, 10.0, 300.0), (30.0, 40.0, 300.0), (305.0, 25.0, 320.0), (320.0, 30.0, 320.0)];
     record_quota_samples(&mut conn, &polls.map(|(minutes, used_pct, reset)| reading("5H", true, at(minutes), used_pct, at(reset)))).unwrap();
     let now = at(360.0) as i64;
-    let windows = QuotaWindowsQuery { provider: "prov".into(), account: "acc".into(), label: "5H".into(), in_use: BTreeMap::new(), page: 0.0 };
+    let windows = QuotaWindowsQuery { provider: "prov".into(), account: "acc".into(), label: "5H".into(), ..QuotaWindowsQuery::default() };
     let latest = QuotaHistoryQuery { provider: "prov".into(), account: "acc".into(), label: "5H".into(), ..QuotaHistoryQuery::default() };
 
     let page = read_quota_windows(&conn, &windows, now).unwrap();

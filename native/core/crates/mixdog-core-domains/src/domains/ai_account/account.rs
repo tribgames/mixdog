@@ -118,6 +118,7 @@ pub struct AccountService {
     sources: Arc<dyn UsageSources>,
     ops: OpScopes,
     pushed: SectionPush,
+    meter_providers: BTreeMap<String, Vec<String>>,
 }
 
 /// The methods that read or probe only; every other `account/` method may change credentials,
@@ -156,6 +157,12 @@ fn options_of(params: &Value) -> Value {
     }
 }
 
+fn quota_history_options(options: Value, meter_providers: &BTreeMap<String, Vec<String>>) -> Result<QuotaHistoryOptions, CoreError> {
+    let mut options: QuotaHistoryOptions = serde_json::from_value(options).map_err(|e| invalid("options", &e.to_string()))?;
+    options.meter_providers = meter_providers.clone();
+    Ok(options)
+}
+
 impl AccountService {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -170,10 +177,12 @@ impl AccountService {
         ops: OpScopes,
         publisher: Arc<dyn StatePublisher>,
         wake: SectionWake,
+        meter_providers: BTreeMap<String, Vec<String>>,
     ) -> Result<Arc<Self>, String> {
         let files_changed = Arc::new(Notify::new());
         let trigger = FolderTrigger::start("account-files", wake.files, files_changed.clone()).map_err(|error| error.to_string())?;
-        let service = Arc::new(Self { admin, flows, ledger, custom, web_search, setup, dashboards, sources, ops, pushed: SectionPush::new(publisher) });
+        let service =
+            Arc::new(Self { admin, flows, ledger, custom, web_search, setup, dashboards, sources, ops, pushed: SectionPush::new(publisher), meter_providers });
         // The sections hold a value from the start; a change of the config or of an account file
         // (another process's included: Node reads them on every call) pushes the next one.
         let task = service.clone();
@@ -202,7 +211,7 @@ impl AccountService {
 
     /// `getQuotaHistory`: the ledger's history, labelled with each account's place in its pool.
     async fn get_quota_history(&self, options: Value) -> Result<Value, CoreError> {
-        let options: QuotaHistoryOptions = serde_json::from_value(options).map_err(|e| invalid("options", &e.to_string()))?;
+        let options = quota_history_options(options, &self.meter_providers)?;
         // The account each subscription is used through now: the one a question naming no
         // account is about.
         let mut in_use = BTreeMap::new();
@@ -469,5 +478,13 @@ mod section_tests {
         ] {
             assert!(!leaves_sections(method), "{method}");
         }
+    }
+
+    #[test]
+    fn quota_history_options_attaches_caller_meter_providers_and_ignores_client_field() {
+        let configured = BTreeMap::from([("acp-antigravity-cli".to_owned(), vec!["acp-antigravity-cli".to_owned(), "acp-antigravity".to_owned()])]);
+        let parsed = quota_history_options(json!({ "provider": "acp-antigravity-cli", "meterProviders": { "other": ["forged"] } }), &configured).unwrap();
+        assert_eq!(parsed.provider.as_deref(), Some("acp-antigravity-cli"));
+        assert_eq!(parsed.meter_providers, configured);
     }
 }
