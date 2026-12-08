@@ -99,6 +99,10 @@ html[data-mixdog-skin] .send-way-more {
 html[data-mixdog-mobile-tabs] .send-way::before {
   inset: 4px calc(44px - 36px * 22 / 28) 4px 4px;
 }
+/* The pill's paint ends where the lone disc's does, 4px inside the row's end: the chevron's target runs on past it. */
+html[data-mixdog-mobile-tabs] .send-way {
+  margin-right: calc(36px * 22 / 28 + 4px - 44px);
+}
 html[data-mixdog-mobile-tabs] .send-way-more {
   width: 44px;
   height: 44px;
