@@ -179,7 +179,9 @@ function loadSharp() {
     sharpPromise = (async () => {
       const target = workerData.sharpEntryUrl;
       const mod = await import(target);
-      return mod.default || mod;
+      const sharp = mod.default || mod;
+      if (typeof sharp.cache === 'function') sharp.cache(false);
+      return sharp;
     })().catch((err) => {
       sharpPromise = undefined;
       throw err;
@@ -635,6 +637,71 @@ function resolveSharpEntryUrl(): string {
   return pathToFileURL(req.resolve('sharp')).href;
 }
 
+const DEFAULT_WORKER_IDLE_MS = 60_000;
+
+export interface CaptureImageWorkerLike {
+  readonly threadId: number;
+  on(
+    event: 'message',
+    listener: (msg: { id: number; ok: boolean; error?: string } & Record<string, unknown>) => void
+  ): unknown;
+  on(event: 'error', listener: (error: unknown) => void): unknown;
+  on(event: 'exit', listener: (code: number) => void): unknown;
+  postMessage(value: unknown, transferList?: ReadonlyArray<ArrayBuffer>): void;
+  terminate(): Promise<number>;
+  unref(): void;
+}
+
+type IdleTimerHandle = ReturnType<typeof setTimeout>;
+
+interface WorkerRuntimeConfig {
+  idleMs: number;
+  createWorker: () => CaptureImageWorkerLike;
+  setTimeout: (fn: () => void, ms: number) => IdleTimerHandle;
+  clearTimeout: (timer: IdleTimerHandle) => void;
+}
+
+const defaultCreateWorker = (): CaptureImageWorkerLike =>
+  new Worker(WORKER_SCRIPT, {
+    eval: true,
+    workerData: { sharpEntryUrl: resolveSharpEntryUrl() },
+  });
+
+const defaultWorkerConfig = (): WorkerRuntimeConfig => ({
+  idleMs: DEFAULT_WORKER_IDLE_MS,
+  createWorker: defaultCreateWorker,
+  setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+  clearTimeout: (timer) => globalThis.clearTimeout(timer),
+});
+
+let workerConfig: WorkerRuntimeConfig = defaultWorkerConfig();
+
+/** Test hook to configure idle timeout, clock, or worker factory without sleeping. */
+export function configureCaptureImageWorkerForTesting(overrides?: Partial<WorkerRuntimeConfig>): () => void {
+  const previous = { ...workerConfig };
+  workerConfig = overrides ? { ...workerConfig, ...overrides } : defaultWorkerConfig();
+  return () => {
+    workerConfig = previous;
+  };
+}
+
+/** Test hook returning current active slot state. */
+export function getCaptureImageWorkerStateForTesting(): {
+  active: boolean;
+  threadId: number | null;
+  inFlight: number;
+  pending: number;
+  hasIdleTimer: boolean;
+} {
+  return {
+    active: activeSlot !== null,
+    threadId: activeSlot ? activeSlot.worker.threadId : null,
+    inFlight: activeSlot ? activeSlot.inFlight : 0,
+    pending: activeSlot ? activeSlot.pending.size : 0,
+    hasIdleTimer: activeSlot ? activeSlot.idleTimer !== null : false,
+  };
+}
+
 interface PendingJob {
   resolve: (value: Record<string, unknown>) => void;
   reject: (error: Error) => void;
@@ -642,12 +709,37 @@ interface PendingJob {
 }
 
 interface WorkerSlot {
-  worker: Worker;
+  worker: CaptureImageWorkerLike;
   pending: Map<number, PendingJob>;
+  inFlight: number;
+  idleTimer: IdleTimerHandle | null;
 }
 
 let activeSlot: WorkerSlot | null = null;
 let nextId = 1;
+
+function clearIdleTimer(slot: WorkerSlot): void {
+  if (slot.idleTimer === null) return;
+  const timer = slot.idleTimer;
+  slot.idleTimer = null;
+  workerConfig.clearTimeout(timer);
+}
+
+function armIdleTimer(slot: WorkerSlot): void {
+  clearIdleTimer(slot);
+  if (activeSlot !== slot || slot.inFlight !== 0) return;
+  if (!Number.isFinite(workerConfig.idleMs) || workerConfig.idleMs < 0) return;
+  const timer = workerConfig.setTimeout(() => {
+    if (slot.idleTimer === timer) slot.idleTimer = null;
+    if (activeSlot !== slot || slot.inFlight !== 0) return;
+    activeSlot = null;
+    void slot.worker.terminate().catch(() => {});
+  }, workerConfig.idleMs);
+  if (timer && typeof (timer as { unref?: () => void }).unref === 'function') {
+    (timer as { unref: () => void }).unref();
+  }
+  slot.idleTimer = timer;
+}
 
 function rejectPending(slot: WorkerSlot, error: Error): void {
   const entries = [...slot.pending.values()];
@@ -660,25 +752,30 @@ function rejectPending(slot: WorkerSlot, error: Error): void {
 
 function getWorkerSlot(): WorkerSlot {
   if (activeSlot) return activeSlot;
-  const instance = new Worker(WORKER_SCRIPT, {
-    eval: true,
-    workerData: { sharpEntryUrl: resolveSharpEntryUrl() },
-  });
+  const instance = workerConfig.createWorker();
   instance.unref();
-  const slot: WorkerSlot = { worker: instance, pending: new Map() };
+  const slot: WorkerSlot = { worker: instance, pending: new Map(), inFlight: 0, idleTimer: null };
   instance.on('message', (msg: { id: number; ok: boolean; error?: string } & Record<string, unknown>) => {
+    slot.inFlight = Math.max(0, slot.inFlight - 1);
     const job = slot.pending.get(msg.id);
+    if (job) {
+      slot.pending.delete(msg.id);
+      job.cleanup?.();
+    }
+    if (slot.inFlight === 0) armIdleTimer(slot);
     if (!job) return;
-    slot.pending.delete(msg.id);
-    job.cleanup?.();
     if (msg.ok) job.resolve(msg);
     else job.reject(new Error(msg.error || 'Image encoding worker failed'));
   });
   instance.on('error', (error) => {
+    clearIdleTimer(slot);
+    slot.inFlight = 0;
     if (activeSlot === slot) activeSlot = null;
     rejectPending(slot, error instanceof Error ? error : new Error(String(error)));
   });
   instance.on('exit', (code) => {
+    clearIdleTimer(slot);
+    slot.inFlight = 0;
     if (activeSlot === slot) activeSlot = null;
     if (slot.pending.size > 0) {
       rejectPending(slot, new Error(`Image encoding worker exited unexpectedly (code ${code})`));
@@ -692,6 +789,7 @@ export async function shutdownCaptureImageWorker(): Promise<void> {
   const slot = activeSlot;
   activeSlot = null;
   if (!slot) return;
+  clearIdleTimer(slot);
   rejectPending(slot, new Error('Image encoding worker shut down'));
   await slot.worker.terminate();
 }
@@ -735,17 +833,25 @@ function runWorkerJob(
         );
       };
       if (signal.aborted) {
-        onAbort();
+        reject(
+          signal.reason instanceof Error
+            ? signal.reason
+            : new Error(String(signal.reason || 'Image encoding cancelled'))
+        );
         return;
       }
       signal.addEventListener('abort', onAbort, { once: true });
     }
+    slot.inFlight += 1;
+    clearIdleTimer(slot);
     slot.pending.set(id, { resolve, reject, cleanup });
     try {
       slot.worker.postMessage({ ...message, id }, transfer);
     } catch (error) {
       slot.pending.delete(id);
       cleanup();
+      slot.inFlight = Math.max(0, slot.inFlight - 1);
+      if (slot.inFlight === 0) armIdleTimer(slot);
       reject(error instanceof Error ? error : new Error(String(error)));
     }
   });

@@ -6,9 +6,11 @@ import sharp from 'sharp';
 
 import { encodeBrowserDisplayPng } from './browser/display-png.ts';
 import {
+  configureCaptureImageWorkerForTesting,
   decodeBufferToBitmapOffThread,
   encodeBitmapOffThread,
   encodeBufferOffThread,
+  getCaptureImageWorkerStateForTesting,
   parseEncodedImageDimensions,
   probeImageSizeOffThread,
   resizeBitmapOffThread,
@@ -500,6 +502,227 @@ test('worker normalizes JPEG quality 0, PNG compression levels, zero/fractional 
   });
   assert.ok(croppedOverLimit);
   assert.deepEqual(parseEncodedImageDimensions(croppedOverLimit.bytes), { width: 8, height: 8 });
+});
+
+function createControlledTimers() {
+  let nextTimerId = 1;
+  const scheduled = new Map();
+  return {
+    scheduled,
+    setTimeout(fn, ms) {
+      const id = nextTimerId++;
+      const handle = {
+        id,
+        ms,
+        fn,
+        unreffed: false,
+        unref() {
+          this.unreffed = true;
+          return this;
+        },
+      };
+      scheduled.set(id, handle);
+      return handle;
+    },
+    clearTimeout(handle) {
+      if (handle && typeof handle === 'object') scheduled.delete(handle.id);
+    },
+    fireAll() {
+      const entries = [...scheduled.values()];
+      scheduled.clear();
+      for (const entry of entries) entry.fn();
+    },
+  };
+}
+
+function createFakeWorker(threadId) {
+  const listeners = new Map();
+  const posted = [];
+  let terminated = 0;
+  let unreffed = false;
+  return {
+    threadId,
+    posted,
+    get terminated() {
+      return terminated;
+    },
+    get unreffed() {
+      return unreffed;
+    },
+    on(event, listener) {
+      const list = listeners.get(event) ?? [];
+      list.push(listener);
+      listeners.set(event, list);
+    },
+    emit(event, payload) {
+      for (const listener of [...(listeners.get(event) ?? [])]) listener(payload);
+    },
+    postMessage(msg) {
+      posted.push(msg);
+    },
+    terminate() {
+      terminated += 1;
+      return Promise.resolve(0);
+    },
+    unref() {
+      unreffed = true;
+    },
+  };
+}
+
+test('capture image worker terminates after idle timeout and transparently respawns on the next job', async (t) => {
+  await shutdownCaptureImageWorker();
+  const timers = createControlledTimers();
+  const restore = configureCaptureImageWorkerForTesting({
+    idleMs: 60_000,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  t.after(async () => {
+    restore();
+    await shutdownCaptureImageWorker();
+  });
+
+  const bitmap = Buffer.alloc(4 * 4 * 4, 0xff);
+  const first = await encodeBitmapOffThread({ bitmap, width: 4, height: 4, format: 'png' });
+  assert.ok(first);
+  const stateAfterFirst = getCaptureImageWorkerStateForTesting();
+  assert.equal(stateAfterFirst.active, true);
+  assert.equal(stateAfterFirst.inFlight, 0);
+  assert.equal(stateAfterFirst.hasIdleTimer, true);
+  assert.equal(timers.scheduled.size, 1);
+  const [idleHandle] = [...timers.scheduled.values()];
+  assert.equal(idleHandle.ms, 60_000);
+  assert.equal(idleHandle.unreffed, true);
+
+  timers.fireAll();
+  const stateAfterIdle = getCaptureImageWorkerStateForTesting();
+  assert.equal(stateAfterIdle.active, false);
+  assert.equal(stateAfterIdle.threadId, null);
+
+  const second = await encodeBitmapOffThread({ bitmap, width: 4, height: 4, format: 'png' });
+  assert.ok(second);
+  assert.deepEqual(parseEncodedImageDimensions(second.bytes), { width: 4, height: 4 });
+  const stateAfterRespawn = getCaptureImageWorkerStateForTesting();
+  assert.equal(stateAfterRespawn.active, true);
+  assert.notEqual(stateAfterRespawn.threadId, stateAfterFirst.threadId);
+});
+
+test('aborting the last job does not retire the worker while its native operation is still in flight', async (t) => {
+  await shutdownCaptureImageWorker();
+  const timers = createControlledTimers();
+  const workers = [];
+  const restore = configureCaptureImageWorkerForTesting({
+    idleMs: 60_000,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    createWorker: () => {
+      const worker = createFakeWorker(100 + workers.length);
+      workers.push(worker);
+      return worker;
+    },
+  });
+  t.after(async () => {
+    restore();
+    await shutdownCaptureImageWorker();
+  });
+
+  const controller = new AbortController();
+  const job = validateEncodedImageOffThread(Buffer.from([1, 2, 3]), 'png', controller.signal);
+  assert.equal(workers.length, 1);
+  const worker = workers[0];
+  assert.equal(worker.posted.length, 1);
+  assert.equal(timers.scheduled.size, 0);
+
+  controller.abort(new Error('caller cancelled'));
+  await assert.rejects(job, /caller cancelled/);
+
+  // The native op in the worker has not answered yet, so the slot must stay alive and unscheduled.
+  assert.equal(worker.terminated, 0);
+  assert.equal(timers.scheduled.size, 0);
+  const midState = getCaptureImageWorkerStateForTesting();
+  assert.equal(midState.active, true);
+  assert.equal(midState.pending, 0);
+  assert.equal(midState.inFlight, 1);
+
+  // Once the worker finally answers the cancelled job, inFlight returns to 0 and idle retirement arms.
+  worker.emit('message', { id: worker.posted[0].id, ok: true, valid: true, width: 1, height: 1 });
+  assert.equal(worker.terminated, 0);
+  assert.equal(timers.scheduled.size, 1);
+  assert.equal(getCaptureImageWorkerStateForTesting().inFlight, 0);
+
+  timers.fireAll();
+  assert.equal(worker.terminated, 1);
+  assert.equal(getCaptureImageWorkerStateForTesting().active, false);
+});
+
+test('a new job at expiry cancels retirement or gets a fresh slot unaffected by a retired slot late exit', async (t) => {
+  await shutdownCaptureImageWorker();
+  const timers = createControlledTimers();
+  const workers = [];
+  const restore = configureCaptureImageWorkerForTesting({
+    idleMs: 60_000,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    createWorker: () => {
+      const worker = createFakeWorker(200 + workers.length);
+      workers.push(worker);
+      return worker;
+    },
+  });
+  t.after(async () => {
+    restore();
+    await shutdownCaptureImageWorker();
+  });
+
+  // Part 1: A new job arriving before the idle timer fires cancels retirement and reuses the slot.
+  const firstJob = validateEncodedImageOffThread(Buffer.from([1]), 'png');
+  const firstWorker = workers[0];
+  firstWorker.emit('message', { id: firstWorker.posted[0].id, ok: true, valid: true, width: 2, height: 2 });
+  assert.deepEqual(await firstJob, { width: 2, height: 2 });
+  assert.equal(timers.scheduled.size, 1);
+  const [staleTimer] = [...timers.scheduled.values()];
+
+  const secondJob = validateEncodedImageOffThread(Buffer.from([2]), 'png');
+  assert.equal(workers.length, 1);
+  assert.equal(timers.scheduled.size, 0);
+  // Even if an already-queued timer callback runs after admission, inFlight > 0 blocks retirement.
+  staleTimer.fn();
+  assert.equal(firstWorker.terminated, 0);
+  assert.equal(getCaptureImageWorkerStateForTesting().threadId, firstWorker.threadId);
+  firstWorker.emit('message', { id: firstWorker.posted[1].id, ok: true, valid: true, width: 3, height: 3 });
+  assert.deepEqual(await secondJob, { width: 3, height: 3 });
+  assert.equal(timers.scheduled.size, 1);
+
+  // Part 2: Idle timer retires firstWorker, a replacement slot starts, and firstWorker's late exit does not clobber it.
+  timers.fireAll();
+  assert.equal(firstWorker.terminated, 1);
+  assert.equal(getCaptureImageWorkerStateForTesting().active, false);
+
+  const thirdJob = validateEncodedImageOffThread(Buffer.from([3]), 'png');
+  assert.equal(workers.length, 2);
+  const secondWorker = workers[1];
+  assert.equal(getCaptureImageWorkerStateForTesting().threadId, secondWorker.threadId);
+
+  // Late exit from the retired slot must not detach or disturb secondWorker.
+  firstWorker.emit('exit', 0);
+  assert.equal(getCaptureImageWorkerStateForTesting().active, true);
+  assert.equal(getCaptureImageWorkerStateForTesting().threadId, secondWorker.threadId);
+
+  secondWorker.emit('message', { id: secondWorker.posted[0].id, ok: true, valid: true, width: 4, height: 4 });
+  assert.deepEqual(await thirdJob, { width: 4, height: 4 });
+
+  // A subsequent job still reuses secondWorker rather than spawning a third.
+  const fourthJob = validateEncodedImageOffThread(Buffer.from([4]), 'png');
+  assert.equal(workers.length, 2);
+  secondWorker.emit('message', { id: secondWorker.posted[1].id, ok: true, valid: true, width: 5, height: 5 });
+  assert.deepEqual(await fourthJob, { width: 5, height: 5 });
+
+  // Explicit shutdown clears pending idle timer and terminates the active worker.
+  assert.equal(timers.scheduled.size, 1);
+  await shutdownCaptureImageWorker();
+  assert.equal(timers.scheduled.size, 0);
+  assert.equal(secondWorker.terminated, 1);
 });
 
 test.after(async () => {
