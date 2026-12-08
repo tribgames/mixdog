@@ -1304,16 +1304,20 @@ jobs:
           shopt -s nullglob
           xcode=""
           best=0
+          best_rank=0
           for candidate in /Applications/Xcode.app /Applications/Xcode_*.app; do
             [ -d "$candidate/Contents/Developer" ] || continue
             ver="$(DEVELOPER_DIR="$candidate/Contents/Developer" xcodebuild -version | awk 'NR==1 { print $2 }')"
-            major="${ver%%.*}"
-            case "$major" in
-              ''|*[!0-9]*) continue ;;
+            case "$ver" in
+              ''|*[!0-9.]*) continue ;;
             esac
-            # The glob lists a major's releases in order: the last one of the highest major is the newest.
-            if [ "$major" -ge 26 ] && [ "$major" -ge "$best" ]; then
+            IFS=. read -r major minor patch _ <<< "$ver"
+            [ -n "$major" ] || continue
+            # The version itself ranks the installs: their folder names sort as text (26.10 before 26.4).
+            rank=$(( 10#$major * 1000000 + 10#${minor:-0} * 1000 + 10#${patch:-0} ))
+            if [ "$major" -ge 26 ] && [ "$rank" -gt "$best_rank" ]; then
               best="$major"
+              best_rank="$rank"
               xcode="$candidate"
             fi
           done
