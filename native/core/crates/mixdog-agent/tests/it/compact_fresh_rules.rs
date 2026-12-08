@@ -2694,6 +2694,38 @@ async fn isolated_summary_narrows_provider_limit_to_remaining_window_room() {
     assert!(openrouter_sender.calls.lock().unwrap()[0].2.get("max_tokens").is_none());
 }
 
+/// Defect caught: a route too small for the history accepted it with its older reads cut, although the next
+/// route holds it whole: the finding in the middle of a read never reached the summary.
+#[tokio::test]
+async fn a_history_the_next_route_holds_whole_is_not_sent_cut_to_a_smaller_route_tried_first() {
+    use mixdog_agent::compact::summary_run::RouteStep;
+    use mixdog_agent::compact::summary_run::SummaryMode;
+
+    let small = Arc::new(Scripted::answering(vec![valid_summary("small")]));
+    let large = Arc::new(Scripted::answering(vec![valid_summary("large")]));
+    let resolver = Arc::new(MapResolver(vec![
+        RouteSpec { step: RouteStep::Maintainer, provider: "p", model: "small-maintainer", context_window: 64_000, calibration: 1.0, sender: small.clone() },
+        RouteSpec { step: RouteStep::Session, provider: "anthropic", model: "huge", context_window: 2_000_000, calibration: 1.0, sender: large.clone() },
+    ]));
+    let mut messages = vec![AgentMessage::user("find why the retry is unsafe")];
+    for i in 0..10 {
+        let id = format!("r{i:02}");
+        let body = format!("{}\nMIDDLE-FINDING-{i:02}\n{}", "alpha beta gamma delta epsilon\n".repeat(600), "alpha beta gamma delta epsilon\n".repeat(600));
+        messages.push(AgentMessage::assistant(String::new(), vec![call(&id, "read", json!({ "path": format!("{id}.rs") }))]));
+        messages.push(AgentMessage::tool_text(&id, &body, ToolKind::Normal));
+    }
+    let (step, _) =
+        planned_handoff(SummaryMode::Maintainer, 2_000_000, 1, resolver).summarize(&messages, 500_000).await.expect("the larger route summarizes it");
+    assert_eq!(step, RouteStep::Session);
+    assert_eq!(small.prompts().len(), 0, "the route it does not fit is sent nothing");
+    let prompts = large.prompts();
+    assert_eq!(prompts.len(), 1);
+    for i in 0..10 {
+        assert!(prompts[0].contains(&format!("MIDDLE-FINDING-{i:02}")), "read {i} reaches the summary whole");
+    }
+    assert!(!prompts[0].contains("chars omitted"));
+}
+
 /// Defect caught: a history no route's window holds whole, composed of large older `read`/`grep` results,
 /// must progressively trim older successful `read`/`grep` bodies while preserving middle files of batch reads,
 /// `shell`/`edit`/failed outputs, and all parallel calls in the newest two assistant tool groups.
