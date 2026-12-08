@@ -21,6 +21,7 @@ import {
   desktopStreamingTailSnapshotsEqual,
   paneConversationView,
   paneHeaderView,
+  usePaneSpinner,
   type DesktopSnapshotStore,
 } from './desktop-snapshot-store';
 import { EMPTY_SNAPSHOT, type Snapshot, type TranscriptItem } from './desktop-types';
@@ -50,7 +51,7 @@ import { ContextUsageIndicator } from './transcript-status';
 import { agentIdOfHomeSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import { ComposerRoutineReadout } from './composer-routine-readout';
-import { ComposerUsageReadout } from './composer-usage-readout';
+import { ComposerUsageReadout, liveTokensPerSecond } from './composer-usage-readout';
 import { TranscriptAssistantRow, type TranscriptAssistantRowProps } from './TranscriptAssistantRow';
 
 /** The Search / Source Control / Pull Requests / Bots dock chunk. Once loaded
@@ -574,8 +575,14 @@ function PaneCodingUsageReadout({
   hidden: boolean;
   onOpenUsage(): void;
 }) {
-  return <ComposerUsageReadout snapshot={usePaneIslandSnapshot(sessionId, hidden)} onOpenUsage={onOpenUsage} />;
+  const snapshot = usePaneIslandSnapshot(sessionId, hidden);
+  const spinner = usePaneSpinner(hidden ? '' : sessionId, undefined, sameLiveRate);
+  const live = useMemo(() => (spinner === undefined ? snapshot : { ...snapshot, spinner }), [snapshot, spinner]);
+  return <ComposerUsageReadout snapshot={live} onOpenUsage={onOpenUsage} />;
 }
+
+const sameLiveRate = (left: Snapshot['spinner'], right: Snapshot['spinner']) =>
+  liveTokensPerSecond(left) === liveTokensPerSecond(right);
 
 type SnapshotUtilityDockProps = Omit<
   React.ComponentProps<typeof import('./UtilityDock')['UtilityDock']>,

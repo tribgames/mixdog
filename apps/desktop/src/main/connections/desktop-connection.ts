@@ -1,7 +1,7 @@
 // One daemon connection: its service client and the protocol connection to the connection's core (a window's terminals
 // are the renderer's own, over its core connection). This PC's core is dialed from its discovery file; a server window's core is where this PC's core says
 // the server listens (the ssh session, the tunnel, the link and the model proxy are the core's, not built here).
-import type { SessionSnapshot } from '../../shared/contract';
+import type { DesktopSessionSummary, SessionSnapshot } from '../../shared/contract';
 import { DesktopServiceClient } from '../desktop-service-client';
 import type { SerializableDesktopServiceOptions } from '../desktop-service-contract';
 import type { ConnectionIdentity } from './contract';
@@ -18,6 +18,8 @@ export interface DesktopConnection extends ConnectionIdentity {
   /** This process's one protocol connection to the connection's core: pushed sections, detail calls, host role.
    *  Every session capability, read and operation is a request on it. */
   readonly protocol: ProtocolConnection;
+  /** One live, non-debounced session row from the connection's attached roster when exact. */
+  currentSession?(sessionId: string): DesktopSessionSummary | undefined;
   /** The daemon-side user data directory: this PC's profile. A server's core keeps its own data. */
   serviceUserDataPath(): string;
   start(): Promise<void>;
@@ -48,13 +50,14 @@ function createServiceClient({
   deps: DesktopConnectionDependencies;
   identity: ConnectionIdentity;
   protocol: ProtocolConnection;
-}): DesktopServiceClient {
+}): { client: DesktopServiceClient; sessionLane: ReturnType<typeof createSessionLane> } {
+  const sessionLane = createSessionLane({ protocol });
   const client: DesktopServiceClient = new DesktopServiceClient({
     // Every capability, read and operation is a request of the connection's core (capability-route.ts, service-route.ts,
     // desktop-operation-route.ts); the capabilities the sections replaced are answered from the connection's sections
     // (section-capability-lane.ts).
     serviceLane: createServiceLane({ protocol, snapshot: () => client.getSnapshot() }),
-    sessionLane: createSessionLane({ protocol }),
+    sessionLane,
     capabilityLane: withSectionCapabilities({
       lane: createCapabilityLane({ protocol }),
       protocol,
@@ -72,7 +75,7 @@ function createServiceClient({
   // The core's announcements (`ui/settings/changed`, `ui/providerModels/changed`) are the desktop events raised for
   // this process's windows; they last as long as the connection.
   watchAnnouncements(protocol, (name, value) => client.emitDesktopEvent(name, value));
-  return client;
+  return { client, sessionLane };
 }
 
 export function createDesktopConnection(
@@ -82,7 +85,7 @@ export function createDesktopConnection(
   const identity: ConnectionIdentity = { id: spec.id, kind: spec.kind, name: spec.name };
   const protocol = deps.createProtocol?.(identity) ?? null;
   if (!protocol) throw new Error('A connection is carried by its core connection: it needs createProtocol.');
-  const client = createServiceClient({ deps, identity, protocol });
+  const { client, sessionLane } = createServiceClient({ deps, identity, protocol });
   // Each attachment of the core (the first, and every redial after a lost link or a restarted core) is a service ready.
   let generation = 0;
   let started = false;
@@ -111,6 +114,9 @@ export function createDesktopConnection(
     ...identity,
     client,
     protocol,
+    currentSession(sessionId) {
+      return sessionLane.currentSession?.(sessionId);
+    },
     serviceUserDataPath() {
       // A server's core keeps its own data; only this PC's profile is addressable from here.
       if (spec.kind === 'local') return deps.sessionOptions().userDataPath;

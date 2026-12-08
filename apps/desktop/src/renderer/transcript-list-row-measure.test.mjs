@@ -35,6 +35,7 @@ async function measureCommit(t, boxes) {
   };
   function Harness() {
     useMountedRowMeasurement({
+      learnRowSize() {},
       rows: useRef(keys.map((key) => ({ _tag: 'AssistantPart', key }))).current,
       spacer: useRef(spacer),
       virtualizerRef: useRef(core),
@@ -97,6 +98,7 @@ test('a page landing above the reader reads each mounted row once in its commit'
     setRows = set;
     const pendingAnchor = useRef(null);
     useMountedRowMeasurement({
+      learnRowSize() {},
       rows,
       spacer: useRef(spacer),
       virtualizerRef: useRef(core),
@@ -154,6 +156,7 @@ test('a measured row whose neighbours changed its spacing is read again in that 
     const [, set] = React.useState(0);
     rerender = () => set((n) => n + 1);
     useMountedRowMeasurement({
+      learnRowSize() {},
       rows: useRef([{ _tag: 'AssistantPart', key: 'reply' }]).current,
       spacer: useRef(spacer),
       virtualizerRef: useRef(core),
@@ -251,6 +254,7 @@ test('unrelated re-renders do not re-read mounted rows, no duplicate ResizeObser
   const stableRows = keys.map((key) => ({ _tag: 'AssistantPart', key }));
   function ChildMeasurement() {
     useMountedRowMeasurement({
+      learnRowSize() {},
       rows: stableRows,
       spacer: useRef(spacer),
       virtualizerRef: useRef(core),
@@ -407,6 +411,7 @@ test('a pure tail append while scrolled up does not flush deferred resizes or sn
       noteScrollOffset.current(top);
     };
     useMountedRowMeasurement({
+      learnRowSize() {},
       rows,
       spacer: spacerRef,
       virtualizerRef,

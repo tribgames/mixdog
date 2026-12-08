@@ -130,15 +130,57 @@ const inflightViews = new Map<string, Set<TerminalView>>();
 const DOCK_TERMINAL_KEY = '__dock__';
 const TERMINAL_VIEW_STATE_KEY = 'mixdog.desktop-terminal-view.v1';
 
-/** A per-terminal record map persisted under one storage key. Throws on
- *  unavailable or corrupt storage; every caller treats that as best-effort. */
-function readStoredRecord<T>(storageKey: string): Record<string, T> {
-  return JSON.parse(window.localStorage.getItem(storageKey) || '{}') as Record<string, T>;
+/** Each tab's state as this window last wrote it, so an unchanged state never touches storage. */
+const persistedTerminalViewStates = new Map<string, TerminalViewState>();
+
+/** The per-terminal map every window shares under one key; unavailable or corrupt storage reads as empty. */
+function readStoredTerminalViewStates(): Record<string, Partial<TerminalViewState>> {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(TERMINAL_VIEW_STATE_KEY) || '{}');
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, Partial<TerminalViewState>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Read fresh, change one tab's entry, write back: another window's entries are never overwritten from a stale copy. */
+function updateStoredTerminalViewStates(update: (states: Record<string, Partial<TerminalViewState>>) => boolean): void {
+  try {
+    const states = readStoredTerminalViewStates();
+    if (update(states)) window.localStorage.setItem(TERMINAL_VIEW_STATE_KEY, JSON.stringify(states));
+  } catch {
+    // Terminal geometry persistence is a convenience only.
+  }
+}
+
+function currentTerminalViewState(view: TerminalView): TerminalViewState {
+  const buffer = view.term.buffer.active;
+  return {
+    cols: view.term.cols,
+    rows: view.term.rows,
+    scrollY: buffer.viewportY,
+    atBottom: buffer.viewportY >= buffer.baseY,
+  };
+}
+
+/** A restore at the bottom ignores `scrollY`, so streaming output while pinned there changes nothing stored. */
+function terminalViewStateChanged(key: string, view: TerminalView): boolean {
+  const stored = persistedTerminalViewStates.get(key);
+  const next = currentTerminalViewState(view);
+  return (
+    !stored ||
+    stored.cols !== next.cols ||
+    stored.rows !== next.rows ||
+    stored.atBottom !== next.atBottom ||
+    (!next.atBottom && stored.scrollY !== next.scrollY)
+  );
 }
 
 function readTerminalViewState(key: string): TerminalViewState | null {
   try {
-    const state = readStoredRecord<Partial<TerminalViewState>>(TERMINAL_VIEW_STATE_KEY)[key];
+    const state = readStoredTerminalViewStates()[key];
     if (
       !state ||
       typeof state.cols !== 'number' ||
@@ -162,44 +204,26 @@ function readTerminalViewState(key: string): TerminalViewState | null {
 }
 
 function writeTerminalViewState(key: string, view: TerminalView): void {
-  try {
-    const buffer = view.term.buffer.active;
-    const stored = readStoredRecord<TerminalViewState>(TERMINAL_VIEW_STATE_KEY);
-    stored[key] = {
-      cols: view.term.cols,
-      rows: view.term.rows,
-      scrollY: buffer.viewportY,
-      atBottom: buffer.viewportY >= buffer.baseY,
-    };
-    window.localStorage.setItem(TERMINAL_VIEW_STATE_KEY, JSON.stringify(stored));
-  } catch {
-    // Terminal geometry persistence is a convenience only.
-  }
+  if (!terminalViewStateChanged(key, view)) return;
+  const next = currentTerminalViewState(view);
+  persistedTerminalViewStates.set(key, next);
+  updateStoredTerminalViewStates((states) => {
+    states[key] = next;
+    return true;
+  });
 }
 
 function clearTerminalViewState(key: string): void {
-  try {
-    const stored = readStoredRecord<TerminalViewState>(TERMINAL_VIEW_STATE_KEY);
-    if (!(key in stored)) return;
-    delete stored[key];
-    window.localStorage.setItem(TERMINAL_VIEW_STATE_KEY, JSON.stringify(stored));
-  } catch {
-    // Ignore corrupt or unavailable storage.
-  }
+  persistedTerminalViewStates.delete(key);
+  updateStoredTerminalViewStates((states) => {
+    if (!Object.hasOwn(states, key)) return false;
+    delete states[key];
+    return true;
+  });
 }
 
 function fitTerminalView(view: TerminalView, restore?: TerminalViewState | null): void {
-  const current =
-    restore ??
-    (() => {
-      const buffer = view.term.buffer.active;
-      return {
-        cols: view.term.cols,
-        rows: view.term.rows,
-        scrollY: buffer.viewportY,
-        atBottom: buffer.viewportY >= buffer.baseY,
-      };
-    })();
+  const current = restore ?? currentTerminalViewState(view);
   if (view.followSize) view.term.resize(view.followSize.cols, view.followSize.rows);
   else view.fit.fit();
   if (current.atBottom) view.term.scrollToBottom();
@@ -854,6 +878,7 @@ export default function TerminalPane({
     const modifiers = terminalModifiers(key);
     let fitDebounce = 0;
     const schedulePersist = () => {
+      if (!terminalViewStateChanged(key, view)) return;
       window.clearTimeout(persistTimer);
       persistTimer = window.setTimeout(() => {
         persistTimer = 0;

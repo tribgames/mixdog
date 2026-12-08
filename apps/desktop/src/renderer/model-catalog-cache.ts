@@ -428,6 +428,12 @@ export function heldModelManagementCatalogState(api: ModelManagementApi): ModelC
   return modelManagementCache(api).state;
 }
 
+/** The first read that says how the listings ended is still on its way: an empty provider is not yet a known empty. */
+export function modelManagementCatalogUnread(api: ModelManagementApi): boolean {
+  const cache = modelManagementCache(api);
+  return cache.pending != null && cache.state === undefined;
+}
+
 export function subscribeModelManagementCatalog(api: ModelManagementApi, listener: () => void): () => void {
   const { listeners } = modelManagementCache(api);
   listeners.add(listener);
@@ -466,8 +472,11 @@ export function readModelManagementCatalog(api: ModelManagementApi, force: boole
     return reconciled;
   });
   cache.pending = { generation, force, result: issued };
+  for (const listener of cache.listeners) listener();
   const release = () => {
-    if (cache.pending?.result === issued) cache.pending = undefined;
+    if (cache.pending?.result !== issued) return;
+    cache.pending = undefined;
+    for (const listener of cache.listeners) listener();
   };
   void issued.then(release, release);
   return issued;

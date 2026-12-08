@@ -1,4 +1,16 @@
-import { createElement, Fragment, type ReactNode, useCallback, useContext, useMemo, useRef } from 'react';
+import {
+  createElement,
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import { usePaneSpinner } from './desktop-snapshot-store';
 import { effortAutoKey } from './route-auto-effort';
 import { greetingSuggestions } from '../shared/greeting-suggestions';
 import { stripAgentMessageEnvelope } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
@@ -70,6 +82,50 @@ const NO_TOOL_ITEMS: readonly TranscriptItem[] = [];
 /** Where a transcript's last turn's end is, carried on from the list a frame made it from. */
 const lastTurnEnd = carriedLast<TranscriptItem>((item) => item?.kind === 'turndone');
 const NO_MEMBERS: string[] = [];
+
+type TranscriptRowNodeOptions = Parameters<typeof transcriptRowNode>[1];
+
+/** The conversation's latest spinner, heard by the working band alone. */
+type SpinnerFeed = {
+  get(): Snapshot['spinner'];
+  set(spinner: Snapshot['spinner']): void;
+  subscribe(listener: () => void): () => void;
+};
+
+function createSpinnerFeed(initial: Snapshot['spinner']): SpinnerFeed {
+  let current = initial;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => current,
+    set(spinner) {
+      if (Object.is(current, spinner)) return;
+      current = spinner;
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+/** The working band on its session's live spinner. The spinner moves with every sample of a streaming call, and the
+ *  transcript's rows are not drawn again for it: the band alone hears the lane, or the conversation's own snapshot
+ *  where the session has no lane. */
+function LiveThinkingRow({
+  row,
+  options,
+  feed,
+}: {
+  row: TranscriptRowModel;
+  options: TranscriptRowNodeOptions;
+  feed: SpinnerFeed;
+}): ReactNode {
+  const shellSpinner = useSyncExternalStore(feed.subscribe, feed.get, feed.get);
+  const spinner = usePaneSpinner(String(options.snapshot.sessionId || '').trim(), shellSpinner);
+  const snapshot = spinner === options.snapshot.spinner ? options.snapshot : { ...options.snapshot, spinner };
+  return transcriptRowNode(row, { ...options, snapshot });
+}
 
 // A line outside any run, in the bubble column (tool-round records, cards).
 function asideRow(children: ReactNode): ReactNode {
@@ -392,13 +448,16 @@ export function useConversationRowRenderer({
       Boolean(snapshot.commandStatus) ||
       Boolean(snapshot.thinking) ||
       optimisticActivityStartedAt > 0);
-  const liveSpinner = liveActive ? snapshot.spinner : undefined;
+  const liveCommandBusy = liveActive && Boolean(snapshot.commandBusy);
   const liveCommandStatus = liveActive ? snapshot.commandStatus : undefined;
   const liveThinking = liveActive ? snapshot.thinking : undefined;
   const liveHasApproval = liveActive && Boolean(snapshot.toolApproval);
   const liveEffort = liveActive
     ? `${snapshot.turnEffort ?? ''}|${snapshot.effort ?? ''}|${effortAutoKey(snapshot.effortAuto)}|${snapshot.provider ?? ''}|${snapshot.model ?? ''}`
     : '';
+  const liveShellOutput = typeof snapshot.progressHint?.outputTail === 'string' ? snapshot.progressHint.outputTail : '';
+  const [spinnerFeed] = useState(() => createSpinnerFeed(snapshot.spinner));
+  useLayoutEffect(() => spinnerFeed.set(snapshot.spinner), [spinnerFeed, snapshot.spinner]);
   const roomTypingKey = roomTyping ? `${roomTyping.speaker}\0${roomTyping.name}\0${roomTyping.deciding ? 1 : 0}` : '';
   const askingKey = asking.length ? asking.join('\0') : '';
   const roomLabel = agentMode ? label : null;
@@ -448,8 +507,8 @@ export function useConversationRowRenderer({
         roomTyping: currentRoomTyping,
         asking: currentAsking,
       } = latestRef.current;
-      const rowNode = (targetRow: TranscriptRowModel, seat?: TurnCardsSeat): ReactNode =>
-        transcriptRowNode(targetRow, {
+      const rowNode = (targetRow: TranscriptRowModel, seat?: TurnCardsSeat): ReactNode => {
+        const options: TranscriptRowNodeOptions = {
           turnCards: seat,
           quietTools: agentMode,
           disclosureScope,
@@ -465,7 +524,11 @@ export function useConversationRowRenderer({
           onRetryTurn: stableRetryTurn,
           onOpenSettings: stableOnOpenSettings,
           questionCard,
-        });
+        };
+        return targetRow._tag === 'Thinking'
+          ? createElement(LiveThinkingRow, { row: targetRow, options, feed: spinnerFeed })
+          : transcriptRowNode(targetRow, options);
+      };
       const renderRow = (
         targetRow: TranscriptRowModel,
         targetIndex: number,
@@ -550,10 +613,11 @@ export function useConversationRowRenderer({
       homeAgent,
       inRoom,
       latestCompletion,
+      liveCommandBusy,
       liveCommandStatus,
       liveEffort,
       liveHasApproval,
-      liveSpinner,
+      liveShellOutput,
       liveThinking,
       optimisticActivityStartedAt,
       questionCard,
@@ -564,6 +628,7 @@ export function useConversationRowRenderer({
       roomTypingKey,
       snapshotBusy,
       snapshotSessionId,
+      spinnerFeed,
       stableOnOpenSettings,
       stableRetryTurn,
       waiting,

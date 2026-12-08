@@ -4,7 +4,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { VisualizePaneView, VisualizeSessionState } from '../shared/visualize';
 import { dismissDesktopToast, showDesktopToast, showNoticeToast } from './desktop-toasts';
 import { type ScreenNotice, WordedError } from './ErrorNotice';
-import { fileDownloadFailureMessage, fileDownloadFailureNotice } from './file-download-transfer';
+import { fileDownloadFailureNotice } from './file-download-transfer';
 import { confirmAction } from './app-confirm';
 import { t } from './i18n';
 import type { DockAction } from './pane-dock-chrome';
@@ -16,12 +16,12 @@ import {
   reopenVisualizeTargets,
   requestVisualizeVersion,
   restoreVisualizeVersion,
-  showVisualizeMissing,
   toggleVisualizeCompare,
   visualizeExportPane,
   visualizeHistoryTime,
   visualizeVersionPosition,
 } from './visualize-store';
+import { missingTarget } from './visualize-failure';
 
 type Tab = VisualizeSessionState['tabs'][number];
 
@@ -29,10 +29,6 @@ type Notice = { error: false; text: string } | { error: true; notice: ScreenNoti
 
 /** "v3": the number of versions an entry kept (not a sentence to translate). */
 const versionTag = (count: number): string => 'v'.concat(String(count));
-
-/** The file of a failure the main process words "target not found", else ''. */
-const missingTarget = (reason: unknown): string =>
-  /^target not found: (.+)$/.exec(fileDownloadFailureMessage(reason).replace(/^\w*Error:\s*/, ''))?.[1] ?? '';
 
 /** The main process words a deleted target for the model; say it in the UI language. */
 const missingTargetMessage = (reason: unknown): string => {
@@ -46,14 +42,6 @@ const visualizeFailureNotice = (reason: unknown, failed: string): Notice => ({
   error: true,
   notice: missingTargetMessage(reason) || fileDownloadFailureNotice(reason, failed),
 });
-
-/** A panel command a chat card asked for that failed: a gone file is said in
- *  the panel's body, anything else as the panel's own failures are. */
-export function reportVisualizeFailure(sessionId: string, reason: unknown, failed: string): void {
-  const file = missingTarget(reason);
-  if (file) showVisualizeMissing(sessionId, file);
-  else showNoticeToast(fileDownloadFailureNotice(reason, failed), { scope: 'visualize' });
-}
 
 /** Download pane `index` to this device (paired remote clients): inline
  *  content and HTML pages as text, everything else as the bytes the pane

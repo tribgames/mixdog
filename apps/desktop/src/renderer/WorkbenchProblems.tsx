@@ -35,17 +35,19 @@ function projectProblems(projectPath: string, problems: readonly EditorProblem[]
   return problems.filter((problem) => normalizedPath(problem.projectPath) === project);
 }
 
+const getEditorProblems = () => getEditorLanguageSnapshot().problems;
+
 function useProblems(active: boolean) {
   const subscribe = useCallback(
     (listener: () => void) => (active ? subscribeEditorLanguageStore(listener) : () => {}),
     [active]
   );
-  return React.useSyncExternalStore(subscribe, getEditorLanguageSnapshot, getEditorLanguageSnapshot);
+  return React.useSyncExternalStore(subscribe, getEditorProblems, getEditorProblems);
 }
 
 export const ProjectProblemCount = memo(function ProjectProblemCount({ projectPath }: { projectPath: string }) {
-  const language = useProblems(true);
-  const count = projectProblems(projectPath, language.problems).length;
+  const problems = useProblems(true);
+  const count = projectProblems(projectPath, problems).length;
   return count ? <i className="bottom-panel-tab-count">{count}</i> : null;
 });
 
@@ -86,8 +88,8 @@ export const WorkbenchProblemsSeverityActions = memo(function WorkbenchProblemsS
   onFilter(next: ProblemsPanelFilter): void;
   onCollapseAll(): void;
 }) {
-  const language = useProblems(true);
-  const rows = projectProblems(projectPath, language.problems);
+  const problems = useProblems(true);
+  const rows = projectProblems(projectPath, problems);
   const count = (severity: number) => rows.filter((problem) => problem.severity === severity).length;
   const errors = count(1);
   const warnings = count(2);
@@ -217,10 +219,10 @@ export const WorkbenchProblemsPane = memo(function WorkbenchProblemsPane({
   onOpenFile?(project: string, rel: string, line?: number): void;
   onQuickFix?(problem: EditorProblem): void;
 }) {
-  const language = useProblems(active);
+  const problems = useProblems(active);
   const rows = useMemo(
-    () => visibleProblems(projectProblems(projectPath, language.problems), filter, activeFileRel),
-    [activeFileRel, filter, language.problems, projectPath]
+    () => visibleProblems(projectProblems(projectPath, problems), filter, activeFileRel),
+    [activeFileRel, filter, problems, projectPath]
   );
   const groups = useMemo(() => {
     const grouped = new Map<string, EditorProblem[]>();

@@ -2,6 +2,20 @@
 // and revalidates behind: a warm-up (prefetch) and the mounted list share one
 // read in flight, and an older answer never replaces a newer one.
 
+import { registerIdleReclaim } from './idle-reclaim';
+
+/** Keys one cache keeps that nobody subscribes to (warm-ups), least recently used going first. */
+export const KEYED_READ_UNSUBSCRIBED_LIMIT = 64;
+
+const reclaimable = new Set<WeakRef<{ reclaim(): void }>>();
+registerIdleReclaim(() => {
+  for (const ref of [...reclaimable]) {
+    const cache = ref.deref();
+    if (cache) cache.reclaim();
+    else reclaimable.delete(ref);
+  }
+});
+
 type Entry<T> = {
   value: T | undefined;
   /** The read in flight, shared by everyone who asks meanwhile. */
@@ -28,22 +42,34 @@ export interface KeyedReadCache<T> {
   refresh(key: string, reader: () => Promise<T>): Promise<T>;
   /** A value the host answered a write with: newer than every read begun before. */
   write(key: string, value: T): void;
+  /** Drops every key nobody subscribes to and no read holds. */
+  reclaim(): void;
 }
 
-export function createKeyedReadCache<T>(): KeyedReadCache<T> {
+export function createKeyedReadCache<T>(options?: { reclaimOnIdle?: boolean }): KeyedReadCache<T> {
   const entries = new Map<string, Entry<T>>();
   const listeners = new Map<string, Set<() => void>>();
   let order = 0;
   const entry = (key: string): Entry<T> => {
     let found = entries.get(key);
-    if (!found) {
-      found = { value: undefined, read: null, again: null, applied: 0, released: false };
-      entries.set(key, found);
-    }
+    if (found) entries.delete(key);
+    else found = { value: undefined, read: null, again: null, applied: 0, released: false };
+    entries.set(key, found);
     return found;
   };
   const dropIfReleased = (key: string, current: Entry<T>) => {
     if (current.released && !current.read && !current.again && entries.get(key) === current) entries.delete(key);
+  };
+  const unheld = (key: string, current: Entry<T>) => !listeners.has(key) && !current.read && !current.again;
+  const trim = () => {
+    let excess = -KEYED_READ_UNSUBSCRIBED_LIMIT;
+    for (const key of entries.keys()) if (!listeners.has(key)) excess += 1;
+    for (const [key, current] of entries) {
+      if (excess <= 0) return;
+      if (!unheld(key, current)) continue;
+      entries.delete(key);
+      excess -= 1;
+    }
   };
   const apply = (key: string, value: T, at: number) => {
     const current = entry(key);
@@ -63,6 +89,7 @@ export function createKeyedReadCache<T>(): KeyedReadCache<T> {
       .finally(() => {
         if (current.read === read) current.read = null;
         dropIfReleased(key, current);
+        trim();
       });
     current.read = read;
     // Every caller handles its own rejection; the shared promise must not
@@ -85,7 +112,7 @@ export function createKeyedReadCache<T>(): KeyedReadCache<T> {
     }
     return current.again;
   };
-  return {
+  const cache: KeyedReadCache<T> = {
     peek: (key) => entries.get(key)?.value,
     subscribe(key, listener) {
       let set = listeners.get(key);
@@ -108,6 +135,14 @@ export function createKeyedReadCache<T>(): KeyedReadCache<T> {
     },
     load,
     refresh,
-    write: (key, value) => apply(key, value, ++order),
+    write(key, value) {
+      apply(key, value, ++order);
+      trim();
+    },
+    reclaim() {
+      for (const [key, current] of entries) if (unheld(key, current)) entries.delete(key);
+    },
   };
+  if (options?.reclaimOnIdle !== false) reclaimable.add(new WeakRef(cache));
+  return cache;
 }

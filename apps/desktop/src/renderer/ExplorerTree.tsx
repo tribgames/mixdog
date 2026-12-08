@@ -1,11 +1,21 @@
 import { emptyStateHost } from './empty-state-host';
 import { ChevronDown, FilePlus, FolderPlus, ListCollapse, RefreshCw } from 'lucide-react';
-import React, { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import React, {
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import type { DesktopGitStatus } from '../shared/contract';
 import { explorerTypeAheadIndex, validateExplorerName, wellFormedExplorerName } from './explorer-logic';
 import { useExplorerDirs, useExplorerReveal } from './explorer-dir-state';
-import { ExplorerRowButton, type ExplorerRowHandlers } from './explorer-row';
+import { ExplorerRowButton, type ExplorerRowActions } from './explorer-row';
 import { ExplorerEditRow, type ExplorerEdit } from './explorer-edit-row';
 import {
   explorerCreatedEntry,
@@ -559,6 +569,28 @@ export const FilesRootPane = memo(function FilesRootPane({
   const [clipboard, setClipboard] = useState<{ rels: string[]; cut: boolean } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const rowEls = useRef(new Map<string, HTMLButtonElement>());
+  const registerRowEl = useCallback((rel: string, element: HTMLButtonElement | null) => {
+    if (element) rowEls.current.set(rel, element);
+    else rowEls.current.delete(rel);
+  }, []);
+  // The rows share one stable set of actions, so a pane render redraws only the rows whose state changed; each
+  // action runs the committed render's implementation: a render React set aside (a project switch it yielded in)
+  // never hands its handlers to the rows still on screen.
+  const rowActionsRef = useRef<ExplorerRowActions | null>(null);
+  let renderedRowActions: ExplorerRowActions | null = null;
+  useLayoutEffect(() => {
+    rowActionsRef.current = renderedRowActions;
+  });
+  const [rowActions] = useState<ExplorerRowActions>(() => ({
+    onDragStart: (event, row) => rowActionsRef.current?.onDragStart(event, row),
+    onDragOver: (event, row) => rowActionsRef.current?.onDragOver(event, row),
+    onDrop: (event, row) => rowActionsRef.current?.onDrop(event, row),
+    onDragEnd: () => rowActionsRef.current?.onDragEnd(),
+    onClick: (event, row) => rowActionsRef.current?.onClick(event, row),
+    onDoubleClick: (row) => rowActionsRef.current?.onDoubleClick(row),
+    onContextMenu: (event, row) => rowActionsRef.current?.onContextMenu(event, row),
+  }));
+  const cutRels = useMemo(() => new Set(clipboard?.cut ? clipboard.rels : []), [clipboard]);
   const dragRels = useRef<string[]>([]);
   const hoverExpandTimer = useRef(0);
   const typeAhead = useRef({ buffer: '', at: 0 });
@@ -901,102 +933,96 @@ export const FilesRootPane = memo(function FilesRootPane({
       />
     ) : null;
   const firstFocusableRel = focusedRel || navRows[0]?.rel || '';
-  const rowNode = (row: ExplorerRow): ReactNode => {
-    if (row.error) {
-      return <ErrorNotice key={row.rel} failed={t("Couldn't list this folder.")} error={row.error} role="status" />;
-    }
-    const badge = row.dir ? undefined : gitFiles.get(row.rel);
-    const handlers: ExplorerRowHandlers = {
-      onDragStart: (event) => {
-        // Dragging outside the selection re-selects the dragged row alone.
-        const withinSelection = selected.has(row.rel);
-        const rels = withinSelection ? [...selected] : [row.rel];
-        if (!withinSelection) selectOnly(row.rel);
-        dragRels.current = rels;
-        fillRowDrag(event, projectPath, rels);
-      },
-      onDragOver: (event) => {
-        if (dragRels.current.length === 0) return;
-        event.preventDefault();
-        event.stopPropagation();
-        event.dataTransfer.dropEffect = event.ctrlKey || event.altKey ? 'copy' : 'move';
-        const target = rowDirRel(row);
-        if (dropTarget !== target) {
-          clearHoverExpand();
-          setDropTarget(target);
-          if (row.dir && !row.expanded) {
-            hoverExpandTimer.current = window.setTimeout(() => expandDir(row.rel), DRAG_EXPAND_DELAY_MS);
-          }
-        }
-      },
-      onDrop: (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        void performDrop(rowDirRel(row), event.ctrlKey || event.altKey);
-      },
-      onDragEnd: () => {
-        dragRels.current = [];
+  renderedRowActions = {
+    onDragStart: (event, row) => {
+      // Dragging outside the selection re-selects the dragged row alone.
+      const withinSelection = selected.has(row.rel);
+      const rels = withinSelection ? [...selected] : [row.rel];
+      if (!withinSelection) selectOnly(row.rel);
+      dragRels.current = rels;
+      fillRowDrag(event, projectPath, rels);
+    },
+    onDragOver: (event, row) => {
+      if (dragRels.current.length === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = event.ctrlKey || event.altKey ? 'copy' : 'move';
+      const target = rowDirRel(row);
+      if (dropTarget !== target) {
         clearHoverExpand();
-        setDropTarget(null);
-      },
-      onClick: (event) => {
-        if (event.ctrlKey || event.metaKey) {
-          anchorRel.current = row.rel;
-          setFocusedRel(row.rel);
-          setSelected((current) => {
-            const next = new Set(current);
-            if (next.has(row.rel)) next.delete(row.rel);
-            else next.add(row.rel);
-            return next;
-          });
-          return;
+        setDropTarget(target);
+        if (row.dir && !row.expanded) {
+          hoverExpandTimer.current = window.setTimeout(() => expandDir(row.rel), DRAG_EXPAND_DELAY_MS);
         }
-        if (event.shiftKey) {
-          focusRow(row.rel, { extend: true });
-          return;
-        }
-        selectOnly(row.rel);
-        if (row.dir) toggle(row.rel);
-        // A touch tap has no double-click to pin with, so it opens the file
-        // pinned; a mouse click keeps the PC preview-then-pin behavior.
-        else openFile(row.rel, explorerOpenMode((event.nativeEvent as Partial<PointerEvent>).pointerType));
-      },
-      onDoubleClick: row.dir ? undefined : () => openFile(row.rel, 'pinned'),
-      onContextMenu: (event) => {
-        event.preventDefault();
-        // A right-click inside the selection keeps it (multi-item actions).
-        if (selected.has(row.rel)) setFocusedRel(row.rel);
-        else selectOnly(row.rel);
-        setMenu({
-          x: event.clientX,
-          y: event.clientY,
-          rel: row.rel,
-          parent: row.parentRel,
-          name: row.name,
-          isDir: row.dir,
+      }
+    },
+    onDrop: (event, row) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void performDrop(rowDirRel(row), event.ctrlKey || event.altKey);
+    },
+    onDragEnd: () => {
+      dragRels.current = [];
+      clearHoverExpand();
+      setDropTarget(null);
+    },
+    onClick: (event, row) => {
+      if (event.ctrlKey || event.metaKey) {
+        anchorRel.current = row.rel;
+        setFocusedRel(row.rel);
+        setSelected((current) => {
+          const next = new Set(current);
+          if (next.has(row.rel)) next.delete(row.rel);
+          else next.add(row.rel);
+          return next;
         });
-      },
-    };
-    return (
+        return;
+      }
+      if (event.shiftKey) {
+        focusRow(row.rel, { extend: true });
+        return;
+      }
+      selectOnly(row.rel);
+      if (row.dir) toggle(row.rel);
+      // A touch tap has no double-click to pin with, so it opens the file
+      // pinned; a mouse click keeps the PC preview-then-pin behavior.
+      else openFile(row.rel, explorerOpenMode((event.nativeEvent as Partial<PointerEvent>).pointerType));
+    },
+    onDoubleClick: (row) => openFile(row.rel, 'pinned'),
+    onContextMenu: (event, row) => {
+      event.preventDefault();
+      // A right-click inside the selection keeps it (multi-item actions).
+      if (selected.has(row.rel)) setFocusedRel(row.rel);
+      else selectOnly(row.rel);
+      setMenu({
+        x: event.clientX,
+        y: event.clientY,
+        rel: row.rel,
+        parent: row.parentRel,
+        name: row.name,
+        isDir: row.dir,
+      });
+    },
+  };
+  const rowNode = (row: ExplorerRow): ReactNode =>
+    row.error ? (
+      <ErrorNotice key={row.rel} failed={t("Couldn't list this folder.")} error={row.error} role="status" />
+    ) : (
       <ExplorerRowButton
         key={row.rel}
         row={row}
-        badge={badge}
+        badge={row.dir ? undefined : gitFiles.get(row.rel)}
         gitDirChanged={row.dir && gitDirs.has(row.rel)}
         changed={changed.has(row.rel)}
         selected={selected.has(row.rel)}
         focused={focusedRel === row.rel}
-        cut={Boolean(clipboard?.cut && clipboard.rels.includes(row.rel))}
+        cut={cutRels.has(row.rel)}
         dropTarget={dropTarget !== null && row.dir && row.rel === dropTarget}
         tabbable={firstFocusableRel === row.rel}
-        registerEl={(rel, element) => {
-          if (element) rowEls.current.set(rel, element);
-          else rowEls.current.delete(rel);
-        }}
-        handlers={handlers}
+        registerEl={registerRowEl}
+        actions={rowActions}
       />
     );
-  };
   const treeItems: ReactNode[] = [];
   if (editing && editing.mode !== 'rename' && editing.parentRel === '' && rootVisible) {
     treeItems.push(editRowNode(0));

@@ -80,7 +80,8 @@ async function mountTranscript(
   sessionKey,
   gesture = () => false,
   touch = () => false,
-  touchHolds = () => false
+  touchHolds = () => false,
+  anchorBottom = false
 ) {
   const dom = new JSDOM("<div id='viewport'></div>", { url: 'http://localhost/', pretendToBeVisual: true });
   const keys = ['window', 'document', 'IS_REACT_ACT_ENVIRONMENT', 'ResizeObserver', 'HTMLElement', 'Element'];
@@ -112,7 +113,7 @@ async function mountTranscript(
             rows,
             viewport: viewportRef,
             content: { current: null },
-            shouldAnchorBottom: false,
+            shouldAnchorBottom: anchorBottom,
             scrollToEndRef: { current: () => {} },
             renderRow,
             markProgrammaticScroll: () => {},
@@ -283,6 +284,42 @@ test('parking a transcript at zero height keeps the live reply and question choi
     assert.equal(rig.viewport.querySelector('input'), choice);
     assert.equal(choice.checked, true);
     assert.deepEqual(rig.firstVisible(), before);
+  } finally {
+    await rig.cleanup();
+  }
+});
+
+test('a list entered at its end has the extent it keeps from its first frame: the rows it mounted teach the rows above them before that frame', async () => {
+  // A shape no other test measures: every row of it is 230px, far from the fallback estimate.
+  const text = '| relearn | shape |\n|---|---|\n| a | b |';
+  const rows = Array.from({ length: 40 }, (_, i) => ({
+    _tag: 'AssistantPart',
+    key: `relearn${i}`,
+    turnKey: `relearn-turn${i}`,
+    item: { kind: 'assistant', text },
+  }));
+  const rig = await mountTranscript(
+    new Map(rows.map(({ key }) => [key, 230])),
+    'relearn',
+    undefined,
+    undefined,
+    undefined,
+    true
+  );
+  try {
+    const frame = rig.holdFrames();
+    await rig.render(rows);
+    await frame();
+    const firstFrame = { scrollHeight: rig.viewport.scrollHeight, scrollTop: rig.viewport.scrollTop };
+    for (let pass = 0; pass < 3; pass += 1) {
+      await rig.measure();
+      await frame();
+    }
+    assert.deepEqual(
+      { scrollHeight: rig.viewport.scrollHeight, scrollTop: rig.viewport.scrollTop },
+      firstFrame,
+      'the scrollbar does not move once the list is presented'
+    );
   } finally {
     await rig.cleanup();
   }

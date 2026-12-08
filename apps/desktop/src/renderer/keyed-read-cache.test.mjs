@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createKeyedReadCache } from './keyed-read-cache.ts';
+import { _runIdleReclaimForTest } from './idle-reclaim.ts';
+import { createKeyedReadCache, KEYED_READ_UNSUBSCRIBED_LIMIT } from './keyed-read-cache.ts';
 
 /** A host read the test answers by hand, counting how many were made. */
 function hostReads() {
@@ -105,6 +106,47 @@ test('a key nobody subscribes to any more is dropped, and a revisit reads afresh
   host.pending.at(-1).resolve(['again']);
   await revisit;
   assert.deepEqual(cache.peek('bot-0'), ['again']);
+  unsubscribe();
+});
+
+test('warm-ups past the limit drop the least recently used key, never a shown one', async () => {
+  const cache = createKeyedReadCache();
+  const host = hostReads();
+  const unsubscribe = cache.subscribe('shown', () => {});
+  const shown = cache.load('shown', host.reader);
+  host.pending.at(-1).resolve(['shown']);
+  await shown;
+  for (let index = 0; index <= KEYED_READ_UNSUBSCRIBED_LIMIT; index += 1) {
+    const read = cache.load(`bot-${index}`, host.reader);
+    host.pending.at(-1).resolve([index]);
+    await read;
+    if (index === 0) cache.write('bot-0', ['written']);
+    if (index === 1) cache.write('bot-0', ['touched']);
+  }
+  assert.deepEqual(cache.peek('bot-0'), ['touched'], 'a key used again is kept');
+  assert.equal(cache.peek('bot-1'), undefined, 'the least recently used warm-up goes');
+  assert.deepEqual(cache.peek(`bot-${KEYED_READ_UNSUBSCRIBED_LIMIT}`), [KEYED_READ_UNSUBSCRIBED_LIMIT]);
+  assert.deepEqual(cache.peek('shown'), ['shown']);
+  unsubscribe();
+});
+
+test('an idle window drops warm-ups but keeps shown keys and reads in flight', async () => {
+  const cache = createKeyedReadCache();
+  const host = hostReads();
+  const unsubscribe = cache.subscribe('shown', () => {});
+  cache.write('shown', ['shown']);
+  cache.write('warm', ['warm']);
+  const pending = cache.load('loading', host.reader);
+  _runIdleReclaimForTest();
+  assert.equal(cache.peek('warm'), undefined);
+  assert.deepEqual(cache.peek('shown'), ['shown']);
+  assert.equal(host.pending.length, 1);
+  const shared = cache.load('loading', host.reader);
+  assert.equal(host.pending.length, 1, 'the read in flight is still shared');
+  host.pending[0].resolve(['loaded']);
+  assert.deepEqual(await pending, ['loaded']);
+  assert.deepEqual(await shared, ['loaded']);
+  assert.deepEqual(cache.peek('loading'), ['loaded']);
   unsubscribe();
 });
 

@@ -7,6 +7,8 @@ export const PAGE_FETCH_REQUEST = 'mixdog-page-fetch';
 export const PAGE_FETCH_RESPONSE = 'mixdog-page-fetch-result';
 /** Requests one page may have outstanding; more wait for a slot. */
 export const PAGE_FETCH_MAX_INFLIGHT = 16;
+/** Blob addresses one page keeps for the media files it has read. */
+export const PAGE_OBJECT_URL_LIMIT = 128;
 const MAX_REFERENCE_LENGTH = 4096;
 const EXTERNAL_REFERENCE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
 
@@ -269,18 +271,60 @@ export function pageFetchBridgeScript(page: string): string {
       else mediaWaiting.push(run);
     });
   }
+  // Files read, least recently used first; one still loading is not listed.
+  // Past the limit an address goes unless an element is about to be given it
+  // (claims) or a connected element shows it.
+  var OBJECT_URL_LIMIT = ${PAGE_OBJECT_URL_LIMIT};
+  var SHOWN_BLOBS = 'img[src^="blob:"],audio[src^="blob:"],video[src^="blob:"],source[src^="blob:"]';
   var objectUrls = Object.create(null);
-  function objectUrl(ref) {
-    if (!objectUrls[ref]) {
-      objectUrls[ref] = mediaRequest(ref).then(function (reply) {
-        if (reply.ok) {
-          return { url: URL.createObjectURL(new Blob([reply.body], { type: reply.mime || '' })), refused: false };
-        }
-        return { url: null, refused: true };
-      });
-    }
-    return objectUrls[ref];
+  var settledUrls = [];
+  function touchObjectUrl(ref) {
+    var index = settledUrls.indexOf(ref);
+    if (index !== -1) settledUrls.splice(index, 1);
+    settledUrls.push(ref);
   }
+  function trimObjectUrls() {
+    if (settledUrls.length <= OBJECT_URL_LIMIT) return;
+    var shown = Object.create(null);
+    Array.prototype.forEach.call(document.querySelectorAll(SHOWN_BLOBS), function (element) {
+      shown[element.getAttribute('src')] = true;
+    });
+    var index = 0;
+    while (settledUrls.length > OBJECT_URL_LIMIT && index < settledUrls.length) {
+      var key = settledUrls[index];
+      var held = objectUrls[key];
+      if (held.claims > 0 || (held.url && shown[held.url])) { index += 1; continue; }
+      settledUrls.splice(index, 1);
+      delete objectUrls[key];
+      if (held.url) URL.revokeObjectURL(held.url);
+    }
+  }
+  function objectUrl(ref) {
+    var entry = objectUrls[ref];
+    if (entry) {
+      if (entry.settled) touchObjectUrl(ref);
+      return entry;
+    }
+    entry = { settled: false, url: null, claims: 0, result: null };
+    objectUrls[ref] = entry;
+    entry.result = mediaRequest(ref).then(function (reply) {
+      entry.settled = true;
+      if (objectUrls[ref] !== entry) return { url: null, refused: false };
+      if (reply.ok) entry.url = URL.createObjectURL(new Blob([reply.body], { type: reply.mime || '' }));
+      touchObjectUrl(ref);
+      trimObjectUrls();
+      return reply.ok ? { url: entry.url, refused: false } : { url: null, refused: true };
+    });
+    return entry;
+  }
+  window.addEventListener('pagehide', function () {
+    settledUrls.forEach(function (key) {
+      var held = objectUrls[key];
+      if (held.url) URL.revokeObjectURL(held.url);
+    });
+    objectUrls = Object.create(null);
+    settledUrls = [];
+  });
   [window.HTMLImageElement, window.HTMLMediaElement, window.HTMLSourceElement].forEach(function (Element) {
     var property = Element && Object.getOwnPropertyDescriptor(Element.prototype, 'src');
     if (!property || !property.set) return;
@@ -294,7 +338,10 @@ export function pageFetchBridgeScript(page: string): string {
         var element = this;
         element.__mixdogSrc = value;
         element.__mixdogRefused = undefined;
-        objectUrl(ref).then(function (result) {
+        var entry = objectUrl(ref);
+        entry.claims += 1;
+        entry.result.then(function (result) {
+          entry.claims -= 1;
           if (element.__mixdogSrc !== value) return;
           if (result.refused) element.__mixdogRefused = value;
           property.set.call(element, result.url || value);

@@ -1,6 +1,7 @@
+import { defaultRangeExtractor, observeElementRect, type Range, useVirtualizer } from '@tanstack/react-virtual';
 import { Search, X } from 'lucide-react';
-import { memo, useLayoutEffect, useRef, useState } from 'react';
-import type { DesktopGitStatus } from '../shared/contract';
+import { memo, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { DesktopGitStatus, DesktopWorkspaceTextFileResult } from '../shared/contract';
 import { ErrorNotice } from './ErrorNotice';
 import { FilesRootPane, SetiFileIcon } from './ExplorerTree';
 import { t } from './i18n';
@@ -20,7 +21,158 @@ function splitRelPath(relPath: string): { name: string; parent: string } {
     : { name: normalized, parent: '' };
 }
 
-function SearchNameResultList({
+/** Lists up to this many items render whole; a longer one mounts the items near the viewport. */
+const RESULT_WINDOW_MIN = 60;
+/** Items kept mounted past each viewport edge: a fling or a Tab press lands on items that exist. */
+const RESULT_OVERSCAN = 16;
+const NAME_ROW_ESTIMATE = 31;
+const FILE_SUMMARY_ESTIMATE = 29;
+const MATCH_ROW_ESTIMATE = 24;
+
+type MeasureItem = (element: Element | null) => void;
+
+/** The items of one results list, under its summary line inside the scrolling results box `scrollEl`. A long list
+ *  mounts the items near the viewport, plus the one holding focus and its two neighbours (Tab and Shift+Tab walk on
+ *  from it wherever the list is scrolled), with spacers at their measured heights for the rest. Each item element
+ *  carries `data-index` and, while windowed, the `measure` ref. */
+function WindowedResults({
+  scrollEl,
+  count,
+  estimateSize,
+  getItemKey,
+  renderItem,
+}: {
+  scrollEl: HTMLDivElement | null;
+  count: number;
+  estimateSize(index: number): number;
+  getItemKey(index: number): string;
+  renderItem(index: number, measure?: MeasureItem): ReactNode;
+}) {
+  const windowed = count > RESULT_WINDOW_MIN;
+  const startRef = useRef<HTMLDivElement>(null);
+  const [margin, setMargin] = useState(0);
+  const [focused, setFocused] = useState(-1);
+  const [initialRect] = useState(() => ({ width: 0, height: window.innerHeight }));
+  const rangeExtractor = useCallback(
+    (range: Range) => {
+      const indexes = new Set(defaultRangeExtractor(range));
+      if (focused >= 0) {
+        for (let index = Math.max(0, focused - 1); index <= Math.min(count - 1, focused + 1); index += 1) {
+          indexes.add(index);
+        }
+      }
+      return [...indexes].sort((left, right) => left - right);
+    },
+    [count, focused]
+  );
+  const virtualizer = useVirtualizer<HTMLDivElement, Element>({
+    count,
+    enabled: windowed,
+    getScrollElement: () => scrollEl,
+    estimateSize,
+    getItemKey,
+    overscan: RESULT_OVERSCAN,
+    scrollMargin: margin,
+    rangeExtractor,
+    useFlushSync: false,
+    initialRect,
+    // A results box without a box yet (a hidden dock) windows against the window's height, never zero rows.
+    observeElementRect: (instance, notify) =>
+      observeElementRect(instance, (rect) =>
+        notify(rect.height > 0 ? rect : { width: rect.width, height: window.innerHeight })
+      ),
+  });
+  // The items start under the summary line: their offsets are measured from the box's top.
+  useLayoutEffect(() => {
+    const start = startRef.current;
+    if (!windowed || !scrollEl || !start) return;
+    const top = start.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop;
+    setMargin((current) => (Math.abs(current - top) > 0.5 ? top : current));
+  });
+  useLayoutEffect(() => {
+    if (!windowed || !scrollEl) return undefined;
+    const onFocusIn = (event: FocusEvent) => {
+      const item = (event.target as Element | null)?.closest?.('[data-index]');
+      const index = Number(item?.getAttribute('data-index'));
+      if (item && scrollEl.contains(item) && Number.isInteger(index)) setFocused(index);
+    };
+    scrollEl.addEventListener('focusin', onFocusIn);
+    return () => scrollEl.removeEventListener('focusin', onFocusIn);
+  }, [scrollEl, windowed]);
+  if (!windowed) return Array.from({ length: count }, (_, index) => renderItem(index));
+  const items = virtualizer.getVirtualItems();
+  const spacer = (key: string, height: number) => (
+    <div key={key} ref={key === 'results-start' ? startRef : undefined} aria-hidden="true" style={{ height }} />
+  );
+  let end = items[0]?.start ?? margin;
+  const nodes: ReactNode[] = [spacer('results-start', end - margin)];
+  for (const item of items) {
+    if (item.start > end) nodes.push(spacer(`gap:${item.key}`, item.start - end));
+    nodes.push(renderItem(item.index, virtualizer.measureElement));
+    end = item.end;
+  }
+  const trailing = margin + virtualizer.getTotalSize() - end;
+  if (trailing > 0) nodes.push(spacer('results-end', trailing));
+  return nodes;
+}
+
+/** A stable opener that does nothing while `pending`: the previous query's rows are not actionable (inert in a
+ *  browser), and the rows are not drawn again when the next query starts. */
+function usePendingGuard<Args extends unknown[]>(pending: boolean, open: (...args: Args) => void) {
+  const latest = useRef({ pending, open });
+  useLayoutEffect(() => {
+    latest.current = { pending, open };
+  });
+  return useCallback((...args: Args) => {
+    if (!latest.current.pending) latest.current.open(...args);
+  }, []);
+}
+
+type NameEntry = { key: string; project: string; relPath: string; name: string; parent: string };
+
+const SearchNameRows = memo(function SearchNameRows({
+  entries,
+  scrollEl,
+  open,
+}: {
+  entries: readonly NameEntry[];
+  scrollEl: HTMLDivElement | null;
+  open(project: string, rel: string): void;
+}) {
+  const estimateSize = useCallback(() => NAME_ROW_ESTIMATE, []);
+  const getItemKey = useCallback((index: number) => entries[index]?.key ?? String(index), [entries]);
+  const renderItem = (index: number, measure?: MeasureItem) => {
+    const entry = entries[index] as NameEntry;
+    return (
+      <button
+        type="button"
+        role="treeitem"
+        className="workbench-search-name-row"
+        key={entry.key}
+        ref={measure}
+        data-index={index}
+        onPointerEnter={scheduleEditorPanePrefetch}
+        onFocus={scheduleEditorPanePrefetch}
+        onClick={() => open(entry.project, entry.relPath)}
+      >
+        <SetiFileIcon name={entry.name} />
+        <b>{entry.name}</b>
+        <small>{entry.parent}</small>
+      </button>
+    );
+  };
+  return (
+    <WindowedResults
+      scrollEl={scrollEl}
+      count={entries.length}
+      estimateSize={estimateSize}
+      getItemKey={getItemKey}
+      renderItem={renderItem}
+    />
+  );
+});
+
+const SearchNameResultList = memo(function SearchNameResultList({
   results,
   pending,
   onOpenFile,
@@ -30,9 +182,18 @@ function SearchNameResultList({
   pending: boolean;
   onOpenFile?(project: string, rel: string, mode?: 'preview' | 'pinned'): void;
 }) {
-  const totalNameHits = results.reduce((sum, result) => sum + result.paths.length, 0);
+  // State, not a ref: the rows' window attaches to the box once it is mounted, after their own first layout.
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+  const entries = useMemo(
+    () =>
+      results.flatMap(({ project, paths }) =>
+        paths.map((relPath) => ({ key: `${project}:${relPath}`, project, relPath, ...splitRelPath(relPath) }))
+      ),
+    [results]
+  );
+  const open = usePendingGuard(pending, (project: string, rel: string) => onOpenFile?.(project, rel, 'preview'));
   const limitHit = results.some((result) => result.limitHit);
-  if (totalNameHits === 0)
+  if (entries.length === 0)
     return (
       <p className="utility-dock-empty mx-empty-state" ref={emptyStateHost}>
         {t('No matching files.')}
@@ -40,6 +201,7 @@ function SearchNameResultList({
     );
   return (
     <div
+      ref={setScrollEl}
       className="workbench-search-results"
       role="tree"
       aria-label={t('File name results')}
@@ -48,34 +210,99 @@ function SearchNameResultList({
       inert={pending}
     >
       <p className="workbench-search-summary">
-        {totalNameHits === 1 ? t('1 file') : t('{{count}} files', { count: totalNameHits })}
+        {entries.length === 1 ? t('1 file') : t('{{count}} files', { count: entries.length })}
       </p>
-      {results.flatMap(({ project, paths }) =>
-        paths.map((relPath) => {
-          const { name, parent } = splitRelPath(relPath);
-          return (
-            <button
-              type="button"
-              role="treeitem"
-              className="workbench-search-name-row"
-              key={`${project}:${relPath}`}
-              onPointerEnter={scheduleEditorPanePrefetch}
-              onFocus={scheduleEditorPanePrefetch}
-              onClick={() => !pending && onOpenFile?.(project, relPath, 'preview')}
-            >
-              <SetiFileIcon name={name} />
-              <b>{name}</b>
-              <small>{parent}</small>
-            </button>
-          );
-        })
-      )}
+      <SearchNameRows entries={entries} scrollEl={scrollEl} open={open} />
       {limitHit && <p className="utility-dock-empty">{t('Result limit reached.')}</p>}
     </div>
   );
-}
+});
 
-function SearchContentResultList({
+type ContentEntry = {
+  key: string;
+  project: string;
+  file: DesktopWorkspaceTextFileResult;
+  limitHit: boolean;
+  name: string;
+  parent: string;
+};
+
+const SearchContentFiles = memo(function SearchContentFiles({
+  entries,
+  scrollEl,
+  open,
+}: {
+  entries: readonly ContentEntry[];
+  scrollEl: HTMLDivElement | null;
+  open(project: string, rel: string, line: number): void;
+}) {
+  // Held by file: a file folded by the reader stays folded when the window mounts it again.
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
+  const estimateSize = useCallback(
+    (index: number) => {
+      const entry = entries[index];
+      if (!entry || folded.has(entry.key)) return FILE_SUMMARY_ESTIMATE;
+      return FILE_SUMMARY_ESTIMATE + entry.file.matches.length * MATCH_ROW_ESTIMATE;
+    },
+    [entries, folded]
+  );
+  const getItemKey = useCallback((index: number) => entries[index]?.key ?? String(index), [entries]);
+  const renderItem = (index: number, measure?: MeasureItem) => {
+    const { key, project, file, limitHit, name, parent } = entries[index] as ContentEntry;
+    return (
+      <details
+        open={!folded.has(key)}
+        className="workbench-search-file"
+        key={key}
+        ref={measure}
+        data-index={index}
+        onToggle={(event) => {
+          const shown = event.currentTarget.open;
+          setFolded((current) => {
+            if (current.has(key) !== shown) return current;
+            const next = new Set(current);
+            if (shown) next.delete(key);
+            else next.add(key);
+            return next;
+          });
+        }}
+      >
+        <summary>
+          <SetiFileIcon name={name} />
+          <b>{name}</b>
+          <small>{parent}</small>
+          <i>{file.matches.length}</i>
+        </summary>
+        {file.matches.map((match, matchIndex) => (
+          <button
+            type="button"
+            role="treeitem"
+            // biome-ignore lint/suspicious/noArrayIndexKey: match list is positional and never reorders; index disambiguates identical line:column
+            key={`${match.line}:${match.column}:${matchIndex}`}
+            onPointerEnter={scheduleEditorPanePrefetch}
+            onFocus={scheduleEditorPanePrefetch}
+            onClick={() => open(project, file.relPath, match.line)}
+          >
+            <span>{match.line}</span>
+            <code>{match.preview || match.matchText}</code>
+          </button>
+        ))}
+        {limitHit && <p className="utility-dock-empty">{t('Result limit reached.')}</p>}
+      </details>
+    );
+  };
+  return (
+    <WindowedResults
+      scrollEl={scrollEl}
+      count={entries.length}
+      estimateSize={estimateSize}
+      getItemKey={getItemKey}
+      renderItem={renderItem}
+    />
+  );
+});
+
+const SearchContentResultList = memo(function SearchContentResultList({
   results,
   pending,
   onOpenFile,
@@ -87,6 +314,25 @@ function SearchContentResultList({
   onOpenFile?(project: string, rel: string, mode?: 'preview' | 'pinned'): void;
   onOpenFileAt?(project: string, rel: string, line?: number): void;
 }) {
+  // State, not a ref: the rows' window attaches to the box once it is mounted, after their own first layout.
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+  const entries = useMemo(
+    () =>
+      results.flatMap(({ project, files, limitHit }) =>
+        files.map((file) => ({
+          key: `${project}:${file.relPath}`,
+          project,
+          file,
+          limitHit,
+          ...splitRelPath(file.relPath),
+        }))
+      ),
+    [results]
+  );
+  const open = usePendingGuard(pending, (project: string, rel: string, line: number) => {
+    if (onOpenFileAt) onOpenFileAt(project, rel, line);
+    else onOpenFile?.(project, rel, 'preview');
+  });
   const totalMatches = results.reduce((sum, result) => sum + result.matchCount, 0);
   if (results.length === 0)
     return (
@@ -96,6 +342,7 @@ function SearchContentResultList({
     );
   return (
     <div
+      ref={setScrollEl}
       className="workbench-search-results"
       role="tree"
       aria-label={t('Search results')}
@@ -106,44 +353,10 @@ function SearchContentResultList({
       <p className="workbench-search-summary">
         {totalMatches === 1 ? t('1 result') : t('{{count}} results', { count: totalMatches })}
       </p>
-      {results.flatMap(({ project, files, limitHit }) =>
-        files.map((file) => {
-          const { name, parent } = splitRelPath(file.relPath);
-          return (
-            <details open className="workbench-search-file" key={`${project}:${file.relPath}`}>
-              <summary>
-                <SetiFileIcon name={name} />
-                <b>{name}</b>
-                <small>{parent}</small>
-                <i>{file.matches.length}</i>
-              </summary>
-              {file.matches.map((match, index) => (
-                <button
-                  type="button"
-                  role="treeitem"
-                  // biome-ignore lint/suspicious/noArrayIndexKey: match list is positional and never reorders; index disambiguates identical line:column
-                  key={`${match.line}:${match.column}:${index}`}
-                  onPointerEnter={scheduleEditorPanePrefetch}
-                  onFocus={scheduleEditorPanePrefetch}
-                  onClick={() => {
-                    // The previous query's rows are not actionable (inert in a browser).
-                    if (pending) return;
-                    if (onOpenFileAt) onOpenFileAt(project, file.relPath, match.line);
-                    else onOpenFile?.(project, file.relPath, 'preview');
-                  }}
-                >
-                  <span>{match.line}</span>
-                  <code>{match.preview || match.matchText}</code>
-                </button>
-              ))}
-              {limitHit && <p className="utility-dock-empty">{t('Result limit reached.')}</p>}
-            </details>
-          );
-        })
-      )}
+      <SearchContentFiles entries={entries} scrollEl={scrollEl} open={open} />
     </div>
   );
-}
+});
 
 /** Dock Search view: name/contents search over the project, or its file tree when idle. */
 export const SearchPane = memo(function SearchPane({

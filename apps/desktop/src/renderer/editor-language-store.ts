@@ -174,7 +174,9 @@ function statusKey(projectPath: string, languageId: string, relPath?: string): s
   return `${normalizeProjectPath(projectPath)}\0${languageId}${suffix}`;
 }
 
-function publish(): void {
+/** `problemsOrStatusesChanged: false` keeps the last `problems` and `statuses` references, so a
+ *  cursor move or document switch costs no flatten and lets their readers skip on identity. */
+function publish(problemsOrStatusesChanged = true): void {
   const status = active
     ? (statuses.get(statusKey(active.projectPath, active.languageId, active.relPath)) ??
       statuses.get(statusKey(active.projectPath, active.languageId)))
@@ -184,9 +186,13 @@ function publish(): void {
   if (COMMAND_CAPABILITY_KEYS.some((key) => commandCapabilities[key] !== nextCommandCapabilities[key])) {
     commandCapabilities = nextCommandCapabilities;
   }
-  const lspProblemLists: EditorProblem[][] = [];
-  for (const byProject of lspDiagnostics.values()) {
-    for (const entry of byProject.values()) lspProblemLists.push(entry.problems);
+  let problems = snapshot.problems;
+  if (problemsOrStatusesChanged) {
+    const lspProblemLists: EditorProblem[][] = [];
+    for (const byProject of lspDiagnostics.values()) {
+      for (const entry of byProject.values()) lspProblemLists.push(entry.problems);
+    }
+    problems = [...lspProblemLists, ...nativeProblems.values()].flat();
   }
   revision += 1;
   snapshot = {
@@ -194,9 +200,9 @@ function publish(): void {
     active,
     activeLine,
     activeColumn,
-    problems: [...lspProblemLists, ...nativeProblems.values()].flat(),
+    problems,
     outline: active ? (outlines.get(active.uri) ?? []) : [],
-    statuses: [...statuses.values()],
+    statuses: problemsOrStatusesChanged ? [...statuses.values()] : snapshot.statuses,
   };
   for (const listener of listeners) listener();
 }
@@ -355,7 +361,7 @@ export function setActiveEditorDocument(next: ActiveEditorDocument): void {
     activeColumn = 1;
   }
   active = next;
-  publish();
+  publish(false);
 }
 
 export function setActiveEditorPosition(uri: string, line: number, column = 1): void {
@@ -365,7 +371,7 @@ export function setActiveEditorPosition(uri: string, line: number, column = 1): 
   if (activeLine === nextLine && activeColumn === nextColumn) return;
   activeLine = nextLine;
   activeColumn = nextColumn;
-  publish();
+  publish(false);
 }
 
 const documentOwners = new Map<string, Map<string, { projectPath: string; relPath: string; count: number }>>();
@@ -449,11 +455,23 @@ export function bindEditorModelLanguageStore({
   const relKey = comparableRelPath(projectPath, relPath);
   acquireEditorDocument(projectPath, relPath, uri);
   let disposed = false;
+  let syncedProblems: readonly EditorProblem[] | null = null;
+  let syncedStatuses: readonly DesktopLspStatusEvent[] | null = null;
+  let syncedLanguageId = '';
 
   const syncLanguageState = (): void => {
     if (disposed || isDisposed()) return;
     const languageSnapshot = getEditorLanguageSnapshot();
     const languageId = getLanguageId();
+    if (
+      languageSnapshot.problems === syncedProblems &&
+      languageSnapshot.statuses === syncedStatuses &&
+      languageId === syncedLanguageId
+    )
+      return;
+    syncedProblems = languageSnapshot.problems;
+    syncedStatuses = languageSnapshot.statuses;
+    syncedLanguageId = languageId;
     const status =
       languageSnapshot.statuses.find(
         (candidate) =>
@@ -513,7 +531,7 @@ export function clearActiveEditorDocument(uri: string): void {
   active = null;
   activeLine = 1;
   activeColumn = 1;
-  publish();
+  publish(false);
 }
 
 function problemSeverity(markerSeverity: number): 1 | 2 | 3 | 4 {
@@ -553,7 +571,7 @@ export function setNativeEditorProblems(
 export function setEditorOutline(uri: string, rows: readonly EditorOutlineItem[]): void {
   if (rows.length) outlines.set(uri, [...rows]);
   else outlines.delete(uri);
-  if (active?.uri === uri) publish();
+  if (active?.uri === uri) publish(false);
 }
 
 function textOffset(content: string, rawPosition: unknown): number {

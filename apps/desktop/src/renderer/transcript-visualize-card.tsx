@@ -32,7 +32,7 @@ import { agentPoolStore } from './agent-activity-model';
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { usePersistedThumbnail } from './persisted-thumbnail';
-import { reportVisualizeFailure } from './VisualizePanelExtras';
+import { reportVisualizeFailure } from './visualize-failure';
 import {
   monogramHue,
   noteVisualizeCards,

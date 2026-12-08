@@ -155,10 +155,11 @@ export function useTranscriptRowEstimates({
       coreScrollState(instance).notify(false);
     });
   }, [hasScrollGestureRef, viewport]);
-  const measureRowSize = useCallback(
-    (element: Element, entry: ResizeObserverEntry | undefined, instance: TranscriptVirtualizer) => {
-      const size = measureTranscriptRow(element, entry, instance);
-      const row = entry ? rowsRef.current[instance.indexFromElement(element as HTMLDivElement)] : undefined;
+  /** Teaches the height store a laid-out row's `size`: read by the observer, or by the list in the commit that mounts
+   *  the row, so the rows not measured yet take what it teaches before the frame that presents them. */
+  const learnRowSize = useCallback(
+    (element: Element, size: number, instance: TranscriptVirtualizer) => {
+      const row = rowsRef.current[instance.indexFromElement(element as HTMLDivElement)];
       if (
         row &&
         timelineWidth.current > 0 &&
@@ -178,9 +179,16 @@ export function useTranscriptRowEstimates({
           relearnEstimates();
         }
       }
-      return size;
     },
     [rowsRef, relearnEstimates, surfaceRef]
+  );
+  const measureRowSize = useCallback(
+    (element: Element, entry: ResizeObserverEntry | undefined, instance: TranscriptVirtualizer) => {
+      const size = measureTranscriptRow(element, entry, instance);
+      if (entry) learnRowSize(element, size, instance);
+      return size;
+    },
+    [learnRowSize]
   );
   return {
     timelineWidth,
@@ -191,5 +199,6 @@ export function useTranscriptRowEstimates({
     relearnFrame,
     estimateRow,
     measureRowSize,
+    learnRowSize,
   };
 }

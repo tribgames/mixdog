@@ -16,6 +16,7 @@ import {
 import {
   heldModelManagementCatalog,
   heldModelManagementCatalogState,
+  modelManagementCatalogUnread,
   type ModelCatalogState,
   readModelManagementCatalog,
   subscribeModelManagementCatalog,
@@ -166,7 +167,8 @@ export function modelManagementProviders(data: Record<string, unknown>): Managed
     const failures = state?.failed ?? null;
     const reason = failures ? failures.get(id) : entry.catalogError;
     const failed = failures ? failures.has(id) : reason != null;
-    const answered = state == null || failures == null || failed || state.complete.has(id);
+    const answered =
+      data.catalogUnread !== true && (state == null || failures == null || failed || state.complete.has(id));
     return {
       id,
       name: resolveProviderDisplayName(id, names),
@@ -191,6 +193,8 @@ export function ModelManagementPanel({ api, data, snapshot, run, openCategory }:
   const getState = useCallback(() => heldModelManagementCatalogState(api), [api]);
   const models = useSyncExternalStore(subscribe, getModels) ?? data.models;
   const catalogState = useSyncExternalStore(subscribe, getState);
+  const getUnread = useCallback(() => modelManagementCatalogUnread(api), [api]);
+  const catalogUnread = useSyncExternalStore(subscribe, getUnread);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<unknown>(null);
   const [openId, setOpenId] = useState(takeRequestedModelManagementProvider);
@@ -205,14 +209,14 @@ export function ModelManagementPanel({ api, data, snapshot, run, openCategory }:
   const providers = useMemo(() => {
     // While the data reloads, the list (and any open card) stays as it was.
     if (!ready) return [...lastProviders.current.values()];
-    const next = modelManagementProviders({ ...data, models, catalogState });
+    const next = modelManagementProviders({ ...data, models, catalogState, catalogUnread });
     if (pendingSetup) {
       const seen = new Set(next.map((provider) => provider.id));
       next.push(...[...lastProviders.current.values()].filter((provider) => !seen.has(provider.id)));
     }
     lastProviders.current = new Map(next.map((provider) => [provider.id, provider]));
     return next;
-  }, [data, models, catalogState, ready, pendingSetup]);
+  }, [data, models, catalogState, catalogUnread, ready, pendingSetup]);
   const found = providers.find((provider) => provider.id === openId) || null;
   const openSnapshot = useRef<ManagedProvider | null>(null);
   if (found) openSnapshot.current = found;
@@ -261,7 +265,13 @@ export function ModelManagementPanel({ api, data, snapshot, run, openCategory }:
                 </small>
               )}
             </span>
-            <span className="model-mgmt-provider-count">{shownLabel(provider.shown, provider.models.length)}</span>
+            <span className="model-mgmt-provider-count" aria-busy={provider.loading || undefined}>
+              {provider.loading
+                ? t('Loading models…')
+                : provider.unloaded
+                  ? t("Couldn't load models")
+                  : shownLabel(provider.shown, provider.models.length)}
+            </span>
             <ChevronRight size={16} aria-hidden="true" />
           </button>
         ))}

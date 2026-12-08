@@ -15,6 +15,7 @@ import {
   pendingReaderPlace,
   readerPlace,
   readerPlaceCount,
+  readerRows,
   useReaderPlace,
   voidReaderPlace,
 } from './transcript-list-reader-place.ts';
@@ -128,6 +129,53 @@ for (const [dpr, height] of [
     assert.notEqual(held, Math.round(height));
   });
 }
+
+test('a list that follows its end is read at the end of its rows while the offset still stands where it was before older rows landed above them', (t) => {
+  const { root, document } = installTestDom(t, {
+    html: '<!doctype html><div id="root"></div><div id="viewport"></div>',
+    rootId: 'root',
+  });
+  const viewport = { current: document.getElementById('viewport') };
+  // 47 rows were pinned to their end at 1750; an older page of 153 rows has landed above them, not yet pinned.
+  Object.defineProperty(viewport.current, 'scrollTop', { configurable: true, get: () => 1750 });
+  const measurementsCache = Array.from({ length: 200 }, (_, index) => ({
+    index,
+    key: `r${index}`,
+    start: index * 50,
+    size: 50,
+    end: (index + 1) * 50,
+  }));
+  const instance = {
+    options: { anchorTo: 'end' },
+    measurementsCache,
+    scrollOffset: 1750,
+    scrollAdjustments: 0,
+    getSize: () => 600,
+    getTotalSize: () => measurementsCache.at(-1).end + 24,
+  };
+  const items = rows(200);
+  const rowsRef = { current: items.map((item, at) => ({ _tag: 'AssistantPart', key: `r${at}`, item })) };
+  const noop = () => {};
+  function Harness() {
+    useReaderPlace({
+      sessionKey: 's',
+      viewport,
+      rowsRef,
+      virtualizerRef: { current: instance },
+      scrollInset: { current: 0 },
+      deviation: { amount: () => 0 },
+      anchorHold: { current: null },
+      restoreReadingAnchor: noop,
+      flushDeferredResizes: noop,
+      syncDockInset: noop,
+    });
+    return null;
+  }
+  act(() => root.render(React.createElement(PaneKeyContext.Provider, { value: 'one' }, React.createElement(Harness))));
+  const view = readerRows(viewport.current);
+  assert.equal(view?.to, 199, 'the last row is in view');
+  assert.ok(view.from > 150, `the view is the end's, not the rows at the old offset (from ${view.from})`);
+});
 
 test('a surface outside the panes keeps no place', () => {
   openReaderPlace('', 's', { position: 'p:r10', top: 0 });

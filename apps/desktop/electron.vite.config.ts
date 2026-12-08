@@ -322,7 +322,9 @@ export default defineConfig({
       externalizeDepsPlugin({ exclude: ['qrcode'] }),
       recordBuildInputsPlugin('main'),
     ].filter(Boolean) as Plugin[],
+    esbuild: { keepNames: true },
     build: {
+      minify: process.env.MIXDOG_DEV_UNMINIFIED === '1' ? false : 'esbuild',
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'src/main/index.ts'),
@@ -333,7 +335,9 @@ export default defineConfig({
   } : undefined,
   preload: buildTargetEnabled('preload') ? {
     plugins: [externalizeDepsPlugin(), recordBuildInputsPlugin('preload')].filter(Boolean) as Plugin[],
+    esbuild: { keepNames: true },
     build: {
+      minify: process.env.MIXDOG_DEV_UNMINIFIED === '1' ? false : 'esbuild',
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'src/preload/index.ts'),
@@ -363,6 +367,7 @@ export default defineConfig({
     // manifest, icon and network-only service worker at stable root paths.
     publicDir: rendererPublicDir,
     ...(devViteCacheDir ? { cacheDir: resolve(devViteCacheDir) } : {}),
+    json: { namedExports: false, stringify: true },
     resolve: {
       alias: [
         {

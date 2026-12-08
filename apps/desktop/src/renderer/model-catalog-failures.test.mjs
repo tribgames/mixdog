@@ -137,6 +137,30 @@ test('Model management reads the reason a v1.5.0 host states with its provider s
   );
 });
 
+// Regression: right after the app starts, before the first listing read answered, every provider read "0 / 0 shown".
+test('Model management shows providers as loading until the first listing read answers', async () => {
+  const { modelManagementCatalogUnread, readModelManagementCatalog, heldModelManagementCatalogState } = await import(
+    './model-catalog-cache.ts'
+  );
+  let answer;
+  const api = { invokeCapability: () => new Promise((resolve) => (answer = resolve)) };
+  const read = readModelManagementCatalog(api, false);
+  const rows = () =>
+    modelManagementProviders({
+      providerSetup: setup,
+      models: [],
+      catalogState: heldModelManagementCatalogState(api),
+      catalogUnread: modelManagementCatalogUnread(api),
+    }).map((row) => row.loading);
+  assert.deepEqual(rows(), [true, true, true, true]);
+  await Promise.resolve();
+  answer({ ok: true, value: { models: [], completeProviders: ['openai'], failedProviders: {} } });
+  await read;
+  await Promise.resolve();
+  // Only OpenAI's listing has ended; the others are still on their way.
+  assert.deepEqual(rows(), [true, true, false, true]);
+});
+
 // Regression: a told reason the app has no copy of its own for is headed by what failed, its own text kept behind
 // "Show details" instead of standing as an untranslated headline, and a sign-in remedy offers the Providers page.
 test('Model management heads an unworded reason with what failed and offers the sign-in it needs', () => {

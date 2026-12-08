@@ -16,6 +16,17 @@ test('a restore or route limit alone invalidates its pane selection', () => {
   assert.equal(desktopHeaderSnapshotsEqual(before, { ...before, contextTokens: 32000 }), false);
   assert.equal(desktopHeaderSnapshotsEqual(before, { ...before, rawContextWindow: 32000 }), false);
 });
+test('a streaming spinner sample leaves the shell and header selections; a new activity reaches the shell', () => {
+  const working = { active: true, mode: 'responding', startedAt: 100, outputTokens: 1 };
+  const before = { sessionId: 's', busy: true, items: [item], spinner: working };
+  const sample = { ...before, spinner: { ...working, outputTokens: 2 } };
+  assert.equal(desktopConversationShellSnapshotsEqual(before, sample), true);
+  assert.equal(desktopHeaderSnapshotsEqual(before, sample), true);
+  assert.equal(desktopConversationShellSnapshotsEqual(before, { ...before, spinner: { ...working, startedAt: 200 } }), false);
+  assert.equal(desktopConversationShellSnapshotsEqual(before, { ...before, spinner: { ...working, active: false } }), false);
+  assert.equal(desktopConversationShellSnapshotsEqual(before, { ...before, spinner: null }), false);
+});
+
 const render = (props) => {
   document.body.innerHTML = renderToStaticMarkup(React.createElement(CompletionStatus, { item, ...props }));
   return document.querySelector('.turn-status');

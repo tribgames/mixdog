@@ -12,7 +12,7 @@ import type { SidebarPanelKey } from '../app-shell-components';
 import { requestPaneDockClose } from '../pane-dock-chrome';
 import type { SessionDiffPane as SessionDiffPaneComponent } from '../SessionDiffPane';
 import type { ServerPortsPanel as ServerPortsPanelComponent } from '../ServerPortsPanel';
-import { useDeferredModule } from '../deferred-module';
+import { deferredModule, useDeferredModule } from '../deferred-module';
 import {
   agentRoomPanelModule,
   routinesPaneModule,
@@ -56,7 +56,14 @@ import { useSessionDiffTurnLifetime } from '../session-diff-focus';
 import { isAbsolutePath } from '../session-diff-model';
 import { sideFileKey } from '../side-file-tabs';
 import { closingDrawerFirst } from './drawer-navigation';
-import { StudioPanel } from '../StudioPanel';
+import type { StudioPanel as StudioPanelComponent } from '../StudioPanel';
+
+const studioPanelModule = deferredModule(() => import('../StudioPanel'));
+
+function StudioPanel(props: React.ComponentProps<typeof StudioPanelComponent>) {
+  const module = useDeferredModule(studioPanelModule, { load: props.active });
+  return module ? <module.StudioPanel {...props} /> : <DesktopLoadingSurface label={t('Loading view…')} />;
+}
 
 function VisualizePane(props: React.ComponentProps<typeof VisualizePaneComponent>) {
   const module = useDeferredModule(visualizePaneModule);

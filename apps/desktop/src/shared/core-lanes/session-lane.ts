@@ -40,6 +40,8 @@ export interface SessionLane {
   /** The chat calls, over the client that is open now. */
   chat(): Promise<ChatHostApi>;
   listSessions(): Promise<DesktopSessionSummary[]>;
+  /** One live, non-debounced session row from the attached roster when exact; does not attach the roster. */
+  currentSession?(sessionId: string): DesktopSessionSummary | undefined;
   subscribeSessions(listener: (sessions: DesktopSessionSummary[]) => void): () => void;
   subscribeSessionStates(listener: (update: DesktopSessionStateUpdate) => void): () => void;
   /** The stored tail for a paint preview, without starting a runtime or publishing a state frame;
@@ -110,9 +112,15 @@ export function createSessionLane({
       for (const listener of [...sessionListeners]) listener(rows);
     },
   });
-  const offRoster = roster.attach(rosterClient);
-  // A reopened connection may be another core's: the catalog is read again, as after a reconnect.
-  const offReplaced = protocol.onReplaced(() => void roster.list(rosterClient).catch(() => undefined));
+  let offRoster: (() => void) | null = null;
+  let offReplaced: (() => void) | null = null;
+  let disposed = false;
+  const ensureRoster = (): void => {
+    if (offRoster || disposed) return;
+    offRoster = roster.attach(rosterClient);
+    // A reopened connection may be another core's: the catalog is read again, as after a reconnect.
+    offReplaced = protocol.onReplaced(() => void roster.list(rosterClient).catch(() => undefined));
+  };
 
   // Every session snapshot answered is stamped with the remote channel's session.
   const decorated = (client: Client, state: unknown): SessionSnapshot =>
@@ -223,9 +231,19 @@ export function createSessionLane({
         remoteSession: () => remoteSession(client),
       });
     },
-    listSessions: () => roster.list(rosterClient),
+    listSessions: () => {
+      ensureRoster();
+      return roster.list(rosterClient);
+    },
+    currentSession: (sessionId) => roster.get(sessionId),
     subscribeSessions(listener) {
+      const wasAttached = offRoster !== null;
+      ensureRoster();
       sessionListeners.add(listener);
+      // Catch up once if the app feed already delivered its initial snapshot before any subscriber attached.
+      if (!wasAttached && !disposed && (held()?.store as { appFeed?(): unknown } | undefined)?.appFeed?.()) {
+        void roster.list(rosterClient).catch(() => undefined);
+      }
       return () => void sessionListeners.delete(listener);
     },
     subscribeSessionStates: publisher.subscribe,
@@ -339,8 +357,12 @@ export function createSessionLane({
       publisher.setInterest(next);
     },
     dispose() {
-      offRoster();
-      offReplaced();
+      disposed = true;
+      offRoster?.();
+      offRoster = null;
+      offReplaced?.();
+      offReplaced = null;
+      roster.retire();
       offReady();
       offRestored();
       offGap();

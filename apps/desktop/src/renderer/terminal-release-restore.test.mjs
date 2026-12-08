@@ -61,7 +61,10 @@ const xtermStubUrl = dataModule(`
     focus() { this.focusCalls += 1; }
     paste(text) { this.writes.push(String(text)); }
     onData() { return { dispose() {} }; }
-    onScroll() { return { dispose() {} }; }
+    onScroll(listener) {
+      this.scrollListener = listener;
+      return { dispose: () => { this.scrollListener = null; } };
+    }
     dispose() {
       globalThis.__mixdogXtermTestState.disposeOrder.push('term.dispose');
       this.disposed = true;
@@ -375,6 +378,60 @@ test('unmounting a reopened TerminalPane before ensure, replay, or viewport rest
     await act(async () => root.unmount());
     host.remove();
     window.localStorage.removeItem('mixdog.desktop-terminal-view.v1');
+  }
+});
+
+test('view state survives malformed storage, and output while pinned at the bottom writes nothing', async (t) => {
+  const storageKey = 'mixdog.desktop-terminal-view.v1';
+  const stored = () => JSON.parse(window.localStorage.getItem(storageKey));
+  const pause = () => act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+  window.localStorage.setItem(storageKey, 'null');
+  const desktop = installFakeDesktop();
+  t.mock.method(window.HTMLElement.prototype, 'getBoundingClientRect', () => ({
+    width: 800,
+    height: 400,
+    top: 0,
+    left: 0,
+    right: 800,
+    bottom: 400,
+  }));
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(React.createElement(TerminalPane, { terminalId: 'term-pinned', cwd: 'C:/proj', active: true }));
+    });
+    await pause();
+    const term = xtermState.terminals.at(-1);
+    assert.equal(stored()?.['term-pinned']?.atBottom, true, 'a settled view replaces a malformed map');
+
+    const setItem = t.mock.method(window.Storage.prototype, 'setItem');
+    const buffer = term.buffer.active;
+    for (let line = 1; line <= 5; line += 1) {
+      buffer.baseY = line;
+      buffer.viewportY = line;
+      term.scrollListener();
+    }
+    await pause();
+    assert.equal(setItem.mock.callCount(), 0, 'streaming at the bottom changes nothing stored');
+
+    buffer.viewportY = 2;
+    term.scrollListener();
+    await pause();
+    assert.equal(setItem.mock.callCount(), 1);
+    assert.deepEqual(stored()['term-pinned'], { cols: 80, rows: 24, scrollY: 2, atBottom: false });
+    setItem.mock.restore();
+
+    window.localStorage.setItem(storageKey, 'null');
+    await act(async () => {
+      await disposeTerminalPane('term-pinned');
+    });
+    assert.deepEqual(desktop.disposed, ['term-pinned'], 'malformed storage does not stop the PTY close');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    window.localStorage.removeItem(storageKey);
   }
 });
 

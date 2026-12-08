@@ -130,6 +130,7 @@ export function useTranscriptVirtualizer({
     relearnFrame,
     estimateRow,
     measureRowSize,
+    learnRowSize,
   } = useTranscriptRowEstimates({ rowsRef, viewport, hasScrollGestureRef, surfaceRef });
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count,
@@ -202,7 +203,7 @@ export function useTranscriptVirtualizer({
   // Wrapped before the resize patch captures resizeItem.
   const provisionalFrame = useProvisionalRowResize({ virtualizer, virtualizerRef, heldEstimates, fallbackEstimates });
   endPinForEstimates.current = pinEndNow;
-  return { virtualizer, virtualizerRef, relearnFrame, provisionalFrame };
+  return { virtualizer, virtualizerRef, relearnFrame, provisionalFrame, learnRowSize };
 }
 
 const handedOver = new WeakSet<TranscriptVirtualizer>();

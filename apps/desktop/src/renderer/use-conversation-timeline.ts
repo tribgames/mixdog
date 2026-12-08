@@ -14,6 +14,7 @@ import { transcriptScrollExtent, transcriptScrollPosition } from './use-transcri
 import { NOTIFICATION_JUMP_LATEST_EVENT } from './use-push-notification-navigation';
 import { useTranscriptReveal } from './use-transcript-reveal';
 import { usePaneKey } from './pane-key-context';
+import { isRemoteHostRenderer } from './remote-ui-projection';
 import { usePanePresentation } from './pane-presentation';
 import {
   pendingReaderPlace,
@@ -184,6 +185,7 @@ export function useConversationTimeline({
     scope: conversation,
     hasScrollGesture,
     eager: phone,
+    relayed: isRemoteHostRenderer(),
     pinned: following,
     placed: readerPlaced,
     // A pane that does not fill is grown at once (useTranscriptHistoryFill, the positioned window's backfill).

@@ -100,7 +100,8 @@ function applyMountedRowSizes(
   pendingResizes: PendingResizes,
   indexForPendingKey: (key: unknown, hint: number) => number,
   apply: (index: number, size: number) => void,
-  unmeasuredRows: Set<HTMLElement>
+  unmeasuredRows: Set<HTMLElement>,
+  learn: (row: HTMLElement, size: number, instance: TranscriptVirtualizer) => void
 ): boolean {
   if (mounted.length === 0) return false;
   const boxes = mounted.map((row) => row.getBoundingClientRect());
@@ -118,7 +119,10 @@ function applyMountedRowSizes(
         apply
       );
       if (result.hidden) unmeasuredRows.add(row);
-      else unmeasuredRows.delete(row);
+      else {
+        unmeasuredRows.delete(row);
+        learn(row, sizes[position] ?? 0, instance);
+      }
       if (result.measured) measured = true;
     });
   });
@@ -170,6 +174,7 @@ export function useMountedRowMeasurement({
   pendingAnchor,
   anchorHold,
   restoreReadingAnchor,
+  learnRowSize,
 }: {
   rows: readonly TranscriptRowModel[];
   spacer: MutableRefObject<HTMLDivElement | null>;
@@ -181,14 +186,16 @@ export function useMountedRowMeasurement({
   pendingAnchor: ReadingAnchorState['pendingAnchor'];
   anchorHold: ReadingAnchorState['anchorHold'];
   restoreReadingAnchor: ReadingAnchorState['restoreReadingAnchor'];
+  /** Teaches the height store each row read here (transcript-list-estimates.ts). */
+  learnRowSize: (row: HTMLElement, size: number, instance: TranscriptVirtualizer) => void;
 }) {
   const landingMeasure = useRef(false);
   const measuredInLanding = useRef(false);
   const landingFrame = useRef(0);
   const previousRows = useRef(rows);
   const bandHandoff = useRef(new Set<string>());
-  const latestRef = useRef({ indexForPendingKey, restoreReadingAnchor });
-  latestRef.current = { indexForPendingKey, restoreReadingAnchor };
+  const latestRef = useRef({ indexForPendingKey, restoreReadingAnchor, learnRowSize });
+  latestRef.current = { indexForPendingKey, restoreReadingAnchor, learnRowSize };
 
   const trackerRef = useRef<{
     root: HTMLElement | null;
@@ -218,7 +225,8 @@ export function useMountedRowMeasurement({
         pendingResizes,
         latestRef.current.indexForPendingKey,
         apply,
-        trackerRef.current.unmeasuredRows
+        trackerRef.current.unmeasuredRows,
+        latestRef.current.learnRowSize
       );
     },
     [baseResizeItem, pendingResizes, virtualizerRef]

@@ -19,7 +19,8 @@ function cacheFor(projectPath: string): KeyedReadCache<DesktopDirEntry[]> {
   const key = projectIdentity(projectPath);
   let cache = roots.get(key);
   if (!cache) {
-    cache = createKeyedReadCache();
+    // Lifecycle is managed by sweep()/pruneExplorerRoots(); keep the current project's root listing across idle.
+    cache = createKeyedReadCache({ reclaimOnIdle: false });
     roots.set(key, cache);
   }
   return cache;

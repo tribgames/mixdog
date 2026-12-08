@@ -1,6 +1,6 @@
 import { ChevronRight } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { version as appVersion } from '../../../package.json';
+import desktopPackage from '../../../package.json';
 import MarkdownBody from '../MarkdownBody';
 import { parseStreamingMarkdownAst } from '../markdown-worker-client';
 import { t } from '../i18n';
@@ -12,6 +12,8 @@ import { DialogCloseGlyphs } from '../ui/primitives';
 import type { ChangelogRelease } from './changelog';
 import { loadReleases } from './changelog-source';
 import './changelog-dialog.css';
+
+const appVersion = desktopPackage.version;
 
 let RELEASES: ChangelogRelease[] = [];
 

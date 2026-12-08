@@ -1,5 +1,7 @@
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 import { EMPTY_SNAPSHOT, type Snapshot } from './desktop-types';
 import { shellJobsStatusEqual } from '../shared/shell-jobs-status';
+import { defaultSessionLaneStore } from './session-lane-store';
 
 export interface DesktopSnapshotStore {
   getSnapshot(): Snapshot;
@@ -67,7 +69,6 @@ const HEADER_SNAPSHOT_FIELDS: ReadonlyArray<keyof Snapshot> = [
   'commandBusy',
   'toolApproval',
   'thinking',
-  'spinner',
   'commandStatus',
   'contextWindow',
   'displayContextWindow',
@@ -108,12 +109,42 @@ function snapshotView(fields: readonly string[]) {
   };
 }
 
+// The header holds no spinner, which moves with every sample of a streaming call: the readouts that show its live
+// rate read it through usePaneSpinner.
 export const paneHeaderView = snapshotView([...HEADER_SNAPSHOT_FIELDS, 'shellJobs', 'stats']);
 
-// A session's background work as the island and the session panel read it: the header without the spinner, which
-// moves with every sample of a streaming call. The panel's Usage row reads the live rate on its own.
-const JOBS_SNAPSHOT_FIELDS = HEADER_SNAPSHOT_FIELDS.filter((field) => field !== 'spinner');
-export const paneJobsView = snapshotView([...JOBS_SNAPSHOT_FIELDS, 'shellJobs', 'stats']);
+// A session's background work as the island and the session panel read it.
+export const paneJobsView = paneHeaderView;
+
+const NO_LANE = Symbol('no lane');
+
+/** The live spinner of a session's lane, which no pane view carries: only the surfaces that show its samples subscribe
+ *  to it. `fallback` stands in while the session has no lane (no id, or a snapshot held outside the store). */
+export function usePaneSpinner(
+  sessionId: string,
+  fallback?: Snapshot['spinner'],
+  isEqual: (left: Snapshot['spinner'], right: Snapshot['spinner']) => boolean = Object.is
+): Snapshot['spinner'] {
+  const cached = useRef<{ sessionId: string; value: Snapshot['spinner'] | typeof NO_LANE } | null>(null);
+  const subscribe = useCallback(
+    (listener: () => void) => (sessionId ? defaultSessionLaneStore.subscribe(sessionId, listener) : () => {}),
+    [sessionId]
+  );
+  const read = useCallback(() => {
+    const lane = sessionId ? defaultSessionLaneStore.get(sessionId) : null;
+    const next = lane ? (lane.spinner ?? null) : NO_LANE;
+    const previous = cached.current;
+    if (
+      previous?.sessionId === sessionId &&
+      (previous.value === next || (previous.value !== NO_LANE && next !== NO_LANE && isEqual(previous.value, next)))
+    )
+      return previous.value;
+    cached.current = { sessionId, value: next };
+    return next;
+  }, [isEqual, sessionId]);
+  const spinner = useSyncExternalStore(subscribe, read, read);
+  return spinner === NO_LANE ? fallback : spinner;
+}
 
 const COMPOSER_ROUTE_FIELDS = [
   'sessionId',
@@ -175,7 +206,6 @@ const CONVERSATION_FIELDS = [
   'sessionProvider',
   'sessionModel',
   'turnEffort',
-  'spinner',
   'commandStatus',
   'thinking',
   'agentWorkers',
@@ -183,7 +213,7 @@ const CONVERSATION_FIELDS = [
   'activeTools',
   'progressHint',
 ];
-export const paneConversationView = snapshotView([...CONVERSATION_FIELDS, 'streamingTail', 'shellJobs']);
+export const paneConversationView = snapshotView([...CONVERSATION_FIELDS, 'spinner', 'streamingTail', 'shellJobs']);
 
 function dockToolItem(snapshot: Snapshot) {
   const items = Array.isArray(snapshot.items) ? snapshot.items : [];
@@ -268,6 +298,17 @@ function streamingTailIdentityEqual(left: Snapshot, right: Snapshot): boolean {
   );
 }
 
+// What the shell reads of the spinner: whether one is published, whether it reports activity, and when that began
+// (transcript-status.tsx commandShowsActivity, commandActivityStartedAt). Its samples reach the live band through
+// usePaneSpinner.
+function spinnerShellEqual(left: Snapshot, right: Snapshot): boolean {
+  const previous = left.spinner;
+  const next = right.spinner;
+  if (previous === next) return true;
+  if (!previous || !next) return !previous === !next;
+  return (previous.active !== false) === (next.active !== false) && Object.is(previous.startedAt, next.startedAt);
+}
+
 // The historical conversation shell needs tail presence/identity for layout,
 // but token text is rendered by its own selector-driven live row.
 export function desktopConversationShellSnapshotsEqual(left: Snapshot, right: Snapshot): boolean {
@@ -275,6 +316,7 @@ export function desktopConversationShellSnapshotsEqual(left: Snapshot, right: Sn
   if (!preservesInitialBoundary(left, right)) return false;
   return (
     snapshotFieldsEqual(left, right, CONVERSATION_FIELDS) &&
+    spinnerShellEqual(left, right) &&
     streamingTailIdentityEqual(left, right) &&
     shellJobsEqual(left, right)
   );
@@ -296,15 +338,7 @@ export function desktopHeaderSnapshotsEqual(left: Snapshot, right: Snapshot): bo
   );
 }
 
-export function desktopJobsSnapshotsEqual(left: Snapshot, right: Snapshot): boolean {
-  if (left === right) return true;
-  if (!preservesInitialBoundary(left, right)) return false;
-  return (
-    snapshotFieldsEqual(left, right, JOBS_SNAPSHOT_FIELDS) &&
-    headerStatsEqual(left, right) &&
-    shellJobsEqual(left, right)
-  );
-}
+export const desktopJobsSnapshotsEqual = desktopHeaderSnapshotsEqual;
 
 export function desktopDockSnapshotsEqual(left: Snapshot, right: Snapshot): boolean {
   if (left === right) return true;

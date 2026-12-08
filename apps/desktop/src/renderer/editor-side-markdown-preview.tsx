@@ -38,6 +38,11 @@ export default function EditorSideMarkdownPreview({
     let stopWatch: (() => void) | null = null;
     let diskMtime = -1;
     let live = true;
+    let typingTimer = 0;
+    const cancelTyping = () => {
+      window.clearTimeout(typingTimer);
+      typingTimer = 0;
+    };
     const api = window.mixdogDesktop;
     // No open model: show the file as saved, and keep following the disk.
     // Bumped whenever the disk-following session ends, so late responses are ignored.
@@ -81,15 +86,24 @@ export default function EditorSideMarkdownPreview({
     };
     const follow = (model: import('monaco-editor').editor.ITextModel) => {
       epoch += 1;
+      cancelTyping();
       content?.dispose();
       disposal?.dispose();
       stopWatch?.();
       stopWatch = null;
       setError('');
       setText(model.getValue());
-      content = model.onDidChangeContent(() => setText(model.getValue()));
+      // Each render re-parses the whole document, so a burst of keystrokes renders once.
+      content = model.onDidChangeContent(() => {
+        window.clearTimeout(typingTimer);
+        typingTimer = window.setTimeout(() => {
+          typingTimer = 0;
+          setText(model.getValue());
+        }, 100);
+      });
       // The main tab closed (possibly discarding edits): fall back to the disk.
       disposal = model.onWillDispose(() => {
+        cancelTyping();
         content?.dispose();
         content = null;
         followDisk();
@@ -105,6 +119,7 @@ export default function EditorSideMarkdownPreview({
     return () => {
       live = false;
       epoch += 1;
+      cancelTyping();
       content?.dispose();
       disposal?.dispose();
       stopWatch?.();

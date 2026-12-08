@@ -202,6 +202,32 @@ html[data-mixdog-mobile-tabs] .conversation[data-chat-mode="agent"] {
   bottom: 0;
   margin-right: 4px;
 }
+/* A run's last bubble has the time under it: there the actions end the time's
+   line, on the bubble's right edge, and the time makes room while they show. */
+.mx-chat-row[data-side="user"][data-last] .message.user > .message-user-foot:not(:has(.message-steer)) {
+  top: calc(100% + 3px + (var(--mx-line-meta) - 24px) / 2);
+  right: 0;
+  bottom: auto;
+  margin-right: 0;
+}
+.mx-chat-row[data-side="user"][data-last] .mx-chat-time {
+  transition: margin-right var(--mx-motion-ink);
+}
+.mx-chat-row[data-side="user"][data-last]:has(.message.user:is(:hover, :focus-within) .message-user-actions)
+  .mx-chat-time {
+  margin-right: 28px;
+}
+.mx-chat-row[data-side="user"][data-last]:has(
+    .message.user:is(:hover, :focus-within) .message-actions ~ .message-actions
+  )
+  .mx-chat-time {
+  margin-right: 54px;
+}
+@media (hover: none), (pointer: coarse) {
+  .mx-chat-row[data-side="user"][data-last]:has(.message-user-actions) .mx-chat-time {
+    margin-right: 36px;
+  }
+}
 .transcript-virtual-row-content[data-tag="UserMessage"]:has(.mx-chat-row):not(:has(.message-steer)) {
   padding-bottom: 24px;
 }

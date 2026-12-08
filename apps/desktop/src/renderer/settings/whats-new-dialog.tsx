@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from 'react';
-import { version as appVersion } from '../../../package.json';
+import desktopPackage from '../../../package.json';
 import MarkdownBody from '../MarkdownBody';
 import { parseStreamingMarkdownAst } from '../markdown-worker-client';
 import { t } from '../i18n';
@@ -12,6 +12,8 @@ import { type ChangelogRelease, selectWhatsNew } from './changelog';
 import { loadReleases } from './changelog-source';
 import { openModal } from './dialog-modality';
 import './changelog-dialog.css';
+
+const appVersion = desktopPackage.version;
 
 /** The running version's section in the UI language, parsed and ready to paint. */
 export async function prepareWhatsNew(): Promise<ChangelogRelease | undefined> {

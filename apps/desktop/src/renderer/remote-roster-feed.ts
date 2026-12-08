@@ -37,6 +37,54 @@ export const STORE_REFRESH_DEBOUNCE_MS = 400;
 export const STORE_REFRESH_MIN_GAP_MS = 2_000;
 const realTimers: RosterTimers = { now: () => Date.now(), setTimeout: (run, ms) => setTimeout(run, ms) };
 
+function valueEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') {
+    return typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b);
+  }
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  }
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!valueEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  let leftDefined = 0;
+  for (let i = 0; i < leftKeys.length; i += 1) {
+    const key = leftKeys[i];
+    const lv = left[key];
+    if (lv === undefined) continue;
+    leftDefined += 1;
+    if (!Object.hasOwn(right, key) || !valueEqual(lv, right[key])) return false;
+  }
+  let rightDefined = 0;
+  for (let i = 0; i < rightKeys.length; i += 1) {
+    if (right[rightKeys[i]] !== undefined) rightDefined += 1;
+  }
+  return leftDefined === rightDefined;
+}
+
+export function rowsEqual(a: unknown, b: unknown): boolean {
+  return valueEqual(a, b);
+}
+
+export function catalogEqual<S>(a: readonly S[] | null, b: readonly S[]): boolean {
+  if (a === b) return true;
+  if (!a || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!rowsEqual(a[i], b[i])) return false;
+  }
+  return true;
+}
+
 export function createRosterFeed<S>(options: {
   /** The sidebar projection of core rows (`summariesOfThreadRows`, main/protocol/thread-rows.ts). */
   summaries(rows: ThreadRow[]): S[];
@@ -47,15 +95,14 @@ export function createRosterFeed<S>(options: {
   const timers = options.timers ?? realTimers;
   let held = new Map<string, ThreadRow>();
   // What was last published (a refresh that changes nothing is not heard: remote-relay-catalog.ts:79-91 isNoListDelta).
-  let shown = '';
+  let shown: readonly S[] | null = null;
   let refreshTimer: unknown = null;
   let refreshedAt = 0;
   const publishHeld = (): void => {
     if (retired || !known) return;
     const rows = project(held.values());
-    const key = JSON.stringify(rows);
-    if (key === shown) return;
-    shown = key;
+    if (catalogEqual(shown, rows)) return;
+    shown = rows;
     options.publish(rows);
   };
   const scheduleRefresh = (): void => {
@@ -149,7 +196,7 @@ export function createRosterFeed<S>(options: {
       everKnown = true;
       firstPage = null;
       const rows = project(held.values());
-      shown = JSON.stringify(rows);
+      shown = rows;
       options.publish(rows);
       return rows;
     })();
@@ -191,7 +238,7 @@ export function createRosterFeed<S>(options: {
     }
     const was = held.get(id);
     const next = flag === undefined ? row : archiveOf(flag)(was);
-    if (next === undefined || JSON.stringify(was) === JSON.stringify(next)) return; // CatalogChannel.publish skipped an unchanged roster
+    if (next === undefined || rowsEqual(was, next)) return; // CatalogChannel.publish skipped an unchanged roster
     apply(held, id, next);
     scheduleRefresh();
   };
@@ -210,6 +257,12 @@ export function createRosterFeed<S>(options: {
     },
     /** The list the roster holds while it is exact (a read is not under way and every attach has been read); undefined when it must be read. */
     current: (): S[] | undefined => (known && !reading ? project(held.values()) : undefined),
+    /** One live, non-debounced row while the roster is exact; undefined when unread, reading, or absent. */
+    get(id: string): S | undefined {
+      if (!known || reading) return undefined;
+      const row = held.get(id);
+      return row ? options.summaries([row])[0] : undefined;
+    },
     /** The roster belongs to the client it is attached to: another pairing's client gets none of it. */
     retire(): void {
       retired = true;
@@ -218,7 +271,7 @@ export function createRosterFeed<S>(options: {
       known = false;
       reading = null;
       firstPage = null;
-      shown = '';
+      shown = null;
       edges.clear();
       pendingArchive.clear();
     },

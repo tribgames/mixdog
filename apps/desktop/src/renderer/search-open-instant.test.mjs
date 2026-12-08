@@ -13,6 +13,7 @@ const { restore } = installTestDom(null, {
   globals: {
     ResizeObserver: class {
       observe() {}
+      unobserve() {}
       disconnect() {}
     },
   },
@@ -376,6 +377,68 @@ test('while a new query is read the previous rows stay put but cannot be opened;
   assert.equal(list().hasAttribute('inert'), false);
   await act(async () => row().click());
   assert.deepEqual(opened, ['C:/demo:src/b.ts'], 'the fresh row opens');
+});
+
+test('a long result list mounts the rows near its viewport, not every result', async (t) => {
+  resetExplorerRootCache();
+  const rowHeight = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'offsetHeight');
+  Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 31 });
+  t.after(() => Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', rowHeight));
+  // The results box sits at the top; what it holds moves up as it scrolls.
+  const boxOf = window.Element.prototype.getBoundingClientRect;
+  window.Element.prototype.getBoundingClientRect = function () {
+    const list = this.closest?.('.workbench-search-results');
+    const top = list && list !== this ? -list.scrollTop : 0;
+    return { top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top };
+  };
+  t.after(() => {
+    window.Element.prototype.getBoundingClientRect = boxOf;
+  });
+  const searches = [];
+  const opened = [];
+  window.mixdogDesktop = {
+    listProjectDir: async () => ROOT_ENTRIES.map((entry) => ({ ...entry })),
+    searchProjectFiles: (_project, query) => {
+      const read = controlled();
+      searches.push({ query, read });
+      return read.promise;
+    },
+  };
+  const view = mount(t);
+  await view.render(
+    React.createElement(SearchPane, {
+      projectPath: 'C:/demo',
+      gitStatus: null,
+      active: true,
+      headerActionSlot: null,
+      onOpenFile: (project, rel) => opened.push(`${project}:${rel}`),
+    })
+  );
+  await type(view.host.querySelector('.workbench-search-input input'), 'file');
+  await act(async () => sleep(150));
+  const paths = Array.from({ length: 199 }, (_, index) => `src/file-${index}.ts`);
+  await act(async () => searches[0].read.resolve(paths));
+  const rows = [...view.host.querySelectorAll('.workbench-search-name-row')];
+  const row = (name) =>
+    [...view.host.querySelectorAll('.workbench-search-name-row')].find((node) => node.querySelector('b').textContent === name);
+  assert.equal(view.host.querySelector('.workbench-search-summary').textContent, '199 files');
+  assert.ok(rows.length > 0 && rows.length < paths.length, `${rows.length} of ${paths.length} rows mounted`);
+  await act(async () => rows[0].click());
+  assert.deepEqual(opened, ['C:/demo:src/file-0.ts']);
+
+  // Scrolled near the end on the list's first mount: the rows there mount and open, and the focused row keeps the
+  // neighbour Tab moves to.
+  await act(async () => rows[0].focus());
+  const list = view.host.querySelector('.workbench-search-results');
+  Object.defineProperty(list, 'scrollTop', { configurable: true, writable: true, value: 190 * 31 });
+  await act(async () => {
+    list.dispatchEvent(new window.Event('scroll'));
+    await sleep(20);
+  });
+  assert.ok(row('file-195.ts'), 'a row near the end mounts');
+  assert.ok(row('file-0.ts') && row('file-1.ts'), 'the focused row and its next neighbour stay mounted');
+  await act(async () => row('file-195.ts').click());
+  assert.deepEqual(opened, ['C:/demo:src/file-0.ts', 'C:/demo:src/file-195.ts']);
 });
 
 test('a cached root listing lives only with the current project, a mounted tree or a registered project', async () => {

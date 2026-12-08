@@ -23,6 +23,7 @@ interface DesktopDiagnosticsOptions {
 }
 
 const DEFAULT_MAX_BYTES = 512 * 1024;
+const MAX_PENDING_ENTRIES = 1_024;
 
 export function createDesktopDiagnostics(
   filePath: string,
@@ -31,7 +32,79 @@ export function createDesktopDiagnostics(
 ): DesktopDiagnostics {
   const maxBytes = Math.max(4 * 1024, Number(options.maxBytes) || DEFAULT_MAX_BYTES);
   const now = options.now ?? (() => new Date());
-  let queue = Promise.resolve();
+  const pending: Array<{ line: string; bytes: number }> = [];
+  let dirCreated = false;
+  let currentBytes: number | null = null;
+  let draining: Promise<void> | null = null;
+
+  const readActiveBytes = async (): Promise<number> => {
+    try {
+      return (await stat(filePath)).size;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+      throw error;
+    }
+  };
+
+  const drain = async (): Promise<void> => {
+    while (pending.length > 0) {
+      let chunk: Array<{ line: string; bytes: number }> | null = null;
+      try {
+        if (!dirCreated) {
+          await mkdir(dirname(filePath), { recursive: true });
+          dirCreated = true;
+        }
+        if (currentBytes === null) {
+          currentBytes = await readActiveBytes();
+        }
+        if (currentBytes > 0 && currentBytes + pending[0].bytes > maxBytes) {
+          // Verify on-disk state once per rotation window so deleting the active log externally keeps `.1` intact.
+          currentBytes = await readActiveBytes();
+          if (currentBytes > 0 && currentBytes + pending[0].bytes > maxBytes) {
+            try {
+              await rm(`${filePath}.1`, { force: true });
+              await rename(filePath, `${filePath}.1`);
+              currentBytes = 0;
+            } catch (error: unknown) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                currentBytes = 0;
+              } else {
+                currentBytes = null;
+                console.warn('Failed to rotate Mixdog desktop diagnostics:', error);
+              }
+            }
+          }
+        }
+        const baseBytes = currentBytes ?? 0;
+        let batchBytes = pending[0].bytes;
+        let take = 1;
+        while (take < pending.length && baseBytes + batchBytes + pending[take].bytes <= maxBytes) {
+          batchBytes += pending[take].bytes;
+          take += 1;
+        }
+        chunk = pending.splice(0, take);
+        const payload = chunk.length === 1 ? chunk[0].line : chunk.map((entry) => entry.line).join('');
+        await appendFile(filePath, payload, { encoding: 'utf8', mode: 0o600 });
+        if (currentBytes !== null) currentBytes += batchBytes;
+      } catch (error: unknown) {
+        dirCreated = false;
+        currentBytes = null;
+        if (!chunk) pending.shift();
+        // Diagnostics must never become a new desktop failure path.
+        console.warn('Failed to write Mixdog desktop diagnostics:', error);
+      }
+    }
+  };
+
+  const scheduleDrain = (): void => {
+    if (draining) return;
+    draining = Promise.resolve()
+      .then(drain)
+      .finally(() => {
+        draining = null;
+        if (pending.length > 0) scheduleDrain();
+      });
+  };
 
   const write = (event: string, details: Readonly<Record<string, unknown>> = {}): void => {
     const line = `${JSON.stringify({
@@ -47,31 +120,21 @@ export function createDesktopDiagnostics(
       ...(context.scenario ? { scenario: context.scenario } : {}),
       ...details,
     })}\n`;
-    const bytes = Buffer.byteLength(line);
-    queue = queue
-      .then(async () => {
-        await mkdir(dirname(filePath), { recursive: true });
-        let existingBytes = 0;
-        try {
-          existingBytes = (await stat(filePath)).size;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-        if (existingBytes > 0 && existingBytes + bytes > maxBytes) {
-          await rm(`${filePath}.1`, { force: true });
-          await rename(filePath, `${filePath}.1`);
-        }
-        await appendFile(filePath, line, { encoding: 'utf8', mode: 0o600 });
-      })
-      .catch((error: unknown) => {
-        // Diagnostics must never become a new desktop failure path.
-        console.warn('Failed to write Mixdog desktop diagnostics:', error);
-      });
+    if (pending.length >= MAX_PENDING_ENTRIES) pending.shift();
+    pending.push({ line, bytes: Buffer.byteLength(line) });
+    scheduleDrain();
+  };
+
+  const flush = async (): Promise<void> => {
+    while (draining || pending.length > 0) {
+      if (!draining) scheduleDrain();
+      await draining;
+    }
   };
 
   return {
     filePath,
     write,
-    flush: () => queue,
+    flush,
   };
 }

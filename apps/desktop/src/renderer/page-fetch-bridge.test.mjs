@@ -6,6 +6,7 @@ import {
   PAGE_FETCH_MAX_INFLIGHT,
   PAGE_FETCH_REQUEST,
   PAGE_FETCH_RESPONSE,
+  PAGE_OBJECT_URL_LIMIT,
   pageFetchBridgeScript,
   servePageFetches,
   withPageFetchBridge,
@@ -420,6 +421,79 @@ test('in the page, images and sounds a script loads read project files through t
   outside.src = 'https://cdn.test/a.png';
   assert.equal(outside.getAttribute('src'), 'https://cdn.test/a.png');
   assert.equal(toParent.length, 2);
+});
+
+/** A bridged page whose blob addresses are numbered in creation order; `load` answers the read it causes. */
+function blobPage() {
+  const { inner, toParent, answer } = bridgedFrame('g/index.html');
+  const created = [];
+  const revoked = [];
+  inner.URL.createObjectURL = () => {
+    created.push(`blob:page/${created.length + 1}`);
+    return created.at(-1);
+  };
+  inner.URL.revokeObjectURL = (url) => revoked.push(url);
+  const answerRead = (id) =>
+    answer({ id, ok: true, status: 200, mime: 'image/png', body: new Uint8Array([1]).buffer });
+  const load = async (name, element = new inner.Image()) => {
+    const asked = toParent.length;
+    element.src = name;
+    if (toParent.length > asked) answerRead(toParent.at(-1).id);
+    await tick();
+    return element;
+  };
+  return { inner, toParent, created, revoked, answerRead, load };
+}
+
+test('in the page, blob addresses past the limit are released least recently used first, and all on pagehide', async () => {
+  const { inner, toParent, created, revoked, load } = blobPage();
+  for (let index = 0; index < PAGE_OBJECT_URL_LIMIT; index += 1) await load(`${index}.png`);
+  assert.deepEqual(revoked, []);
+  const reused = await load('0.png');
+  assert.equal(reused.getAttribute('src'), 'blob:page/1', 'a repeated file reuses its address');
+  assert.equal(toParent.length, PAGE_OBJECT_URL_LIMIT);
+  await load('extra.png');
+  assert.deepEqual(revoked, ['blob:page/2'], 'the least recently used address goes, not the one just reused');
+  inner.dispatchEvent(new inner.Event('pagehide'));
+  assert.deepEqual([...revoked].sort(), [...created].sort(), 'every address is released when the page goes');
+});
+
+test('in the page, an address a connected image or video shows is kept past the limit', async () => {
+  const { inner, revoked, load } = blobPage();
+  const image = inner.document.createElement('img');
+  inner.document.body.append(image);
+  await load('shown.png', image);
+  const video = inner.document.createElement('video');
+  video.preload = 'none';
+  inner.document.body.append(video);
+  await load('clip.mp4', video);
+  for (let index = 0; index < PAGE_OBJECT_URL_LIMIT; index += 1) await load(`${index}.png`);
+  assert.deepEqual([image.getAttribute('src'), video.getAttribute('src')], ['blob:page/1', 'blob:page/2']);
+  assert.deepEqual(revoked, ['blob:page/3', 'blob:page/4'], 'unshown addresses go in their place');
+});
+
+test('in the page, cached files given out in the same turn as new reads never reach an element revoked', async () => {
+  const { inner, toParent, revoked, answerRead, load } = blobPage();
+  for (let index = 0; index < PAGE_OBJECT_URL_LIMIT; index += 1) await load(`${index}.png`);
+  const asked = toParent.length;
+  const again = Array.from({ length: PAGE_OBJECT_URL_LIMIT }, (_, index) => {
+    const image = new inner.Image();
+    image.src = `${index}.png`;
+    return image;
+  });
+  for (let index = 0; index < 10; index += 1) new inner.Image().src = `new-${index}.png`;
+  await tick();
+  const given = again.map((image) => image.getAttribute('src'));
+  assert.ok(
+    given.every((src) => src.startsWith('blob:') && !revoked.includes(src)),
+    'each re-adopted image has a live address'
+  );
+  for (let read = asked; read < toParent.length; read += 1) {
+    answerRead(toParent[read].id);
+    await tick();
+  }
+  assert.equal(toParent.length, asked + 10);
+  assert.equal(revoked.length, 10, 'the limit still holds once the new files arrive');
 });
 
 test('in the page, images in markup a script writes read project files through the parent', async () => {

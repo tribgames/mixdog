@@ -34,6 +34,7 @@ import { invalidateSidebarReferenceForMutation } from './sidebar-reference-cache
 import { invokeOrHeld } from './section-capabilities';
 import { windowSectionStore } from './section-store';
 import { emptyStateHost } from './empty-state-host';
+import { registerIdleReclaim } from './idle-reclaim';
 import './provider-accounts.css';
 
 export { PROVIDER_ACCOUNTS_CHANGED };
@@ -84,10 +85,28 @@ function checkedAge(at: number | null): string {
 const USAGE_ROWS_KEY = 'mixdog.providerAccountUsageRows';
 const USAGE_ROWS_FALLBACK = 2;
 const USAGE_ROWS_LIMIT = 64;
+/** Providers (or accounts) each module cache below keeps, least recently stored going first. */
+const POOL_CACHE_LIMIT = 32;
+/** Mounted rosters by provider: neither the cap nor an idle window drops what one of them shows. */
+const mountedPools = new Map<string, number>();
+function rememberBounded<V>(
+  map: Map<string, V>,
+  key: string,
+  value: V,
+  kept: (key: string) => boolean = () => false
+): void {
+  map.delete(key);
+  map.set(key, value);
+  for (const stale of map.keys()) {
+    if (map.size <= POOL_CACHE_LIMIT) return;
+    if (!kept(stale)) map.delete(stale);
+  }
+}
 const rememberedUsage = new Map<string, { windows: UsageWindow[]; checkedAt?: number }>();
 let rememberedRows: Record<string, number> | null = null;
 // An account id is unique within its provider only: every provider's own sign-in is `default`.
 const usageKey = (provider: string, id: string) => `${provider}\u0001${id}`;
+const usageProvider = (key: string) => key.slice(0, key.indexOf('\u0001'));
 
 /** An account gone from its provider's answer (disconnected) leaves no meters to repaint. */
 function forgetDepartedUsage(provider: string, accounts: ProviderAccount[]): void {
@@ -120,7 +139,11 @@ function resolveAccountUsage(
   const key = usageKey(provider, account.id);
   const own = account.usage?.windows ?? [];
   if (own.length > 0) {
-    rememberedUsage.set(key, { windows: own, checkedAt: account.usage?.checkedAt });
+    // The roster drawing this row counts as mounted only after its first commit.
+    rememberBounded(rememberedUsage, key, { windows: own, checkedAt: account.usage?.checkedAt }, (stale) => {
+      const owner = usageProvider(stale);
+      return owner === provider || mountedPools.has(owner);
+    });
     if (counts[key] !== own.length) {
       // Most recent last; only the newest accounts are kept.
       delete counts[key];
@@ -337,7 +360,7 @@ function AccountPolicyMenu({
 const lastPools = new Map<string, Pool>();
 const poolListeners = new Set<() => void>();
 const storePool = (provider: string, pool: Pool) => {
-  lastPools.set(provider, pool);
+  rememberBounded(lastPools, provider, pool);
   forgetDepartedUsage(provider, pool.accounts);
   for (const listener of poolListeners) listener();
 };
@@ -374,14 +397,24 @@ export function useProvidersWithoutAccounts(api: UsageApi | undefined, providers
 }
 // Bumped by every list-adopted roster (read or mutation result): a preload
 // started before it is stale and must not overwrite the newer roster.
+// One counter for every provider: a provider evicted and stamped again never
+// reuses a stamp a read still in flight holds.
+let poolGeneration = 0;
 const poolGenerations = new Map<string, number>();
 const bumpPoolGeneration = (provider: string): number => {
-  const next = (poolGenerations.get(provider) ?? 0) + 1;
-  poolGenerations.set(provider, next);
-  return next;
+  poolGeneration += 1;
+  rememberBounded(poolGenerations, provider, poolGeneration);
+  return poolGeneration;
 };
 
 const poolPreloads = new Map<string, Promise<void>>();
+
+registerIdleReclaim(() => {
+  if (mountedPools.size > 0 || poolListeners.size > 0 || poolPreloads.size > 0) return;
+  rememberedUsage.clear();
+  lastPools.clear();
+  poolGenerations.clear();
+});
 
 /** Settings open: seed the rosters so the Providers page paints complete cards
  *  on its first visit instead of growing under the rows below. */
@@ -634,16 +667,20 @@ function useProviderAccountPool(
     }
   }, [invoke, provider, setPool]);
   useEffect(() => {
+    mountedPools.set(provider, (mountedPools.get(provider) ?? 0) + 1);
     void load();
     const changed = () => void load();
     window.addEventListener(PROVIDER_ACCOUNTS_CHANGED, changed);
     const unsubscribe = subscribeUsageDashboard(changed);
     return () => {
+      const mounted = (mountedPools.get(provider) ?? 0) - 1;
+      if (mounted > 0) mountedPools.set(provider, mounted);
+      else mountedPools.delete(provider);
       generation.current += 1;
       unsubscribe();
       window.removeEventListener(PROVIDER_ACCOUNTS_CHANGED, changed);
     };
-  }, [load]);
+  }, [load, provider]);
 
   const change = async (value: Record<string, unknown>) => {
     if (mutating.current) return;

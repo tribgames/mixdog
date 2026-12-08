@@ -143,6 +143,25 @@ export function terminalReplayCut(reply: unknown): TerminalReplayCut | undefined
     : undefined;
 }
 
+type NodeBase64Buffer = { from(text: string, encoding: 'base64'): Uint8Array };
+const nativeFromBase64 = (Uint8Array as unknown as { fromBase64?(text: string): Uint8Array }).fromBase64;
+const nodeBuffer = (globalThis as { Buffer?: NodeBase64Buffer }).Buffer;
+
+/** Output frames arrive many times a second on the renderer's main thread: the fastest decoder the runtime has. */
+const decodeBase64: (b64: string) => Uint8Array = nativeFromBase64
+  ? (b64) => nativeFromBase64.call(Uint8Array, b64)
+  : nodeBuffer
+    ? (b64) => {
+        const buffer = nodeBuffer.from(b64, 'base64');
+        return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+      }
+    : (b64) => {
+        const binary = atob(b64);
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+        return bytes;
+      };
+
 /** A terminal's output as `termData` text, per tab (`processHandle`): each `process/outputDelta` through its tab's streaming
  *  decoder, with the lone units at the edges of a frame cut inside a surrogate pair (the core's bytes cannot hold half a
  *  character). `end` drops a tab's decoder once its shell has exited. */
@@ -161,7 +180,7 @@ export function createTerminalOutputDecoder(): {
       const id = String(processHandle ?? '');
       if (cut && typeof outputOffset === 'number' && outputStream !== cut.stream) return { id, data: '' };
       const skip = cut && typeof outputOffset === 'number' ? Math.max(0, cut.offset - outputOffset) : 0;
-      const bytes = Uint8Array.from(atob(String(bytesB64 ?? '')), (c) => c.charCodeAt(0));
+      const bytes = decodeBase64(String(bytesB64 ?? ''));
       // A carried low surrogate belongs to the previous four-byte character; a trailing high unit belongs to the next one.
       const lead = !cut || typeof outputOffset !== 'number' || cut.offset < outputOffset ? unit(leadUnit) : '';
       const tail = skip <= bytes.length ? unit(tailUnit) : '';

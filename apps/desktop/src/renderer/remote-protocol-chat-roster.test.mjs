@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createChatAdapter, createRosterFeed } from './remote-protocol-chat.ts';
+import { rowsEqual } from './remote-roster-feed.ts';
 import { createCapabilityLane } from '../main/protocol/capability-route.ts';
 import { routeService } from '../main/protocol/service-route.ts';
 import { coreErrorForWindow } from '../main/protocol/core-error.ts';
@@ -58,6 +59,68 @@ test('edges reach the phone on the catalog clock: 400 ms after the first, no soo
     { at: 10_400, rows: ['s:b'] },
     { at: 12_400, rows: ['s:c'] },
   ]);
+});
+
+test('structural roster diffing skips unchanged edges with differing key order or undefined fields and publishes real changes', async () => {
+  let now = 10_000;
+  const timers = [];
+  const published = [];
+  const feed = createRosterFeed({
+    summaries: (rows) => rows.map((row) => ({ id: row.id, name: row.name, meta: row.meta })),
+    publish: (rows) => published.push(rows),
+    timers: { now: () => now, setTimeout: (run, ms) => timers.push({ due: now + ms, run }) },
+  });
+  let listener;
+  feed.attach({
+    call: async () => ({ data: [{ id: 's', name: 'init', meta: { tags: ['a'], count: 1 } }] }),
+    on: (l) => {
+      listener = l;
+      return () => undefined;
+    },
+    store: { subscribe: () => () => undefined },
+  });
+  await feed.list({
+    call: async () => ({ data: [{ id: 's', name: 'init', meta: { tags: ['a'], count: 1 } }] }),
+  });
+  published.length = 0;
+
+  const flushTimers = () => {
+    while (timers.length > 0) {
+      const next = timers.shift();
+      now = next.due;
+      next.run();
+    }
+  };
+
+  // Same content with reversed key order and explicit undefined: no refresh scheduled or published.
+  listener({
+    type: 'notification',
+    notification: {
+      method: 'thread/summary/updated',
+      params: { thread: { meta: { count: 1, tags: ['a'] }, name: 'init', id: 's', extra: undefined } },
+    },
+  });
+  assert.equal(timers.length, 0, 'structurally identical edge schedules no refresh');
+
+  // Change inside a nested array triggers a refresh and publish.
+  listener({
+    type: 'notification',
+    notification: {
+      method: 'thread/summary/updated',
+      params: { thread: { id: 's', name: 'init', meta: { tags: ['a', 'b'], count: 1 } } },
+    },
+  });
+  assert.equal(timers.length, 1, 'nested field change schedules refresh');
+  flushTimers();
+  assert.deepEqual(published, [[{ id: 's', name: 'init', meta: { tags: ['a', 'b'], count: 1 } }]]);
+});
+
+test('rowsEqual checks own properties and does not match inherited prototype keys', () => {
+  assert.equal(rowsEqual(JSON.parse('{"__proto__":{}}'), {}), false);
+  assert.equal(rowsEqual(JSON.parse('{"__proto__":{}}'), { other: 1 }), false);
+  assert.equal(rowsEqual({ toString: Object.prototype.toString }, { other: 1 }), false);
+  assert.equal(rowsEqual({ constructor: Object }, {}), false);
+  assert.equal(rowsEqual(JSON.parse('{"__proto__":{"a":1}}'), JSON.parse('{"__proto__":{"a":1}}')), true);
 });
 
 /** What the chat adapter is handed for a call's scoped client: the desktop's own lane over it, with nothing folded. */

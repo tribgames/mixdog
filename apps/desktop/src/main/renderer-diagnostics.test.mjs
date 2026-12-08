@@ -123,6 +123,84 @@ test("a what's-new record keeps its own event name in the diagnostics log", asyn
   }
 });
 
+test('coalesced diagnostics bursts preserve all lines across rotation and respect existing file size', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mixdog-diag-rotate-'));
+  const filePath = join(dir, 'nested', 'desktop-diagnostics.jsonl');
+  try {
+    const maxBytes = 4 * 1024;
+    const diagnostics = createDesktopDiagnostics(filePath, { appVersion: '1.1.1', packaged: true }, { maxBytes });
+    const payload = 'x'.repeat(600);
+    // 10 synchronous burst writes (~7.5 KB total) must rotate cleanly without exceeding maxBytes in .1.
+    for (let i = 0; i < 10; i += 1) diagnostics.write('burst', { seq: i, payload });
+    await diagnostics.flush();
+
+    const rotatedRaw = await readFile(`${filePath}.1`, 'utf8');
+    const currentRaw = await readFile(filePath, 'utf8');
+    assert.ok(Buffer.byteLength(rotatedRaw) <= maxBytes, 'rotated archive stays within maxBytes');
+    assert.ok(Buffer.byteLength(currentRaw) <= maxBytes, 'active log stays within maxBytes');
+    const parsed = [...rotatedRaw.trim().split('\n'), ...currentRaw.trim().split('\n')].map((line) => JSON.parse(line));
+    assert.deepEqual(
+      parsed.map((entry) => entry.seq),
+      [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      'every coalesced line is preserved in order across rotation'
+    );
+
+    // A fresh instance picks up the existing on-disk file size before rotating.
+    const next = createDesktopDiagnostics(filePath, { appVersion: '1.1.1', packaged: true }, { maxBytes });
+    for (let i = 10; i < 16; i += 1) next.write('burst', { seq: i, payload });
+    await next.flush();
+    const nextRotatedRaw = await readFile(`${filePath}.1`, 'utf8');
+    const nextCurrentRaw = await readFile(filePath, 'utf8');
+    assert.ok(Buffer.byteLength(nextRotatedRaw) <= maxBytes, 'subsequent rotation respects prior file size');
+    assert.ok(
+      nextCurrentRaw
+        .trim()
+        .split('\n')
+        .some((line) => JSON.parse(line).seq === 15),
+      'flush drains the final queued write'
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('external removal of active diagnostics log before rotation preserves .1 and writes new events', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mixdog-diag-ext-rm-'));
+  const filePath = join(dir, 'desktop-diagnostics.jsonl');
+  try {
+    const maxBytes = 4 * 1024;
+    const diagnostics = createDesktopDiagnostics(filePath, { appVersion: '1.1.1', packaged: true }, { maxBytes });
+    const payload = 'y'.repeat(600);
+    // Write enough lines to create .1 and fill the active log close to maxBytes.
+    for (let i = 0; i < 10; i += 1) diagnostics.write('initial', { seq: i, payload });
+    await diagnostics.flush();
+
+    const archiveBefore = await readFile(`${filePath}.1`, 'utf8');
+    assert.ok(archiveBefore.length > 0, 'rotated archive exists before external removal');
+
+    // Externally delete only the active log while cached currentBytes still thinks it is near maxBytes.
+    await rm(filePath);
+
+    // Queue a burst whose cached total would exceed maxBytes; rotation must re-stat and preserve .1.
+    for (let i = 10; i < 15; i += 1) diagnostics.write('after-rm', { seq: i, payload });
+    await diagnostics.flush();
+
+    const archiveAfter = await readFile(`${filePath}.1`, 'utf8');
+    assert.equal(archiveAfter, archiveBefore, '.1 archive is preserved when active log was externally removed');
+    const activeLines = (await readFile(filePath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    assert.deepEqual(
+      activeLines.map((entry) => entry.seq),
+      [10, 11, 12, 13, 14],
+      'all new events are written cleanly after external removal'
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('a notice keeps the sentence the user saw', () => {
   const details = normalizeRendererDiagnostic({
     phase: 'notice',

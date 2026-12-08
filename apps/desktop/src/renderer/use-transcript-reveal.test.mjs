@@ -13,6 +13,7 @@ function mount(
   t,
   {
     eager = false,
+    relayed = false,
     scrollHeight = 100,
     contentHeight = 100,
     pinned = false,
@@ -70,6 +71,7 @@ function mount(
       scope,
       hasScrollGesture,
       eager,
+      relayed,
     });
     return null;
   }
@@ -458,6 +460,36 @@ test('an entry whose rows do not fill the pane waits, asking no frame, for the r
   entry.tick(3 * LONG_MS + 16);
   entry.tick(3 * LONG_MS + 32);
   assert.equal(entry.revealed(), true, 'the read was answered');
+});
+
+test('an entry whose rows already fill the pane is not presented while a read of older rows is out', (t) => {
+  const entry = mount(t, { scrollHeight: 300 });
+  entry.grow(true);
+  entry.ready();
+  entry.tick(16);
+  entry.tick(32);
+  entry.tick(3 * LONG_MS);
+  assert.equal(entry.revealed(), false, 'the page would land above the rows shown and resize the scrollbar');
+  entry.grow(false);
+  entry.tick(3 * LONG_MS + 16);
+  entry.tick(3 * LONG_MS + 32);
+  assert.equal(entry.revealed(), true, 'the read was answered');
+});
+
+test('a phone entry whose rows fill the pane does not wait for a read of older rows', async (t) => {
+  const entry = mount(t, { eager: true, relayed: true, contentHeight: 124, scrollHeight: 300 });
+  entry.grow(true);
+  await act(async () => {});
+  assert.equal(entry.revealed(), true, 'a page takes seconds over the relay');
+});
+
+test('a desktop-layout entry read over the relay whose rows fill the pane does not wait for a read of older rows', (t) => {
+  const entry = mount(t, { relayed: true, scrollHeight: 300 });
+  entry.grow(true);
+  entry.ready();
+  entry.tick(16);
+  entry.tick(32);
+  assert.equal(entry.revealed(), true, 'a page takes seconds over the relay');
 });
 
 test('a warm revisit reveals in its first frame, off its end and with dock segments undecided', async (t) => {

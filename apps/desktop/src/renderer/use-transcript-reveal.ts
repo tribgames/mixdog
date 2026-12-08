@@ -76,6 +76,7 @@ export function useTranscriptReveal({
   scope,
   hasScrollGesture,
   eager = false,
+  relayed = false,
   pinned = false,
   placed = readerPlaced,
   growing = false,
@@ -88,9 +89,14 @@ export function useTranscriptReveal({
   pinned?: boolean;
   /** A timeline off its end: its reader is on the row the visit puts it on. */
   placed?: () => boolean;
-  /** A read of older rows is out: while the rows do not fill the viewport, its page would move every row in view. No
-   *  frame is sampled while that holds; the read's answer, whatever it is, samples again. */
+  /** A read of older rows is out: its page lands above the rows shown and changes the extent they are presented in
+   *  (the scrollbar), and while the rows do not fill the viewport it moves every row in view. No frame is sampled
+   *  while that holds; the read's answer, whatever it is, samples again. A `relayed` timeline waits only while the rows
+   *  do not fill. */
   growing?: boolean;
+  /** The transcript is read over the relay (a phone, a browser tab, another PC's window), where a page takes seconds;
+   *  else from the local core. */
+  relayed?: boolean;
   /** A read of older rows may still be asked for the rows shown (read at each sample): held like `growing`, sampling
    *  on until it is decided. */
   asking?: () => boolean;
@@ -192,10 +198,10 @@ export function useTranscriptReveal({
     /** An eager reveal needs its reader placed and the rows in view (not offscreen overscan rows) final: no body
      *  pending, and each at the extent the list gave it. A body that just rendered grows its row in layout a frame
      *  before the list moves the rows for it. */
-    const unfilledGrowing = (position: { maxScrollTop: number }) => growing && position.maxScrollTop < 1;
+    const olderPageOut = (position: { maxScrollTop: number }) => growing && (!relayed || position.maxScrollTop < 1);
     const unfilledAsking = (position: { maxScrollTop: number }) => position.maxScrollTop < 1 && askingRef.current();
     const eagerReady = (root: HTMLDivElement, measured: ReturnType<typeof measure>, set: boolean): boolean =>
-      !unfilledGrowing(measured.position) &&
+      !olderPageOut(measured.position) &&
       !unfilledAsking(measured.position) &&
       eager &&
       measured.visible > 0 &&
@@ -208,7 +214,7 @@ export function useTranscriptReveal({
       if (!root || !space) return;
       const measured = measure(root, space);
       const { position, visible, rowsPending, current } = measured;
-      if (unfilledGrowing(position)) {
+      if (olderPageOut(position)) {
         previous = '';
         return;
       }
@@ -244,7 +250,7 @@ export function useTranscriptReveal({
         rowsPending ||
         chromePendingNow() ||
         document.fonts?.status === 'loading' ||
-        unfilledGrowing(position) ||
+        olderPageOut(position) ||
         unfilledAsking(position);
       if (
         !pending &&
@@ -273,6 +279,7 @@ export function useTranscriptReveal({
     growing,
     hasScrollGesture,
     identity,
+    relayed,
     revealedTimelines,
     revealedVisit,
     scope,

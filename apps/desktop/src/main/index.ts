@@ -306,7 +306,15 @@ if (holdsSingleInstanceLock && process.platform === 'win32') {
 // handler dies the watcher drops the dead pipe and later children fall back to Windows' own handler.
 let stopCrashHandlerWatch: (() => void) | null = null;
 function startCrashHandlerWatch(): void {
-  if (crashReporterStatus !== 'local' || stopCrashHandlerWatch) return;
+  if (
+    crashReporterStatus !== 'local' ||
+    stopCrashHandlerWatch ||
+    quitApproved ||
+    quitAfterDispose ||
+    desktopDisposing
+  ) {
+    return;
+  }
   stopCrashHandlerWatch = watchCrashHandler({
     mainPid: process.pid,
     onEvent: (event) => {
@@ -798,6 +806,8 @@ let visualizeBridge: VisualizeBridgeServer<object> | null = null;
 let visualizeInitPromise: Promise<DesktopVisualize> | null = null;
 let latestVisualizeShownSessions: string[] = [];
 
+const hasPersistedVisualizeVersions = (): boolean => existsSync(join(app.getPath('userData'), 'visualize-versions'));
+
 function ensureVisualize(): Promise<DesktopVisualize> {
   if (desktopDisposing || quitApproved || quitAfterDispose) {
     return Promise.reject(new Error('Visualize is unavailable while the app is closing.'));
@@ -845,7 +855,10 @@ function ensureVisualize(): Promise<DesktopVisualize> {
       versionsDirectory: join(app.getPath('userData'), 'visualize-versions'),
       // A chat card reopening a closed tab: the session's own working directory.
       sessionCwd: async (sessionId) =>
-        (await localService.listSessions()).find((session) => session.id === sessionId)?.cwd || null,
+        (
+          localConnection.currentSession?.(sessionId) ??
+          (await localService.listSessions()).find((session) => session.id === sessionId)
+        )?.cwd || null,
       // A sub-agent's or room member's opens show in the conversation it works
       // for, by the same rules as its approvals.
       ownerSessionId: (sessionId) => mod.approvalSurfaceSessionId(sessionId, approvalSources),
@@ -872,14 +885,13 @@ function ensureVisualize(): Promise<DesktopVisualize> {
 }
 
 function createVisualizeIpcProxy(): VisualizeIpcHost {
-  const hasPersistedVersions = () => existsSync(join(app.getPath('userData'), 'visualize-versions'));
   return {
     snapshot: async () => {
-      if (!visualize && !visualizeInitPromise && !hasPersistedVersions()) return [];
+      if (!visualize && !visualizeInitPromise && !hasPersistedVisualizeVersions()) return [];
       return (await ensureVisualize()).snapshot();
     },
     hydrateShown: async () => {
-      if (!visualize && !visualizeInitPromise && !hasPersistedVersions()) return;
+      if (!visualize && !visualizeInitPromise && !hasPersistedVisualizeVersions()) return;
       return (await ensureVisualize()).hydrateShown();
     },
     command: async (command) => (await ensureVisualize()).command(command),
@@ -1468,7 +1480,10 @@ localProtocol.onEvent((event) => {
   // No row edge follows a deleted session: its tabs, watchers and versions go here, its held turn unpublished.
   void releaseDeletedSession([
     () => browserHost?.releaseSession(threadId),
-    () => ensureVisualize().then((ready) => ready.releaseSession(threadId)),
+    () =>
+      !visualize && !visualizeInitPromise && !hasPersistedVisualizeVersions()
+        ? undefined
+        : ensureVisualize().then((ready) => ready.releaseSession(threadId)),
     () => endSessionRuntime(threadId),
   ]);
 });
@@ -1775,6 +1790,31 @@ function remoteHostsHandle(): RemoteHostWindows {
   };
 }
 
+const POST_FIRST_PAINT_FALLBACK_MS = 1_500;
+let postFirstPaintStarted = false;
+let postFirstPaintFallbackTimer: NodeJS.Timeout | null = null;
+
+function startPostFirstPaintServices(): void {
+  if (postFirstPaintStarted || quitApproved || quitAfterDispose || desktopDisposing) return;
+  postFirstPaintStarted = true;
+  if (postFirstPaintFallbackTimer) {
+    clearTimeout(postFirstPaintFallbackTimer);
+    postFirstPaintFallbackTimer = null;
+  }
+  startCrashHandlerWatch();
+  void ensureVisualize().catch((error: unknown) =>
+    console.error('Failed to start deferred visualize subsystem:', error)
+  );
+}
+
+function schedulePostFirstPaintServices(): void {
+  if (postFirstPaintStarted || postFirstPaintFallbackTimer || quitApproved || quitAfterDispose || desktopDisposing) {
+    return;
+  }
+  postFirstPaintFallbackTimer = setTimeout(startPostFirstPaintServices, POST_FIRST_PAINT_FALLBACK_MS);
+  postFirstPaintFallbackTimer.unref();
+}
+
 function scheduleDeferredDesktopServices(window: BrowserWindow): void {
   if (deferredServicesScheduled || deferredServicesPromise) return;
   deferredServicesScheduled = true;
@@ -1815,6 +1855,12 @@ function scheduleDeferredDesktopServices(window: BrowserWindow): void {
 
 function disposeDesktopResources(): Promise<void> {
   desktopDisposing = true;
+  if (postFirstPaintFallbackTimer) {
+    clearTimeout(postFirstPaintFallbackTimer);
+    postFirstPaintFallbackTimer = null;
+  }
+  stopCrashHandlerWatch?.();
+  stopCrashHandlerWatch = null;
   // Toasts this app still shows go with it.
   hostRole.host.closeNotifications();
   if (diagnosticsMemoryTimer) {
@@ -2423,7 +2469,8 @@ function createWindowPresentation(
   window: BrowserWindow,
   startupStartedAt: number,
   afterRendererReady: () => void,
-  afterWindowShown?: () => void
+  afterWindowShown?: () => void,
+  afterVisibleFrame?: () => void
 ) {
   let readyToShow = false;
   let rendererCommitted = false;
@@ -2446,6 +2493,7 @@ function createWindowPresentation(
         diagnostics?.write('window-visible-frame', {
           totalMs: Date.now() - startupStartedAt,
         });
+        afterVisibleFrame?.();
       })
       .catch(() => {});
   };
@@ -3194,13 +3242,10 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
     local
       ? () => {
           firstWindowShown = true;
+          schedulePostFirstPaintServices();
           setImmediate(() => {
             if (quitApproved || quitAfterDispose) return;
-            startCrashHandlerWatch();
             desktopPet?.start();
-            void ensureVisualize().catch((error: unknown) =>
-              console.error('Failed to start deferred visualize subsystem:', error)
-            );
             if (computerControlEnabled) {
               void ensureComputerStarted().catch((error: unknown) =>
                 console.error('Failed to start deferred Computer Use subsystem:', error)
@@ -3213,7 +3258,8 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
             }
           });
         }
-      : undefined
+      : undefined,
+    local ? startPostFirstPaintServices : undefined
   );
   installWindowCloseCleanup(window, connection, windowState, presentation, onRendererDiagnostic);
 

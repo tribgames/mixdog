@@ -1037,3 +1037,50 @@ test('the catalog is read to its last page and answered as sidebar rows; a reope
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(core.calls.length, 2, 'the catalog of the connection that is open now');
 });
+
+test('the roster stays detached until subscribeSessions or listSessions is called and detaches on dispose', async () => {
+  const core = connection(async (method) => {
+    assert.equal(method, 'thread/list');
+    return {
+      data: [
+        {
+          id: 'sess_lazy',
+          preview: 'p',
+          title: 'Lazy',
+          updatedAt: 10,
+          messageCount: 1,
+          cwd: 'C:\\Project\\mixdog',
+          classification: 'project',
+          projectPath: 'C:\\Project\\mixdog',
+          activityAt: 10,
+        },
+      ],
+    };
+  });
+  const lane = createSessionLane({ protocol: core.protocol });
+
+  // Before any session listener or listSessions call, app snapshots and replacements do not fetch thread/list.
+  assert.equal(lane.currentSession('sess_lazy'), undefined, 'currentSession returns undefined without attaching');
+  core.change({ type: 'appSnapshot' });
+  core.replaced();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(core.calls.length, 0, 'no thread/list while no session listener is attached');
+
+  // Once a subscriber attaches after appFeed is already present, the roster attaches and catches up.
+  core.protocol.client().store.appFeed = () => ({ epoch: 'e1' });
+  const pushed = [];
+  lane.subscribeSessions((rows) => pushed.push(rows.map((session) => session.id)));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(core.calls.length, 1, 'initial subscriber catches up against already-folded appFeed');
+  assert.deepEqual(pushed, [['sess_lazy']]);
+  assert.equal(lane.currentSession('sess_lazy')?.cwd, 'C:\\Project\\mixdog');
+
+  // Disposing detaches the roster so later snapshots/replacements send no requests.
+  lane.dispose();
+  assert.equal(lane.currentSession('sess_lazy'), undefined, 'disposed lane serves no live session row');
+  core.calls.length = 0;
+  core.change({ type: 'appSnapshot' });
+  core.replaced();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(core.calls.length, 0, 'disposed lane sends no further thread/list calls');
+});

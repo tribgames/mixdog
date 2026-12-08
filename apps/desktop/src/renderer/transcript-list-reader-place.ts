@@ -261,10 +261,15 @@ export function useReaderPlace({
     /** The rows whose boxes the view crosses, from the sizes the list holds. */
     const inView = (): { from: number; to: number; top: number } | null => {
       const instance = virtualizerRef.current;
+      // A list that follows its end is read at the end of the rows it holds: rows that landed above them are in its
+      // sizes before the end pin has put the offset back on the end.
+      const top =
+        instance.options.anchorTo === 'end'
+          ? Math.max(0, scrollInset.current + instance.getTotalSize() - viewportSize(instance))
+          : reading();
       const measurements = instance.measurementsCache;
       const count = Math.min(rowsRef.current.length, measurements.length);
       if (count === 0) return null;
-      const top = reading();
       const visibleTop = top - scrollInset.current;
       const low = firstRowEndingAfter(measurements, count, visibleTop);
       // The rows under the dock floating over the viewport's bottom are not in view.

@@ -132,3 +132,49 @@ test('renderTranscriptRow keeps a stable identity across unrelated Conversation 
   });
   assert.notEqual(seenRenderers[3], readOnlyRenderer, 'busy/live spinner change invalidates renderTranscriptRow');
 });
+
+test('a streaming spinner sample reaches the working band without drawing the transcript rows again', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
+  const { useConversationRowRenderer } = await import('./use-conversation-row-renderer.ts');
+  const { defaultSessionLaneStore: store } = await import('./session-lane-store.ts');
+  const sessionId = 'row-renderer-live-spinner';
+  store.setShownSessionIds([sessionId]);
+  t.after(() => store.setShownSessionIds([]));
+  const startedAt = Date.now();
+  const publish = (outputTokens) =>
+    act(async () => {
+      store.apply({
+        sessionId,
+        frameSource: 'live',
+        snapshot: { sessionId, busy: true, items: [], spinner: { active: true, mode: 'responding', startedAt, outputTokens } },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+  await publish(10);
+  const snapshot = store.get(sessionId);
+  const thinkingRow = { _tag: 'Thinking', key: 'thinking', turnKey: 'turn:u1' };
+  const renderers = [];
+  function Harness() {
+    const { renderTranscriptRow } = useConversationRowRenderer({
+      snapshot,
+      disclosureScope: sessionId,
+      readOnly: false,
+      transitioning: false,
+      renderAssistantRow: () => null,
+      onOpenSettings() {},
+      settledItems: [],
+      settledTurnKeys: [],
+      optimisticActivityStartedAt: 0,
+      submit: async () => true,
+      questionCard: null,
+    });
+    renderers.push(renderTranscriptRow);
+    return renderTranscriptRow(thinkingRow, 0, [thinkingRow]);
+  }
+  await act(async () => root.render(React.createElement(Harness)));
+  const tokens = () => document.querySelector('.live-activity-tokens')?.textContent ?? '';
+  assert.match(tokens(), /10 tokens/);
+  await publish(42);
+  assert.match(tokens(), /42 tokens/, 'the band follows the sample');
+  assert.equal(renderers.length, 1, 'the rows are not drawn again');
+});

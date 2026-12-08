@@ -1,5 +1,5 @@
 import { startTransition, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { preloadAgentPool } from './AgentActivityPane';
+import { preloadAgentPool } from './agent-activity-model';
 import { loadOnboardingWizardModule, loadSidebarPanelModule, type SidebarPanelKey } from './app-shell-components';
 import {
   preloadSessionGoalIsland,

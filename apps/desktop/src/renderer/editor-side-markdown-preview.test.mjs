@@ -79,7 +79,14 @@ function fakeModel(uri, value) {
   };
 }
 
-test('side preview follows model edits, then disk after the model is disposed, and shows read errors', async () => {
+test('side preview follows model edits, then disk after the model is disposed, and shows read errors', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
+  t.mock.method(window, 'clearTimeout', (id) => globalThis.clearTimeout(id));
+  const advance = (ms) =>
+    act(async () => {
+      t.mock.timers.tick(ms);
+    });
   const { default: EditorSideMarkdownPreview } = await import('./editor-side-markdown-preview.tsx');
   const abs = 'C:/p/doc.md';
   globalThis.__fakeMonaco = { models: new Map(), created: new Set(), tick: null };
@@ -108,10 +115,19 @@ test('side preview follows model edits, then disk after the model is disposed, a
       )
     );
     assert.equal(shown(), 'unsaved edit');
-    await act(async () => model.edit('unsaved edit 2'));
+    // A burst of typing renders once, after a pause.
+    await act(async () => {
+      model.edit('unsaved edit 1');
+      model.edit('unsaved edit 2');
+    });
+    assert.equal(shown(), 'unsaved edit');
+    await advance(100);
     assert.equal(shown(), 'unsaved edit 2');
-    // The source tab closes and discards its changes: the saved file shows.
+    // The source tab closes and discards its changes: the saved file shows, and a pending edit does not return.
+    await act(async () => model.edit('discarded edit'));
     await act(async () => model.dispose());
+    assert.equal(shown(), 'saved v1');
+    await advance(100);
     assert.equal(shown(), 'saved v1');
     // Later disk changes keep it updated.
     disk.content = 'saved v2';

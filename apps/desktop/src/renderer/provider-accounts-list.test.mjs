@@ -3,11 +3,12 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { _runIdleReclaimForTest } from './idle-reclaim.ts';
 import { ProviderAccountsList } from './ProviderAccountsList.tsx';
 import { OAuthControl, ProvidersPanel } from './settings/provider-panel.tsx';
 import { SidebarUsage, usagePinEntries } from './SidebarUsage.tsx';
 import { getUsageDashboardSnapshot, publishUsageDashboard } from './usage-dashboard-store.ts';
-import { useUsageAccountPools } from './usage-account-pools.ts';
+import { PROVIDER_ACCOUNTS_CHANGED, useUsageAccountPools } from './usage-account-pools.ts';
 import { filterConfiguredModels } from './model-catalog.tsx';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -106,6 +107,88 @@ test('an account reserves its remembered usage rows and repaints its last meters
   const usage = document.querySelector('.provider-account-usage');
   assert.equal(usage.style.getPropertyValue('--usage-rows'), '3');
   assert.equal(usage.querySelectorAll(':scope > span').length, 3);
+});
+
+test('a shown roster keeps every account meter past the cap; a roster no longer shown is bounded', async (t) => {
+  const render = harness(t);
+  let withUsage = true;
+  const ids = Array.from({ length: 33 }, (_, index) => `bounded-${index}`);
+  const pools = {
+    'bounded-oauth': () => ids,
+    'other-oauth': () => ['other'],
+  };
+  const api = {
+    async invokeCapability({ capability, args }) {
+      if (capability === 'getUsageDashboard') return { value: { rows: [] } };
+      const accounts = pools[args[0]]();
+      return {
+        value: {
+          selectedId: accounts[0],
+          auto: true,
+          accounts: accounts.map((id) => ({
+            id,
+            label: id,
+            authenticated: true,
+            usage: withUsage ? { windows: [{ label: '7D', usedPct: 10 }] } : null,
+          })),
+        },
+      };
+    },
+  };
+  const list = (provider) => React.createElement(ProviderAccountsList, { key: provider, api, provider });
+  const meters = (id) => document.querySelector(`[data-account-id="${id}"] .provider-account-usage b`);
+  await render(list('bounded-oauth'));
+  await render(React.createElement(React.Fragment, null, list('bounded-oauth'), list('other-oauth')));
+  withUsage = false;
+  await act(async () => window.dispatchEvent(new window.Event(PROVIDER_ACCOUNTS_CHANGED)));
+  assert.ok(
+    ids.every((id) => meters(id)?.textContent === '10%'),
+    'every shown account repaints its last meters while its read is pending'
+  );
+  await render(null);
+  withUsage = true;
+  await render(list('other-oauth'));
+  withUsage = false;
+  await render(null);
+  await render(list('bounded-oauth'));
+  assert.equal(meters(ids[0]), null, 'the account remembered longest ago is forgotten');
+  assert.equal(meters(ids.at(-1)).textContent, '10%');
+});
+
+test('an idle window forgets remembered meters only while no roster is shown', async (t) => {
+  const render = harness(t);
+  let withUsage = true;
+  const api = {
+    async invokeCapability({ capability }) {
+      if (capability === 'getUsageDashboard') return { value: { rows: [] } };
+      return {
+        value: {
+          selectedId: 'idle-a',
+          auto: true,
+          accounts: [
+            {
+              id: 'idle-a',
+              label: 'a',
+              authenticated: true,
+              usage: withUsage ? { windows: [{ label: '7D', usedPct: 40 }] } : null,
+            },
+          ],
+        },
+      };
+    },
+  };
+  const list = () => React.createElement(ProviderAccountsList, { api, provider: 'idle-oauth' });
+  await render(list());
+  withUsage = false;
+  _runIdleReclaimForTest();
+  await render(null);
+  await render(list());
+  assert.equal(document.querySelector('.provider-account-usage b').textContent, '40%', 'kept while shown');
+  await render(null);
+  _runIdleReclaimForTest();
+  await render(list());
+  assert.equal(document.querySelector('.provider-account-usage'), null);
+  assert.equal(document.querySelector('.provider-account-meta').textContent, 'Usage not checked yet');
 });
 
 test("a provider's account shows none of another provider's meters remembered under the same account id", async (t) => {

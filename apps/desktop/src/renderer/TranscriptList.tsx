@@ -119,7 +119,7 @@ export function TranscriptList({
   // the current width wraps them differently.
   const restored = useMemo(() => readTranscriptVirtualSnapshot(sessionKey), [sessionKey]);
   const bottomInset = useRef(0);
-  const { virtualizer, virtualizerRef, relearnFrame, provisionalFrame } = useTranscriptVirtualizer({
+  const { virtualizer, virtualizerRef, relearnFrame, provisionalFrame, learnRowSize } = useTranscriptVirtualizer({
     count: rows.length,
     viewport,
     spacer,
@@ -215,6 +215,7 @@ export function TranscriptList({
     pendingAnchor,
     anchorHold,
     restoreReadingAnchor,
+    learnRowSize,
   };
   const { settleHeldShrinks, holdEndExtent } = useVirtualizerResizePatch({
     virtualizer,

@@ -47,8 +47,11 @@ import { isKnownNotification, isOfferedRequest, isScopedMethod, isSectionMethod,
 import { createLinkLog } from './link-log.mjs';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from './request-limits.ts';
 import { LinkHealth } from './health.ts';
+import { formatClientFailureText, setClientFailureText } from './failure-text.ts';
 import { isObj } from './obj.ts';
 import { releaseTranscriptWindow } from './transcript-window.ts';
+
+export { setClientFailureText };
 
 // ───────────────────────────── pure helpers ─────────────────────────────
 
@@ -97,21 +100,73 @@ type DigestInput = Parameters<typeof crypto.subtle.digest>[1];
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-const fromB64 = (s: string): Uint8Array => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-const toB64 = (b: Uint8Array): string => {
-  let s = '';
-  for (const x of b) s += String.fromCharCode(x);
-  return btoa(s);
+interface NodeBufferLike {
+  from(
+    buffer: ArrayBufferLike,
+    byteOffset?: number,
+    length?: number
+  ): Uint8Array & { toString(encoding: 'base64'): string };
+  from(input: string, encoding: 'base64'): Uint8Array;
+}
+type Base64Uint8Array = Uint8Array & { toBase64?: () => string };
+type Base64Uint8ArrayConstructor = Uint8ArrayConstructor & { fromBase64?: (s: string) => Uint8Array };
+
+const B64_CHUNK = 8192;
+const B64_ASCII_WS_ALL = /[\t\n\f\r ]+/g;
+const B64_VALID = /^[A-Za-z0-9+/]*={0,2}$/;
+
+const normalizeB64 = (s: string): string => {
+  let clean = s;
+  if (!B64_VALID.test(clean)) {
+    clean = s.replace(B64_ASCII_WS_ALL, '');
+    if (clean === s || !B64_VALID.test(clean)) throw new Error('Invalid base64');
+  }
+  if ((clean.length & 3) === 1 || (clean.endsWith('=') && (clean.length & 3) !== 0)) {
+    throw new Error('Invalid base64');
+  }
+  return clean;
+};
+
+const nodeBuffer = (): NodeBufferLike | undefined => {
+  // Read at call time: renderer tsconfigs omit @types/node and browser runtimes have no Buffer.
+  const buf = (globalThis as { Buffer?: NodeBufferLike }).Buffer;
+  return typeof buf?.from === 'function' ? buf : undefined;
+};
+
+export const fromB64 = (s: string): Uint8Array => {
+  const buf = nodeBuffer();
+  if (buf) {
+    // Buffer.from(..., 'base64') silently ignores invalid chars/padding; match atob's strictness.
+    const decoded = buf.from(normalizeB64(s), 'base64');
+    return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
+  }
+  const fromBase64 = (Uint8Array as Base64Uint8ArrayConstructor).fromBase64;
+  if (typeof fromBase64 === 'function') return fromBase64(s);
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+};
+
+export const toB64 = (b: Uint8Array): string => {
+  const buf = nodeBuffer();
+  if (buf) return buf.from(b.buffer, b.byteOffset, b.byteLength).toString('base64');
+  const toBase64 = (b as Base64Uint8Array).toBase64;
+  if (typeof toBase64 === 'function') return toBase64.call(b);
+  if (b.byteLength === 0) return '';
+  if (b.byteLength <= B64_CHUNK) {
+    return btoa(String.fromCharCode.apply(null, b as unknown as number[]));
+  }
+  const chunks: string[] = [];
+  for (let i = 0; i < b.byteLength; i += B64_CHUNK) {
+    chunks.push(
+      String.fromCharCode.apply(null, b.subarray(i, Math.min(i + B64_CHUNK, b.byteLength)) as unknown as number[])
+    );
+  }
+  return btoa(chunks.join(''));
 };
 
 // ───────────────────────────── errors ─────────────────────────────
-
-let failureText: ((detail: ClientErrorDetail) => string | undefined) | undefined;
-/** The sentence a person is shown for a failure, in the host's language: installed once per realm by the host that displays failures.
- *  `undefined` keeps the library's own message; without it a failure other than `rpc` and `requestTimeout` says its kind. */
-export function setClientFailureText(text: (detail: ClientErrorDetail) => string | undefined): void {
-  failureText = text;
-}
 
 function defaultFailureMessage(detail: ClientErrorDetail): string {
   if (detail.kind === 'rpc') {
@@ -124,7 +179,7 @@ function defaultFailureMessage(detail: ClientErrorDetail): string {
 export class ClientFailure extends Error implements ClientError {
   readonly detail: ClientErrorDetail;
   constructor(detail: ClientErrorDetail) {
-    super(failureText?.(detail) ?? defaultFailureMessage(detail));
+    super(formatClientFailureText(detail) ?? defaultFailureMessage(detail));
     this.name = 'ClientError';
     this.detail = detail;
   }
@@ -533,8 +588,16 @@ class Engine implements ProtocolClient<Json> {
    *  instead of each starting one. It ends at the next macrotask. */
   private turnOpen = 0;
   private turnSeq = 0;
-  private readonly inbox: Array<{ conn: number; text: string | null }> = [];
+  private inbox: Array<{ conn: number; text: string | null } | undefined> = [];
+  private inboxHead = 0;
   private draining = false;
+  private hasInbox(): boolean {
+    return this.inboxHead < this.inbox.length;
+  }
+  private clearInbox(): void {
+    this.inbox.length = 0;
+    this.inboxHead = 0;
+  }
   private startTurn(): void {
     this.turnStart = this.now();
     this.turnFresh = false;
@@ -616,6 +679,7 @@ class Engine implements ProtocolClient<Json> {
       timer = setTimeout(
         () => {
           this.connSeq++;
+          this.clearInbox();
           const w = this.writer;
           this.writer = null;
           w?.close(1000, 'connect timed out');
@@ -634,6 +698,7 @@ class Engine implements ProtocolClient<Json> {
 
   private async openTransport(): Promise<void> {
     const conn = ++this.connSeq;
+    this.clearInbox();
     let early: { code: number; reason: string } | undefined;
     const sink: TransportSink = {
       frame: (t) => {
@@ -646,7 +711,7 @@ class Engine implements ProtocolClient<Json> {
         if (conn !== this.connSeq) return;
         if (this.writer === null) early = { code, reason };
         // Frames that arrived before the close are handled before it.
-        else if (this.inbox.length > 0) this.inbox.push({ conn, text: null });
+        else if (this.hasInbox()) this.inbox.push({ conn, text: null });
         else this.onClosed();
       },
     };
@@ -690,6 +755,7 @@ class Engine implements ProtocolClient<Json> {
 
   private onClosed(): void {
     this.writer = null;
+    this.clearInbox();
     this.health.stop();
     this.generation++;
     this.recv.clear();
@@ -967,6 +1033,7 @@ class Engine implements ProtocolClient<Json> {
 
   private terminate(detail: ClientErrorDetail): void {
     this.terminal = detail;
+    this.clearInbox();
     this.health.stop();
     for (const p of drain(this.pending)) p.reject(fail(detail));
     for (const u of [...this.unanswered.values()]) u.reject(fail(detail));
@@ -1115,7 +1182,7 @@ class Engine implements ProtocolClient<Json> {
     // The frame that opens a turn is its first unit, which every turn runs whatever the budget.
     const opens = this.turnOpen === 0;
     this.openTurn();
-    if (this.inbox.length === 0 && (opens || this.now() - this.turnStart <= this.budgetMs)) {
+    if (!this.hasInbox() && (opens || this.now() - this.turnStart <= this.budgetMs)) {
       this.onFrame(text);
       return;
     }
@@ -1128,7 +1195,7 @@ class Engine implements ProtocolClient<Json> {
     const pace = this.pace();
     let loop = true;
     try {
-      while (this.inbox.length > 0) {
+      while (this.hasInbox()) {
         if (loop) {
           try {
             for (let wait = pace(); wait; wait = pace()) await wait;
@@ -1137,8 +1204,17 @@ class Engine implements ProtocolClient<Json> {
             loop = false;
           }
         }
-        const next = this.inbox.shift();
-        if (!next) break;
+        if (!this.hasInbox()) break;
+        const next = this.inbox[this.inboxHead];
+        this.inbox[this.inboxHead] = undefined;
+        this.inboxHead++;
+        if (this.inboxHead >= this.inbox.length) {
+          this.clearInbox();
+        } else if (this.inboxHead >= 64 && this.inboxHead * 2 >= this.inbox.length) {
+          this.inbox = this.inbox.slice(this.inboxHead);
+          this.inboxHead = 0;
+        }
+        if (!next) continue;
         if (next.conn !== this.connSeq) continue;
         if (next.text === null) this.onClosed();
         else this.onFrame(next.text);

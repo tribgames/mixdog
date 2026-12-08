@@ -29,15 +29,17 @@ export function installViewportGuard(window: BrowserWindow): void {
     );
   };
 
+  const isCheckable = (): boolean => !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+
   const check = async () => {
     timer = null;
-    if (repairing || window.isDestroyed()) return;
+    if (repairing || !isCheckable()) return;
     try {
       if (!(await mismatch())) return;
       // Debounce transient states (mid-resize, DPI change): only a mismatch
       // that SURVIVES a settle window is a stuck override.
       await new Promise((resolve) => setTimeout(resolve, RECHECK_DELAY_MS));
-      if (window.isDestroyed() || !(await mismatch())) return;
+      if (!isCheckable() || !(await mismatch())) return;
       repairing = true;
       const dbg = window.webContents.debugger;
       const attached = dbg.isAttached();
@@ -72,10 +74,13 @@ export function installViewportGuard(window: BrowserWindow): void {
   };
   window.on('resize', schedule);
   window.on('restore', schedule);
+  window.on('show', schedule);
   window.on('maximize', schedule);
   window.on('unmaximize', schedule);
   window.webContents.on('did-finish-load', schedule);
-  const heartbeat = setInterval(() => void check(), HEARTBEAT_MS);
+  const heartbeat = setInterval(() => {
+    if (isCheckable()) void check();
+  }, HEARTBEAT_MS);
   window.on('closed', () => {
     if (timer) clearTimeout(timer);
     clearInterval(heartbeat);

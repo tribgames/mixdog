@@ -1,17 +1,25 @@
 import { ChevronDown } from 'lucide-react';
 import type React from 'react';
+import { memo, useCallback } from 'react';
 import { t } from './i18n';
 import { explorerGitClass, type ExplorerRow } from './explorer-tree-model';
 import { scheduleEditorPanePrefetch } from './lazy-widgets';
 import { SetiFileIcon } from './SetiFileIcon';
 
-export type ExplorerRowHandlers = Pick<
-  React.ButtonHTMLAttributes<HTMLButtonElement>,
-  'onDragStart' | 'onDragOver' | 'onDrop' | 'onDragEnd' | 'onClick' | 'onDoubleClick' | 'onContextMenu'
->;
+/** The pane's row interactions, one set for every row: each names the row it acts on. */
+export interface ExplorerRowActions {
+  onDragStart(event: React.DragEvent<HTMLButtonElement>, row: ExplorerRow): void;
+  onDragOver(event: React.DragEvent<HTMLButtonElement>, row: ExplorerRow): void;
+  onDrop(event: React.DragEvent<HTMLButtonElement>, row: ExplorerRow): void;
+  onDragEnd(): void;
+  onClick(event: React.MouseEvent<HTMLButtonElement>, row: ExplorerRow): void;
+  /** Files only: a folder row has no double-click of its own. */
+  onDoubleClick(row: ExplorerRow): void;
+  onContextMenu(event: React.MouseEvent<HTMLButtonElement>, row: ExplorerRow): void;
+}
 
 /** One tree row: the markup and state classes. Interaction is wired by the pane. */
-export function ExplorerRowButton({
+export const ExplorerRowButton = memo(function ExplorerRowButton({
   row,
   badge,
   gitDirChanged,
@@ -22,7 +30,7 @@ export function ExplorerRowButton({
   dropTarget,
   tabbable,
   registerEl,
-  handlers,
+  actions,
 }: {
   row: ExplorerRow;
   badge: string | undefined;
@@ -34,8 +42,12 @@ export function ExplorerRowButton({
   dropTarget: boolean;
   tabbable: boolean;
   registerEl(rel: string, element: HTMLButtonElement | null): void;
-  handlers: ExplorerRowHandlers;
+  actions: ExplorerRowActions;
 }) {
+  const register = useCallback(
+    (element: HTMLButtonElement | null) => registerEl(row.rel, element),
+    [registerEl, row.rel]
+  );
   let className = 'dock-file-row';
   if (!row.dir) className += ` is-file${explorerGitClass(badge)}`;
   if (row.dir && gitDirChanged) className += ' git-dir-changed';
@@ -56,13 +68,19 @@ export function ExplorerRowButton({
       title={row.dir ? undefined : row.rel}
       tabIndex={tabbable ? 0 : -1}
       data-guides={row.level > 0 ? 'true' : undefined}
-      ref={(element) => registerEl(row.rel, element)}
+      ref={register}
       className={className}
       style={{ paddingLeft: `calc(var(--mx-explorer-inset, 12px) + ${row.level * 8}px)`, ...guides }}
       draggable
       onPointerEnter={row.dir ? undefined : scheduleEditorPanePrefetch}
       onFocus={row.dir ? undefined : scheduleEditorPanePrefetch}
-      {...handlers}
+      onDragStart={(event) => actions.onDragStart(event, row)}
+      onDragOver={(event) => actions.onDragOver(event, row)}
+      onDrop={(event) => actions.onDrop(event, row)}
+      onDragEnd={actions.onDragEnd}
+      onClick={(event) => actions.onClick(event, row)}
+      onDoubleClick={row.dir ? undefined : () => actions.onDoubleClick(row)}
+      onContextMenu={(event) => actions.onContextMenu(event, row)}
     >
       {/* 16px twistie column on EVERY row (monaco-tl-twistie): files reserve
           the space too, so labels align per depth; the chevron rotates. */}
@@ -81,4 +99,4 @@ export function ExplorerRowButton({
       {!row.dir && !badge && changed && <i className="dock-file-changed" aria-hidden="true" />}
     </button>
   );
-}
+});

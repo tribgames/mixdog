@@ -9,6 +9,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./failure-text": {
+      "types": "./src/failure-text.ts",
+      "default": "./src/failure-text.ts"
     }
   },
   "scripts": {

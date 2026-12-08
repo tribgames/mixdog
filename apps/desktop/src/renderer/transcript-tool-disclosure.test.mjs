@@ -215,6 +215,7 @@ test('ceilRowHeight and row measurement round up to device-pixel boundaries', as
   document.body.append(spacer);
   function Harness() {
     useMountedRowMeasurement({
+      learnRowSize() {},
       rows: useRef([{ _tag: 'ToolActivity', key: 'row-0' }]).current,
       spacer: useRef(spacer),
       virtualizerRef: useRef(instance),
@@ -598,6 +599,7 @@ test('applyMountedRowSizes coalesces endPin.now() once per multi-row batch while
       restoreReadingAnchor() {},
     });
     useMountedRowMeasurement({
+      learnRowSize() {},
       rows: rowsRef.current,
       spacer: spacerRef,
       virtualizerRef,
