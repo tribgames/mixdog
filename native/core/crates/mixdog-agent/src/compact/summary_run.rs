@@ -11,6 +11,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_core_api::domain::provider::Usage;
 
+use super::conversation::SUMMARY_INPUT_TRIM_TARGET_TOKENS;
+use super::conversation::SummaryTrimPlan;
+use super::conversation::trim_summary_history_to_target;
 use super::estimate::MessageMeter;
 use super::execution_tail::MessageRows;
 use super::fresh::FreshContext;
@@ -610,7 +613,7 @@ impl IsolatedError {
 /// previous summary as the context it updates.
 pub async fn generate_fresh_handoff_summary(ctx: &FreshContext<'_>, messages: &[AgentMessage], input: &HandoffInput<'_>) -> Result<Generated, SummaryFailure> {
     let mut spent = Vec::new();
-    generate_fresh_handoff_summary_inner(ctx, messages, input, None, false, &mut spent, IsolatedLog { session: None, step: "isolated" })
+    generate_fresh_handoff_summary_inner(ctx, messages, input, None, false, None, &mut spent, IsolatedLog { session: None, step: "isolated" })
         .await
         .map_err(|err| err.failure)
 }
@@ -618,12 +621,14 @@ pub async fn generate_fresh_handoff_summary(ctx: &FreshContext<'_>, messages: &[
 /// One request, whose answer is the summary or the route's failure: nothing is sent again on the route. A history
 /// that does not fit the route's window fails before anything is sent, unless `trim_oldest` leaves its oldest
 /// records out of the request.
+#[allow(clippy::too_many_arguments, reason = "internal isolated summary call wiring")]
 async fn generate_fresh_handoff_summary_inner(
     ctx: &FreshContext<'_>,
     messages: &[AgentMessage],
     input: &HandoffInput<'_>,
     window_bound: Option<WindowBound>,
     trim_oldest: bool,
+    trim_plan: Option<&SummaryTrimPlan>,
     spent: &mut Vec<ForkSpend>,
     log: IsolatedLog<'_>,
 ) -> Result<Generated, IsolatedError> {
@@ -648,10 +653,26 @@ async fn generate_fresh_handoff_summary_inner(
         });
     }
     let b = call_budgets(base, budget, window_bound, input.max_output_tokens, previous.as_deref());
+    let live_trim_plan = trim_plan.and_then(|plan| plan.remap_for_live(messages.len(), source.live_input_indices.as_deref()));
+    let trim_target = SUMMARY_INPUT_TRIM_TARGET_TOKENS.min(b.call_budget);
+    let trimmed =
+        trim_summary_history_to_target(meter, &head, previous.as_deref(), input.active_request, trim_target, Some(b.output_budget), live_trim_plan.as_ref());
+    let active_head = trimmed.messages.as_ref();
+    if trimmed.trimmed_records > 0 {
+        mixdog_rt::turn_trace!(
+            "[compact] summary-input-trimmed session={} route={} trimmed_records={} before_est_tokens={} after_est_tokens={} target_est_tokens={}",
+            session_label(log.session),
+            route_label(log.step, input.provider_name, input.model),
+            trimmed.trimmed_records,
+            trimmed.before_tokens,
+            trimmed.after_tokens,
+            trim_target,
+        );
+    }
     let fit = |items: &[AgentMessage], prev: Option<&str>, active: Option<&str>| {
         fit_compaction_prompt_with_budget(meter, items, prev, active, b.call_budget, Some(b.output_budget))
     };
-    let Some((prompt, omitted)) = fit_history(&fit, &head, previous.as_deref(), input.active_request, trim_oldest) else {
+    let Some((prompt, omitted)) = fit_history(&fit, active_head, previous.as_deref(), input.active_request, trim_oldest) else {
         return Err(IsolatedError::overflow(format!("generateFreshHandoffSummary: complete source cannot fit call budget={}", b.call_budget)));
     };
     let mut sys = AgentMessage::user(COMPACTION_SYSTEM_PROMPT);
@@ -686,7 +707,7 @@ async fn generate_fresh_handoff_summary_inner(
             session_label(log.session),
             route_label(log.step, input.provider_name, input.model),
             omitted,
-            head.len(),
+            active_head.len(),
         );
     }
     let call = SummaryCall {
@@ -708,7 +729,7 @@ async fn generate_fresh_handoff_summary_inner(
     if let Some(call_spend) = ForkSpend::of(&response) {
         spent.push(call_spend);
     }
-    let accepted = accept_isolated_summary(&response, previous.as_deref(), &head[omitted..], input.active_request).map_err(|(kind, failure)| {
+    let accepted = accept_isolated_summary(&response, previous.as_deref(), &active_head[omitted..], input.active_request).map_err(|(kind, failure)| {
         log_summary_rejected(log.session, log.step, input.provider_name, input.model, RequestKind::Isolated, kind, &response);
         IsolatedError { failure, reason: FailureReason::Rejected(kind), unsent: false }
     })?;
@@ -959,11 +980,13 @@ fn route_window_bound(cx: &SummarizeContext<'_>, route: &SummaryRoute) -> Option
 /// A route with no window to go by is sent the whole history and answers for itself: no window is assumed for it.
 const UNSTATED_WINDOW_INPUT_TOKENS: u64 = u64::MAX >> 8;
 
+#[allow(clippy::too_many_arguments, reason = "internal isolated route call wiring")]
 async fn isolated_on_route(
     cx: &SummarizeContext<'_>,
     route: &SummaryRoute,
     unforked_reason: &'static str,
     trim_oldest: bool,
+    trim_plan: Option<&SummaryTrimPlan>,
     route_spend: &mut Vec<ForkSpend>,
     session: Option<&str>,
 ) -> Result<Generated, IsolatedError> {
@@ -1002,6 +1025,7 @@ async fn isolated_on_route(
         },
         wb,
         trim_oldest,
+        trim_plan,
         route_spend,
         IsolatedLog { session, step: route.step.name() },
     )
@@ -1015,6 +1039,14 @@ async fn isolated_on_route(
 /// cancellation and non-route failures end the compaction immediately. When no route's window
 /// holds the whole history, so that none was sent anything, the first that holds its newest part is sent that.
 pub async fn summarize_on_plan(cx: &SummarizeContext<'_>, plan: &Plan) -> Result<(RouteStep, Generated), CompactError> {
+    summarize_on_plan_with_trim_plan(cx, plan, None).await
+}
+
+pub(crate) async fn summarize_on_plan_with_trim_plan(
+    cx: &SummarizeContext<'_>,
+    plan: &Plan,
+    trim_plan: Option<&SummaryTrimPlan>,
+) -> Result<(RouteStep, Generated), CompactError> {
     let warm = cx.fork.warm();
     let session = cx.resolver.session_id();
     let mut tried: HashSet<(String, String)> = HashSet::new();
@@ -1115,7 +1147,7 @@ pub async fn summarize_on_plan(cx: &SummarizeContext<'_>, plan: &Plan) -> Result
         } else {
             "cold_cache"
         };
-        match isolated_on_route(cx, &route, reason, false, &mut route_spend, session).await {
+        match isolated_on_route(cx, &route, reason, false, trim_plan, &mut route_spend, session).await {
             Ok(mut done) => {
                 merge_prior_spend(&mut done, prior_spend);
                 return Ok((route.step, Generated { provider_name: route.provider_name, model: route.model, ..done }));
@@ -1136,7 +1168,7 @@ pub async fn summarize_on_plan(cx: &SummarizeContext<'_>, plan: &Plan) -> Result
     // Only a history no route was sent has its oldest records left out, and the first route sent that is the last.
     for (route, reason) in overflowed.into_iter().take_while(|_| !sent_any) {
         let mut route_spend: Vec<ForkSpend> = Vec::new();
-        match isolated_on_route(cx, &route, reason, true, &mut route_spend, session).await {
+        match isolated_on_route(cx, &route, reason, true, trim_plan, &mut route_spend, session).await {
             Ok(mut done) => {
                 merge_prior_spend(&mut done, prior_spend);
                 return Ok((route.step, Generated { provider_name: route.provider_name, model: route.model, ..done }));

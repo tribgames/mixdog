@@ -32,7 +32,7 @@ use super::summary_run::SummarizeContext;
 use super::summary_run::SummaryMode;
 use super::summary_run::elapsed_ms;
 use super::summary_run::plan;
-use super::summary_run::summarize_on_plan;
+use super::summary_run::summarize_on_plan_with_trim_plan;
 use super::triggers::ToolMediaMeter;
 use super::triggers::should_compact_for_request_media;
 use crate::boundary::CompactPolicy;
@@ -463,6 +463,6 @@ impl PlannedHandoff {
             active_request: input.active_request.as_deref(),
             timeout_ms: self.config.timeout_ms,
         };
-        summarize_on_plan(&cx, &plan(mode, warm)).await
+        summarize_on_plan_with_trim_plan(&cx, &plan(mode, warm), input.trim_plan.as_ref()).await
     }
 }

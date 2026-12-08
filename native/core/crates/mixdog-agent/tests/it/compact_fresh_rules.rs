@@ -1796,7 +1796,7 @@ async fn isolated_summary_respects_each_input_bound_alone_and_uses_summary_route
         for i in 0..32 {
             let id = format!("f{i:02}");
             let body = format!("REC-{i:02} {}", "word ".repeat(3_500));
-            messages.push(AgentMessage::assistant(String::new(), vec![call(&id, "read", json!({ "path": format!("{id}.rs") }))]));
+            messages.push(AgentMessage::assistant(String::new(), vec![call(&id, "shell", json!({ "command": format!("run {id}") }))]));
             messages.push(AgentMessage::tool_text(&id, &body, ToolKind::Normal));
         }
         let (_, got) = handoff.summarize(&messages, 500_000).await.expect("fits large-window route in one call");
@@ -2691,4 +2691,198 @@ async fn isolated_summary_narrows_provider_limit_to_remaining_window_room() {
         .await
         .expect("summarizes on openrouter without injecting max_tokens");
     assert!(openrouter_sender.calls.lock().unwrap()[0].2.get("max_tokens").is_none());
+}
+
+/// Defect caught: oversized isolated summary inputs (>64K tokens) composed of large older `read`/`grep` results
+/// must progressively trim older successful `read`/`grep` bodies while preserving middle files of batch reads,
+/// `shell`/`edit`/failed outputs, and all parallel calls in the newest two assistant tool groups.
+#[tokio::test]
+async fn large_isolated_summary_trims_older_read_grep_while_protecting_two_recent_parallel_groups_and_keeping_middle_batch_files() {
+    use mixdog_agent::compact::conversation::SUMMARY_INPUT_TRIM_TARGET_TOKENS;
+    use mixdog_agent::compact::summary_run::RouteStep;
+    use mixdog_agent::compact::summary_run::SummaryMode;
+    use mixdog_core_api::domain::provider::ToolCall;
+
+    let call = |id: &str, name: &str, arguments: serde_json::Value| ToolCall { id: id.into(), name: name.into(), arguments, native_type: None };
+    let big_body = |tag: &str| {
+        format!("[lines 1-900]\n{tag}_HEAD\n{}\n{tag}_TAIL\n[lines 1-900 of 1200; offset:901 for more]", "alpha beta gamma delta epsilon\n".repeat(1_300))
+    };
+    let batch_body = format!(
+        "read 3 (1 failed)\n\nsrc/batch_a.rs [ok]\n[lines 1-300]\nBATCH_A_HEAD\n{}\nBATCH_A_TAIL\n\nsrc/batch_mid.rs [ok]\n[lines 20-320]\nBATCH_MID_HEAD\n{}\nBATCH_MID_TAIL\n\nsrc/batch_err.rs [error]\nError: cannot read src/batch_err.rs (permission denied)",
+        "batch_a_line_payload\n".repeat(800),
+        "batch_mid_line_payload\n".repeat(800),
+    );
+    let shell_body = format!("SHELL_OLD_HEAD\n{}\nSHELL_OLD_TAIL", "test runner output line\n".repeat(600));
+    let failed_read_body = format!("FAILED_READ_HEAD\n{}\nFAILED_READ_TAIL", "io error details line\n".repeat(600));
+
+    let mut messages = vec![AgentMessage::user("investigate the compaction pipeline")];
+    // Older batch read + 6 older single reads + grep + shell + failed read -> > 80K tokens total.
+    messages.push(AgentMessage::assistant(
+        String::new(),
+        vec![call("b1", "read", json!({ "file_path": ["src/batch_a.rs", "src/batch_mid.rs", "src/batch_err.rs"] }))],
+    ));
+    messages.push(AgentMessage::tool_text("b1", batch_body, ToolKind::Normal));
+    for i in 1..=6 {
+        let id = format!("old_r{i}");
+        messages.push(AgentMessage::assistant(String::new(), vec![call(&id, "read", json!({ "file_path": format!("src/old_{i}.rs") }))]));
+        messages.push(AgentMessage::tool_text(&id, big_body(&format!("OLD_R{i}")), ToolKind::Normal));
+    }
+    messages.push(AgentMessage::assistant(String::new(), vec![call("g1", "grep", json!({ "pattern": "compact" }))]));
+    messages.push(AgentMessage::tool_text("g1", big_body("OLD_GREP"), ToolKind::Normal));
+    messages.push(AgentMessage::assistant(String::new(), vec![call("sh1", "shell", json!({ "command": "cargo nextest" }))]));
+    messages.push(AgentMessage::tool_text("sh1", shell_body.clone(), ToolKind::Normal));
+    messages.push(AgentMessage::assistant(String::new(), vec![call("rf1", "read", json!({ "file_path": "src/denied.rs" }))]));
+    messages.push(AgentMessage::tool_text("rf1", failed_read_body.clone(), ToolKind::Error));
+
+    // Newest 2 parallel tool groups (2 calls each = 4 protected tool records).
+    let rec_body_1a = big_body("RECENT_G1_A");
+    let rec_body_1b = big_body("RECENT_G1_B");
+    let rec_body_2a = big_body("RECENT_G2_A");
+    let rec_body_2b = big_body("RECENT_G2_B");
+    messages.push(AgentMessage::assistant(
+        String::new(),
+        vec![call("rg1a", "read", json!({ "file_path": "src/recent_1a.rs" })), call("rg1b", "read", json!({ "file_path": "src/recent_1b.rs" }))],
+    ));
+    messages.push(AgentMessage::tool_text("rg1a", rec_body_1a.clone(), ToolKind::Normal));
+    messages.push(AgentMessage::tool_text("rg1b", rec_body_1b.clone(), ToolKind::Normal));
+    messages.push(AgentMessage::assistant(
+        String::new(),
+        vec![call("rg2a", "read", json!({ "file_path": "src/recent_2a.rs" })), call("rg2b", "read", json!({ "file_path": "src/recent_2b.rs" }))],
+    ));
+    messages.push(AgentMessage::tool_text("rg2a", rec_body_2a.clone(), ToolKind::Normal));
+    messages.push(AgentMessage::tool_text("rg2b", rec_body_2b.clone(), ToolKind::Normal));
+    messages.push(AgentMessage::user("continue the analysis"));
+
+    let sender = Arc::new(Scripted::answering(vec![valid_summary("trimmed-ok")]));
+    let resolver = Arc::new(MapResolver(vec![RouteSpec {
+        step: RouteStep::Session,
+        provider: "anthropic",
+        model: "claude-haiku-4-5",
+        context_window: 200_000,
+        calibration: 1.0,
+        sender: sender.clone(),
+    }]));
+    let (step, _) = planned_handoff(SummaryMode::Session, 256_000, 1, resolver)
+        .summarize(&messages, 38_400)
+        .await
+        .expect("large summary must succeed after progressive trimming");
+    assert_eq!(step, RouteStep::Session);
+
+    let sent = sender.prompts();
+    assert_eq!(sent.len(), 1);
+    let prompt = &sent[0];
+    let owner = replay_owner();
+    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
+    let mut sys = AgentMessage::user(COMPACTION_SYSTEM_PROMPT);
+    sys.message.role = Role::System;
+    let prompt_tokens = meter.messages(&[sys, AgentMessage::user(prompt.clone())]);
+    assert!(prompt_tokens <= SUMMARY_INPUT_TRIM_TARGET_TOKENS, "trimmed prompt must fit 64K target (got {prompt_tokens})");
+
+    // Key-file guidance sentence is present in the summary prompt.
+    assert!(prompt.contains("record `path:symbol` or the delivered line range (when known)"), "guidance missing");
+
+    // Batch read preserves all entries including middle file and error entry verbatim.
+    for needle in [
+        "src/batch_a.rs [ok]",
+        "BATCH_A_HEAD",
+        "src/batch_mid.rs [ok]",
+        "[lines 20-320]",
+        "BATCH_MID_HEAD",
+        "BATCH_MID_TAIL",
+        "src/batch_err.rs [error]\nError: cannot read src/batch_err.rs (permission denied)",
+    ] {
+        assert!(prompt.contains(needle), "missing batch needle {needle:?}");
+    }
+
+    // Shell, failed read, and all 4 calls of the newest 2 parallel groups remain verbatim.
+    assert!(prompt.contains(&shell_body), "shell output must stay verbatim");
+    assert!(prompt.contains(&failed_read_body), "failed read must stay verbatim");
+    for recent in [&rec_body_1a, &rec_body_1b, &rec_body_2a, &rec_body_2b] {
+        assert!(prompt.contains(recent), "newest two parallel tool groups must stay verbatim");
+    }
+}
+
+/// Defect caught: on a first compaction (no previous summary) of a single-instruction turn whose user
+/// message is followed by a `<system-reminder>` row (`Source::SkillContext` or `Source::Hook`),
+/// removing the latest instruction leaves the reminder at row 0, and `split_fresh_source` moves that
+/// reminder into `protected_prefix` (dropping it from `head`). Without remapping `SummaryTrimPlan`
+/// indices through `split_fresh_source`, every candidate index shifts by +1 and trims the next record
+/// (`shell`, assistant prose, or the first protected recent tool group).
+#[tokio::test]
+async fn first_compaction_with_leading_skill_reminder_keeps_trim_indices_aligned_and_preserves_shell_and_prose() {
+    use mixdog_agent::compact::conversation::SUMMARY_INPUT_TRIM_TARGET_TOKENS;
+    use mixdog_agent::compact::summary_run::RouteStep;
+    use mixdog_agent::compact::summary_run::SummaryMode;
+    use mixdog_core_api::domain::provider::ToolCall;
+
+    let call = |id: &str, name: &str, arguments: serde_json::Value| ToolCall { id: id.into(), name: name.into(), arguments, native_type: None };
+    let big_body = |tag: &str| {
+        format!("[lines 1-900]\n{tag}_HEAD\n{}\n{tag}_TAIL\n[lines 1-900 of 1200; offset:901 for more]", "alpha beta gamma delta epsilon\n".repeat(1_300))
+    };
+
+    let shell_body = format!(
+        "SHELL_HEAD\n{}\nSHELL_MIDDLE_INVARIANT_MARKER\n{}\nSHELL_TAIL",
+        "runner line before middle\n".repeat(400),
+        "runner line after middle\n".repeat(400),
+    );
+    let prose = format!(
+        "PROSE_HEAD\n{}\nPROSE_MIDDLE_INVARIANT_MARKER\n{}\nPROSE_TAIL",
+        "analysis paragraph before middle\n".repeat(300),
+        "analysis paragraph after middle\n".repeat(300),
+    );
+
+    // Single user instruction at index 0 -> removed from `rest` so the SkillContext reminder becomes row 0.
+    let mut messages = vec![
+        AgentMessage::user("investigate the single-turn compaction alignment"),
+        AgentMessage::sourced(Source::SkillContext, "<system-reminder>\nLoaded skill context for this turn.\n</system-reminder>"),
+    ];
+    for i in 1..=8 {
+        let id = format!("old_r{i}");
+        messages.push(AgentMessage::assistant(String::new(), vec![call(&id, "read", json!({ "file_path": format!("src/old_{i}.rs") }))]));
+        messages.push(AgentMessage::tool_text(&id, big_body(&format!("OLD_R{i}")), ToolKind::Normal));
+    }
+    messages.push(AgentMessage::assistant(String::new(), vec![call("sh1", "shell", json!({ "command": "cargo nextest" }))]));
+    messages.push(AgentMessage::tool_text("sh1", shell_body.clone(), ToolKind::Normal));
+    messages.push(AgentMessage::assistant(prose.clone(), Vec::new()));
+
+    let rec_body_1 = big_body("RECENT_1");
+    let rec_body_2 = big_body("RECENT_2");
+    messages.push(AgentMessage::assistant(String::new(), vec![call("rg1", "read", json!({ "file_path": "src/recent_1.rs" }))]));
+    messages.push(AgentMessage::tool_text("rg1", rec_body_1.clone(), ToolKind::Normal));
+    messages.push(AgentMessage::assistant(String::new(), vec![call("rg2", "read", json!({ "file_path": "src/recent_2.rs" }))]));
+    messages.push(AgentMessage::tool_text("rg2", rec_body_2.clone(), ToolKind::Normal));
+
+    let sender = Arc::new(Scripted::answering(vec![valid_summary("aligned-ok")]));
+    let resolver = Arc::new(MapResolver(vec![RouteSpec {
+        step: RouteStep::Session,
+        provider: "anthropic",
+        model: "claude-haiku-4-5",
+        context_window: 200_000,
+        calibration: 1.0,
+        sender: sender.clone(),
+    }]));
+    let (step, _) = planned_handoff(SummaryMode::Session, 256_000, 1, resolver)
+        .summarize(&messages, 38_400)
+        .await
+        .expect("first compaction with leading skill reminder must succeed");
+    assert_eq!(step, RouteStep::Session);
+
+    let sent = sender.prompts();
+    assert_eq!(sent.len(), 1);
+    let prompt = &sent[0];
+    let owner = replay_owner();
+    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
+    let mut sys = AgentMessage::user(COMPACTION_SYSTEM_PROMPT);
+    sys.message.role = Role::System;
+    let prompt_tokens = meter.messages(&[sys, AgentMessage::user(prompt.clone())]);
+    assert!(prompt_tokens <= SUMMARY_INPUT_TRIM_TARGET_TOKENS, "older reads must still trim down to <=64K (got {prompt_tokens})");
+
+    // Older read was trimmed rather than skipped, while shell, prose, and both newest groups stayed verbatim.
+    assert!(prompt.contains("[tool call: read id=old_r1]"), "old read header must remain intact");
+    assert!(prompt.contains("OLD_R1_HEAD") && prompt.contains("OLD_R1_TAIL"), "old read head/tail must remain");
+    assert!(prompt.contains(&shell_body), "shell output (including middle) must stay verbatim");
+    assert!(prompt.contains("SHELL_MIDDLE_INVARIANT_MARKER"), "shell middle must never be sliced");
+    assert!(prompt.contains(&prose), "assistant prose (including middle) must stay verbatim");
+    assert!(prompt.contains(&rec_body_1), "second-newest tool group must stay verbatim");
+    assert!(prompt.contains(&rec_body_2), "newest tool group must stay verbatim");
 }

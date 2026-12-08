@@ -23,7 +23,7 @@ use super::messages::context_ack_message;
 use super::messages::is_protected_context_ack;
 use super::messages::latest_actual_user_instruction_index;
 use super::messages::pending_task_notification_indexes;
-use super::messages::split_protected_context;
+use super::messages::split_protected_context_indexed;
 use super::skills::{CurrentSkills, SkillState, window_marker, window_start};
 use crate::message::AgentMessage;
 use crate::message::CompactStub;
@@ -391,18 +391,35 @@ pub(super) struct Source_ {
     pub(super) previous_summary: Option<AgentMessage>,
     pub(super) previous_ack: Option<AgentMessage>,
     pub(super) live: Vec<AgentMessage>,
+    /// Original index in the `messages` slice for each entry of `live`, present when `sanitized`
+    /// preserved 1:1 input indices (no tool messages or tool calls in `messages`).
+    pub(super) live_input_indices: Option<Vec<usize>>,
     skill_window_start: usize,
 }
 
 pub(super) async fn split_fresh_source(ctx: &FreshContext<'_>, messages: &[AgentMessage]) -> Source_ {
+    let preserves_indices = !messages.iter().any(|m| m.role() == Role::Tool || !m.tool_calls().is_empty());
     let redacted = super::redact::redact_tool_call_secrets(&sanitized(messages));
-    let split = split_protected_context(&redacted);
+    let preserves_indices = preserves_indices && redacted.len() == messages.len();
+    let split = split_protected_context_indexed(&redacted);
     // A recovery reminder right after the system prompt reads as protected
     // prefix and would outlive every pass; it belongs to the conversation.
     let is_recovery = |m: &AgentMessage| m.source == Some(Source::CompactExecutionRecovery);
-    let protected_prefix: Vec<AgentMessage> = split.protected_prefix.iter().filter(|m| !is_recovery(m)).cloned().collect();
-    let mut conversation: Vec<AgentMessage> = split.protected_prefix.iter().filter(|m| is_recovery(m)).cloned().collect();
-    conversation.extend(split.conversation);
+    let mut protected_prefix = Vec::new();
+    let mut conversation = Vec::new();
+    let mut conversation_indices = Vec::new();
+    for (idx, m) in split.protected_prefix {
+        if is_recovery(&m) {
+            conversation.push(m);
+            conversation_indices.push(idx);
+        } else {
+            protected_prefix.push(m);
+        }
+    }
+    for (idx, m) in split.conversation {
+        conversation.push(m);
+        conversation_indices.push(idx);
+    }
     let skill_window_start = window_start(&conversation);
     let mut previous_summary = None;
     let mut previous_ack = None;
@@ -418,13 +435,17 @@ pub(super) async fn split_fresh_source(ctx: &FreshContext<'_>, messages: &[Agent
     let latest_user = latest_actual_user_instruction_index(&conversation);
     // Project older requests before budgeting; the shared user-message rules still decide tail retention.
     let mut live = Vec::with_capacity(conversation.len());
-    for (index, m) in conversation.iter().enumerate() {
-        let kept = if Some(index) == latest_user { m.clone() } else { ctx.attachments.reference_media(&strip_runtime_user_context(m)).await };
+    let mut live_input_indices = preserves_indices.then(|| Vec::with_capacity(conversation.len()));
+    for (index, (m, orig_idx)) in conversation.into_iter().zip(conversation_indices).enumerate() {
+        let kept = if Some(index) == latest_user { m } else { ctx.attachments.reference_media(&strip_runtime_user_context(&m)).await };
         if !is_summary_message(&kept) && kept.source != Some(Source::CompactSkillWindow) {
             live.push(kept);
+            if let Some(indices) = &mut live_input_indices {
+                indices.push(orig_idx);
+            }
         }
     }
-    Source_ { protected_prefix, previous_summary, previous_ack, live, skill_window_start }
+    Source_ { protected_prefix, previous_summary, previous_ack, live, live_input_indices, skill_window_start }
 }
 
 fn sha16(text: &str) -> String {

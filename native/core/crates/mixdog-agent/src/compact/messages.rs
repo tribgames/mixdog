@@ -121,35 +121,48 @@ pub struct ProtectedSplit {
     pub conversation: Vec<AgentMessage>,
 }
 
-pub fn split_protected_context(messages: &[AgentMessage]) -> ProtectedSplit {
+pub(super) struct IndexedProtectedSplit {
+    pub(super) protected_prefix: Vec<(usize, AgentMessage)>,
+    pub(super) conversation: Vec<(usize, AgentMessage)>,
+}
+
+pub(super) fn split_protected_context_indexed(messages: &[AgentMessage]) -> IndexedProtectedSplit {
     let mut protected_prefix = Vec::new();
     let mut conversation = Vec::new();
     let mut prefix_mode = true;
     let mut previous_was_protected = false;
-    for m in messages {
+    for (idx, m) in messages.iter().enumerate() {
         if m.role() == Role::System {
-            protected_prefix.push(m.clone());
+            protected_prefix.push((idx, m.clone()));
             previous_was_protected = false;
             continue;
         }
         if prefix_mode && is_protected_context_user(m) {
-            protected_prefix.push(m.clone());
+            protected_prefix.push((idx, m.clone()));
             previous_was_protected = true;
             continue;
         }
         if prefix_mode && let Some(manifest) = reference_files_manifest(m) {
-            protected_prefix.push(manifest);
+            protected_prefix.push((idx, manifest));
             previous_was_protected = true;
             continue;
         }
         if prefix_mode && previous_was_protected && is_protected_context_ack(m) {
-            protected_prefix.push(m.clone());
+            protected_prefix.push((idx, m.clone()));
             previous_was_protected = false;
             continue;
         }
         prefix_mode = false;
         previous_was_protected = false;
-        conversation.push(m.clone());
+        conversation.push((idx, m.clone()));
     }
-    ProtectedSplit { protected_prefix, conversation }
+    IndexedProtectedSplit { protected_prefix, conversation }
+}
+
+pub fn split_protected_context(messages: &[AgentMessage]) -> ProtectedSplit {
+    let split = split_protected_context_indexed(messages);
+    ProtectedSplit {
+        protected_prefix: split.protected_prefix.into_iter().map(|(_, m)| m).collect(),
+        conversation: split.conversation.into_iter().map(|(_, m)| m).collect(),
+    }
 }
