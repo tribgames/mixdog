@@ -1,7 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { computerSourceEsbuildPlugin } from './computer-source-assets.mjs';
 import { optionValue } from './cli-args.mjs';
 import { withComputerCore } from './computer-core-runner.mjs';
 import { bundleElectronEntry, electronProcessEnv, spawnElectron, waitForChildExit } from './electron-harness.mjs';
@@ -14,7 +13,6 @@ const entry = join(directory, 'harness.mjs');
 await bundleElectronEntry({
   entry: new URL('../src/main/computer/harness/reliability.ts', import.meta.url),
   outfile: entry,
-  plugins: [computerSourceEsbuildPlugin()],
 });
 const only = optionValue('only');
 // The harness runs inside a core (as the scenario matrix does): the core's data directory is the one its failure

@@ -9,7 +9,6 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { startCore } from '../../../scripts/rust-core/lib/core-session.mjs';
-import { computerSourceEsbuildPlugin } from './computer-source-assets.mjs';
 import {
   bundleElectronEntry,
   electronProcessEnv,
@@ -183,7 +182,6 @@ async function main() {
         await bundleElectronEntry({
           entry,
           outfile: output,
-          plugins: [computerSourceEsbuildPlugin()],
           external: ['electron', 'ws'],
           sourcemap: 'inline',
         });

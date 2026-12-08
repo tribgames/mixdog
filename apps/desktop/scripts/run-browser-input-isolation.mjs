@@ -2,7 +2,6 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { computerSourceEsbuildPlugin } from './computer-source-assets.mjs';
 import {
   bundleElectronEntry,
   electronProcessEnv,
@@ -53,7 +52,6 @@ await withTempWorkspace(
         import.meta.url
       ),
       outfile: output,
-      plugins: [computerSourceEsbuildPlugin()],
       external: ['electron', 'ws'],
     });
     const env = electronProcessEnv({

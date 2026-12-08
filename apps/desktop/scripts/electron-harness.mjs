@@ -8,6 +8,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import electron from 'electron';
 import { build } from 'esbuild';
 
+import { computerSourceEsbuildPlugin } from './computer-source-assets.mjs';
+
 export function electronProcessEnv(extra = {}) {
   // A bundle in a temp directory cannot resolve native modules such as koffi or find the checkout's native target dir.
   const env = {
@@ -103,7 +105,7 @@ export async function bundleElectronEntry({
     entryPoints: [entry instanceof URL ? fileURLToPath(entry) : entry],
     outfile,
     bundle: true,
-    plugins: [...plugins, ownPackages(external)],
+    plugins: [...plugins, computerSourceEsbuildPlugin(), ownPackages(external)],
     platform: 'node',
     format: 'esm',
     target: 'node22',

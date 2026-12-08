@@ -1,6 +1,5 @@
 import { join } from 'node:path';
 
-import { computerSourceEsbuildPlugin } from './computer-source-assets.mjs';
 import {
   bundleElectronEntry,
   electronProcessEnv,
@@ -14,7 +13,6 @@ await withTempWorkspace('mixdog-browser-profile-import-integration-', async (sta
   await bundleElectronEntry({
     entry: new URL('../src/main/browser/profile-import.integration.ts', import.meta.url),
     outfile: output,
-    plugins: [computerSourceEsbuildPlugin()],
     external: ['electron', 'ws'],
     sourcemap: 'inline',
   });

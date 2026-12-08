@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { access } from 'node:fs/promises';
+import { join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
-import { electronProcessEnv, waitForChildExit, withTempWorkspace } from './electron-harness.mjs';
+import { asset } from '../src/main/browser/page-assets.test-helper.mjs';
+import { bundleElectronEntry, electronProcessEnv, waitForChildExit, withTempWorkspace } from './electron-harness.mjs';
 
 function fakeChild() {
   const child = new EventEmitter();
@@ -114,4 +117,16 @@ test('withTempWorkspace removes the staging directory after success and failure'
     /fixture failed/
   );
   await assert.rejects(access(failed), { code: 'ENOENT' });
+});
+
+test('bundleElectronEntry embeds browser approval assets in a temporary bundle', async () => {
+  await withTempWorkspace('mixdog-harness-assets-', async (staging) => {
+    const outfile = join(staging, 'approval-inspect.mjs');
+    await bundleElectronEntry({
+      entry: new URL('../src/main/browser/approval-inspect.ts', import.meta.url),
+      outfile,
+    });
+    const { APPROVAL_RULES } = await import(pathToFileURL(outfile).href);
+    assert.deepEqual(APPROVAL_RULES, JSON.parse(asset('approval-rules.json')));
+  });
 });
