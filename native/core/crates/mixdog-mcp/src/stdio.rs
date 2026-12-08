@@ -61,6 +61,8 @@ pub struct StdioTransport {
     shutdown: CancellationToken,
     stopped: CancellationToken,
     tail: Arc<Mutex<String>>,
+    /// How the process ended, set before its stdin is let go: a send refused from then on says it.
+    ended: Arc<Mutex<Option<String>>>,
 }
 
 /// The `cmd.exe /d /s /c "<line>"` of a command cross-spawn hands to the shell: the line is already
@@ -214,7 +216,8 @@ impl StdioTransport {
                 start(lane, &command, &args, cwd.as_deref(), &env, stderr)
             })
             .map_err(|_| TransportError::LaneFull)?;
-        let (mut child, containment) = job.await.map_err(|_| TransportError::Closed)??;
+        // The lane did not finish the start (no thread for it, or it shut down): no process is left, and the reason is the lane's.
+        let (mut child, containment) = job.await.map_err(|dropped| TransportError::Other(format!("server not started: {dropped}")))??;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -225,9 +228,7 @@ impl StdioTransport {
         let close_stdin = CancellationToken::new();
         let tail = Arc::new(Mutex::new(String::new()));
 
-        if let Some(stdin) = stdin {
-            mixdog_rt::spawn("mcp.stdio.write", TaskClass::Work, write_loop(stdin, outgoing_rx, close_stdin.clone()));
-        }
+        let writer = stdin.map(|stdin| mixdog_rt::spawn("mcp.stdio.write", TaskClass::Work, write_loop(stdin, outgoing_rx, close_stdin.clone())));
         let reader = stdout.map(|out| mixdog_rt::spawn("mcp.stdio.read", TaskClass::Work, read_loop(out, incoming_tx.clone())));
         let stderr_reader = stderr.map(|err| {
             let sink = StderrSink::new(spec.name, spec.secrets.to_vec(), tail.clone(), spec.log.clone());
@@ -235,13 +236,21 @@ impl StdioTransport {
         });
         let stopped = CancellationToken::new();
         let stopped_on_exit = stopped.clone().drop_guard();
-        let supervising =
-            supervise(child, containment, (io, shutdown.clone(), close_stdin), spec.shutdown_grace, (reader, stderr_reader), tail.clone(), incoming_tx);
+        let ended = Arc::new(Mutex::new(None));
+        let supervising = supervise(
+            child,
+            containment,
+            (io, shutdown.clone(), close_stdin),
+            spec.shutdown_grace,
+            (reader, stderr_reader, writer),
+            (tail.clone(), ended.clone()),
+            incoming_tx,
+        );
         mixdog_rt::spawn("mcp.stdio.supervise", TaskClass::Work, async move {
             let _stopped_on_exit = stopped_on_exit;
             supervising.await;
         });
-        Ok((Self { outgoing, shutdown, stopped, tail }, incoming_rx))
+        Ok((Self { outgoing, shutdown, stopped, tail, ended }, incoming_rx))
     }
 }
 
@@ -488,8 +497,8 @@ async fn supervise(
     containment: Containment,
     (io, shutdown, close_stdin): (SpawnIo, CancellationToken, CancellationToken),
     grace: Duration,
-    (reader, stderr_reader): (Option<tokio::task::JoinHandle<()>>, Option<tokio::task::JoinHandle<()>>),
-    tail: Arc<Mutex<String>>,
+    (reader, stderr_reader, writer): (Option<tokio::task::JoinHandle<()>>, Option<tokio::task::JoinHandle<()>>, Option<tokio::task::JoinHandle<()>>),
+    (tail, ended): (Arc<Mutex<String>>, Arc<Mutex<Option<String>>>),
     tx: IncomingTx,
 ) {
     let _stdin_closes_when_supervised = close_stdin.clone().drop_guard();
@@ -517,6 +526,12 @@ async fn supervise(
     drop(child);
     drain_readers(reader, stderr_reader, grace).await;
     let stderr_tail = tail.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    *ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason.clone());
+    // The writer lets the send queue go at stdin's close: once the supervisor is done, a send is refused and says the reason.
+    close_stdin.cancel();
+    if let Some(writer) = writer {
+        let _ = writer.await;
+    }
     let _ = tx.send(Incoming::Closed(CloseCause { reason, stderr_tail }));
 }
 
@@ -658,7 +673,10 @@ impl Transport for StdioTransport {
     async fn send(&self, message: Value, _liveness: Liveness) -> Result<(), TransportError> {
         let mut bytes = serde_json::to_vec(&message).map_err(|e| TransportError::Request(e.to_string()))?;
         bytes.push(b'\n');
-        self.outgoing.send(bytes).map_err(|_| TransportError::Closed)
+        self.outgoing.send(bytes).map_err(|_| match self.ended.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(reason) => TransportError::Other(reason),
+            None => TransportError::Closed,
+        })
     }
 
     async fn close(&self) {
@@ -940,6 +958,45 @@ mod tests {
         let closed = mixdog_rt::time::timeout(Duration::from_secs(20), transport.close()).await;
         drop(release);
         closed.expect("the close settles in 20 s");
+    }
+
+    /// The defect this catches: a server that ended before anything was written to it failed the first send as "transport
+    /// closed", with no word of how it ended.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_send_to_a_server_that_already_ended_says_how_it_ended() {
+        #[cfg(windows)]
+        let (command, args) = ("cmd", vec!["/d".to_owned(), "/c".to_owned(), "exit 7".to_owned()]);
+        #[cfg(unix)]
+        let (command, args) = ("sh", vec!["-c".to_owned(), "exit 7".to_owned()]);
+        let env: BTreeMap<String, String> = std::env::vars().collect();
+        let spec = StdioSpec {
+            command,
+            args: &args,
+            env: &env,
+            cwd: None,
+            shutdown_grace: Duration::from_secs(1),
+            name: "gone",
+            secrets: &[],
+            stderr: "pipe",
+            log: None,
+        };
+        let (transport, mut incoming) = StdioTransport::spawn(mixdog_rt::testing::tokens().spawn_io, spec).await.expect("the child starts");
+        let cause = mixdog_rt::time::timeout(Duration::from_secs(30), async {
+            loop {
+                match incoming.recv().await {
+                    Some(Incoming::Closed(cause)) => return cause,
+                    Some(Incoming::Message(_)) => {}
+                    None => panic!("the transport ended without its cause"),
+                }
+            }
+        })
+        .await
+        .expect("the exit is seen in 30 s");
+        // The writer holds stdin until the supervisor is done with the exit: a send is refused from then on.
+        mixdog_rt::time::timeout(Duration::from_secs(30), transport.stopped.cancelled()).await.expect("the supervisor ends in 30 s");
+        let refused = transport.send(Value::Null, Liveness::unary(Duration::from_secs(60))).await.expect_err("nothing takes the message");
+        assert!(cause.reason.contains('7'), "{}", cause.reason);
+        assert_eq!(refused.to_string(), cause.reason);
     }
 
     /// The leader of a tree is seen to exit before it is reaped: its zombie still holds the group id while the group is
