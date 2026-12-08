@@ -304,7 +304,7 @@ impl SearchSessions {
             return Ok(None);
         }
         let watch_id = index_watch_id(&session.id, root_no);
-        let coverage = self.watcher.coverage(&watch_id);
+        let coverage = self.watcher.coverage_for(&watch_id, include_ignored);
         {
             let mut current = slot.current.lock().expect("index state");
             if let Some((built_under, index)) = &*current
@@ -319,7 +319,7 @@ impl SearchSessions {
             return Ok(None);
         }
         let index = Arc::new(Index { files, pending, beyond: Mutex::new(None) });
-        if let (Some(before), Some(after)) = (coverage, self.watcher.coverage(&watch_id))
+        if let (Some(before), Some(after)) = (coverage, self.watcher.coverage_for(&watch_id, include_ignored))
             && Arc::ptr_eq(&before, &after)
         {
             *slot.current.lock().expect("index state") = Some((before, index.clone()));
@@ -823,6 +823,52 @@ mod tests {
         next_source.detach(sub2);
         assert!(!sessions.sessions.lock().unwrap().contains_key("s-reuse"));
         assert_eq!(sessions.index_count(), 0);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn ignored_folder_noise_does_not_invalidate_non_ignored_search_index_but_invalidates_include_ignored() {
+        let (_dir, root, sessions, config) = walk_fixture();
+        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        let mut ignored_cfg = config.clone();
+        ignored_cfg.include_ignored = true;
+
+        sessions.start("normal", config).unwrap();
+        sessions.start("all", ignored_cfg).unwrap();
+        let normal = session_of(&sessions, "normal");
+        let all = session_of(&sessions, "all");
+
+        let normal_before = sessions.index_for(&normal, 0, 0, &root).await.unwrap().unwrap();
+        let all_before = sessions.index_for(&all, 0, 0, &root).await.unwrap().unwrap();
+
+        // Gitignored `target/` and `node_modules/` churn leaves the non-ignored index intact while invalidating include_ignored.
+        crate::watcher::queue_test_change(&sessions.watcher, root.join("target/debug/foo.o"));
+        crate::watcher::queue_test_change(&sessions.watcher, root.join("node_modules/pkg/index.js"));
+        let normal_after_noise = sessions.index_for(&normal, 0, 0, &root).await.unwrap().unwrap();
+        let all_after_noise = sessions.index_for(&all, 0, 0, &root).await.unwrap().unwrap();
+        assert!(Arc::ptr_eq(&normal_before, &normal_after_noise), "non-ignored index must stay cached across ignored noise churn");
+        assert!(!Arc::ptr_eq(&all_before, &all_after_noise), "include_ignored index must rebuild on noise churn");
+
+        // A file under a non-ignored directory (`build/installer.nsh`) invalidates the non-ignored index.
+        crate::watcher::queue_test_change(&sessions.watcher, root.join("build/installer.nsh"));
+        let normal_after_build = sessions.index_for(&normal, 0, 0, &root).await.unwrap().unwrap();
+        assert!(!Arc::ptr_eq(&normal_after_noise, &normal_after_build), "non-ignored build/installer.nsh must invalidate non-ignored index");
+
+        // Editing nested `build/.gitignore` or root `.gitignore` invalidates the non-ignored index and cached matcher.
+        crate::watcher::queue_test_change(&sessions.watcher, root.join("build/.gitignore"));
+        let normal_after_nested_gitignore = sessions.index_for(&normal, 0, 0, &root).await.unwrap().unwrap();
+        assert!(!Arc::ptr_eq(&normal_after_build, &normal_after_nested_gitignore), "build/.gitignore change must invalidate non-ignored index");
+
+        std::fs::write(root.join(".gitignore"), "").unwrap();
+        crate::watcher::queue_test_change(&sessions.watcher, root.join(".gitignore"));
+        let normal_after_gitignore = sessions.index_for(&normal, 0, 0, &root).await.unwrap().unwrap();
+        assert!(!Arc::ptr_eq(&normal_after_nested_gitignore, &normal_after_gitignore), ".gitignore change must invalidate non-ignored index");
+
+        crate::watcher::queue_test_change(&sessions.watcher, root.join("target/debug/foo.o"));
+        let normal_after_unignored_target = sessions.index_for(&normal, 0, 0, &root).await.unwrap().unwrap();
+        assert!(!Arc::ptr_eq(&normal_after_gitignore, &normal_after_unignored_target), "unignored target/ must invalidate after .gitignore edit");
+
+        sessions.stop("normal");
+        sessions.stop("all");
     }
 }
 

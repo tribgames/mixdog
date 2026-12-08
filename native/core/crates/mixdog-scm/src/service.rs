@@ -3,6 +3,7 @@
 //! object is registered under all three slots.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -122,6 +123,9 @@ struct GitWatch {
     /// call, changed only under the service's `watches` lock: at least one while the watch is in the service's map, and none once
     /// its last unwatch took it out.
     holders: Mutex<Vec<Holder>>,
+    /// Cached per-repo `.gitignore` + `.git/info/exclude` matcher and tracked-but-ignored index paths,
+    /// rebuilt after ignore-file, index, or overflow events.
+    watch_filter: Mutex<Option<GitWatchFilter>>,
 }
 
 impl GitWatch {
@@ -201,8 +205,186 @@ impl mixdog_workspace::release::FolderRelease for GitWatchRelease {
     }
 }
 
-impl ChangeSink for GitWatchSink {
-    fn changed(&self, watch_id: &str, _paths: Vec<String>, kind: FolderChange) {
+struct GitWatchFilter {
+    matcher: mixdog_workspace::watch::RootIgnoreMatcher,
+    /// False when the Git index could not be inspected; worktree events are never suppressed when false.
+    index_known: bool,
+    /// Tracked index entries (and their ancestor directories) that also match ignore rules:
+    /// edits to these still change `git status` and must never be dropped.
+    tracked_ignored: HashSet<String>,
+    tracked_ignored_dirs: HashSet<String>,
+}
+
+fn normalized_rel_key(rel: &std::path::Path) -> Option<String> {
+    let mut parts = Vec::new();
+    for component in rel.components() {
+        match component {
+            std::path::Component::Normal(part) => parts.push(part.to_str()?),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts.join("/");
+    Some(if cfg!(windows) { joined.to_ascii_lowercase() } else { joined })
+}
+
+impl GitWatchFilter {
+    fn build(root: &std::path::Path, common_dir: &std::path::Path) -> Self {
+        let matcher = mixdog_workspace::watch::RootIgnoreMatcher::for_git(root, Some(common_dir));
+        let mut tracked_ignored = HashSet::new();
+        let mut tracked_ignored_dirs = HashSet::new();
+        let index_known = match gix::open_opts(root, gix::open::Options::isolated()).ok().and_then(|repo| repo.index_or_empty().ok()) {
+            Some(index) => {
+                let mut all_utf8 = true;
+                for entry in index.entries() {
+                    let rel_bstr = entry.path(&index);
+                    let Ok(rel_str) = std::str::from_utf8(rel_bstr.as_ref()) else {
+                        all_utf8 = false;
+                        break;
+                    };
+                    let rel_path = std::path::Path::new(rel_str);
+                    if matcher.is_ignored(rel_path, false) {
+                        if let Some(key) = normalized_rel_key(rel_path) {
+                            let mut cur = key.as_str();
+                            while let Some((parent, _)) = cur.rsplit_once('/') {
+                                tracked_ignored_dirs.insert(parent.to_owned());
+                                cur = parent;
+                            }
+                            tracked_ignored.insert(key);
+                        } else {
+                            all_utf8 = false;
+                            break;
+                        }
+                    }
+                }
+                all_utf8
+            }
+            None => false,
+        };
+        Self { matcher, index_known, tracked_ignored, tracked_ignored_dirs }
+    }
+
+    fn is_worktree_path_relevant(&self, rel: &std::path::Path) -> bool {
+        if !self.index_known {
+            return true;
+        }
+        if !self.matcher.is_ignored(rel, false) {
+            return true;
+        }
+        let Some(key) = normalized_rel_key(rel) else {
+            return true;
+        };
+        self.tracked_ignored.contains(&key) || self.tracked_ignored_dirs.contains(&key)
+    }
+}
+
+fn relative_under(root: &std::path::Path, path: &std::path::Path) -> Option<PathBuf> {
+    mixdog_workspace::pathguard::is_within(root, path).then(|| path.components().skip(root.components().count()).collect())
+}
+
+fn relative_under_git_dir(path: &std::path::Path, root: Option<&std::path::Path>, common_dir: &std::path::Path) -> Option<PathBuf> {
+    if let Some(rel) = relative_under(common_dir, path) {
+        return Some(rel);
+    }
+    if let Some(root) = root {
+        let dot_git = root.join(".git");
+        if let Some(rel) = relative_under(&dot_git, path) {
+            return Some(rel);
+        }
+    }
+    let components: Vec<_> = path.components().collect();
+    let dot_git_pos = components.iter().rposition(|component| {
+        matches!(
+            component,
+            std::path::Component::Normal(name) if name.to_str().is_some_and(|s| if cfg!(windows) { s.eq_ignore_ascii_case(".git") } else { s == ".git" })
+        )
+    })?;
+    Some(components[dot_git_pos + 1..].iter().collect())
+}
+
+fn is_relevant_git_watch_batch(
+    root: Option<&std::path::Path>,
+    common_dir: &std::path::Path,
+    cache: &Mutex<Option<GitWatchFilter>>,
+    paths: &[String],
+    kind: FolderChange,
+) -> bool {
+    match kind {
+        FolderChange::Overflow => {
+            *cache.lock().expect("watch_filter") = None;
+            true
+        }
+        FolderChange::Git => {
+            if paths.is_empty() {
+                *cache.lock().expect("watch_filter") = None;
+                return true;
+            }
+            let mut invalidate = false;
+            let mut relevant = false;
+            for path in paths {
+                let p = std::path::Path::new(path);
+                match relative_under_git_dir(p, root, common_dir) {
+                    None => {
+                        invalidate = true;
+                        relevant = true;
+                    }
+                    Some(rel) => {
+                        if mixdog_workspace::watch::is_git_ignore_rule_path(&rel) || mixdog_workspace::watch::is_git_index_path(&rel) {
+                            invalidate = true;
+                            relevant = true;
+                        } else if mixdog_workspace::watch::git_event_delivered(&rel) {
+                            relevant = true;
+                        }
+                    }
+                }
+            }
+            if invalidate {
+                *cache.lock().expect("watch_filter") = None;
+            }
+            relevant
+        }
+        FolderChange::Modified | FolderChange::Removed | FolderChange::Renamed => {
+            if paths.is_empty() {
+                *cache.lock().expect("watch_filter") = None;
+                return true;
+            }
+            let mut invalidate = false;
+            let mut relevant = false;
+            let mut candidates = Vec::new();
+            for path in paths {
+                let p = std::path::Path::new(path);
+                let Some(rel) = root.and_then(|root| relative_under(root, p)) else {
+                    relevant = true;
+                    continue;
+                };
+                if mixdog_workspace::watch::is_gitignore_file(&rel) {
+                    invalidate = true;
+                    relevant = true;
+                } else {
+                    candidates.push(rel);
+                }
+            }
+            if invalidate {
+                *cache.lock().expect("watch_filter") = None;
+            }
+            if relevant {
+                return true;
+            }
+            let Some(root) = root else {
+                return true;
+            };
+            let mut guard = cache.lock().expect("watch_filter");
+            let filter = guard.get_or_insert_with(|| GitWatchFilter::build(root, common_dir));
+            candidates.iter().any(|rel| filter.is_worktree_path_relevant(rel))
+        }
+    }
+}
+
+impl GitWatchSink {
+    fn handle(&self, watch_id: &str, paths: &[String], kind: FolderChange) {
         let Some((_, key)) = watch_id.strip_prefix(FOLDER_WATCH_PREFIX).and_then(|rest| rest.split_once(':')) else {
             return;
         };
@@ -211,13 +393,26 @@ impl ChangeSink for GitWatchSink {
         };
         // A batch of a folder watch still being ended is not the current watch's; one of a watch still being made (its snapshot
         // is not read yet) is kept, for the watch to read again once it is made.
-        let current = service.watches.lock().expect("watches").get(key).filter(|watch| watch.folder == watch_id).map(|watch| watch.repo.clone());
-        let repo = current.or_else(|| {
-            service.opening.lock().expect("opening").get_mut(watch_id).map(|(repo, seen)| {
-                *seen = true;
-                repo.clone()
-            })
-        });
+        let current = service.watches.lock().expect("watches").get(key).filter(|watch| watch.folder == watch_id).cloned();
+        let repo = match current {
+            Some(watch) => {
+                if !is_relevant_git_watch_batch(Some(&watch.root), watch.repo.common_dir.as_path(), &watch.watch_filter, paths, kind) {
+                    return;
+                }
+                Some(watch.repo.clone())
+            }
+            None => {
+                let mut opening = service.opening.lock().expect("opening");
+                opening.get_mut(watch_id).and_then(|(repo, seen)| {
+                    let temp_cache = Mutex::new(None);
+                    if !is_relevant_git_watch_batch(repo.work_tree.as_ref().map(|tree| tree.as_path()), repo.common_dir.as_path(), &temp_cache, paths, kind) {
+                        return None;
+                    }
+                    *seen = true;
+                    Some(repo.clone())
+                })
+            }
+        };
         let evidence = match kind {
             FolderChange::Git => RepoEvidence::GitDir,
             FolderChange::Overflow => RepoEvidence::Overflow,
@@ -226,6 +421,20 @@ impl ChangeSink for GitWatchSink {
         if let Some(repo) = repo {
             service.evidence(&repo, evidence);
         }
+    }
+}
+
+impl ChangeSink for GitWatchSink {
+    fn changed(&self, watch_id: &str, paths: Vec<String>, kind: FolderChange) {
+        self.handle(watch_id, &paths, kind);
+    }
+
+    fn accepts(&self, watch_id: &str) -> bool {
+        watch_id.starts_with(FOLDER_WATCH_PREFIX)
+    }
+
+    fn changed_shared(&self, watch_id: &str, paths: &Arc<[String]>, kind: FolderChange) {
+        self.handle(watch_id, paths, kind);
     }
 }
 
@@ -465,6 +674,7 @@ mod watch_tests {
             running: AtomicBool::new(false),
             paced: Mutex::new(None),
             holders: Mutex::new(Vec::new()),
+            watch_filter: Mutex::new(None),
         })
     }
 
@@ -495,6 +705,88 @@ mod watch_tests {
         assert_eq!(*watch.holders.lock().unwrap(), vec![one], "an unwatch by another connection still counts, as Node's count does");
         watch.unlisten(one);
         assert!(watch.ended());
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "test fixture writes ignore files and index under tempdir")]
+    fn git_watch_batch_filter_skips_build_and_object_noise_but_keeps_git_and_worktree_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let common_dir = root.join(".git");
+        std::fs::create_dir_all(common_dir.join("info")).unwrap();
+        std::fs::create_dir_all(common_dir.join("objects")).unwrap();
+        std::fs::create_dir_all(common_dir.join("refs")).unwrap();
+        std::fs::write(common_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(root.join(".gitignore"), "target/\nnode_modules/\n*.local\n").unwrap();
+        std::fs::write(common_dir.join("info/exclude"), "local-only/\n").unwrap();
+
+        // Track `config.local` in the Git index even though `*.local` is in `.gitignore`.
+        let mut state = gix::index::State::new(gix::hash::Kind::Sha1);
+        state.dangerously_push_entry(
+            gix::index::entry::Stat::default(),
+            gix::hash::ObjectId::empty_blob(gix::hash::Kind::Sha1),
+            gix::index::entry::Flags::empty(),
+            gix::index::entry::Mode::FILE,
+            gix::bstr::BStr::new(b"config.local"),
+        );
+        state.sort_entries();
+        let mut idx = gix::index::File::from_state(state, common_dir.join("index"));
+        idx.write(gix::index::write::Options::default()).unwrap();
+
+        let cache = Mutex::new(None);
+        let paths = |items: &[&str]| items.iter().map(|rel| root.join(rel).to_string_lossy().into_owned()).collect::<Vec<_>>();
+
+        // Project-ignored build/dependency artifacts and `.git/` internal churn do not trigger rescans.
+        assert!(!is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["target/debug/foo.o"]), FolderChange::Modified));
+        assert!(!is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["node_modules/pkg/index.js"]), FolderChange::Modified));
+        assert!(!is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["local-only/out.bin"]), FolderChange::Modified));
+        assert!(!is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["untracked.local"]), FolderChange::Modified));
+        assert!(!is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&[".git/objects/ab/cd"]), FolderChange::Git));
+        assert!(!is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&[".git/logs/HEAD"]), FolderChange::Git));
+        assert!(!is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&[".git/COMMIT_EDITMSG"]), FolderChange::Git));
+
+        // Tracked files that also match ignore rules still change `git status` and must pass.
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["config.local"]), FolderChange::Modified));
+
+        // Trackable files under directories NOT in `.gitignore` (e.g. `build/installer.nsh`) pass.
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["build/installer.nsh"]), FolderChange::Modified));
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["apps/desktop/build/installer.nsh"]), FolderChange::Modified));
+
+        // Git metadata (including reftables), normal work-tree edits, mixed batches, and overflow still trigger.
+        for git_path in [
+            ".git/HEAD",
+            ".git/refs/heads/main",
+            ".git/reftable/tables.list",
+            ".git/index",
+            ".git/packed-refs",
+            ".git/info/exclude",
+            ".git/MERGE_HEAD",
+            ".git/REBASE_HEAD",
+            ".git/CHERRY_PICK_HEAD",
+            ".git/REVERT_HEAD",
+        ] {
+            assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&[git_path]), FolderChange::Git), "expected {git_path} to pass");
+        }
+        assert!(cache.lock().unwrap().is_none(), ".git/index or info/exclude must invalidate cached filter");
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["src/main.rs"]), FolderChange::Modified));
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["target/debug/foo.o", "src/lib.rs"]), FolderChange::Modified));
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &[], FolderChange::Overflow));
+
+        // Editing nested `build/.gitignore` or root `.gitignore` triggers and invalidates the cached filter.
+        assert!(!is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["target/debug/foo.o"]), FolderChange::Modified));
+        assert!(cache.lock().unwrap().is_some());
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["build/.gitignore"]), FolderChange::Modified));
+        assert!(cache.lock().unwrap().is_none(), "build/.gitignore edit must invalidate cached filter");
+
+        assert!(!is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["target/debug/foo.o"]), FolderChange::Modified));
+        std::fs::write(root.join(".gitignore"), "").unwrap();
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["src/lib.rs", ".gitignore"]), FolderChange::Modified));
+        assert!(cache.lock().unwrap().is_none(), "mixed batch with .gitignore must invalidate cached filter");
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["target/debug/foo.o"]), FolderChange::Modified));
+
+        let sink = GitWatchSink::default();
+        assert!(sink.accepts("scm.git:1:repo"));
+        assert!(!sink.accepts("mcp.bridge:1"));
     }
 }
 
@@ -666,6 +958,7 @@ impl ScmService {
                     running: AtomicBool::new(false),
                     paced: Mutex::new(None),
                     holders: Mutex::new(Vec::new()),
+                    watch_filter: Mutex::new(None),
                 });
                 // The snapshot is the watch's first read (the scheduler's run on `resume`): evidence right after it waits out
                 // the gap too.

@@ -239,6 +239,10 @@ impl FileListStore {
     pub(super) fn release_caches(&self) {
         persist_file_list_snapshot(&self.ready);
         persist_content_signature_cache();
+        self.clear_in_memory_caches();
+    }
+
+    pub(super) fn clear_in_memory_caches(&self) {
         lock_recover(&self.ready).clear();
         lock_recover(&self.fuzzy).clear();
         lock_recover(&self.generations).clear();
@@ -250,6 +254,7 @@ impl FileListStore {
         for shard in raw_content_signature_cache() {
             lock_recover(shard).clear();
         }
+        clear_file_metadata_cache();
         // Re-arm the loader so the next search reads the snapshot just
         // persisted rather than rebuilding every signature from scratch.
         CONTENT_SIGNATURE_CACHE_LOADED.store(false, Ordering::Release);

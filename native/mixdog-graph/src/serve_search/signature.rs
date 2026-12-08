@@ -75,6 +75,7 @@ pub(super) static CONTENT_SIGNATURE_CACHE_LOADED: AtomicBool = AtomicBool::new(f
 pub(super) static CONTENT_SIGNATURE_CACHE_LOAD: Mutex<()> = Mutex::new(());
 pub(super) static CONTENT_SIGNATURE_CACHE_DIRTY: AtomicUsize = AtomicUsize::new(0);
 pub(super) static CONTENT_SIGNATURE_CACHE_PERSISTING: AtomicBool = AtomicBool::new(false);
+pub(super) const FILE_METADATA_CACHE_MAX_PER_SHARD: usize = 1_024;
 pub(super) static FILE_METADATA_CACHE: OnceLock<[Mutex<HashMap<PathBuf, FileMetadataEntry>>; CONTENT_SIGNATURE_CACHE_SHARDS]> = OnceLock::new();
 pub(super) static TRUSTED_USN_VOLUMES: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
 pub(super) static TRUSTED_WATCH_ROOTS: OnceLock<RwLock<HashSet<PathBuf>>> = OnceLock::new();
@@ -310,6 +311,29 @@ pub(super) fn file_metadata_cache() -> &'static [Mutex<HashMap<PathBuf, FileMeta
     FILE_METADATA_CACHE.get_or_init(|| std::array::from_fn(|_| Mutex::new(HashMap::new())))
 }
 
+pub(super) fn clear_file_metadata_cache() {
+    if let Some(shards) = FILE_METADATA_CACHE.get() {
+        for shard in shards {
+            let mut cache = lock_recover(shard);
+            cache.clear();
+            cache.shrink_to_fit();
+        }
+    }
+}
+
+pub(super) fn insert_file_metadata_entry(shard: usize, path: PathBuf, entry: FileMetadataEntry) {
+    let mut cache = lock_recover(&file_metadata_cache()[shard]);
+    if !cache.contains_key(&path) {
+        while cache.len() >= FILE_METADATA_CACHE_MAX_PER_SHARD {
+            let Some(evict) = cache.keys().next().cloned() else {
+                break;
+            };
+            cache.remove(&evict);
+        }
+    }
+    cache.insert(path, entry);
+}
+
 pub(super) fn trusted_usn_volumes() -> &'static Mutex<HashSet<u32>> {
     TRUSTED_USN_VOLUMES.get_or_init(|| Mutex::new(HashSet::new()))
 }
@@ -483,7 +507,7 @@ pub(super) fn file_mtime_ms(path: &Path, trust: &TrustSnapshot) -> Option<u128> 
     }
     let entry = FileMetadataEntry { size: metadata.len(), modified_ns, mtime_ms: modified_ns / 1_000_000, identity };
     let mtime_ms = entry.mtime_ms;
-    lock_recover(&file_metadata_cache()[shard]).insert(path.to_path_buf(), entry);
+    insert_file_metadata_entry(shard, path.to_path_buf(), entry);
     Some(mtime_ms)
 }
 

@@ -33,7 +33,12 @@ use crate::error::WsResult;
 use crate::pathguard::comparable;
 use crate::pathguard::is_within;
 use crate::watch::BATCH_WINDOW_MS;
+use crate::watch::RootIgnoreMatcher;
 use crate::watch::git_event_delivered;
+use crate::watch::is_dot_git_ignore_rule_path;
+use crate::watch::is_git_ignore_rule_path;
+use crate::watch::is_ignore_control_file;
+use crate::watch::is_search_pruned_path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ChangeKind {
@@ -60,6 +65,20 @@ impl ChangeKind {
 /// not block.
 pub trait ChangeSink: Send + Sync + 'static {
     fn changed(&self, watch_id: &str, paths: Vec<String>, kind: ChangeKind);
+
+    /// Whether this sink handles `watch_id`. Returning `false` allows fan-out sinks to skip cloning
+    /// `paths` for watch owners that did not register `watch_id`.
+    fn accepts(&self, _watch_id: &str) -> bool {
+        true
+    }
+
+    /// Receives a shared path slice. Sinks that only inspect paths or share the `Arc` can override
+    /// this to avoid cloning `Vec<String>` during fan-out.
+    fn changed_shared(&self, watch_id: &str, paths: &Arc<[String]>, kind: ChangeKind) {
+        if self.accepts(watch_id) {
+            self.changed(watch_id, paths.to_vec(), kind);
+        }
+    }
 }
 
 enum Message {
@@ -171,6 +190,8 @@ struct OsPath {
     recursive_refs: usize,
     direct_refs: usize,
     coverage: Option<Arc<()>>,
+    non_ignored_coverage: Option<Arc<()>>,
+    ignore_matcher: Option<RootIgnoreMatcher>,
 }
 
 /// What a test's backend was asked.
@@ -233,6 +254,30 @@ impl OsPath {
     /// (as ever, though it holds none) the registered path, unless that has a `.` or `..` step.
     fn give_up(&mut self) -> Option<PathBuf> {
         self.given.take().map(|(given, _)| given).or_else(|| (!crate::pathguard::has_dot_step(&self.path)).then(|| self.path.clone()))
+    }
+
+    fn arm_coverage(&mut self) {
+        self.coverage = Some(Arc::new(()));
+        self.non_ignored_coverage = Some(Arc::new(()));
+        self.ignore_matcher = None;
+    }
+
+    fn clear_coverage(&mut self) {
+        self.coverage = None;
+        self.non_ignored_coverage = None;
+        self.ignore_matcher = None;
+    }
+
+    fn bump_all_coverage(&mut self) {
+        if self.coverage.is_some() {
+            self.coverage = Some(Arc::new(()));
+        }
+    }
+
+    fn bump_non_ignored_coverage(&mut self) {
+        if self.non_ignored_coverage.is_some() {
+            self.non_ignored_coverage = Some(Arc::new(()));
+        }
     }
 }
 
@@ -418,7 +463,13 @@ impl State {
                 let opened = w.watch(given, true);
                 for entry in os.values_mut().filter(|entry| entry.given.as_ref().is_some_and(|(held, _)| held == given)) {
                     entry.given = opened.is_ok().then(|| (given.to_path_buf(), true));
-                    entry.coverage = entry.coverage.take().filter(|_| opened.is_ok()).map(|_| Arc::new(()));
+                    if opened.is_ok() {
+                        if entry.coverage.is_some() {
+                            entry.arm_coverage();
+                        }
+                    } else {
+                        entry.clear_coverage();
+                    }
                 }
                 opened.map(|()| true)
             }
@@ -428,11 +479,11 @@ impl State {
     fn apply(&mut self, path: &Path) -> WsResult<()> {
         let key = comparable(path);
         let Some(entry) = self.os.get_mut(&key) else { return Ok(()) };
-        entry.coverage = None;
+        entry.clear_coverage();
         let recursive = entry.recursive_refs > 0;
         let path = entry.path.clone();
         if self.watcher.is_none() {
-            entry.coverage = Some(Arc::new(()));
+            entry.arm_coverage();
             return Ok(());
         }
         if let Some(was) = entry.give_up() {
@@ -450,7 +501,7 @@ impl State {
             // Resolved at each open: a hold's end may reopen the watch on a folder that replaced the old one.
             entry.real = if dotted { given.clone() } else { crate::pathguard::resolved(&path) };
             entry.given = Some((given, open));
-            entry.coverage = Some(Arc::new(()));
+            entry.arm_coverage();
         }
         Ok(())
     }
@@ -465,7 +516,7 @@ impl State {
             self.os.iter().filter(|(_, entry)| root.is_none_or(|root| is_within(root, &entry.path))).map(|(key, _)| key.clone()).collect();
         for key in under {
             let Some(entry) = self.os.get_mut(&key) else { continue };
-            entry.coverage = None;
+            entry.clear_coverage();
             if let Some(was) = entry.give_up() {
                 self.close(&was);
             }
@@ -684,18 +735,33 @@ impl FolderWatcher {
 
     /// The current root revision under uninterrupted recursive coverage, shared
     /// by all subscribers. `None` means the registration cannot validate a cache.
+    #[cfg(test)]
     pub(crate) fn coverage(&self, id: &str) -> Option<Arc<()>> {
+        self.coverage_for(id, true)
+    }
+
+    /// Like [`Self::coverage`], choosing between all changes (`include_ignored = true`)
+    /// and non-ignored changes (`include_ignored = false`, which skips build/dependency/git
+    /// noise while still invalidating on ignore control files and rescans).
+    pub(crate) fn coverage_for(&self, id: &str, include_ignored: bool) -> Option<Arc<()>> {
         let state = self.lock();
         if self.pending.load(Ordering::SeqCst) != 0 {
             return None;
         }
         let sub = state.subs.get(id).filter(|sub| sub.recursive)?;
-        state.os.get(&comparable(&sub.path))?.coverage.clone()
+        let os = state.os.get(&comparable(&sub.path))?;
+        if include_ignored { os.coverage.clone() } else { os.non_ignored_coverage.clone() }
     }
 
     /// A cache can borrow an existing recursive watch, but not a direct watch
     /// or a registration whose backend has lost coverage.
     pub fn recursive_revision(&self, path: &Path) -> Option<Arc<()>> {
+        self.recursive_revision_for(path, true)
+    }
+
+    /// Like [`Self::recursive_revision`], selecting either all-changes coverage
+    /// (`include_ignored = true`) or non-ignored coverage (`include_ignored = false`).
+    pub fn recursive_revision_for(&self, path: &Path, include_ignored: bool) -> Option<Arc<()>> {
         let state = self.lock();
         if self.pending.load(Ordering::SeqCst) != 0 {
             return None;
@@ -705,7 +771,8 @@ impl FolderWatcher {
             .values()
             .filter(|sub| sub.recursive && is_within(&sub.path, path))
             .filter_map(|sub| {
-                let revision = state.os.get(&comparable(&sub.path))?.coverage.as_ref()?;
+                let os = state.os.get(&comparable(&sub.path))?;
+                let revision = if include_ignored { os.coverage.as_ref()? } else { os.non_ignored_coverage.as_ref()? };
                 let git_covered = sub
                     .git_dirs
                     .iter()
@@ -747,7 +814,10 @@ fn route(state: &mut State, event: &notify::Event, pending: &mut Pending) {
     if matches!(event.kind, EventKind::Access(_)) {
         return;
     }
-    let mut changed_roots = BTreeSet::new();
+    let mut changed_all_roots = BTreeSet::new();
+    let mut changed_non_ignored_roots = BTreeSet::new();
+    let mut invalidate_ignore_roots = BTreeSet::new();
+    let mut ignore_candidates: Vec<(PathBuf, Vec<PathBuf>, PathBuf)> = Vec::new();
     for reported in &event.paths {
         // Matched by resolved root, whatever spelling the backend named the file in; each watch takes it in its own spelling: two
         // watches may name one folder through different links.
@@ -763,14 +833,34 @@ fn route(state: &mut State, event: &notify::Event, pending: &mut Pending) {
                 (None, Some(path)) => path,
                 (None, None) => continue,
             };
-            // Cache coverage observes every change, including git events the
-            // public feed deliberately filters out.
+            // All-changes coverage observes every event, including ignored folders and git internals;
+            // non-ignored coverage evaluates the root's cached ignore rules while unconditionally
+            // pruning `.git` / `node_modules` and always invalidating on ignore control files.
             if sub.recursive {
-                changed_roots.insert(comparable(&sub.path));
+                let root_key = comparable(&sub.path);
+                changed_all_roots.insert(root_key.clone());
+                match &in_git {
+                    Some((git, _)) => {
+                        let relative = below(git, &path).unwrap_or_default();
+                        if is_git_ignore_rule_path(&relative) {
+                            invalidate_ignore_roots.insert(root_key.clone());
+                            changed_non_ignored_roots.insert(root_key);
+                        }
+                    }
+                    None => {
+                        let relative = below(&sub.path, &path).unwrap_or_default();
+                        if is_ignore_control_file(&relative) || is_dot_git_ignore_rule_path(&relative) {
+                            invalidate_ignore_roots.insert(root_key.clone());
+                            changed_non_ignored_roots.insert(root_key);
+                        } else if !is_search_pruned_path(&relative) {
+                            ignore_candidates.push((root_key, sub.git_dirs.clone(), relative));
+                        }
+                    }
+                }
             }
             let kind = if let Some((git, _)) = in_git {
-                let relative = path.strip_prefix(git).unwrap_or(Path::new(""));
-                if !git_event_delivered(relative) {
+                let relative = below(git, &path).unwrap_or_default();
+                if !git_event_delivered(&relative) {
                     continue;
                 }
                 ChangeKind::Git
@@ -782,13 +872,41 @@ fn route(state: &mut State, event: &notify::Event, pending: &mut Pending) {
             pending.entry((id.clone(), kind)).or_default().insert(path.to_string_lossy().into_owned());
         }
     }
+    for root in &invalidate_ignore_roots {
+        if let Some(os) = state.os.get_mut(root) {
+            os.ignore_matcher = None;
+        }
+    }
+    for (root_key, git_dirs, relative) in ignore_candidates {
+        if changed_non_ignored_roots.contains(&root_key) {
+            continue;
+        }
+        let Some(os) = state.os.get_mut(&root_key) else {
+            continue;
+        };
+        if os.non_ignored_coverage.is_none() {
+            continue;
+        }
+        if held(&os.path) {
+            changed_non_ignored_roots.insert(root_key);
+            continue;
+        }
+        let matcher_root = os.real.clone();
+        let matcher = os.ignore_matcher.get_or_insert_with(|| RootIgnoreMatcher::for_search(&matcher_root, &git_dirs));
+        if !matcher.is_search_noise(&relative) {
+            changed_non_ignored_roots.insert(root_key);
+        }
+    }
     // Search freshness follows the OS root, not the subscriber that owned a
     // queued batch. The subscriber can disappear before that batch is pushed.
-    for root in changed_roots {
-        if let Some(path) = state.os.get_mut(&root)
-            && path.coverage.is_some()
-        {
-            path.coverage = Some(Arc::new(()));
+    for root in changed_all_roots {
+        if let Some(path) = state.os.get_mut(&root) {
+            path.bump_all_coverage();
+        }
+    }
+    for root in changed_non_ignored_roots {
+        if let Some(path) = state.os.get_mut(&root) {
+            path.bump_non_ignored_coverage();
         }
     }
 }
@@ -815,7 +933,7 @@ impl Batcher {
             let affected: Vec<PathBuf> = event.paths.iter().flat_map(|path| state.forms(path)).collect();
             for (root, path) in &mut state.os {
                 if affected.iter().any(|affected| is_within(affected, root) || is_within(affected, &path.real)) {
-                    path.coverage = None;
+                    path.clear_coverage();
                 }
             }
         }
@@ -843,7 +961,7 @@ impl Batcher {
     /// A backend error cannot establish which registrations still cover their roots.
     fn lost(&mut self, state: &mut State, now: Instant) {
         for path in state.os.values_mut() {
-            path.coverage = None;
+            path.clear_coverage();
         }
         self.overflow(state, now);
     }
@@ -914,7 +1032,9 @@ fn run(rx: Receiver<Message>, state: Arc<Mutex<State>>, sink: Arc<dyn ChangeSink
                 if paths.iter().any(|named| awaited(Path::new(named))) {
                     WORKER_STEPS.lock().unwrap_or_else(PoisonError::into_inner).1.get_or_insert_with(Instant::now);
                 }
-                sink.changed(&id, paths.into_iter().collect(), kind);
+                if sink.accepts(&id) {
+                    sink.changed(&id, paths.into_iter().collect(), kind);
+                }
             }
         }
     }
@@ -1355,5 +1475,71 @@ mod tests {
         std::fs::write(root.join("a.txt"), "2").unwrap();
         let (_, paths, _) = rx.recv().unwrap();
         assert!(paths.iter().any(|p| p.ends_with("a.txt")));
+    }
+
+    #[test]
+    fn ignored_folder_noise_keeps_non_ignored_coverage_warm_while_control_files_and_rescans_invalidate_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::pathguard::canonical(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(root.join(".git/logs")).unwrap();
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        let watcher = recording();
+        watcher.watch("w", &root, true).unwrap();
+
+        let all_before = watcher.coverage_for("w", true).expect("all coverage");
+        let non_ignored_before = watcher.coverage_for("w", false).expect("non-ignored coverage");
+
+        // Ignored build artifacts (`target/` in `.gitignore`), `node_modules`, and `.git/` internals
+        // invalidate all-changes coverage only.
+        for noisy in [
+            root.join("target/debug/foo.o"),
+            root.join("node_modules/pkg/index.js"),
+            root.join(".git/objects/ab/cd"),
+            root.join(".git/logs/HEAD"),
+            root.join(".git/COMMIT_EDITMSG"),
+        ] {
+            queue_test_change(&watcher, noisy);
+        }
+        let all_after_noise = watcher.coverage_for("w", true).expect("all coverage");
+        let non_ignored_after_noise = watcher.coverage_for("w", false).expect("non-ignored coverage");
+        assert!(!Arc::ptr_eq(&all_before, &all_after_noise), "all-changes coverage observes noise paths");
+        assert!(Arc::ptr_eq(&non_ignored_before, &non_ignored_after_noise), "non-ignored coverage ignores gitignored and pruned paths");
+        assert!(Arc::ptr_eq(&non_ignored_before, &watcher.recursive_revision_for(&root, false).unwrap()));
+
+        // Trackable directories NOT in `.gitignore` (e.g. `build/installer.nsh`) and ignore control
+        // files anywhere in the tree invalidate non-ignored coverage.
+        let mut current = non_ignored_after_noise;
+        for relevant in [
+            root.join("build/installer.nsh"),
+            root.join("apps/desktop/build/installer.nsh"),
+            root.join("build/.gitignore"),
+            root.join(".ignore"),
+            root.join(".rgignore"),
+            root.join(".git/info/exclude"),
+            root.join("src/lib.rs"),
+        ] {
+            queue_test_change(&watcher, relevant.clone());
+            let next = watcher.coverage_for("w", false).expect("covered");
+            assert!(!Arc::ptr_eq(&current, &next), "expected {} to invalidate non-ignored coverage", relevant.display());
+            current = next;
+        }
+
+        // Editing `.gitignore` invalidates both the cached matcher and non-ignored coverage, so a
+        // previously ignored directory (`target/`) now invalidates non-ignored coverage too.
+        std::fs::write(root.join(".gitignore"), "").unwrap();
+        queue_test_change(&watcher, root.join(".gitignore"));
+        let after_gitignore = watcher.coverage_for("w", false).expect("covered");
+        assert!(!Arc::ptr_eq(&current, &after_gitignore), ".gitignore change must invalidate non-ignored coverage");
+        queue_test_change(&watcher, root.join("target/debug/foo.o"));
+        let after_unignored_target = watcher.coverage_for("w", false).expect("covered");
+        assert!(!Arc::ptr_eq(&after_gitignore, &after_unignored_target), "rebuilt matcher must stop ignoring target/ after .gitignore edit");
+
+        // A pathless rescan revokes both coverage revisions and clears the cached matcher.
+        let rescan = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        Batcher::default().event(&mut watcher.lock(), &rescan, Instant::now());
+        assert!(watcher.coverage_for("w", true).is_none());
+        assert!(watcher.coverage_for("w", false).is_none());
     }
 }

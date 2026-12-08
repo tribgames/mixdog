@@ -122,3 +122,38 @@ fn signature_entry_writer_round_trips_trusted_entries_and_skips_untrusted_ones()
     assert!(!write_signature_entry(&mut skipped, path, &entry, &HashSet::from([8])).unwrap());
     assert!(skipped.is_empty());
 }
+
+static FILE_METADATA_CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[test]
+fn file_metadata_cache_caps_entries_per_shard() {
+    let _guard = lock_recover(&FILE_METADATA_CACHE_TEST_LOCK);
+    let shard = 0usize;
+    let total = FILE_METADATA_CACHE_MAX_PER_SHARD + 64;
+    let mut inserted = Vec::with_capacity(total);
+    for i in 0..total {
+        let path = PathBuf::from(format!("mixdog-meta-cap-{i}"));
+        insert_file_metadata_entry(shard, path.clone(), FileMetadataEntry { size: i as u64, modified_ns: i as u128, mtime_ms: i as u128, identity: None });
+        inserted.push(path);
+    }
+    let len = lock_recover(&file_metadata_cache()[shard]).len();
+    assert_eq!(len, FILE_METADATA_CACHE_MAX_PER_SHARD);
+    let mut cache = lock_recover(&file_metadata_cache()[shard]);
+    for path in inserted {
+        cache.remove(&path);
+    }
+}
+
+#[test]
+fn release_caches_clears_file_metadata_cache() {
+    let _guard = lock_recover(&FILE_METADATA_CACHE_TEST_LOCK);
+    let path = PathBuf::from("mixdog-release-caches-meta-test");
+    let shard = content_signature_shard(&path);
+    insert_file_metadata_entry(shard, path.clone(), FileMetadataEntry { size: 7, modified_ns: 7_000_000, mtime_ms: 7, identity: None });
+    assert!(lock_recover(&file_metadata_cache()[shard]).contains_key(&path));
+
+    let store = FileListStore::new();
+    store.clear_in_memory_caches();
+
+    assert!(!lock_recover(&file_metadata_cache()[shard]).contains_key(&path));
+}
