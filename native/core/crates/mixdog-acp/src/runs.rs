@@ -1521,13 +1521,14 @@ async fn begin(
         // a summary that failed, or one the turn was stopped before sending, is handed over by the next turn and the
         // agent never goes on blind.
         let automatic = compacted.is_some();
+        let mut summarized = false;
         let handed = match compacted {
             // The automatic compaction above made the summary and told of it.
             Some(summary) => Ok(Some(summary)),
             // The summary is the session's compaction too: the spinner shows it as one while it is made.
             None => {
-                let summarizes = conversation.hand_over_summarizes();
-                if summarizes {
+                summarized = conversation.hand_over_summarizes();
+                if summarized {
                     let _ = surface.stage("compacting").await;
                 }
                 let handed = tokio::select! {
@@ -1539,7 +1540,7 @@ async fn begin(
                     }
                     handed = conversation.hand_over() => handed,
                 };
-                if summarizes {
+                if summarized {
                     let _ = surface.stage("requesting").await;
                 }
                 handed
@@ -1548,8 +1549,9 @@ async fn begin(
         match handed {
             Ok(Some(summary)) => {
                 // An automatic compaction shows as a provider's does, by the divider of what it stored;
-                // a fresh hand-over emits no notice, only a restarted session that could not be reopened does.
-                if !automatic && session.restarted {
+                // a first-time hand-over or standing-summary delivery emits no notice, while replacing an
+                // earlier ACP session with a freshly summarized one tells the user why.
+                if !automatic && (session.restarted || (stored.is_some() && summarized)) {
                     let notice = format!("{} could not reopen its earlier session: the conversation above was summarized for the new one.", preset.label);
                     let payload = mixdog_agent::env::NoticePayload::new("acp-session-reopened-summarized").param("agent", preset.label.as_str());
                     let _ = surface.coded_notice(notice, false, payload).await;

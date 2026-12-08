@@ -8400,7 +8400,8 @@ async fn reply_close_terminal_write_error_fails_turn_instead_of_completing() {
 }
 
 /// Reusing an in-process ACP session checks the rules digest so changed rules force a fresh `session/new` (never
-/// resuming the stale stored session) and apply the new rules cleanly.
+/// resuming the stale stored session), apply the new rules cleanly, and emit the reopen-summary notice when
+/// replacing the earlier ACP session summarizes the conversation (#527).
 #[tokio::test]
 async fn reused_session_with_changed_rules_digest_reopens_and_applies_new_rules() {
     let world = World::new(&[]);
@@ -8419,10 +8420,12 @@ async fn reused_session_with_changed_rules_digest_reopens_and_applies_new_rules(
     )
     .await;
     assert!(matches!(end1, TurnEnd::Completed { .. }), "{end1:?}");
+    assert!(first_surface.notices().is_empty(), "first turn emits no replacement notice: {:?}", first_surface.notices());
     let first_session = world.agents.running(&thread()).expect("running session").clone();
     let stored_v1 = Stored { session_id: first_session.session_id.clone(), prompt: first_session.prompt.clone() };
 
     let second_surface = Surface::default();
+    let turns = Turns { summary: Some(Ok("## User\nearlier talk")), ..Turns::default() };
     let end2 = within(
         "changed rules turn",
         world.serve_with(
@@ -8432,13 +8435,19 @@ async fn reused_session_with_changed_rules_digest_reopens_and_applies_new_rules(
             Some("RULES-V2"),
             "default",
             CancellationToken::new(),
-            Turns::default(),
+            turns,
         ),
     )
     .await;
     let text2 = completed_text(&end2);
     assert!(text2.contains("resumed=false"), "changed rules must open a fresh session, not resume the stale one: {text2}");
     assert!(text2.contains("append=RULES-V2"), "fresh session must apply the new rules: {text2}");
+    assert!(text2.contains("## User\nearlier talk"), "fresh session must receive the handover summary: {text2}");
+    assert_eq!(
+        second_surface.notices(),
+        ["Antigravity could not reopen its earlier session: the conversation above was summarized for the new one."],
+        "replacing an earlier ACP session with a handover summary must notify the user"
+    );
     assert_eq!(world.logged("session/resume"), 0, "stale session must not be resumed: {:?}", world.log());
     let second_session = world.agents.running(&thread()).expect("fresh session");
     assert_ne!(second_session.prompt, first_session.prompt);
