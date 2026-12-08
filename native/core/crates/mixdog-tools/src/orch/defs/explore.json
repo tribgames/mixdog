@@ -1,7 +1,7 @@
 {
   "name": "explore",
   "title": "Explore",
-  "description": "Parallel read-only explorers outside context (~25s, unverified; known file/name→grep/read); path:line evidence. Ask where, not how/why. For searches one batch can't cover. 120s/10 rounds each, 24k chars shared. Final results returned.",
+  "description": "Parallel read-only explorers outside your context; return unverified path:line evidence (~25s typical; max 120s/10 rounds each; 24k chars total). Ask where, not how/why; for searches one batch can't cover. Known file or name: grep/read.",
   "annotations": {
     "title": "Explore",
     "readOnlyHint": true,

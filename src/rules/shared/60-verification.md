@@ -10,10 +10,10 @@
 - Heavy runs go in sequence; read full logs,
   reuse valid passes, never reread an unchanged write to confirm it.
 - Fix a failure the request covers or your change caused at its cause and
-  report unrelated ones;
-  rerun only after a change that addresses the cause. A transient error gets
-  one retry; never pass a check by a longer timeout, a sleep or a skip.
-  Unexpected result: first confirm the check sees the live artifact, not a
+  report unrelated ones; rerun only after a change that addresses the cause.
+  A transient error gets one retry; never pass a check by a longer timeout, a
+  sleep or a skip.
+- Unexpected result: first confirm the check sees the live artifact, not a
   cache. When a fix does not hold, diagnose again from the evidence and take
   a different route; stop only when the cause stays unknown, and report what
   you ruled out and what would settle it.

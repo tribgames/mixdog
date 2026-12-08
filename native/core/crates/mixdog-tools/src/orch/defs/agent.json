@@ -9,7 +9,7 @@
     "openWorldHint": true,
     "agentHidden": false
   },
-  "description": "Scoped background agents: start→task_id, queued→target+depth. One tag/scope; distinct tags only for independent scopes. Never mint a new tag on expiry/loss — same-tag spawn continues/resumes/respawns (close first for fresh). isolation=\"worktree\" uses a copy until integrated. status: progress; read: missed notice; wait: task. send resumes idle; close/cancel/cleanup closes. No heartbeat spawn/send.",
+  "description": "Scoped background agents. First spawn: {\"type\":\"spawn\",\"agent\":\"<role-id>\",\"prompt\":\"<brief>\"}. spawn/send returns task_id (or queued target+depth). One tag/scope; never mint a new tag on expiry/loss (same-tag spawn resumes/respawns; close first for fresh). isolation=\"worktree\" uses a copy until integrated. status: progress; read: missed notice; wait: task tool. send resumes idle; close/cancel/cleanup closes. No heartbeat spawn/send.",
   "inputSchema": {
     "type": "object",
     "properties": {

@@ -37,7 +37,7 @@
           "new",
           "tail"
         ],
-        "description": "read/wait only. Default new; tail re-reads recent output without advancing cursor. Up to 6,000 chars shared across stdout/stderr (64 KiB whole or 16 KiB head/tail per stream); full logs preserved."
+        "description": "read/wait only. Default new; tail re-reads recent output without advancing cursor. Up to 6,000 chars shared across stdout/stderr; full logs preserved."
       }
     },
     "required": [

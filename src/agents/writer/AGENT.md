@@ -1,6 +1,5 @@
 ---
 name: Writer
-description: Use for translation, editing, rewriting, tone alignment, and final-copy polishing.
 ---
 
 Own the final text.

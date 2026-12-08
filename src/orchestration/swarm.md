@@ -9,7 +9,7 @@ dependency.
 The mode sets how work splits; an agent's description sets its role and when
 it runs. Splitting applies to every role alike — implementation, review,
 investigation, writing — by file, module, commit range or risk area.
-If the plan has only one implementation scope, Lead executes it directly.
+If the work has only one implementation scope, Lead executes it directly.
 
 Delegation is for work whose size justifies a brief. When the brief would have
 to spell out the edits themselves — a few localized changes whose sites Lead
@@ -19,6 +19,6 @@ scopes does not change this.
 Dispatch all ready independent scopes in one response. Heavy builds and
 tests still run one at a time across agents, and a check that measures
 timing or performance gets the machine to itself.
-A new independent need goes to a new agent. Share the tree unless writers must edit the same files concurrently; Lead integrates finished isolated work, which removes the copy.
+A new independent need goes to a new agent. Share the tree unless writers must edit the same files concurrently; Lead integrates finished isolated work.
 When no available agent fits a role, Lead does that work itself
 and never changes settings to enable one.

@@ -77,5 +77,5 @@
     "required": ["questions"],
     "additionalProperties": false
   },
-  "trigger": "Ask the user 1–4 multiple-choice questions and wait; when a plan needs the user to pick between clear options, instead of listing them in chat."
+  "trigger": "Ask the user 1–4 multiple-choice questions and wait; when the user must pick between clear options, instead of listing them in chat."
 }

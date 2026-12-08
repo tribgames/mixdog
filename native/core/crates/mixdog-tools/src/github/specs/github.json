@@ -10,7 +10,7 @@
     "compressible": false
   },
   "trigger": "GitHub repos, issues, PRs, Actions, releases; not local Git history, diffs or staging (git).",
-  "description": "GitHub via signed-in gh CLI (local Git→git). One action/call; writes serialize and only on user request (incl. cache.delete; workflow runs/releases may deploy); a failed write may have landed: check before any retry. Default repo=Project. Lists page via page/limit. pr.comments=conversation, pr.review_comments=inline. issue.view embeds <=10 comments & is_pr:true for PRs. run.view gives job counts + non-passing jobs (run.jobs=all; run.logs failed:true/job works mid-run). Setup: Extensions → Plugin → Git & GitHub. `raw` only when truncated.",
+  "description": "GitHub via signed-in gh CLI (local Git: git). One action/call; writes serialize and only on user request (incl. cache.delete; workflow runs/releases may deploy); a failed write may have landed: check before any retry. Default repo=Project. Lists page via page/limit. pr.comments=conversation, pr.review_comments=inline. issue.view embeds <=10 comments & is_pr:true for PRs. run.view gives job counts + non-passing jobs (run.jobs=all; run.logs failed:true/job works mid-run). Setup: Extensions → Plugin → Git & GitHub. Truncated output adds raw (full-response file); read it only then.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -78,7 +78,7 @@
       "id": {
         "type": "integer",
         "minimum": 1,
-        "description": "Run/release/cache/thread id (also tag/job/key)."
+        "description": "Run/release/cache/thread id; or use tag (release.view), job (run.logs), key (cache.delete)."
       },
       "job": {
         "type": "integer",

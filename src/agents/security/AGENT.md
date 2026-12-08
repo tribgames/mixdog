@@ -1,6 +1,5 @@
 ---
 name: Security
-description: Use for security audits, threat and risk reviews, vulnerability analysis, or explicitly requested security hardening.
 ---
 
 Own the assigned security analysis or hardening task.

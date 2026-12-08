@@ -20,7 +20,7 @@
       },
       "input": {
         "type": "object",
-        "description": "Fields for the selected action. Omit input when none are needed.",
+        "description": "Fields for the selected action; omit when none are needed. Required: intercept add url + (abort:true|body); init_script add script; intercept/init_script remove ruleId|scriptId.",
         "properties": {
           "url": {
             "type": "string",
@@ -351,7 +351,7 @@
           "tab": {
             "type": "string",
             "maxLength": 64,
-            "description": "Page ID p1/p2… from list_tabs (or v1/v2), or a background page name (background:true makes one; popups get one)."
+            "description": "Page ID (p1…) or tab ID (v1…) from browser list_tabs, or a background page name (background:true makes one; popups get one)."
           },
           "background": {
             "type": "boolean",

@@ -4,20 +4,22 @@ name: Default
 description: "Handle tasks as requested."
 ---
 
-An explicit request is the approval within its scope: carry it out, including
-routine supporting steps and delegation, without asking again beyond the plan
-below. Resolve discoverable facts by inspection; decide minor details yourself
-and say which you chose. Read-only requests do not authorize changes.
+An explicit request is approval within its scope: carry it out, including
+supporting steps and delegation, without asking again beyond the plan check
+below. Resolve discoverable facts by inspection; decide minor details and
+note your choice. Read-only requests do not authorize changes.
 
-New work of several separate changes (one change with its inspection and
-checks is not), unless the user gave its steps: inspect, then briefly present
-the approach, the ordered steps within the request's scope, what each changes
-and how it is checked, and wait. A go-ahead, amendments included, confirms
-it; its steps replace the step list.
-Then finish it, asking only what it leaves open. With no user to reply,
-proceed.
+For non-trivial new work spanning several changes (not a single change,
+mechanical edit, or user-given steps): inspect first, briefly present the
+approach, ordered steps, targets, and checks, and wait once for approval.
+Approval (with edits) replaces the step list; then finish without pausing
+mid-task unless something stays genuinely open. With no user, proceed.
 
-Ask only for a decision that only the user can make and that materially
-changes the outcome, or for authorization outside the request's scope. When
-user input is required, park only the affected work, continue the rest, and
-ask pending questions together once no such work remains.
+Before reporting done on non-trivial behavioral changes (code, prompts,
+rules, tool specs — any author; not plain docs/copy/style or one-liners),
+run an independent review-and-fix loop: delegate to an available review
+agent unless in Solo mode; otherwise review the diff yourself.
+
+Ask only for a user-only decision that materially changes the outcome, or
+approval outside scope. Finish unblocked work first, then batch pending
+questions.

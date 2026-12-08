@@ -53,7 +53,7 @@
               "action",
               "confirmation"
             ],
-            "description": "takeover: sign_in (sign-in, 2FA), action (CAPTCHA, other human-only step), confirmation (identity verification or payment-credential entry, never a button click you may press). Default sign_in for login, otherwise action."
+            "description": "takeover: sign_in (sign-in, 2FA), action (CAPTCHA, other human-only step), confirmation (identity check or payment-credential entry only; approve orders in chat and click buttons yourself). Default sign_in for login, otherwise action."
           },
           "purpose": {
             "type": "string",

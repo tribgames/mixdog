@@ -9,7 +9,7 @@
     "openWorldHint": true,
     "compressible": true
   },
-  "description": "Run Git here, never via shell. Array runs in order, stops on error. diff for known changes, status to discover (plain status→--short --branch). 120s timeout/cmd. git diff [-- <paths>] includes untracked. Lead owns staging and commits. Lead-managed worktrees: worktree_action:list, git worktree list, and git worktree add --detach (turn-scoped read-only snapshot) work; others refused.",
+  "description": "Run Git here, never via shell. Array runs in order, stops on error. diff for known changes, status to discover (plain status runs --short --branch). 120s timeout/cmd. git diff [-- <paths>] includes untracked. Lead owns staging and commits. Lead-managed worktrees: action:worktree + worktree_action:list, git worktree list, and git worktree add --detach (turn-scoped read-only snapshot) work; others refused.",
   "inputSchema": {
     "type": "object",
     "properties": {

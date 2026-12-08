@@ -10,7 +10,7 @@
     "compressible": false,
     "compressibleLossless": true
   },
-  "description": "Parsed code graph (callers/impact match names in importers, not type-checked). symbols→outline `[export ]kind name (Lstart-end) signature`; find_symbol→decl/body; references→usages; callers/callees→locations; dependents/impact→importers/blast radius. Exact names or `Type/method`: find_symbol/references/callers/callees; keywords: symbol_search/search; text/regex→grep. Prefer over read/grep. Never pair symbols with overview.",
+  "description": "Parsed code graph (callers/impact match names in importers, not type-checked). Prefer over read/grep; text/regex: grep. Modes: symbols (outline `[export ]kind name (Lstart-end) signature`), find_symbol (decl/body), references (usages), callers/callees (locations), dependents/impact (importers/blast radius).",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -30,7 +30,7 @@
           "callers",
           "callees"
         ],
-        "description": "files for imports/dependents/related/impact/symbols or scoped overview (omit for project). symbols for find_symbol/symbol_search/search/references/callers/callees."
+        "description": "files modes: imports/dependents/related/impact/symbols, or scoped overview (omit files for project; overview takes no symbols). symbols modes: find_symbol/references/callers/callees (exact name or Type/method), symbol_search/search (keywords)."
       },
       "files": {
         "anyOf": [
@@ -58,7 +58,7 @@
             }
           }
         ],
-        "description": "Exact names, `Type/method`, or keywords. symbols mode: substring filter. Plain string splits on commas/space; use array for multi-word. Cross-multiplies with files."
+        "description": "Exact names, `Type/method`, keywords, or substring filter (symbols mode). Plain string splits on commas/space; array for multi-word. Cross-multiplies with files."
       },
       "language": {
         "type": "string",
@@ -66,7 +66,7 @@
       },
       "body": {
         "type": "boolean",
-        "description": "true: body, false: locations (find_symbol default true; references opt-in). symbols+symbols+body:true runs find_symbol."
+        "description": "true: body, false: locations (find_symbol default true; references opt-in). mode:\"symbols\" with `symbols` and body:true runs find_symbol."
       },
       "limit": {
         "type": "integer",

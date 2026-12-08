@@ -1,6 +1,6 @@
 {
   "id": "worker",
   "name": "Worker",
-  "description": "Default implementation agent: features, fixes, refactors, tests and investigations. Use when the required behaviour is clear, however large or many-filed the task.",
+  "description": "Default implementation agent: features, fixes, refactors and tests, with the investigation they need. Use when the required behaviour is clear, however large or many-filed the task.",
   "entry": "AGENT.md"
 }

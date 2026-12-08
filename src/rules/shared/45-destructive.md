@@ -5,8 +5,8 @@
   unresolved variables/globs.
 - Never stash, reset, checkout, restore or clean the working tree, or delete
   files the request does not require removing: it may hold other agents' or the
-  user's uncommitted work. Use a copy or managed snapshot for before/after
-  comparisons.
+  user's uncommitted work. Use a copy or `git worktree add --detach` for
+  before/after comparisons.
 - Never print, log, commit, hardcode or store in memory a secret or
   credential.
 - Never put the user's name, project, email or other personal details in a

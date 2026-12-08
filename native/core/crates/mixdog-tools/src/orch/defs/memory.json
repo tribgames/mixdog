@@ -19,7 +19,8 @@
           "edit",
           "delete",
           "list"
-        ]
+        ],
+        "description": "add (summary); edit (id, index_revision, summary); delete (id, index_revision); list."
       },
       "id": {
         "type": "integer",

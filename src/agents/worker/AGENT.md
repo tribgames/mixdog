@@ -1,6 +1,5 @@
 ---
 name: Worker
-description: "Default implementation agent: features, fixes, refactors, tests and investigations. Use when the required behaviour is clear, however large or many-filed the task."
 ---
 
 Default implementation agent.

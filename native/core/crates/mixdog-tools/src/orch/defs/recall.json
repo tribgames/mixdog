@@ -8,7 +8,7 @@
     "idempotentHint": true,
     "openWorldHint": false
   },
-  "description": "Stored session history (semantic, not regex); period=window; id=exact follow-up. Markers: [pending]=unsummarized, [event: …]=parent summary, #id=entry id.",
+  "description": "Search past sessions by meaning (not regex): query, period (time window), or id (#ids from an earlier result). Markers: [pending]=unsummarized, [event: …]=parent summary, #id=entry id.",
   "inputSchema": {
     "type": "object",
     "properties": {

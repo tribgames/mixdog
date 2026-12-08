@@ -27,11 +27,11 @@
       },
       "meta": {
         "type": "boolean",
-        "description": "Tab size, UTC mtime, Unix octal mode, text line count (<=2 MiB)."
+        "description": "Adds tab-separated size, UTC mtime, Unix octal mode, line count (text <=2 MiB)."
       },
       "stat_only": {
         "type": "boolean",
-        "description": "Tab size, UTC mtime, Unix octal mode (no read). Ignored if meta:true."
+        "description": "Adds tab-separated size, UTC mtime, Unix octal mode (no read). Ignored if meta:true."
       },
       "limit": {
         "type": "integer",

@@ -1,7 +1,7 @@
 {
   "name": "media",
   "title": "Mixdog Media Studio",
-  "description": "Make, edit, manage image/video/audio on signed-in Media Studio lanes; results join the gallery. Load image/video skill first. generate waits unless wait:false or deadline, then returns job and nextAction.",
+  "description": "Make, edit, manage image/video/audio on signed-in Media Studio lanes; results join the gallery. Load image/video skill first. generate waits unless wait:false; still running at the wait limit returns job and nextAction (job continues).",
   "annotations": {},
   "inputSchema": {
     "type": "object",
@@ -160,10 +160,13 @@
       },
       "limit": {
         "type": "integer",
+        "minimum": 1,
+        "maximum": 200,
         "description": "assets/jobs/boards/list(voices): page size (default 60, max 200)."
       },
       "offset": {
         "type": "integer",
+        "minimum": 0,
         "description": "assets/jobs/boards/list(voices): rows skipped."
       },
       "wait": {

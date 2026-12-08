@@ -9,7 +9,7 @@
     "openWorldHint": true,
     "compressible": true
   },
-  "description": "Run Git here, never via shell. Array runs in order, stops on error. diff for known changes, status to discover (plain status→--short --branch). 120s timeout/cmd. git diff [-- <paths>] includes untracked. include_stage_ids:true then action:stage with diff_id/change_ids (rejects stale/cross-Project; returns per-file counts). Managed worktrees only: action:worktree or git worktree add/remove/list/prune (add -b stays in place; add --detach makes turn-scoped read-only snapshot, allowed for workers; list --porcelain stays raw; move/lock/unlock/repair refused). Merge/remove only on user request.",
+  "description": "Run Git here, never via shell. Array runs in order, stops on error. diff for known changes, status to discover (plain status runs --short --branch). 120s timeout/cmd. git diff [-- <paths>] includes untracked. include_stage_ids:true then action:stage with diff_id/change_ids (rejects stale/cross-Project; returns per-file counts). Managed worktrees only: action:worktree or git worktree add/remove/list/prune (add -b stays in place; add --detach makes turn-scoped read-only snapshot, allowed for workers; list --porcelain stays raw; move/lock/unlock/repair refused). Merge/remove only on user request.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -102,11 +102,11 @@
           "leave",
           "carry"
         ],
-        "description": "enter: user answer to WORKTREE_DIRTY_CHOICE."
+        "description": "enter: user choice on dirty-tree WORKTREE_DIRTY_CHOICE error."
       },
       "confirm_large": {
         "type": "boolean",
-        "description": "enter/add: user confirmed WORKTREE_LARGE_REPO_CONFIRM."
+        "description": "enter/add: user confirmed large-repo WORKTREE_LARGE_REPO_CONFIRM prompt."
       },
       "force": {
         "type": "boolean",

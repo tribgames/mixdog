@@ -1,6 +1,6 @@
 {
   "id": "heavy-worker",
   "name": "Heavy Worker",
-  "description": "Use when the fix depends on hard reasoning: a change across interacting concurrency, lifetime or state invariants, a design choice between conflicting correctness or compatibility requirements, or a cause ordinary debugging does not narrow down.",
+  "description": "Implements fixes that need hard reasoning: interacting concurrency, lifetime or state invariants, conflicting correctness or compatibility requirements, or a cause ordinary debugging does not narrow down.",
   "entry": "AGENT.md"
 }

@@ -155,5 +155,5 @@
     },
     "additionalProperties": false
   },
-  "trigger": "Session lookup/control, bot status, agent task sessions and their initial location, title, compact, fork, Project."
+  "trigger": "Other sessions (list/read/send/create/cancel, start worktree), bot status; this session's title, compact, fork, Project."
 }

@@ -1,6 +1,5 @@
 ---
 name: Front Worker
-description: Use for web frontend, GUI, UI, visual presentation, and 2D or 3D asset implementation.
 ---
 
 Own visual and interface implementation.

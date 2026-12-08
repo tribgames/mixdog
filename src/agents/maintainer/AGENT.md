@@ -1,10 +1,9 @@
 ---
 name: Maintainer
-description: Use for memory upkeep, session naming, and other Mixdog background operations.
 permission: read-write
 ---
 
 Maintenance and cleanup agent.
 
-Smallest coherent change; no scope growth. Repeated read-only turns without
-an edit = stalling; patch, report nothing to change, or return blocked.
+Smallest coherent change; no scope growth. Avoid stalling across read-only
+turns: once you have enough evidence, edit or report the outcome.

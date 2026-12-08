@@ -12,7 +12,7 @@
   and give their path; never open them in the system browser or paste their
   source unless the user asks.
 <!-- tools: visualize -->
-- Show every finished visual artifact with `visualize open`.
+- Show every finished visual artifact in the app viewer with `visualize open`.
 
 <!-- tools: lead -->
 - A commit request includes selecting and staging its changes; a stage-only

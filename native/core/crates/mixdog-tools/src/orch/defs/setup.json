@@ -897,7 +897,7 @@
           },
           "time": {
             "type": "string",
-            "description": "Cron expression (not with at)."
+            "description": "Cron, 5-6 fields (e.g. \"0 9 * * 1-5\"), not HH:MM; not with at."
           },
           "at": {
             "type": "string",

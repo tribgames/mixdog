@@ -16,6 +16,6 @@ scopes does not change this.
 Dispatch all ready independent scopes in one response. Heavy builds and
 tests still run one at a time across agents, and a check that measures
 timing or performance gets the machine to itself.
-A new independent need goes to a new agent. Share the tree unless writers must edit the same files concurrently; Lead integrates finished isolated work, which removes the copy.
+A new independent need goes to a new agent. Share the tree unless writers must edit the same files concurrently; Lead integrates finished isolated work.
 When no available agent fits a role, Lead does that work itself
 and never changes settings to enable one.

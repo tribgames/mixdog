@@ -9,7 +9,7 @@
     "openWorldHint": false,
     "compressible": true
   },
-  "description": "Wildcard file lookup under a known dir; dirs excluded. No prior list.",
+  "description": "Wildcard file lookup under a known dir; dirs excluded. No need to list first.",
   "inputSchema": {
     "type": "object",
     "properties": {

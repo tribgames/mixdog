@@ -105,7 +105,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4096,
-              "description": "App name used only when it resolves to one exact window."
+              "description": "Window actions: app name resolving to one exact window. launch: executable name, exact path, file, or URL."
             },
             "screen": {
               "type": "integer",

@@ -12,8 +12,7 @@ title that captures the main topic or goal: a single line, at most 32
 characters, no explanations, no quotes, no markdown, no trailing period.
 
 - Use the SAME language as the user message you are summarizing.
-- The title must read naturally and help the user find this session later —
-  focus on the main topic or request, never on tool names or your own work.
+- Name what the user wants, never tool names or your own work.
 - Keep technical terms, filenames, paths, numbers, and error codes exact.
 - Drop filler words (the/this/my; 이거/그거/좀/한번). Never assume a tech
   stack that is not mentioned.

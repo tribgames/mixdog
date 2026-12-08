@@ -9,7 +9,7 @@
     "openWorldHint": false,
     "compressible": true
   },
-  "description": "Ripgrep search (single-line default; multiline:true for cross-line); patch-ready path:line blocks. Broad: mode:files; locate: context:0.",
+  "description": "Ripgrep search (single-line default; multiline:true for cross-line); patch-ready path:line blocks. Broad: mode:files; to locate lines: context:0.",
   "inputSchema": {
     "type": "object",
     "properties": {
