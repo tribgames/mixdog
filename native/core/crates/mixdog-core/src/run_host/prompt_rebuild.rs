@@ -82,13 +82,6 @@ pub trait PromptSkills: Send + Sync + 'static {
 /// by `build_manifest`. A catalog that cannot be read is the error, not an empty list.
 pub struct CatalogPromptSkills(pub Arc<SkillCatalog>);
 
-/// `buildSkillManifest(skills)` over an already filtered list.
-#[cfg(test)]
-fn manifest_of(skills: &[Skill]) -> String {
-    let listed: Vec<&Skill> = skills.iter().collect();
-    build_manifest(&listed)
-}
-
 #[async_trait]
 impl PromptSkills for CatalogPromptSkills {
     async fn manifest(&self, cwd: &str) -> Result<String, String> {
@@ -271,6 +264,12 @@ mod tests {
     use mixdog_mcp::skills::SkillSource;
 
     use super::*;
+
+    /// `buildSkillManifest(skills)` over an already filtered list.
+    fn manifest_of(skills: &[Skill]) -> String {
+        let listed: Vec<&Skill> = skills.iter().collect();
+        build_manifest(&listed)
+    }
 
     fn skill(name: &str, when: &str) -> Skill {
         Skill {

@@ -1688,7 +1688,8 @@ async fn cancel_during_acp_fallback_probe_interrupts_and_reclaims_prompt() {
     assert!(!*lock(&agent.leave_called), "cancelling before route write must not call leave_agent");
     let header = handle.live_header().header();
     assert_eq!(header["provider"], "outside");
-    assert!(header.contains_key("acpSession"), "acpSession must stay intact when cancelled before route write: {header:?}");
+    // The agent was told the prompt the cancel reclaims: its session is not resumed with that prompt in it.
+    assert!(!header.contains_key("acpSession"), "the reclaimed prompt's agent session must be unset: {header:?}");
     let records = world.rig.store.records(&id);
     assert!(records.iter().any(|(_, r)| matches!(r, Record::Rewind(_))), "unanswered prompt must be reclaimed on cancel during fallback probe: {records:?}");
 }

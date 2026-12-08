@@ -252,7 +252,7 @@ mod tests {
         assert!(repair_rejected_thinking(&mut messages));
         let body = wire(&messages);
         assert_eq!(roles(&body), ["user", "assistant", "user", "assistant", "user"], "{body}");
-        assert_eq!(body["messages"][3]["content"], ".", "{body}");
+        assert_eq!(body["messages"][3]["content"][0]["text"], ".", "{body}");
     }
 
     /// A stuck session whose open tool round holds signed thinking bound to the rewritten prefix: the
@@ -266,7 +266,7 @@ mod tests {
         assert_eq!(roles(&body), ["user", "user", "assistant", "user", "assistant", "user"], "{body}");
         let sent = body["messages"].as_array().unwrap();
         assert_eq!(sent[2]["content"][0]["id"], sent[3]["content"][0]["tool_use_id"]);
-        assert_eq!(sent[4]["content"], ".");
+        assert_eq!(sent[4]["content"][0]["text"], ".");
     }
 
     /// Turns before the rewritten prefix are valid as they are; an earlier step of the round
@@ -290,7 +290,7 @@ mod tests {
         let body = wire(&messages);
         assert_eq!(roles(&body).last(), Some(&"user"), "{body}");
         let last_assistant = body["messages"].as_array().unwrap().iter().rev().find(|m| m["role"] == "assistant").unwrap();
-        assert_eq!(last_assistant["content"], ".", "{body}");
+        assert_eq!(last_assistant["content"][0]["text"], ".", "{body}");
     }
 }
 

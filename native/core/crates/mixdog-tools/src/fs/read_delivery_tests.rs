@@ -685,8 +685,10 @@ async fn batch_read_runs_concurrently_and_does_not_reread_over_budget_files() {
     let p4 = out.find("f4.txt [ok]").expect("f4");
     assert!(p1 < p2 && p2 < p3 && p3 < p4, "batch output must preserve deterministic order:\n{out}");
     assert!(out.contains("output capped"), "batch exceeded 50 KiB budget and must be trimmed:\n{out}");
-    let read_count = control.reads.as_ref().unwrap().lock().unwrap().len();
-    assert_eq!(read_count, 4, "over-budget batch must read each file from disk once, not re-read during Pass 2");
+    // `read` settles whether it runs under WSL from the kernel's version file, once per process, before any path.
+    let reads: Vec<_> =
+        control.reads.as_ref().unwrap().lock().unwrap().iter().filter(|p| p.as_path() != std::path::Path::new("/proc/version")).cloned().collect();
+    assert_eq!(reads.len(), 4, "over-budget batch must read each file from disk once, not re-read during Pass 2: {reads:?}");
 
     // Part 2: batch entries execute concurrently (a 3-way barrier inside read() would deadlock sequentially).
     let (_dir2, root2) = small_dir();

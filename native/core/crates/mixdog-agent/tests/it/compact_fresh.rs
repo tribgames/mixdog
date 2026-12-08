@@ -239,7 +239,7 @@ async fn a_goal_prefix_on_the_latest_request_rebinds_the_thinking_after_it() {
     assert!(!body.to_string().contains("signature"), "{body}");
     let roles: Vec<&str> = body["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
     assert_eq!(roles, ["user", "assistant", "user", "assistant", "user"], "{body}");
-    assert_eq!(body["messages"][3]["content"], ".", "{body}");
+    assert_eq!(body["messages"][3]["content"][0]["text"], ".", "{body}");
     assert_pairs(&body);
 }
 
@@ -264,7 +264,7 @@ async fn a_closed_turn_that_loses_its_replay_rebinds_the_thinking_after_it() {
     assert!(!body.to_string().contains("web_search_tool_result"), "the closed turn's replay was dropped: {body}");
     assert!(!body.to_string().contains("signature"), "{body}");
     let sent = body["messages"].as_array().unwrap();
-    assert_eq!(sent[sent.len() - 2]["content"], ".", "the round is ended: {body}");
+    assert_eq!(sent[sent.len() - 2]["content"][0]["text"], ".", "the round is ended: {body}");
     assert_pairs(&body);
 }
 
@@ -281,7 +281,7 @@ async fn an_omitted_signed_step_ends_the_open_round() {
     let body = wire_of(&compacted);
     assert!(!body.to_string().contains("signature"), "{body}");
     let sent = body["messages"].as_array().unwrap();
-    assert_eq!(sent[sent.len() - 2]["content"], ".", "the round is ended: {body}");
+    assert_eq!(sent[sent.len() - 2]["content"][0]["text"], ".", "the round is ended: {body}");
     assert_pairs(&body);
 }
 
@@ -349,7 +349,7 @@ async fn a_compacted_round_with_signed_thinking_is_a_request_anthropic_accepts()
     assert!(!body.to_string().contains("signature"), "{body}");
     let roles: Vec<&str> = body["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
     assert_eq!(roles, ["user", "user", "assistant", "user", "assistant", "user", "assistant", "user"], "{body}");
-    assert_eq!(body["messages"][6]["content"], ".", "{body}");
+    assert_eq!(body["messages"][6]["content"][0]["text"], ".", "{body}");
     assert_pairs(&body);
 }
 
@@ -415,7 +415,7 @@ async fn rebind_ack_on_widened_budget_is_counted_before_fitting() {
     let body = wire_of(&compacted.messages);
     assert!(!body.to_string().contains("signature"), "{body}");
     let sent = body["messages"].as_array().unwrap();
-    assert_eq!(sent[sent.len() - 2]["content"], ".", "the open round is ended: {body}");
+    assert_eq!(sent[sent.len() - 2]["content"][0]["text"], ".", "the open round is ended: {body}");
     assert_pairs(&body);
 
     // At the exact pre-rebind token count (5 tokens short of the ack), the hard cap must fail the

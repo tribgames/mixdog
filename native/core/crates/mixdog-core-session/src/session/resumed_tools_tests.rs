@@ -1193,11 +1193,15 @@ async fn record_header_patch_skips_resumed_tools_and_image_gate_and_releases_col
     first.shutdown().await;
 
     let seen_header: Arc<Mutex<Option<Header>>> = Arc::new(Mutex::new(None));
+    let run_started = Arc::new(Notify::new());
     let seen_for_run = seen_header.clone();
+    let started_for_run = run_started.clone();
     rig.set_script(Arc::new(move |run| {
         let seen = seen_for_run.clone();
+        let started = started_for_run.clone();
         Box::pin(async move {
             *lock(&seen) = Some(run.header.clone());
+            started.notify_one();
             run.port.input_durable().await.expect("input durable");
             RunOutcome::Completed(Default::default())
         })
@@ -1232,6 +1236,7 @@ async fn record_header_patch_skips_resumed_tools_and_image_gate_and_releases_col
     mixdog_rt::time::timeout(Duration::from_secs(5), gated.entered.notified()).await.expect("use open entered resumed_tools");
     gated.gate.notify_one();
     let _ = turn(&opened, "hello after record patch", "op-after-rec-1").await;
+    mixdog_rt::time::timeout(Duration::from_secs(5), run_started.notified()).await.expect("run started");
     let header = lock(&seen_header).clone().expect("run captured header");
     assert_eq!(header.get("mcpScopeId"), Some(&json!("scope-after-record")));
 
