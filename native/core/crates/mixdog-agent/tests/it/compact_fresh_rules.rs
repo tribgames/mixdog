@@ -1796,7 +1796,7 @@ async fn isolated_summary_respects_each_input_bound_alone_and_uses_summary_route
         for i in 0..32 {
             let id = format!("f{i:02}");
             let body = format!("REC-{i:02} {}", "word ".repeat(3_500));
-            messages.push(AgentMessage::assistant(String::new(), vec![call(&id, "shell", json!({ "command": format!("run {id}") }))]));
+            messages.push(AgentMessage::assistant(String::new(), vec![call(&id, "read", json!({ "path": format!("{id}.rs") }))]));
             messages.push(AgentMessage::tool_text(&id, &body, ToolKind::Normal));
         }
         let (_, got) = handoff.summarize(&messages, 500_000).await.expect("fits large-window route in one call");
@@ -1814,6 +1814,7 @@ async fn isolated_summary_respects_each_input_bound_alone_and_uses_summary_route
             assert!(pos >= last_pos, "{needle} out of order");
             last_pos = pos;
         }
+        assert!(!prompts[0].contains("chars omitted"), "a history the route holds whole reaches it with every read uncut");
     }
 
     // B. Calibrated route token bound alone: the only route (12,000 window, cal 1.25) is MUCH smaller than the
@@ -2693,16 +2694,16 @@ async fn isolated_summary_narrows_provider_limit_to_remaining_window_room() {
     assert!(openrouter_sender.calls.lock().unwrap()[0].2.get("max_tokens").is_none());
 }
 
-/// Defect caught: oversized isolated summary inputs (>64K tokens) composed of large older `read`/`grep` results
+/// Defect caught: a history no route's window holds whole, composed of large older `read`/`grep` results,
 /// must progressively trim older successful `read`/`grep` bodies while preserving middle files of batch reads,
 /// `shell`/`edit`/failed outputs, and all parallel calls in the newest two assistant tool groups.
 #[tokio::test]
 async fn large_isolated_summary_trims_older_read_grep_while_protecting_two_recent_parallel_groups_and_keeping_middle_batch_files() {
-    use mixdog_agent::compact::conversation::SUMMARY_INPUT_TRIM_TARGET_TOKENS;
     use mixdog_agent::compact::summary_run::RouteStep;
     use mixdog_agent::compact::summary_run::SummaryMode;
     use mixdog_core_api::domain::provider::ToolCall;
 
+    const ROUTE_WINDOW: u64 = 100_000;
     let call = |id: &str, name: &str, arguments: serde_json::Value| ToolCall { id: id.into(), name: name.into(), arguments, native_type: None };
     let big_body = |tag: &str| {
         format!("[lines 1-900]\n{tag}_HEAD\n{}\n{tag}_TAIL\n[lines 1-900 of 1200; offset:901 for more]", "alpha beta gamma delta epsilon\n".repeat(1_300))
@@ -2758,7 +2759,7 @@ async fn large_isolated_summary_trims_older_read_grep_while_protecting_two_recen
         step: RouteStep::Session,
         provider: "anthropic",
         model: "claude-haiku-4-5",
-        context_window: 200_000,
+        context_window: ROUTE_WINDOW,
         calibration: 1.0,
         sender: sender.clone(),
     }]));
@@ -2776,7 +2777,9 @@ async fn large_isolated_summary_trims_older_read_grep_while_protecting_two_recen
     let mut sys = AgentMessage::user(COMPACTION_SYSTEM_PROMPT);
     sys.message.role = Role::System;
     let prompt_tokens = meter.messages(&[sys, AgentMessage::user(prompt.clone())]);
-    assert!(prompt_tokens <= SUMMARY_INPUT_TRIM_TARGET_TOKENS, "trimmed prompt must fit 64K target (got {prompt_tokens})");
+    assert!(prompt_tokens < ROUTE_WINDOW, "trimmed prompt must fit the route's window (got {prompt_tokens})");
+    assert!(prompt.contains("OLD_R1_HEAD") && prompt.contains("OLD_R1_TAIL"), "the oldest read is cut, not left out");
+    assert!(!prompt.contains(&big_body("OLD_R1")), "the oldest read is cut");
 
     // Key-file guidance sentence is present in the summary prompt.
     assert!(prompt.contains("record `path:symbol` or the delivered line range (when known)"), "guidance missing");
@@ -2810,11 +2813,11 @@ async fn large_isolated_summary_trims_older_read_grep_while_protecting_two_recen
 /// (`shell`, assistant prose, or the first protected recent tool group).
 #[tokio::test]
 async fn first_compaction_with_leading_skill_reminder_keeps_trim_indices_aligned_and_preserves_shell_and_prose() {
-    use mixdog_agent::compact::conversation::SUMMARY_INPUT_TRIM_TARGET_TOKENS;
     use mixdog_agent::compact::summary_run::RouteStep;
     use mixdog_agent::compact::summary_run::SummaryMode;
     use mixdog_core_api::domain::provider::ToolCall;
 
+    const ROUTE_WINDOW: u64 = 100_000;
     let call = |id: &str, name: &str, arguments: serde_json::Value| ToolCall { id: id.into(), name: name.into(), arguments, native_type: None };
     let big_body = |tag: &str| {
         format!("[lines 1-900]\n{tag}_HEAD\n{}\n{tag}_TAIL\n[lines 1-900 of 1200; offset:901 for more]", "alpha beta gamma delta epsilon\n".repeat(1_300))
@@ -2857,7 +2860,7 @@ async fn first_compaction_with_leading_skill_reminder_keeps_trim_indices_aligned
         step: RouteStep::Session,
         provider: "anthropic",
         model: "claude-haiku-4-5",
-        context_window: 200_000,
+        context_window: ROUTE_WINDOW,
         calibration: 1.0,
         sender: sender.clone(),
     }]));
@@ -2875,7 +2878,8 @@ async fn first_compaction_with_leading_skill_reminder_keeps_trim_indices_aligned
     let mut sys = AgentMessage::user(COMPACTION_SYSTEM_PROMPT);
     sys.message.role = Role::System;
     let prompt_tokens = meter.messages(&[sys, AgentMessage::user(prompt.clone())]);
-    assert!(prompt_tokens <= SUMMARY_INPUT_TRIM_TARGET_TOKENS, "older reads must still trim down to <=64K (got {prompt_tokens})");
+    assert!(prompt_tokens < ROUTE_WINDOW, "older reads must still trim down to the route's window (got {prompt_tokens})");
+    assert!(!prompt.contains(&big_body("OLD_R1")), "the oldest read is cut");
 
     // Older read was trimmed rather than skipped, while shell, prose, and both newest groups stayed verbatim.
     assert!(prompt.contains("[tool call: read id=old_r1]"), "old read header must remain intact");

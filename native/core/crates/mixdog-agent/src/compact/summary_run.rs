@@ -11,7 +11,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_core_api::domain::provider::Usage;
 
-use super::conversation::SUMMARY_INPUT_TRIM_TARGET_TOKENS;
 use super::conversation::SummaryTrimPlan;
 use super::conversation::trim_summary_history_to_target;
 use super::estimate::MessageMeter;
@@ -654,7 +653,7 @@ async fn generate_fresh_handoff_summary_inner(
     }
     let b = call_budgets(base, budget, window_bound, input.max_output_tokens, previous.as_deref());
     let live_trim_plan = trim_plan.and_then(|plan| plan.remap_for_live(messages.len(), source.live_input_indices.as_deref()));
-    let trim_target = SUMMARY_INPUT_TRIM_TARGET_TOKENS.min(b.call_budget);
+    let trim_target = b.call_budget;
     let trimmed =
         trim_summary_history_to_target(meter, &head, previous.as_deref(), input.active_request, trim_target, Some(b.output_budget), live_trim_plan.as_ref());
     let active_head = trimmed.messages.as_ref();
@@ -1147,7 +1146,7 @@ pub(crate) async fn summarize_on_plan_with_trim_plan(
         } else {
             "cold_cache"
         };
-        match isolated_on_route(cx, &route, reason, false, trim_plan, &mut route_spend, session).await {
+        match isolated_on_route(cx, &route, reason, false, None, &mut route_spend, session).await {
             Ok(mut done) => {
                 merge_prior_spend(&mut done, prior_spend);
                 return Ok((route.step, Generated { provider_name: route.provider_name, model: route.model, ..done }));
@@ -1165,7 +1164,8 @@ pub(crate) async fn summarize_on_plan_with_trim_plan(
             Err(err) => return Err(on_route(err.failure, &route)),
         }
     }
-    // Only a history no route was sent has its oldest records left out, and the first route sent that is the last.
+    // Only a history no route was sent is cut: its older read and grep bodies first, down to the route's own budget,
+    // then its oldest records; the first route sent that is the last.
     for (route, reason) in overflowed.into_iter().take_while(|_| !sent_any) {
         let mut route_spend: Vec<ForkSpend> = Vec::new();
         match isolated_on_route(cx, &route, reason, true, trim_plan, &mut route_spend, session).await {

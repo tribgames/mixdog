@@ -50,10 +50,8 @@ const SUMMARY_TEXT_TAIL_CHARS: usize = 1_500;
 pub const SUMMARY_TOOL_MAX_CHARS: usize = crate::offload::DEFAULT_THRESHOLD;
 pub const SUMMARY_TOOL_HEAD_CHARS: usize = 34_000;
 pub const SUMMARY_TOOL_TAIL_CHARS: usize = 14_000;
-/// Isolated summary input soft target in local meter estimated tokens. Above `min(this, call_budget)`,
-/// older successful `read`/`grep` result bodies are progressively trimmed in a single pass.
-pub const SUMMARY_INPUT_TRIM_TARGET_TOKENS: u64 = 64_000;
-/// Per-result UTF-16 budget for older successful `read`/`grep` bodies trimmed under the input target.
+/// Per-result UTF-16 budget for older successful `read`/`grep` bodies, trimmed only for a history no route's window
+/// holds whole, down to that route's call budget.
 pub const SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS: usize = 8_000;
 const SUMMARY_TRIMMED_READ_SEARCH_HEAD_CHARS: usize = 5_000;
 const SUMMARY_TRIMMED_READ_SEARCH_TAIL_CHARS: usize = 2_500;
@@ -853,7 +851,7 @@ mod tests {
         content_text(&m.message.content)
     }
 
-    /// Defect caught: a normal-sized summary under the 64K target must never trim large verbatim tool results.
+    /// Defect caught: a summary input under its target must never trim large verbatim tool results.
     #[test]
     fn small_summary_input_below_target_is_never_trimmed() {
         let owner = ProviderId::from("anthropic");
@@ -864,7 +862,7 @@ mod tests {
         push_tool(&mut raw, "read", "r2", serde_json::json!({ "file_path": "b.rs" }), "small", false);
         push_tool(&mut raw, "read", "r3", serde_json::json!({ "file_path": "c.rs" }), "small", false);
         let (head, plan) = conversation_rows_with_trim_plan(&raw, true);
-        let out = trim_summary_history_to_target(&meter, &head, None, None, SUMMARY_INPUT_TRIM_TARGET_TOKENS, None, Some(&plan));
+        let out = trim_summary_history_to_target(&meter, &head, None, None, 64_000, None, Some(&plan));
         assert_eq!(out.trimmed_records, 0);
         assert!(matches!(out.messages, Cow::Borrowed(_)));
         assert_eq!(text_of(&out.messages[0]), text_of(&head[0]));
