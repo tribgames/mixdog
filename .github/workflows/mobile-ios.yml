@@ -105,7 +105,8 @@ jobs:
             case "$major" in
               ''|*[!0-9]*) continue ;;
             esac
-            if [ "$major" -ge 26 ] && [ "$major" -gt "$best" ]; then
+            # The glob lists a major's releases in order: the last one of the highest major is the newest.
+            if [ "$major" -ge 26 ] && [ "$major" -ge "$best" ]; then
               best="$major"
               xcode="$candidate"
             fi
