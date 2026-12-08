@@ -1382,6 +1382,31 @@ async fn snapshots_go_before_the_owned_worktree_is_judged_and_a_kept_one_does_no
     assert!(!snapshot.exists(), "its snapshot is removed whatever the owned worktree does");
 }
 
+/// A session that shared a worktree under an earlier run of the core leaves it under this one: its reference and that
+/// run's lease go with it, while a lease whose process still runs is another runtime's and stays.
+#[tokio::test]
+async fn a_shared_session_leaving_after_a_restart_drops_the_reference_its_earlier_run_left() {
+    use crate::worktree::ownership::Owner;
+    let (_guard, _data, worktrees, made, cancel) = two_worktrees().await;
+    let id = &made[0].id;
+    let mut ended =
+        std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" }).args(if cfg!(windows) { vec!["/c", "exit"] } else { vec![] }).spawn().unwrap();
+    let dead_pid = ended.id();
+    ended.wait().unwrap();
+    let guest = |token: &str, pid: u32| Owner { session_id: "guest".into(), runtime_token: token.into(), pid: Some(pid) };
+
+    worktrees.claim_owner(id, guest("earlier-run", std::process::id()), &cancel).await.unwrap();
+    assert_eq!(worktrees.release_owner(id, guest("this-run", std::process::id()), true, &cancel).await.unwrap()["released"], false);
+    assert_eq!(worktrees.record(&cancel, id).await.unwrap().unwrap().shared_session_ids, ["guest"], "a live runtime's lease is not this one's");
+
+    worktrees.claim_owner(id, guest("earlier-run", dead_pid), &cancel).await.unwrap();
+    assert_eq!(worktrees.release_owner(id, guest("this-run", std::process::id()), true, &cancel).await.unwrap()["released"], true);
+    let after = worktrees.record(&cancel, id).await.unwrap().unwrap();
+    assert!(after.shared_session_ids.is_empty());
+    assert!(after.extra["sharedLeases"].get("guest").is_none());
+    assert_eq!(after.owner_session_id.as_deref(), Some("s1"));
+}
+
 #[tokio::test]
 async fn a_deleted_sessions_shared_references_are_forgotten_and_the_owners_are_not() {
     use crate::worktree::ownership::Owner;

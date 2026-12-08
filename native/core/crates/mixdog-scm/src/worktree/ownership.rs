@@ -274,7 +274,10 @@ impl Worktrees {
         };
         let mut leases = shared_leases(&current);
         let shared = leases.get(&owner.session_id).and_then(|v| serde_json::from_value::<Lease>(v.clone()).ok()).map(|l| l.owner);
-        if same_owner(&shared, &owner) {
+        // The lease an earlier run of the core wrote for this session carries that run's token: once its process is
+        // proven gone, the session releasing it is its holder still.
+        let left_by_dead_run = shared.as_ref().is_some_and(|held| held.session_id == owner.session_id && !pid_alive_or_unknown(held.pid));
+        if same_owner(&shared, &owner) || left_by_dead_run {
             leases.remove(&owner.session_id);
             current.extra.insert("sharedLeases".into(), Value::Object(leases));
             if forget_reference {
