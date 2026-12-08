@@ -145,12 +145,13 @@ export function killProcessTree(child, { platform = process.platform, graceMs = 
     }
   };
   // A descendant is no child of this process, so no event tells its end: the group is asked until it has no member.
+  // Only ESRCH says so: macOS answers EPERM for a group whose last members ended and are not reaped yet.
   const groupGone = () => {
     try {
       process.kill(-child.pid, 0);
       return false;
-    } catch {
-      return true;
+    } catch (error) {
+      return error.code === 'ESRCH';
     }
   };
   sendPosix('SIGTERM');
