@@ -22,6 +22,7 @@ Esta versão adiciona a revisão de Goal no chat, estabiliza a rolagem da transc
 - Alterado o agente para responder a uma mensagem enviada no meio de uma tarefa antes de voltar a aguardar o trabalho em segundo plano.
 - Alterada a compactação para manter um índice dos arquivos e pesquisas que o agente explorou recentemente, para que ele mantenha a referência após compactar.
 - Alterada a compactação automática para parar pelo restante do turno com um aviso e pedir ao agente que conclua e responda com o que já tem quando se repete três vezes sem nenhuma edição nem resposta no intervalo.
+- Alteradas as respostas em idiomas diferentes do inglês para manter os estrangeirismos comumente usados por seus falantes em vez de substituí-los por palavras nativas.
 
 ### Correções de bugs
 
@@ -50,6 +51,8 @@ Esta versão adiciona a revisão de Goal no chat, estabiliza a rolagem da transc
 - Corrigido o problema em que Reconectar para o Dreamina não fazia login novamente quando o login salvo havia expirado.
 - Corrigido o problema em que o campo de mensagem, o dock lateral e o painel de sessões se deslocavam enquanto um painel alternava para outra sessão.
 - Corrigido o problema em que atualizações automáticas do runtime de modelos locais ficavam travadas em 99% em vez de alternar para o novo runtime se terminassem enquanto uma solicitação de modelo local estava sendo encerrada, bloqueando atualizações manuais, instalações e reversões.
+- Corrigido o problema em que servidores MCP, terminais e outros programas no macOS às vezes travavam ao iniciar quando vários eram iniciados ao mesmo tempo.
+- Corrigido o problema em que a memória falhava ao iniciar no Windows quando o sistema havia reservado as portas que ela tenta primeiro.
 
 ## v1.5.4 - 2026-12-07
 

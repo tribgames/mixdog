@@ -23,6 +23,7 @@ Esta versión añade la revisión de Goal en el chat, estabiliza el desplazamien
 - Se cambió el agente para que responda a un mensaje que envíes en mitad de una tarea antes de volver a esperar trabajo en segundo plano.
 - Se cambió la compactación para conservar un índice de los archivos y búsquedas que el agente exploró recientemente, de modo que mantenga su orientación tras compactar.
 - Se cambió la compactación automática para detenerse durante el resto del turno con un aviso e indicar al agente que concluya y responda con lo que ya tiene cuando se repite tres veces sin ninguna edición ni respuesta entre medias.
+- Se cambiaron las respuestas en idiomas distintos del inglés para conservar los préstamos lingüísticos que sus hablantes usan habitualmente en lugar de sustituirlos por palabras nativas.
 
 ### Correcciones de errores
 
@@ -51,6 +52,8 @@ Esta versión añade la revisión de Goal en el chat, estabiliza el desplazamien
 - Se corrigió que Reconectar para Dreamina no volviera a iniciar sesión cuando la sesión guardada había caducado.
 - Se corrigió que el editor de mensajes, el dock lateral y el panel de sesiones se desplazaran mientras un panel cambiaba a otra sesión.
 - Se corrigió que las actualizaciones automáticas del entorno de ejecución de modelos locales se quedaran atascadas en el 99 % en lugar de cambiar al nuevo entorno si terminaban mientras finalizaba una solicitud de modelo local, bloqueando actualizaciones manuales, instalaciones y reversiones.
+- Se corrigió que los servidores MCP, las terminales y otros programas en macOS se quedaran colgados a veces al iniciarse cuando varios arrancaban al mismo tiempo.
+- Se corrigió que la memoria fallara al iniciarse en Windows cuando el sistema había reservado los puertos que intenta usar primero.
 
 ## v1.5.4 - 2026-12-07
 

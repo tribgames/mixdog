@@ -23,6 +23,7 @@ Cette version ajoute la révision de Goal dans la discussion, stabilise le défi
 - Modification de l'agent afin qu'il réponde à un message envoyé en cours de tâche avant de retourner attendre les tâches en arrière-plan.
 - Modification du compactage pour conserver un index des fichiers et recherches récemment explorés par l'agent, afin qu'il garde ses repères après le compactage.
 - Modification du compactage automatique pour s'arrêter pour le reste du tour avec un avis et demander à l'agent de conclure et de répondre avec ce dont il dispose lorsqu'il se répète trois fois sans modification ni réponse entre-temps.
+- Modification des réponses dans les langues autres que l'anglais afin de conserver les emprunts couramment utilisés par leurs locuteurs au lieu de les remplacer par des mots natifs.
 
 ### Corrections de bugs
 
@@ -51,6 +52,8 @@ Cette version ajoute la révision de Goal dans la discussion, stabilise le défi
 - Correction de Reconnecter pour Dreamina qui ne relançait pas la connexion lorsque la connexion enregistrée avait expiré.
 - Correction de la zone de saisie, du dock latéral et du panneau des sessions qui se décalaient lorsqu'un volet basculait vers une autre session.
 - Correction des mises à jour automatiques de l'environnement d'exécution des modèles locaux qui restaient bloquées à 99 % au lieu de basculer vers le nouvel environnement lorsqu'elles se terminaient pendant la fin d'une requête de modèle local, bloquant les mises à jour manuelles, les installations et les retours en arrière.
+- Correction des serveurs MCP, terminaux et autres programmes sous macOS qui se bloquaient parfois au démarrage lorsque plusieurs démarraient au même moment.
+- Correction de la mémoire qui ne parvenait pas à démarrer sous Windows lorsque le système avait réservé les ports qu'elle essaie en premier.
 
 ## v1.5.4 - 2026-12-07
 
