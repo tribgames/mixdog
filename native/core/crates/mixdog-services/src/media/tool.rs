@@ -1949,6 +1949,11 @@ impl MediaToolService {
                 (lanes, idx, "pinned", model_id, scoped_pin)
             } else if let Some(rem) = self.graph.remembered(&kind).await.filter(|r| truthy(r.get("lane"))) {
                 let (lanes, scoped_rem) = self.lanes_for_entry(&rem).await?;
+                // With no generator of this kind signed in at all, that is what to say, not which one ran last.
+                let any_usable = lanes.iter().any(|l| (truthy(l.get("authenticated")) && includes_kind(l, &kind)) || truthy(l.get("catalogError")));
+                if !any_usable {
+                    return Err(no_signed_in_lane_error(&lanes, &kind));
+                }
                 let (idx, model_id) = resolve_configured_lane(&lanes, &kind, &text(&rem, "lane"), &text(&rem, "model"), ConfiguredOrigin::Remembered)?;
                 (lanes, idx, "remembered", model_id, scoped_rem)
             } else {

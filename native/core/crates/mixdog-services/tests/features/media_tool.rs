@@ -333,7 +333,7 @@ async fn a_generate_runs_the_job_waits_for_it_and_copies_the_asset_to_the_path_w
     assert_eq!(
         r.started(),
         vec![
-            json!({"lane": "openai-oauth", "kind": "image", "model": "gpt-image-2", "prompt": "a lamp", "options": {}, "references": [], "sessionId": "sess_1", "sourceType": "source-of-sess_1"})
+            json!({"lane": "openai-oauth", "kind": "image", "model": "gpt-image-2", "prompt": "a lamp", "options": {}, "references": [], "sessionId": "sess_1", "sourceType": "source-of-sess_1", "recordLastUsed": true})
         ]
     );
 }
@@ -1654,11 +1654,11 @@ async fn auto_last_used_pin_unset_ask_and_unattended_end_to_end_for_image_and_vi
     let reply: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("openai-oauth"), Some("gpt-image-2"), Some("pinned")));
 
-    // Returning Settings to Auto resumes using last-used (Dreamina Nano Banana 3).
+    // Returning Settings to Auto resumes using last-used: the generation the pin just ran.
     store.set_pin(&json!({ "kind": "image", "lane": "" })).unwrap();
     let env = interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "back to auto" }), project_dir.path(), "sess_4", &CancellationToken::new()).await;
     let reply: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("dreamina"), Some("jm_image_model_gg_bp_3"), Some("remembered")));
+    assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("openai-oauth"), Some("gpt-image-2"), Some("remembered")));
 
     // 6. Failed generation records nothing.
     *generator.fail.lock().unwrap() = true;
@@ -1861,10 +1861,12 @@ async fn boards_action_pages_through_media_store_and_generate_finds_boards_past_
     assert_eq!((tail_rows[0]["id"].clone(), tail_rows[9]["id"].clone()), (json!(created_ids[9]), json!(created_ids[0])));
 
     // board_of pages across all boards so targeting the oldest board (past index 200) still works.
-    let (started, is_error) = run(json!({"action": "generate", "kind": "image", "prompt": "a lamp", "boardId": created_ids[0], "wait": false})).await;
+    let (started, is_error) =
+        run(json!({"action": "generate", "kind": "image", "lane": "openai-oauth", "prompt": "a lamp", "boardId": created_ids[0], "wait": false})).await;
     assert!(!is_error, "{started}");
 
-    let (missing, is_error) = run(json!({"action": "generate", "kind": "image", "prompt": "a lamp", "boardId": "no-such-board", "wait": false})).await;
+    let (missing, is_error) =
+        run(json!({"action": "generate", "kind": "image", "lane": "openai-oauth", "prompt": "a lamp", "boardId": "no-such-board", "wait": false})).await;
     assert!(is_error);
     assert_eq!(missing["error"], "board \"no-such-board\" is not known; boards lists them");
 }
