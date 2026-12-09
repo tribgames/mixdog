@@ -151,14 +151,26 @@ impl HfHttp for NoHf {
     }
 }
 
-struct Replay(VecDeque<ProcessEvent>);
+struct Replay {
+    events: VecDeque<ProcessEvent>,
+    entered: Option<Arc<Notify>>,
+    release: Option<CancellationToken>,
+}
 
 #[async_trait]
 impl EventSource<ProcessEvent> for Replay {
     async fn next(&mut self) -> Option<ProcessEvent> {
-        self.0.pop_front()
+        if let Some(entered) = self.entered.take() {
+            entered.notify_one();
+        }
+        if let Some(release) = &self.release {
+            release.cancelled().await;
+        }
+        self.events.pop_front()
     }
 }
+
+type ExtractGate = (String, Arc<Notify>, Arc<Notify>, CancellationToken);
 
 /// Fake `ProcessManager` that handles archive extraction (writes extracted files from `archive_files`
 /// keyed by archive filename into `$MIXDOG_LOCAL_DESTINATION`), `nvidia-smi` hardware probes,
@@ -167,11 +179,13 @@ struct FakeProcesses {
     /// archive filename -> list of `(relative_path, content)` written on extract
     archive_files: Mutex<HashMap<String, Vec<(String, Vec<u8>)>>>,
     extract_error: Mutex<Option<String>>,
+    extract_gate: Mutex<Option<ExtractGate>>,
+    kill_notifies: Mutex<HashMap<String, Arc<Notify>>>,
     smoke_code: AtomicI32,
     smoke_output: Mutex<String>,
     smoke_calls: AtomicUsize,
     smoke_notified: Arc<Notify>,
-    replies: Mutex<HashMap<String, VecDeque<ProcessEvent>>>,
+    replies: Mutex<HashMap<String, Replay>>,
 }
 
 impl FakeProcesses {
@@ -179,6 +193,8 @@ impl FakeProcesses {
         Arc::new(Self {
             archive_files: Mutex::default(),
             extract_error: Mutex::default(),
+            extract_gate: Mutex::default(),
+            kill_notifies: Mutex::default(),
             smoke_code: AtomicI32::new(0),
             smoke_output: Mutex::new("version: 1.1.1 (build 12977)\n".into()),
             smoke_calls: AtomicUsize::new(0),
@@ -195,6 +211,14 @@ impl FakeProcesses {
         *self.extract_error.lock().unwrap() = error.map(str::to_owned);
     }
 
+    fn gate_extract(&self, archive_substring: impl Into<String>) -> (Arc<Notify>, Arc<Notify>, CancellationToken) {
+        let entered = Arc::new(Notify::new());
+        let killed = Arc::new(Notify::new());
+        let release = CancellationToken::new();
+        *self.extract_gate.lock().unwrap() = Some((archive_substring.into(), entered.clone(), killed.clone(), release.clone()));
+        (entered, killed, release)
+    }
+
     fn set_smoke(&self, code: i32, output: &str) {
         self.smoke_code.store(code, Ordering::SeqCst);
         *self.smoke_output.lock().unwrap() = output.to_owned();
@@ -206,6 +230,7 @@ impl ProcessManager for FakeProcesses {
     async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
         let CommandSpec::Argv { program, args } = &request.command else { panic!("argv expected") };
         let env = |key: &str| request.env.set.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+        let mut matched_gate = None;
         let (code, stream, text) = if program == "powershell" {
             if let Some(err) = self.extract_error.lock().unwrap().clone() {
                 (1, OutputStream::Stderr, err)
@@ -213,6 +238,10 @@ impl ProcessManager for FakeProcesses {
                 let archive = env("MIXDOG_LOCAL_ARCHIVE").expect("archive env");
                 let dest = env("MIXDOG_LOCAL_DESTINATION").expect("dest env");
                 let name = Path::new(&archive).file_name().unwrap().to_string_lossy().into_owned();
+                matched_gate = {
+                    let mut gate = self.extract_gate.lock().unwrap();
+                    if gate.as_ref().is_some_and(|(sub, _, _, _)| name.contains(sub.as_str())) { gate.take() } else { None }
+                };
                 if let Some(files) = self.archive_files.lock().unwrap().get(&name).cloned() {
                     for (rel, bytes) in files {
                         let out = Path::new(&dest).join(rel);
@@ -240,15 +269,21 @@ impl ProcessManager for FakeProcesses {
             events.push_back(ProcessEvent::Output { seq: 0, stream, bytes: text.into_bytes() });
         }
         events.push_back(ProcessEvent::Exited { seq: events.len() as u64, exit: ProcessExit { status: ExitStatus::Code(code), killed: None } });
-        self.replies.lock().unwrap().insert(request.handle.0.clone(), events);
+        let (entered, release) = if let Some((_, entered, killed, release)) = matched_gate {
+            self.kill_notifies.lock().unwrap().insert(request.handle.0.clone(), killed);
+            (Some(entered), Some(release))
+        } else {
+            (None, None)
+        };
+        self.replies.lock().unwrap().insert(request.handle.0.clone(), Replay { events, entered, release });
         Ok(SpawnedProcess { handle: request.handle, pid: 42 })
     }
     fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
         self.subscribe(handle, from_seq)
     }
     fn subscribe(&self, handle: &ProcessHandle, _: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
-        let events = self.replies.lock().unwrap().remove(&handle.0).ok_or(ProcessError::UnknownHandle)?;
-        Ok(Box::new(Replay(events)))
+        let replay = self.replies.lock().unwrap().remove(&handle.0).ok_or(ProcessError::UnknownHandle)?;
+        Ok(Box::new(replay))
     }
     async fn write_stdin(&self, _: &ProcessHandle, _: Vec<u8>) -> Result<(), ProcessError> {
         Err(ProcessError::StdinClosed)
@@ -259,7 +294,10 @@ impl ProcessManager for FakeProcesses {
     fn resize_pty(&self, _: &ProcessHandle, _: PtySize) -> Result<(), ProcessError> {
         Err(ProcessError::NotPty)
     }
-    fn kill(&self, _: &ProcessHandle) -> Result<(), ProcessError> {
+    fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+        if let Some(killed) = self.kill_notifies.lock().unwrap().remove(&handle.0) {
+            killed.notify_one();
+        }
         Ok(())
     }
     fn list(&self) -> Vec<ProcessInfo> {
@@ -1598,11 +1636,11 @@ async fn reenabling_during_cancelling_pin_migration_waits_and_runs_migration() {
     let fetcher = Arc::new(FakeFetcher::default());
     let procs = FakeProcesses::new();
     wire_release(&fetcher, &procs, "v1.1.1", "b12977", zip_12977, cudart_zip, None);
-    let (dl_entered, dl_release) = fetcher.gate_url("llama-b12977-bin-win-cuda-12.4-x64.zip");
+    let (extract_entered, extract_killed, extract_release) = procs.gate_extract("llama-b12977-bin-win-cuda-12.4-x64.zip");
 
     let provider =
         build_provider_with_manifest(dir.path(), "win32-x64-nvidia", fetcher.clone(), procs.clone(), Arc::new(FakeLauncher::default()), Some(manifest));
-    dl_entered.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), extract_entered.notified()).await.expect("initial pin migration reached extraction");
 
     let first_job_id = provider
         .installs
@@ -1614,15 +1652,20 @@ async fn reenabling_during_cancelling_pin_migration_waits_and_runs_migration() {
         .unwrap()
         .to_owned();
 
-    // Disable cancels the running migration, which stays in `cancelling` until the download gate releases.
+    // Disable cancels the running migration; `Processes::run` kills the extraction child and waits
+    // for its exit event, keeping the job in `cancelling` until the child exits.
     provider.set_enabled(false);
+    tokio::time::timeout(std::time::Duration::from_secs(30), extract_killed.notified())
+        .await
+        .expect("cancelling pin migration must kill in-flight extraction process");
     assert!(
         provider.installs.status().iter().any(|j| j["jobId"] == first_job_id && j["state"] == "cancelling"),
-        "expected first migration job to be cancelling while blocked at gate"
+        "expected first migration job to stay cancelling until extraction child exits"
     );
 
     // Re-enable while the first migration is still cancelling: `maybe_start_pin_migration` must
     // wait on the cancelling job rather than immediately joining it.
+    let mut ticks = provider.subscribe();
     provider.set_enabled(true);
     let mut direct = Box::pin(provider.maybe_start_pin_migration());
     tokio::select! {
@@ -1630,22 +1673,41 @@ async fn reenabling_during_cancelling_pin_migration_waits_and_runs_migration() {
         res = &mut direct => panic!("re-enable must not join cancelling migration before it settles, got {:?}", res.is_some()),
         () = tokio::task::yield_now() => {}
     }
+    assert!(
+        provider.installs.status().iter().any(|j| j["jobId"] == first_job_id && j["state"] == "cancelling"),
+        "first migration job must still be cancelling before extraction child exits"
+    );
 
-    // Releasing the first job lets it settle paused, after which a fresh pin migration runs to completion.
-    dl_release.notify_one();
-    let new_done = tokio::time::timeout(std::time::Duration::from_secs(5), direct)
-        .await
-        .expect("re-enabled migration must start after cancelled job settles")
-        .expect("fresh pin migration must be started");
-    let final_status = wait_install(new_done).await.expect("fresh pin migration must succeed");
+    // Letting the killed extraction child exit settles the first job as paused, after which a
+    // fresh pin migration runs to completion.
+    extract_release.cancel();
+    let final_status =
+        match tokio::time::timeout(std::time::Duration::from_secs(5), direct).await.expect("re-enabled migration must settle after cancelled job finishes") {
+            Some(new_done) => wait_install(new_done).await.expect("fresh pin migration must succeed"),
+            None => {
+                // `set_enabled(true)`'s spawned task may have already completed the fresh migration
+                // and written `appliedPin` before `direct` re-read runtime state.
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    loop {
+                        if !provider.runtime_job_active() {
+                            break;
+                        }
+                        if ticks.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .await
+                .expect("background pin migration must settle");
+                provider.status().await.unwrap()
+            }
+        };
     assert_eq!(final_status["runtime"]["version"], "b12977");
     assert_eq!(final_status["runtime"]["appliedPin"], "b12977");
-    let final_job_id =
-        provider.installs.status().into_iter().find(|j| j["phase"] == "runtime" && j["kind"] == "pin_migration").expect("completed pin migration row")["jobId"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-    assert_ne!(final_job_id, first_job_id, "must run a new migration job rather than joining the cancelled one");
+    let final_job =
+        provider.installs.status().into_iter().find(|j| j["phase"] == "runtime" && j["kind"] == "pin_migration").expect("completed pin migration row");
+    assert_eq!(final_job["state"], "complete");
+    assert_ne!(final_job["jobId"].as_str().unwrap(), first_job_id, "must run a new migration job rather than joining the cancelled one");
 }
 
 /// Recheck item 3: disabling the provider between `maybe_start_pin_migration`'s preparation and
