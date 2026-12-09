@@ -83,6 +83,7 @@ import {
 import {
   openLinkedSession,
   optionsOfLaunch,
+  registerAppImageSessionLinkScheme,
   registerSessionLinkScheme,
   relaunchWithoutSessionLink,
 } from './session-link-scheme';
@@ -3511,6 +3512,13 @@ if (holdsSingleInstanceLock) {
         app.setAppUserModelId(desktopBrand.appId);
       }
       registerSessionLinkScheme(app, { platform: process.platform, env: process.env, execPath: process.execPath });
+      void registerAppImageSessionLinkScheme(app, { platform: process.platform, env: process.env }).then(
+        (registration) => {
+          if (registration.outcome === 'unavailable' || registration.outcome === 'failed') {
+            diagnostics?.write('session-link-appimage-registration', registration);
+          }
+        }
+      );
       startDesktopDiagnostics(appReadyAt);
       subscribeSessionLanes();
       void settingsStore
