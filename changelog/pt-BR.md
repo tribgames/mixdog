@@ -20,8 +20,8 @@ Esta versão adiciona a revisão de Goal no chat, estabiliza a rolagem da transc
 - Alteradas as telas sensíveis ao toque para mostrar Copiar e Desfazer abaixo da sua mensagem como ícones separados em vez de um menu ⋯.
 - Ajustado o espaço abaixo da sua mensagem para que os ícones Copiar e Desfazer não encostem mais na resposta abaixo.
 - Alterado o agente para responder a uma mensagem enviada no meio de uma tarefa antes de voltar a aguardar o trabalho em segundo plano.
-- Alterada a compactação para manter um índice dos arquivos e pesquisas explorados recentemente junto com trechos atualizados dos arquivos ativos, para que os agentes preservem o contexto após compactar.
-- Alterada a compactação automática para pausar com um aviso e pedir que o agente conclua quando ela ocorre muitas vezes em um mesmo turno ou deixa de liberar espaço no contexto.
+- Alterada a compactação para manter um índice dos arquivos e pesquisas que o agente explorou recentemente, para que ele mantenha a referência após compactar.
+- Alterada a compactação automática para parar pelo restante do turno, com um aviso, quando se repete três vezes sem nenhuma edição nem resposta no intervalo.
 
 ### Correções de bugs
 
@@ -45,6 +45,10 @@ Esta versão adiciona a revisão de Goal no chat, estabiliza a rolagem da transc
 - Corrigido o problema em que a transcrição saltava ou mudava de layout enquanto uma sessão terminava de carregar.
 - Corrigido o problema em que listas de modelos do Dreamina travavam ou limpavam modelos já carregados durante o carregamento e verificações de preço em créditos no Studio às vezes carregavam indefinidamente em vez de expirar.
 - Corrigido o problema em que sessões ACP contavam incorretamente o uso de contexto entre etapas de ferramentas e compactavam antes do limite configurado.
+- Corrigido o problema em que editar um agendamento com uma expressão cron personalizada o substituía por diário às 09:00 ao salvar (#530).
+- Corrigido o problema em que uma sessão ACP era substituída e sua conversa resumida após uma alteração de configurações ou habilidades depois de uma compactação manual (#527).
+- Corrigido o problema em que Reconectar para o Dreamina não fazia login novamente quando o login salvo havia expirado.
+- Corrigido o problema em que o campo de mensagem, o dock lateral e o painel de sessões se deslocavam enquanto um painel alternava para outra sessão.
 
 ## v1.5.4 - 2026-12-07
 

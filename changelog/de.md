@@ -20,8 +20,8 @@ Diese Version fügt die Goal-Überarbeitung im Chat hinzu, stabilisiert das Scro
 - Touchscreens so geändert, dass „Kopieren“ und „Rückgängig“ unter Ihrer Nachricht als separate Symbole statt eines ⋯-Menüs angezeigt werden.
 - Den Abstand unter Ihrer Nachricht so angepasst, dass die Symbole „Kopieren“ und „Rückgängig“ die darunterliegende Antwort nicht mehr berühren.
 - Den Agenten so geändert, dass er eine mitten in einer Aufgabe gesendete Nachricht beantwortet, bevor er wieder auf Hintergrundarbeit wartet.
-- Die Komprimierung so geändert, dass ein Index kürzlich durchsuchter Dateien und Suchanfragen sowie aktuelle Auszüge aktiver Dateien erhalten bleiben, damit Agenten nach dem Komprimieren den Kontext behalten.
-- Die automatische Komprimierung so geändert, dass sie mit einem Hinweis pausiert und den Agenten bittet, abzuschließen, wenn sie in einem Durchgang zu oft läuft oder keinen Kontextplatz mehr freigibt.
+- Die Komprimierung so geändert, dass ein Index der Dateien und Suchanfragen erhalten bleibt, die der Agent kürzlich durchsucht hat, damit er nach dem Komprimieren die Orientierung behält.
+- Die automatische Komprimierung so geändert, dass sie für den Rest eines Durchgangs mit einem Hinweis stoppt, wenn sie sich dreimal ohne Bearbeitung und ohne Antwort dazwischen wiederholt.
 
 ### Fehlerbehebungen
 
@@ -45,6 +45,10 @@ Diese Version fügt die Goal-Überarbeitung im Chat hinzu, stabilisiert das Scro
 - Behoben, dass das Transkript sprang oder sein Layout verschob, während eine Sitzung fertig geladen wurde.
 - Behoben, dass Dreamina-Modelllisten beim Laden hängen blieben oder bereits geladene Modelle leerten und Guthabenpreis-Prüfungen in Studio manchmal endlos luden, statt nach einer Zeitüberschreitung abzubrechen.
 - Behoben, dass ACP-Sitzungen die Kontextnutzung über Werkzeugschritte hinweg falsch zählten und früher als beim konfigurierten Limit komprimierten.
+- Behoben, dass beim Bearbeiten und Speichern eines Zeitplans mit benutzerdefiniertem Cron-Ausdruck dieser durch täglich um 09:00 Uhr ersetzt wurde (#530).
+- Behoben, dass eine ACP-Sitzung nach einer Einstellungs- oder Skill-Änderung im Anschluss an eine manuelle Komprimierung ersetzt und ihre Unterhaltung zusammengefasst wurde (#527).
+- Behoben, dass „Neu verbinden“ für Dreamina nicht erneut anmeldete, wenn die gespeicherte Anmeldung abgelaufen war.
+- Behoben, dass sich Eingabefeld, Seiten-Dock und Sitzungsbereich verschoben, während ein Bereich zu einer anderen Sitzung wechselte.
 
 ## v1.5.4 - 2026-12-07
 

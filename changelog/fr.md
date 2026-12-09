@@ -21,8 +21,8 @@ Cette version ajoute la révision de Goal dans la discussion, stabilise le défi
 - Modification des écrans tactiles pour afficher Copier et Annuler sous votre message sous forme d'icônes distinctes au lieu d'un menu ⋯.
 - Ajustement de l'espace sous votre message afin que ses icônes Copier et Annuler ne touchent plus la réponse en dessous.
 - Modification de l'agent afin qu'il réponde à un message envoyé en cours de tâche avant de retourner attendre les tâches en arrière-plan.
-- Modification du compactage pour conserver un index des fichiers et recherches récemment explorés ainsi que des extraits à jour des fichiers actifs, afin que les agents gardent le contexte après le compactage.
-- Modification du compactage automatique pour se mettre en pause avec un avis et demander à l'agent de conclure lorsqu'il se déclenche trop de fois au cours d'un même tour ou ne libère plus d'espace de contexte.
+- Modification du compactage pour conserver un index des fichiers et recherches récemment explorés par l'agent, afin qu'il garde ses repères après le compactage.
+- Modification du compactage automatique pour s'arrêter pour le reste du tour, avec un avis, lorsqu'il se répète trois fois sans modification ni réponse entre-temps.
 
 ### Corrections de bugs
 
@@ -46,6 +46,10 @@ Cette version ajoute la révision de Goal dans la discussion, stabilise le défi
 - Correction de la transcription qui sautait ou se décalait pendant la fin du chargement d'une session.
 - Correction des listes de modèles Dreamina qui se bloquaient ou effaçaient les modèles déjà chargés pendant le chargement, et des vérifications de prix en crédits dans Studio qui chargeaient parfois indéfiniment au lieu d'expirer.
 - Correction des sessions ACP qui comptaient mal l'utilisation du contexte au fil des étapes d'outils et compactaient avant la limite configurée.
+- Correction de la modification d'une tâche planifiée dotée d'une expression cron personnalisée qui la remplaçait par un déclenchement quotidien à 09:00 lors de l'enregistrement (#530).
+- Correction d'une session ACP remplacée avec résumé de la conversation après un changement de réglage ou de compétence suivant un compactage manuel (#527).
+- Correction de Reconnecter pour Dreamina qui ne relançait pas la connexion lorsque la connexion enregistrée avait expiré.
+- Correction de la zone de saisie, du dock latéral et du panneau des sessions qui se décalaient lorsqu'un volet basculait vers une autre session.
 
 ## v1.5.4 - 2026-12-07
 

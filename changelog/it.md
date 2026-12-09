@@ -20,8 +20,8 @@ Questa versione aggiunge la revisione di Goal in chat, rende più stabile lo sco
 - Modificati gli schermi touch affinché mostrino Copia e Annulla sotto il tuo messaggio come icone separate invece di un menu ⋯.
 - Regolato lo spazio sotto il tuo messaggio affinché le icone Copia e Annulla non tocchino più la risposta sottostante.
 - Modificato l'agente affinché risponda a un messaggio inviato a metà di un'attività prima di tornare ad attendere il lavoro in background.
-- Modificata la compattazione affinché mantenga un indice dei file e delle ricerche esplorati di recente insieme a estratti aggiornati dei file attivi, così che gli agenti conservino il contesto dopo la compattazione.
-- Modificata la compattazione automatica affinché si metta in pausa con un avviso e chieda all'agente di concludere quando viene eseguita troppe volte in un singolo turno o smette di liberare spazio nel contesto.
+- Modificata la compattazione affinché mantenga un indice dei file e delle ricerche esplorati di recente dall'agente, così da mantenere l'orientamento dopo la compattazione.
+- Modificata la compattazione automatica affinché si fermi per il resto del turno, con un avviso, quando si ripete tre volte senza alcuna modifica né risposta nel frattempo.
 
 ### Correzioni di bug
 
@@ -45,6 +45,10 @@ Questa versione aggiunge la revisione di Goal in chat, rende più stabile lo sco
 - Risolto il problema per cui la trascrizione saltava o spostava il layout mentre una sessione terminava il caricamento.
 - Risolto il problema per cui gli elenchi di modelli Dreamina si bloccavano o azzeravano i modelli già caricati durante il caricamento e i controlli del prezzo in crediti in Studio a volte caricavano all'infinito invece di andare in timeout.
 - Risolto il problema per cui le sessioni ACP conteggiavano in modo errato l'utilizzo del contesto tra i passaggi degli strumenti e compattavano prima del limite configurato.
+- Risolto il problema per cui la modifica di una pianificazione con un'espressione cron personalizzata la sostituiva con un'esecuzione giornaliera alle 09:00 al salvataggio (#530).
+- Risolto il problema per cui una sessione ACP veniva sostituita e la sua conversazione riassunta dopo una modifica alle impostazioni o alle skill successiva a una compattazione manuale (#527).
+- Risolto il problema per cui Riconnetti per Dreamina non eseguiva nuovamente l'accesso quando l'accesso salvato era scaduto.
+- Risolto il problema per cui il campo di input, il dock laterale e il pannello Sessioni si spostavano mentre un riquadro passava a un'altra sessione.
 
 ## v1.5.4 - 2026-12-07
 

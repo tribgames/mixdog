@@ -21,8 +21,8 @@ Esta versión añade la revisión de Goal en el chat, estabiliza el desplazamien
 - Se cambiaron las pantallas táctiles para mostrar Copiar y Deshacer debajo de tu mensaje como iconos separados en lugar de un menú ⋯.
 - Se ajustó el espacio debajo de tu mensaje para que sus iconos de Copiar y Deshacer ya no toquen la respuesta de abajo.
 - Se cambió el agente para que responda a un mensaje que envíes en mitad de una tarea antes de volver a esperar trabajo en segundo plano.
-- Se cambió la compactación para conservar un índice de los archivos y búsquedas explorados recientemente junto con fragmentos actualizados de los archivos activos, de modo que los agentes mantengan el contexto tras compactar.
-- Se cambió la compactación automática para pausarse con un aviso y pedir al agente que concluya cuando se ejecuta demasiadas veces en un mismo turno o deja de liberar espacio de contexto.
+- Se cambió la compactación para conservar un índice de los archivos y búsquedas que el agente exploró recientemente, de modo que mantenga su orientación tras compactar.
+- Se cambió la compactación automática para detenerse durante el resto del turno, con un aviso, cuando se repite tres veces sin ninguna edición ni respuesta entre medias.
 
 ### Correcciones de errores
 
@@ -46,6 +46,10 @@ Esta versión añade la revisión de Goal en el chat, estabiliza el desplazamien
 - Se corrigió que la transcripción saltara o cambiara de diseño mientras terminaba de cargar una sesión.
 - Se corrigió que las listas de modelos de Dreamina se quedaran atascadas o borraran los modelos cargados al cargar, y que las comprobaciones de precio en créditos de Studio a veces cargaran indefinidamente en lugar de agotar el tiempo de espera.
 - Se corrigió que las sesiones ACP contaran mal el uso de contexto a lo largo de los pasos de herramientas y compactaran antes del límite configurado.
+- Se corrigió que al editar y guardar una tarea programada con una expresión cron personalizada se reemplazara por una ejecución diaria a las 09:00 (#530).
+- Se corrigió que una sesión ACP se reemplazara y se resumiera su conversación tras un cambio de configuración o de habilidades después de una compactación manual (#527).
+- Se corrigió que Reconectar para Dreamina no volviera a iniciar sesión cuando la sesión guardada había caducado.
+- Se corrigió que el editor de mensajes, el dock lateral y el panel de sesiones se desplazaran mientras un panel cambiaba a otra sesión.
 
 ## v1.5.4 - 2026-12-07
 

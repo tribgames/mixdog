@@ -20,8 +20,8 @@ Bản phát hành này bổ sung tính năng chỉnh sửa Goal ngay trong cuộ
 - Thay đổi màn hình cảm ứng để hiển thị Sao chép và Hoàn tác bên dưới tin nhắn của bạn dưới dạng các biểu tượng riêng biệt thay vì menu ⋯.
 - Điều chỉnh khoảng trống bên dưới tin nhắn của bạn để hai biểu tượng Sao chép và Hoàn tác không còn chạm vào phản hồi ở dưới.
 - Thay đổi agent để trả lời tin nhắn bạn gửi giữa chừng khi đang làm việc trước khi quay lại chờ tác vụ nền.
-- Thay đổi cơ chế nén để giữ lại mục lục các tệp và tìm kiếm vừa duyệt gần đây cùng các đoạn trích mới nhất của tệp đang làm việc, giúp agent giữ được ngữ cảnh sau khi nén.
-- Thay đổi cơ chế nén tự động để tạm dừng kèm thông báo và yêu cầu agent hoàn tất phản hồi khi quá trình nén chạy quá nhiều lần trong một lượt hoặc không còn giải phóng thêm dung lượng ngữ cảnh.
+- Thay đổi cơ chế nén để giữ lại mục lục các tệp và tìm kiếm mà agent vừa duyệt gần đây, giúp agent không mất phương hướng sau khi nén.
+- Thay đổi cơ chế nén tự động để dừng trong phần còn lại của lượt, kèm thông báo, khi quá trình nén lặp lại ba lần mà không có chỉnh sửa hay phản hồi nào ở giữa.
 
 ### Sửa lỗi
 
@@ -45,6 +45,10 @@ Bản phát hành này bổ sung tính năng chỉnh sửa Goal ngay trong cuộ
 - Sửa lỗi bản ghi hội thoại bị nhảy hoặc xô lệch bố cục trong khi một phiên đang tải xong.
 - Sửa lỗi danh sách mô hình Dreamina bị kẹt hoặc mất các mô hình đã tải trong lúc tải, và thao tác kiểm tra giá tín dụng trong Studio đôi khi tải mãi không dừng thay vì hết thời gian chờ.
 - Sửa lỗi các phiên ACP tính sai mức dùng ngữ cảnh qua các bước công cụ và nén sớm hơn giới hạn đã cấu hình.
+- Sửa lỗi chỉnh sửa một lịch biểu dùng biểu thức cron tùy chỉnh rồi lưu lại khiến nó bị thay bằng hằng ngày lúc 09:00 (#530).
+- Sửa lỗi phiên ACP bị thay thế và tóm tắt cuộc trò chuyện sau khi thay đổi cài đặt hoặc kỹ năng ngay sau một lần nén thủ công (#527).
+- Sửa lỗi nút Kết nối lại của Dreamina không đăng nhập lại khi phiên đăng nhập đã lưu hết hạn.
+- Sửa lỗi ô nhập, dock bên và bảng phiên bị xê dịch trong khi một khung chuyển sang phiên khác.
 
 ## v1.5.4 - 2026-12-07
 
