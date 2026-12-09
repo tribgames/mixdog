@@ -2626,6 +2626,8 @@ pub struct Deletes(
     pub Mutex<bool>,
     /// The purge's first hook (`transcriptExport`), when set, tells `.0` it was reached and waits for `.1` before it returns.
     pub Mutex<Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>>,
+    /// Simulated running external (ACP) agent processes by session id: `true` = idle/releasable, `false` = busy.
+    pub Mutex<std::collections::HashMap<String, bool>>,
 );
 
 impl Deletes {
@@ -2668,8 +2670,26 @@ impl super::delete::DeleteSeams for Deletes {
     fn release_agent_process(&self, session_id: &str) {
         self.note(format!("releaseAgentProcess:{session_id}"));
     }
+    fn has_running_agent_process(&self, session_id: &str) -> bool {
+        lock(&self.7).contains_key(session_id)
+    }
     fn release_idle_agent_process(&self, session_id: &str) {
         self.note(format!("releaseIdleAgentProcess:{session_id}"));
+    }
+    fn release_idle_loaded_agent_process(&self, session_id: &str) -> bool {
+        let mut agents = lock(&self.7);
+        match agents.get(session_id).copied() {
+            Some(false) => {
+                self.note(format!("releaseIdleLoadedAgentProcessBusy:{session_id}"));
+                false
+            }
+            Some(true) => {
+                agents.remove(session_id);
+                self.note(format!("releaseIdleLoadedAgentProcess:{session_id}"));
+                true
+            }
+            None => true,
+        }
     }
     fn agent_process_unloaded(&self, session_id: &str) {
         self.note(format!("agentProcessUnloaded:{session_id}"));

@@ -1329,6 +1329,12 @@ impl Agent {
                 self.say("\n⚠ Warning: the tests were skipped.\n");
                 self.end(&id);
             }
+            // A reply that ends on a warning in the form of its own notice of a failure, answered with `"usage": null`.
+            "warnlastnull" => {
+                self.say("Done.");
+                self.say("\n⚠ Warning: the tests were skipped.\n");
+                answer(&id, json!({ "stopReason": "end_turn", "usage": null }));
+            }
             // Official server's CCPA quota-exhausted notice at turn start: one plain text chunk and `end_turn` with no usage.
             "quotanotice" => {
                 let text = if rest.is_empty() {
@@ -1337,6 +1343,13 @@ impl Agent {
                     rest
                 };
                 self.say(text);
+                answer(&id, json!({ "stopReason": "end_turn" }));
+            }
+            // Official server's CCPA quota-exhausted notice followed by trailing whitespace-only message and thought chunks.
+            "quotanoticews" => {
+                self.say("Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 3 days, 8 hours.");
+                self.say(" \n");
+                self.update(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "\n\t " } }));
                 answer(&id, json!({ "stopReason": "end_turn" }));
             }
             // Official server's CCPA quota-exhausted notice mid-turn: earlier output + usage already accrued in the turn.

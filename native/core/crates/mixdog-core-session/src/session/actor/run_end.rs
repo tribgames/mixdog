@@ -42,6 +42,7 @@ impl SessionActor {
         self.cell.stop_latches.end(&self.id, &turn);
         self.signal_attempts_stop_or_end(&turn);
         self.arm_rest();
+        self.arm_agent_idle();
         // The loop reads the control lane before the producer lane, so the end can overtake output the
         // run sent before it (a delta has no ack). Node's stream callback arms the warm
         // (`ask-callbacks.mjs:55`) synchronously, before the turn settles (`turn-settle.mjs`), so what the run

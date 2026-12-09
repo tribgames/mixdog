@@ -2031,87 +2031,144 @@ async fn an_authentication_notice_the_reply_ends_on_fails_the_turn_and_signs_the
     assert_eq!(error.provider_error.map(|detail| (detail.provider, detail.kind)), Some((world.preset.provider.clone(), "auth".to_owned())));
 }
 
-/// Official `agy_acp_server` sends a CCPA quota stop as a plain text chunk plus `end_turn` with no usage. Holding the
-/// chunk until turn end keeps `streamed`, committed rows, `defer_final` and `output_produced` clean so outer failover
-/// can hand the turn to the fallback model; `Agents::failure` confirms against the quota report when available, respects
-/// a report showing remaining quota, and falls back to the notice's stated reset time when no quota reader is ready.
-#[tokio::test]
-async fn an_official_quota_notice_fails_without_visible_output_so_fallback_can_take_over() {
-    use mixdog_acp::agents::QuotaCheck;
-
-    let expected = "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 3 days, 8 hours.";
-    let (now_ms, stop) = (1_700_000_000_000_i64, CancellationToken::new());
-    let full = r#"{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.0,"reset_time":"2030-01-01T05:00:00Z"}]}]}"#;
-    let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_USAGE", full)], |_, _| {});
-    assert_eq!(world.checked().await["state"], "ready");
-    let official = world.preset.clone();
-    let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
-    assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
-
+/// Drives one turn on `world.preset` through `runs::drive` (the full `serve_with_refusal` -> `Agents::failure` chain)
+/// and returns its outcome together with the observed surface and outer-failover guards.
+async fn drive_quota_turn(
+    world: &World,
+    prompt: &str,
+    model: &str,
+    now_ms: i64,
+) -> (mixdog_core_session::session::RunOutcome, Surface, Arc<AtomicBool>, Arc<Mutex<Option<ItemCommit>>>) {
     let surface = Surface::default();
     let output_produced = Arc::new(AtomicBool::new(false));
     let defer_final = Arc::new(Mutex::new(None));
     let turns = Arc::new(Turns::default());
-    let request = TurnRequest {
+    let header = json!({ "cwd": world.dir.path().to_string_lossy(), "model": model }).as_object().expect("header map").clone();
+    let turn = mixdog_acp::runs::AgentTurn {
         thread: thread(),
-        cwd: world.cwd(),
-        stored: None,
+        turn: TurnId::from("turn-1"),
+        header,
+        input: json!({ "role": "user", "content": prompt }),
         rules: Some("RULES".into()),
-        input: json!({ "role": "user", "content": "quotanotice" }),
+        surface: Arc::new(surface.clone()),
+        cancel: CancellationToken::new(),
+        progress: None,
+        transcript: None,
+        calls: None,
         conversation: turns.clone(),
         attachments: turns,
-        last_context_tokens: None,
-        context_window: None,
-    };
-    let context = TurnContext {
-        model: "gemini-4-neon".into(),
+        on_tool_result: None,
+        prompt_permit: None,
+        steer_port: None,
+        send_now: None,
         output_produced: Some(output_produced.clone()),
         defer_final: Some(defer_final.clone()),
-        ..world.context(CancellationToken::new())
+        compaction_guard: mixdog_agent::limits::CompactionGuard::default(),
     };
-    let end = within("official quota notice turn", mixdog_acp::runs::serve(&world.agents, &official, request, Arc::new(surface.clone()), context)).await;
-    assert_eq!(end, TurnEnd::Failed { message: expected.into(), code: None, reported: true, notice: None });
-    assert!(surface.streamed().is_empty(), "quota notice must not stream before failover: {:?}", surface.streamed());
-    assert!(surface.rows().is_empty(), "quota notice must not commit an assistant row: {:?}", surface.rows());
-    assert!(!output_produced.load(Ordering::SeqCst), "output_produced must stay false so outer failover runs");
-    assert!(defer_final.lock().unwrap().is_none(), "defer_final must stay empty");
+    let outcome = within("driven quota turn", mixdog_acp::runs::drive(&world.agents, &world.preset, Arc::new(move || now_ms), turn)).await;
+    (outcome, surface, output_produced, defer_final)
+}
 
-    let check = QuotaCheck { model: "gemini-4-neon", current: None, now_ms, stop: &stop };
-    let spent = world.agents.failure(&official, expected.into(), None, json!({ "reason": "acpAgent" }), Some(check)).await;
+/// Official `agy_acp_server` sends a CCPA quota stop as a plain text chunk plus `end_turn` with no usage. Driven through
+/// `runs::drive` (the real `serve_with_refusal` -> `Agents::failure` chain), holding the chunk until turn end keeps
+/// visible output, `defer_final` and `output_produced` clean so outer failover can take over:
+/// - an exhausted quota report supplies its authoritative reset time;
+/// - a readable quota report that is silent about the model still classifies via the verbatim notice and parsed reset time;
+/// - a quota report that positively shows room for the model overrides the notice;
+/// - when no quota reader is ready, the verbatim notice classifies with its parsed reset time;
+/// - trailing whitespace-only message or thought chunks after the notice do not flush it back into reply text.
+#[tokio::test]
+async fn an_official_quota_notice_fails_without_visible_output_so_fallback_can_take_over() {
+    use mixdog_core_session::session::RunOutcome;
+
+    let expected = "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 3 days, 8 hours.";
+    let now_ms = 1_700_000_000_000_i64;
+    let parsed_reset_at = (now_ms + (3 * 86_400 + 8 * 3_600) * 1_000) as u64;
+    let assert_clean_for_failover = |surface: &Surface, output_produced: &AtomicBool, defer_final: &Mutex<Option<ItemCommit>>| {
+        assert!(
+            !surface
+                .events()
+                .iter()
+                .any(|event| matches!(event, Event::Started(_) | Event::Delta(_) | Event::ReasoningDelta(_) | Event::ReasoningDone(_) | Event::Commit(_))),
+            "quota notice must emit no visible output before failover: {:?}",
+            surface.events()
+        );
+        assert!(!output_produced.load(Ordering::SeqCst), "output_produced must stay false so outer failover runs");
+        assert!(defer_final.lock().unwrap().is_none(), "defer_final must stay empty");
+    };
+
+    // 1. Authoritative exhausted quota report.
+    let full = r#"{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.0,"reset_time":"2030-01-01T05:00:00Z"}]}]}"#;
+    let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_USAGE", full)], |_, _| {});
+    assert_eq!(world.checked().await["state"], "ready");
+    let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
+    assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
+    let (outcome, surface, output_produced, defer_final) = drive_quota_turn(&world, "quotanotice", "gemini-4-neon", now_ms).await;
+    assert_clean_for_failover(&surface, &output_produced, &defer_final);
+    let RunOutcome::Failed(spent) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
+    assert_eq!(spent.message, expected);
     assert_eq!(spent.provider_error.as_ref().map(|detail| detail.kind.as_str()), Some("quota_exhausted"));
     assert_eq!(spent.data["providerFacts"]["quotaExhausted"]["resetAt"], json!(1_893_474_000_000_u64));
+    assert_eq!(world.logged("usage"), 1);
 
-    // When the quota report affirmatively shows remaining quota, the words alone do not become `quota_exhausted`.
+    // 2. Readable quota report that is silent about the model that ran (only 3P bucket present): verbatim notice wins.
+    let silent = r#"{"groups":[{"buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":0.5,"reset_time":"2030-01-01T06:00:00Z"}]}]}"#;
+    let world_silent = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_USAGE", silent)], |_, _| {});
+    assert_eq!(world_silent.checked().await["state"], "ready");
+    let cli_silent = world_silent.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
+    assert!(matches!(within("cli look silent", world_silent.agents.look(&cli_silent)).await, Some(Readiness::Ready { .. })));
+    let (outcome, surface, output_produced, defer_final) = drive_quota_turn(&world_silent, "quotanotice", "gemini-4-neon", now_ms).await;
+    assert_clean_for_failover(&surface, &output_produced, &defer_final);
+    let RunOutcome::Failed(from_notice) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
+    assert_eq!(from_notice.provider_error.as_ref().map(|detail| detail.kind.as_str()), Some("quota_exhausted"));
+    assert_eq!(from_notice.data["providerFacts"]["quotaExhausted"]["resetAt"], json!(parsed_reset_at));
+    assert_eq!(world_silent.logged("usage"), 1, "report was read and found silent for gemini-4-neon");
+
+    // 3. Quota report positively showing remaining room for the model overrides the notice.
     let left = r#"{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.4,"reset_time":"2030-01-01T05:00:00Z"}]}]}"#;
     let world_left = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_USAGE", left)], |_, _| {});
     assert_eq!(world_left.checked().await["state"], "ready");
     let cli_left = world_left.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
     assert!(matches!(within("cli look left", world_left.agents.look(&cli_left)).await, Some(Readiness::Ready { .. })));
-    let check_left = QuotaCheck { model: "gemini-4-neon", current: None, now_ms, stop: &stop };
-    let not_spent = world_left.agents.failure(&world_left.preset, expected.into(), None, json!({ "reason": "acpAgent" }), Some(check_left)).await;
+    let (outcome, surface, output_produced, defer_final) = drive_quota_turn(&world_left, "quotanotice", "gemini-4-neon", now_ms).await;
+    assert_clean_for_failover(&surface, &output_produced, &defer_final);
+    let RunOutcome::Failed(not_spent) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
     assert!(not_spent.provider_error.is_none(), "quota report with room left must win: {not_spent:?}");
 
-    // Without `antigravity-cli` ready (so `usage_until` returns None), the verbatim notice still establishes
-    // `quota_exhausted` and parses the stated reset delay.
+    // 4. Without `antigravity-cli` ready (no quota report available), the verbatim notice classifies with parsed reset.
     let official_only = World::official(&[]);
     assert_eq!(official_only.checked().await["state"], "ready");
-    let check_only = QuotaCheck { model: "gemini-4-neon", current: None, now_ms, stop: &stop };
-    let parsed = official_only.agents.failure(&official_only.preset, expected.into(), None, json!({ "reason": "acpAgent" }), Some(check_only)).await;
+    let (outcome, surface, output_produced, defer_final) = drive_quota_turn(&official_only, "quotanotice", "gemini-4-neon", now_ms).await;
+    assert_clean_for_failover(&surface, &output_produced, &defer_final);
+    let RunOutcome::Failed(parsed) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
     assert_eq!(parsed.provider_error.as_ref().map(|detail| detail.kind.as_str()), Some("quota_exhausted"));
-    assert_eq!(parsed.data["providerFacts"]["quotaExhausted"]["resetAt"], json!((now_ms + (3 * 86_400 + 8 * 3_600) * 1_000) as u64));
+    assert_eq!(parsed.data["providerFacts"]["quotaExhausted"]["resetAt"], json!(parsed_reset_at));
+
+    // 5. Trailing whitespace-only message and thought chunks after the notice must not flush it into reply text.
+    let (outcome, surface, output_produced, defer_final) = drive_quota_turn(&official_only, "quotanoticews", "gemini-4-neon", now_ms).await;
+    assert_clean_for_failover(&surface, &output_produced, &defer_final);
+    let RunOutcome::Failed(ws_spent) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
+    assert_eq!(ws_spent.message, expected);
+    assert_eq!(ws_spent.provider_error.as_ref().map(|detail| detail.kind.as_str()), Some("quota_exhausted"));
+    assert_eq!(ws_spent.data["providerFacts"]["quotaExhausted"]["resetAt"], json!(parsed_reset_at));
 }
 
 /// When the official server hits a quota stop mid-turn after earlier work already recorded usage, the trailing quota
-/// notice still fails the turn as reported (enabling `continue_in_model`), keeps the earlier output and usage, and does
-/// not commit the quota notice text as an assistant message.
+/// notice still fails the turn as `quota_exhausted` through `runs::drive` (enabling `continue_in_model`), keeps the
+/// earlier output and usage, and does not commit the quota notice text as an assistant message.
 #[tokio::test]
 async fn an_official_mid_turn_quota_notice_fails_with_usage_preserved_and_notice_hidden() {
+    use mixdog_core_session::session::RunOutcome;
+
     let world = World::official(&[]);
     assert_eq!(world.checked().await["state"], "ready");
-    let surface = Surface::default();
-    let end = world.ask(&surface, "quotanoticemid", Turns::default()).await;
+    let now_ms = 1_700_000_000_000_i64;
     let expected = "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 3 days, 8 hours.";
-    assert_eq!(end, TurnEnd::Failed { message: expected.into(), code: None, reported: true, notice: None });
+    let (outcome, surface, _, _) = drive_quota_turn(&world, "quotanoticemid", "gemini-4-neon", now_ms).await;
+    let RunOutcome::Failed(err) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
+    assert_eq!(err.message, expected);
+    assert_eq!(err.provider_error.as_ref().map(|detail| detail.kind.as_str()), Some("quota_exhausted"));
+    assert_eq!(err.data["providerFacts"]["quotaExhausted"]["resetAt"], json!((now_ms + (3 * 86_400 + 8 * 3_600) * 1_000) as u64));
     assert!(shown(&surface, "Working on it."), "earlier work stays committed: {:?}", surface.rows());
     assert!(!shown(&surface, "Usage Limit Reached"), "quota notice must not be committed: {:?}", surface.rows());
     let usage = surface.usage();
@@ -2130,6 +2187,18 @@ async fn a_quota_notice_followed_by_more_text_stays_in_the_reply() {
     assert!(said.contains("Usage Limit Reached") && said.ends_with("Actually continuing."), "{said:?}");
     assert!(shown(&surface, "Usage Limit Reached"), "{:?}", surface.rows());
     assert_eq!(world.logged("usage"), 0);
+}
+
+/// A reply ending on a "⚠" warning whose prompt answer carries `"usage": null` stays a reply, matching the CLI
+/// warning-sign rule that only a missing `usage` field turns a trailing warning line into a failure.
+#[tokio::test]
+async fn a_reply_ending_on_a_warning_sign_with_null_usage_stays_a_reply() {
+    let world = World::new(&[]);
+    let surface = Surface::default();
+    let end = world.ask(&surface, "warnlastnull", Turns::default()).await;
+    let said = completed_text(&end);
+    assert!(said.starts_with("Done.") && said.contains("⚠ Warning: the tests were skipped."), "{said:?}");
+    assert!(shown(&surface, "⚠ Warning: the tests were skipped."), "{:?}", surface.rows());
 }
 
 /// A failure is a spent quota only when the agent reported it for the prompt and the account's quota, read now, shows the
@@ -11359,6 +11428,121 @@ async fn per_session_server_idle_resume_keeps_id_grants_and_carried_state_and_fa
     for tree in recorded_server_trees(fail_pids.path()) {
         wait_tree_reaped("forgetting tree reaped", tree).await;
     }
+}
+
+/// `release_idle_loaded` skips a session with a live pending approval, reaps the full process tree once idle for both
+/// built-in ACP presets (`PerSessionServer` and `PerSession`), and resumes transparently keeping grants and carried state.
+#[tokio::test]
+async fn release_idle_loaded_preserves_pending_approval_reaps_both_builtin_presets_and_resumes_transparently() {
+    // 1. `antigravity` (`PerSessionServer`): pending approval blocks loaded idle reap; once settled, reap kills the
+    // whole server+helper tree and the next prompt resumes `sess-1` with grants and carried state intact.
+    let pid_dir = tempfile::tempdir().expect("pid dir");
+    let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
+    let official = World::official(&[("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str)]);
+    let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
+    let surface1 = Surface::default();
+    *surface1.0.approve_gate.lock().unwrap() = Some(answer_rx);
+    let turn1 = official.serve(&surface1, json!({ "role": "user", "content": "permission" }), None, "default", CancellationToken::new());
+    tokio::pin!(turn1);
+    within("approval arrives", async {
+        loop {
+            let notified = surface1.0.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !surface1.0.asks.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::select! {
+                _ = &mut notified => {}
+                end = &mut turn1 => panic!("turn ended before approval arrived: {end:?}"),
+            }
+        }
+    })
+    .await;
+
+    // While waiting on the user's approval, loaded idle reap refuses to interrupt the live session.
+    assert!(!official.agents.release_idle_loaded(&thread()), "pending approval keeps ACP process alive");
+    let live = official.agents.running(&thread()).expect("session stays running during approval");
+    assert!(!live.gone().is_cancelled());
+
+    answer_tx.send(decided(json!({ "approved": true, "remember": "session" }))).expect("answer approval");
+    let end1 = within("turn1 finishes after approval", turn1).await;
+    assert!(matches!(end1, TurnEnd::Completed { .. }), "{end1:?}");
+
+    live.keep_call("shell".into(), json!({ "command": "check" }), "task-9".into());
+    let conn1 = live.connection.clone();
+    let tree1 = recorded_server_trees(pid_dir.path())[0].clone();
+    assert!(process_alive(&tree1.0) && process_alive(&tree1.1));
+
+    assert!(official.agents.release_idle_loaded(&thread()), "idle PerSessionServer session is released");
+    assert!(official.agents.running(&thread()).is_none());
+    within("tree1 exits on loaded idle release", conn1.exited().cancelled()).await;
+    wait_tree_reaped("tree1 reaped on loaded idle release", tree1).await;
+
+    // Next prompt transparently spawns a fresh tree and resumes `sess-1` with remembered grants and carried state.
+    let surface2 = Surface::default();
+    let end2 = within(
+        "resumed official turn",
+        official.serve(&surface2, json!({ "role": "user", "content": "permission" }), Some("sess-1"), "default", CancellationToken::new()),
+    )
+    .await;
+    assert!(matches!(end2, TurnEnd::Completed { .. }), "{end2:?}");
+    assert_eq!(surface2.0.asks.lock().unwrap().len(), 0, "session grant survived loaded idle reap");
+    let resumed = official.agents.running(&thread()).expect("resumed official session");
+    assert_ne!(resumed.connection.handle(), conn1.handle());
+    assert_eq!(resumed.session_id, "sess-1");
+    assert_eq!(official.logged("session/resume sess-1"), 1, "{:?}", official.log());
+    assert_eq!(resumed.kept_call("shell", &json!({ "command": "check" }), |_| true).as_deref(), Some("task-9"));
+    within("official shutdown", official.agents.shutdown()).await;
+    for tree in recorded_server_trees(pid_dir.path()) {
+        wait_tree_reaped("official tree reaped", tree).await;
+    }
+
+    // 2. `antigravity-cli` (`PerSession`): loaded idle reap kills the agent and its child process, and the next prompt
+    // resumes `sess-1` keeping session grants and carried state.
+    let cli_pid_dir = tempfile::tempdir().expect("cli pid dir");
+    let cli_pid_file = cli_pid_dir.path().join("child.pid");
+    let cli = World::new(&[("FAKE_AGENT_CHILD_PID_FILE", &cli_pid_file.to_string_lossy())]);
+    let cli_s1 = Surface::default();
+    cli_s1.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true, "remember": "session" })));
+    let cli_end1 = within(
+        "cli permission turn",
+        cli.serve(&cli_s1, json!({ "role": "user", "content": "permission" }), None, "default", CancellationToken::new()),
+    )
+    .await;
+    assert!(matches!(cli_end1, TurnEnd::Completed { .. }), "{cli_end1:?}");
+    let cli_live = cli.agents.running(&thread()).expect("cli session");
+    cli_live.keep_call("shell".into(), json!({ "command": "lint" }), "task-11".into());
+    let cli_conn1 = cli_live.connection.clone();
+    #[allow(clippy::disallowed_methods, reason = "test reads fake agent child PID file")]
+    let cli_child_pid: u32 = std::fs::read_to_string(&cli_pid_file).expect("cli child pid").trim().parse().expect("pid");
+    let cli_child = TrackedProc { pid: cli_child_pid, lock: std::path::PathBuf::from(format!("{}.lock", cli_pid_file.display())) };
+    assert!(process_alive(&cli_child));
+
+    assert!(cli.agents.release_idle_loaded(&thread()), "idle PerSession session is released");
+    assert!(cli.agents.running(&thread()).is_none());
+    within("cli conn1 exits", cli_conn1.exited().cancelled()).await;
+    within("cli child reaped", async {
+        while process_alive(&cli_child) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    let cli_s2 = Surface::default();
+    let cli_end2 = within(
+        "resumed cli turn",
+        cli.serve(&cli_s2, json!({ "role": "user", "content": "permission" }), Some("sess-1"), "default", CancellationToken::new()),
+    )
+    .await;
+    assert!(matches!(cli_end2, TurnEnd::Completed { .. }), "{cli_end2:?}");
+    assert_eq!(cli_s2.0.asks.lock().unwrap().len(), 0, "cli session grant survived loaded idle reap");
+    let cli_resumed = cli.agents.running(&thread()).expect("resumed cli session");
+    assert_ne!(cli_resumed.connection.handle(), cli_conn1.handle());
+    assert_eq!(cli_resumed.session_id, "sess-1");
+    assert_eq!(cli.logged("session/resume"), 1, "{:?}", cli.log());
+    assert_eq!(cli_resumed.kept_call("shell", &json!({ "command": "lint" }), |_| true).as_deref(), Some("task-11"));
+    within("cli shutdown", cli.agents.shutdown()).await;
 }
 
 /// An abandoned prompt (unanswered cancel) is never reattached while its old host can still run it: the replacement

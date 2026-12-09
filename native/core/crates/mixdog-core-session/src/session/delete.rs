@@ -187,9 +187,19 @@ pub trait DeleteSeams: Send + Sync {
     /// Waits for the session's external (ACP) agent process to exit and removes any on-disk agent
     /// session files named by `header` (`acpSession`). Best-effort: never fails the delete flow.
     async fn purge_agent_session_storage(&self, _session_id: &str, _header: &mixdog_store::schema::record::Header) {}
+    /// Whether the session currently has a running external (ACP) agent process.
+    fn has_running_agent_process(&self, _session_id: &str) -> bool {
+        false
+    }
     /// Lets go of the session's external (ACP) agent process where its agent is idle, keeping what the session approved
     /// and holds so its next turn reopens it; an agent that is not idle keeps running.
     fn release_idle_agent_process(&self, _session_id: &str) {}
+    /// Lets go of the session's external (ACP) agent process while the Mixdog session remains loaded; returns `true`
+    /// when no agent process remains running, and `false` when the agent is busy.
+    fn release_idle_loaded_agent_process(&self, session_id: &str) -> bool {
+        self.release_idle_agent_process(session_id);
+        true
+    }
     /// The session's runtime unloaded while its external (ACP) agent process stays: the agent is not reopened before the
     /// session's next turn.
     fn agent_process_unloaded(&self, _session_id: &str) {}

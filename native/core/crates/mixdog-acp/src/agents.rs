@@ -268,18 +268,44 @@ pub fn report_windows(report: &Value) -> Vec<Value> {
     mixdog_ai::service::usage_antigravity::quota_windows(&json!({ "groups": groups }))
 }
 
-/// Where a quota report that shows `model`'s window exhausted at `now_ms` says it resets (and what
-/// the exhausting limit covers): `Some((None, _))` when it names no time, `None` when the window has
-/// room (or the report says nothing of it).
-fn exhausted_until(report: &Value, model: &str, now_ms: i64) -> Option<(Option<u64>, Option<mixdog_core_api::domain::provider::QuotaLimitScope>)> {
-    let windows = report_windows(report).into_iter().filter_map(|window| serde_json::from_value::<Window>(window).ok()).collect();
+/// What a quota report says about a model's active binding windows at `now_ms`.
+#[derive(Debug, PartialEq, Eq)]
+enum QuotaReading {
+    /// At least one binding window covering `model` is exhausted.
+    Exhausted { reset_at: Option<u64>, scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope> },
+    /// No window is exhausted and at least one active binding window covering `model` positively shows remaining room.
+    Room,
+    /// The report has no active binding window covering `model` (empty, other models only, disabled, or expired).
+    Silent,
+}
+
+fn quota_reading(report: &Value, model: &str, now_ms: i64) -> QuotaReading {
+    let windows: Vec<Window> = report_windows(report).into_iter().filter_map(|window| serde_json::from_value::<Window>(window).ok()).collect();
     let account = Account { usage: Some(Usage { windows, checked_at: now_ms }), ..Account::new("default") };
-    policy::account_exhausted(&account, now_ms, model, false).then(|| {
+    if policy::account_exhausted(&account, now_ms, model, false) {
         let slice = std::slice::from_ref(&account);
         let reset_at = policy::accounts_reset_at(slice, now_ms, model, false).and_then(|at| u64::try_from(at).ok());
         let scope = policy::accounts_limit_scope(slice, now_ms, model, false);
-        (reset_at, scope)
-    })
+        return QuotaReading::Exhausted { reset_at, scope };
+    }
+    let has_room = account.usage.as_ref().is_some_and(|usage| {
+        usage.windows.iter().any(|w| {
+            let states_remaining = w.extra.get(mixdog_ai::accounts::REMAINING).and_then(Value::as_f64).is_some_and(|left| left > 0.0);
+            w.binding != Some(false)
+                && policy::quota_window_applies_to_model(w, model)
+                && (states_remaining || w.used_pct.is_some_and(|percent| percent < 100.0))
+                && w.reset_at.is_none_or(|reset| reset == 0 || reset > now_ms)
+        })
+    });
+    if has_room { QuotaReading::Room } else { QuotaReading::Silent }
+}
+
+#[cfg(test)]
+fn exhausted_until(report: &Value, model: &str, now_ms: i64) -> Option<(Option<u64>, Option<mixdog_core_api::domain::provider::QuotaLimitScope>)> {
+    match quota_reading(report, model, now_ms) {
+        QuotaReading::Exhausted { reset_at, scope } => Some((reset_at, scope)),
+        QuotaReading::Room | QuotaReading::Silent => None,
+    }
 }
 
 /// What a failure the agent itself reported for the prompt is checked against: the account's quota, read now.
@@ -375,9 +401,10 @@ impl Agents {
     /// [`AUTH_REQUIRED`]) fails as a provider's authentication does. With a `check`, a failure the agent reported fails as
     /// a spent quota does when the account's quota, read within the provider's own request time, shows the window of
     /// `check.model` exhausted, with that window's reset time; when the agent sent its verbatim in-band quota notice and
-    /// no quota report could be read, the notice itself still establishes the quota stop and any reset time it states. A
-    /// read that is stopped, times out or fails leaves any other failure as it is, as does every failure with no `check`:
-    /// none of them starts a CLI.
+    /// the quota report either could not be read or says nothing about that model, the notice itself still establishes
+    /// the quota stop and any reset time it states (only a report that positively shows room for the model overrides the
+    /// notice). A read that is stopped, times out or fails leaves any other failure as it is, as does every failure with
+    /// no `check`: none of them starts a CLI.
     pub async fn failure(self: &Arc<Self>, preset: &AgentPreset, message: String, code: Option<i64>, data: Value, check: Option<QuotaCheck<'_>>) -> TurnError {
         if code == Some(AUTH_REQUIRED) {
             return auth_turn_error(message, &preset.provider, data);
@@ -390,9 +417,14 @@ impl Agents {
                 Some(_) => self.usage_until(preset, check.stop).await,
                 None => None,
             };
-            match (read, on) {
-                (Some(Ok(report)), Some(on)) => exhausted_until(&report, on, check.now_ms).map(|(reset_at, scope)| (check.model, reset_at, scope)),
-                (None | Some(Err(_)), _) if !check.stop.is_cancelled() && preset.quirks.quota_notice(&message).is_some() => {
+            let reading = match (read, on) {
+                (Some(Ok(report)), Some(on)) => Some(quota_reading(&report, on, check.now_ms)),
+                _ => None,
+            };
+            match reading {
+                Some(QuotaReading::Exhausted { reset_at, scope }) => Some((check.model, reset_at, scope)),
+                Some(QuotaReading::Room) => None,
+                Some(QuotaReading::Silent) | None if !check.stop.is_cancelled() && preset.quirks.quota_notice(&message).is_some() => {
                     Some((check.model, quota_notice_reset_at(&message, check.now_ms), None))
                 }
                 _ => None,
@@ -1448,7 +1480,12 @@ impl Agents {
                     handed: make_handed(),
                     temp: None,
                 };
-                AgentSession::open(self.parts.processes.clone(), self.parts.files.clone(), open, wake, make_on_exit()).await.map(|session| (session, None))
+                AgentSession::open(self.parts.processes.clone(), self.parts.files.clone(), open, wake, make_on_exit())
+                    .await
+                    .map(|session| {
+                        let use_guard = session.try_enter_use().ok().flatten();
+                        (session, use_guard)
+                    })
             }
             ProcessScope::PerSessionServer => {
                 // Wait for any previous tree of this thread still closing before spawning a replacement so stopping
@@ -1646,25 +1683,53 @@ impl Agents {
     /// one that is not idle (a turn, a cancel, or a call left running in the agent's background) stays. Neither is
     /// reopened on a new server before the thread's next turn.
     pub fn release_idle(&self, thread: &ThreadId) {
-        self.end_ahead(thread);
-        let session = {
+        self.release_idle_with(thread, true);
+    }
+
+    /// Lets go of `thread`'s agent process while `thread` remains loaded in memory: an idle session with no open in
+    /// flight is ended (keeping what the user approved and what it carries) and its next turn reopens it. Returns
+    /// `true` once no session remains running for `thread`, and `false` when the session or an open is busy so the
+    /// caller can check again later.
+    pub fn release_idle_loaded(&self, thread: &ThreadId) -> bool {
+        self.release_idle_with(thread, false)
+    }
+
+    fn release_idle_with(&self, thread: &ThreadId, mark_unloaded: bool) -> bool {
+        if mark_unloaded {
+            self.end_ahead(thread);
+        }
+        let (session, released) = {
             let mut sessions = lock(&self.sessions);
-            self.stop_resuming(thread);
+            if mark_unloaded {
+                self.stop_resuming(thread);
+            }
+            if lock(&self.opening).contains_key(thread) {
+                if mark_unloaded {
+                    lock(&self.unloaded).insert(thread.clone());
+                }
+                return false;
+            }
             match sessions.get(thread) {
-                Some(running) if running.is_idle() => {
+                Some(running) if running.try_claim_idle() => {
                     lock(&self.carried).insert(thread.clone(), (running.session_id.clone(), running.carried()));
-                    sessions.remove(thread)
+                    (sessions.remove(thread), true)
                 }
                 Some(_) => {
-                    lock(&self.unloaded).insert(thread.clone());
-                    None
+                    if mark_unloaded {
+                        lock(&self.unloaded).insert(thread.clone());
+                    }
+                    (None, false)
                 }
-                None => None,
+                None => (None, true),
             }
         };
+        if !mark_unloaded && released {
+            self.end_ahead(thread);
+        }
         if let Some(session) = session {
             session.end();
         }
+        released
     }
 
     /// `thread`'s Mixdog session unloaded while its agent's session stays: a retired server does not reopen it before
@@ -1923,12 +1988,20 @@ impl Drop for LiveEphemeralGuard<'_> {
 }
 
 impl mixdog_core_session::session::purge::SessionAgentProcesses for Agents {
+    fn has_running(&self, session_id: &str) -> bool {
+        self.running(&ThreadId::from(session_id)).is_some()
+    }
+
     fn release(&self, session_id: &str) {
         Agents::release(self, &ThreadId::from(session_id));
     }
 
     fn release_idle(&self, session_id: &str) {
         Agents::release_idle(self, &ThreadId::from(session_id));
+    }
+
+    fn release_idle_loaded(&self, session_id: &str) -> bool {
+        Agents::release_idle_loaded(self, &ThreadId::from(session_id))
     }
 
     fn unloaded(&self, session_id: &str) {
@@ -2012,5 +2085,33 @@ mod tests {
         // 2026-04-15T12:00:00Z = 1_776_254_400_000 ms.
         assert_eq!(quota_notice_reset_at(&format!("{base} Your limit will reset on Apr 15, 2026 12:00 UTC."), now), Some(1_776_254_400_000));
         assert_eq!(quota_notice_reset_at(&format!("{base} Your limit will reset on Feb 29, 2025 00:00 UTC."), now), None);
+    }
+
+    #[test]
+    fn quota_reading_distinguishes_exhausted_room_and_silent() {
+        let now = 1_700_000_000_000_i64;
+        let gemini_scope = mixdog_core_api::domain::provider::QuotaLimitScope::Model { models: vec!["gemini".into()], except: Vec::new() };
+        assert_eq!(
+            quota_reading(&report(0.0, 1.0), "gemini-4-neon", now),
+            QuotaReading::Exhausted { reset_at: Some(1_893_474_000_000), scope: Some(gemini_scope) }
+        );
+        assert_eq!(quota_reading(&report(0.5, 0.0), "gemini-4-neon", now), QuotaReading::Room);
+
+        let third_party_only = json!({ "groups": [{ "buckets": [
+            { "id": "3p-5h", "window": "5h", "remaining_fraction": 0.5, "reset_time": "2030-01-01T06:00:00Z" },
+        ] }] });
+        assert_eq!(quota_reading(&third_party_only, "gemini-4-neon", now), QuotaReading::Silent);
+        assert_eq!(quota_reading(&third_party_only, "claude-sonnet-4", now), QuotaReading::Room);
+
+        let disabled = json!({ "groups": [{ "buckets": [
+            { "id": "gemini-5h", "window": "5h", "remaining_fraction": 0.8, "reset_time": "2030-01-01T05:00:00Z", "disabled": true },
+        ] }] });
+        assert_eq!(quota_reading(&disabled, "gemini-4-neon", now), QuotaReading::Silent);
+
+        let expired = json!({ "groups": [{ "buckets": [
+            { "id": "gemini-5h", "window": "5h", "remaining_fraction": 0.5, "reset_time": "2020-01-01T00:00:00Z" },
+        ] }] });
+        assert_eq!(quota_reading(&expired, "gemini-4-neon", now), QuotaReading::Silent);
+        assert_eq!(quota_reading(&json!({ "groups": [] }), "gemini-4-neon", now), QuotaReading::Silent);
     }
 }

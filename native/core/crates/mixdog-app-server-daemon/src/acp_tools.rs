@@ -438,12 +438,20 @@ pub struct SessionAgents {
 }
 
 impl mixdog_core_session::session::purge::SessionAgentProcesses for SessionAgents {
+    fn has_running(&self, session_id: &str) -> bool {
+        self.agents.running(&ThreadId::from(session_id)).is_some()
+    }
+
     fn release(&self, session_id: &str) {
         self.agents.release(&ThreadId::from(session_id));
     }
 
     fn release_idle(&self, session_id: &str) {
         self.agents.release_idle(&ThreadId::from(session_id));
+    }
+
+    fn release_idle_loaded(&self, session_id: &str) -> bool {
+        self.agents.release_idle_loaded(&ThreadId::from(session_id))
     }
 
     fn unloaded(&self, session_id: &str) {

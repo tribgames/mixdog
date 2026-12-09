@@ -208,6 +208,10 @@ pub(super) const IDLE_EVICT: Duration = Duration::from_secs(10 * 60);
 /// The same for a worker (an agent task's session): nobody opens it again once its result is handed back, and a loaded thread
 /// holds its window, feed ring and model context. Codex unloads a thread nobody follows after 60 s (`thread_unload_delay`).
 pub(super) const WORKER_IDLE_EVICT: Duration = Duration::from_secs(60);
+/// How long an external (ACP) agent process may sit idle before it is released while its session stays loaded:
+/// long enough to avoid cold-respawn thrashing during active back-and-forth turns, short enough that idle open tabs
+/// do not pin dedicated agent server process trees indefinitely.
+pub(super) const AGENT_PROCESS_IDLE: Duration = Duration::from_secs(10 * 60);
 /// `STATUS_SETTLE_MS` (`session-status-scheduler.mjs:14`): the beat a status pass waits after its
 /// first mark, here the load's.
 pub(super) const STATUS_SETTLE: Duration = Duration::from_millis(16);
@@ -1470,6 +1474,10 @@ pub(in crate::session) enum JobDone {
     IdleChecked {
         working: bool,
     },
+    /// The external agent process idle deadline checked background work; `working`: background work still runs.
+    AgentProcessIdleChecked {
+        working: bool,
+    },
     /// A turn operation's answer (`session/turn_ops.rs`) for the request that asked.
     Replied {
         op: Option<OpId>,
@@ -2006,6 +2014,8 @@ pub(crate) struct SessionActor {
     idle_evict_at: Option<tokio::time::Instant>,
     /// When a watched thread, off the idle clock, is looked at for having gone quiet ([`Self::on_rest`]).
     rest_at: Option<tokio::time::Instant>,
+    /// When an idle external (ACP) agent process is checked for release while this session stays loaded.
+    agent_idle_at: Option<tokio::time::Instant>,
     /// Loaded by an open (a read, a status pass, a carried mark), and no turn has run since: what a sidebar's read loads.
     only_read: bool,
     /// The completion receipts held when the producers were last asked what they still hold, while their answer is awaited:
@@ -2530,6 +2540,7 @@ impl SessionActor {
             opened: None,
             idle_evict_at: None,
             rest_at: None,
+            agent_idle_at: None,
             only_read: false,
             receipts_asked: None,
             receipts_shed_at: None,
@@ -2651,6 +2662,7 @@ impl SessionActor {
                 _ = sleep_until(deadline), if deadline.is_some() => { self.stepping(); self.on_deadline() }
                 _ = sleep_until(self.idle_evict_at), if self.idle_evict_at.is_some() => { self.stepping(); self.on_idle_evict() }
                 _ = sleep_until(self.rest_at), if self.rest_at.is_some() => { self.stepping(); self.on_rest() }
+                _ = sleep_until(self.agent_idle_at), if self.agent_idle_at.is_some() => { self.stepping(); self.on_agent_process_idle() }
                 _ = sleep_until(self.frames.due()), if self.frames.due().is_some() => {
                     self.stepping();
                     let flushed = self.frames.flush();
@@ -3592,6 +3604,7 @@ impl SessionActor {
             }
             JobDone::HeadEnded(seq, released) => self.head_ended(seq, released),
             JobDone::IdleChecked { working } => self.idle_checked(working),
+            JobDone::AgentProcessIdleChecked { working } => self.agent_process_idle_checked(working),
             JobDone::GoalDecision(decision) => self.goal_decision(decision),
             JobDone::GoalEntryChecked { entry, seen } => self.goal_entry_checked(entry, seen),
             JobDone::SteerGoalsChecked { turn, request, reply, mut checked, seen } => {
@@ -4884,6 +4897,7 @@ impl SessionActor {
                 // deadline decided before the client's attach is counted is void ([`Self::idle_checked`]).
                 self.arm_idle_evict();
                 self.arm_rest();
+                self.arm_agent_idle();
                 let refresh_cancelled = self.sync_resumed_tools();
                 let restored = std::mem::take(&mut self.restored_queue);
                 if !refresh_cancelled && (restored || !self.projected.queued_rows().is_empty()) {
@@ -7090,6 +7104,7 @@ impl SessionActor {
         #[cfg(any(test, feature = "test-support"))]
         self.ledger(format!("run:admitted:{}", work.id));
         self.reset_wake_state();
+        self.agent_idle_at = None;
         self.run = Some(RunSlot {
             journal: Default::default(),
             prompt: prompt_state.clone(),

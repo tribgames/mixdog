@@ -10211,6 +10211,76 @@ async fn a_watched_thread_gone_quiet_rests_its_feed_and_stays_loaded() {
     assert!(directory.handle(&handle.id).is_some(), "and the thread stays loaded for its subscriber");
 }
 
+/// An open (watched) tab holding a running external (ACP) agent process releases that process after
+/// `AGENT_PROCESS_IDLE` while keeping the session loaded in the directory.
+#[tokio::test(start_paused = true)]
+async fn a_watched_thread_releases_its_idle_agent_process_without_unloading_the_session() {
+    let rig = Rig::new();
+    rig.set_script(echo());
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    subscribe(&handle);
+    lock(&rig.deletes.7).insert(handle.id.as_str().to_owned(), true);
+    turn(&handle, "hello", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
+    caught_up(&handle).await;
+
+    tokio::time::advance(super::actor::AGENT_PROCESS_IDLE - Duration::from_secs(1)).await;
+    caught_up(&handle).await;
+    assert!(lock(&rig.deletes.7).contains_key(handle.id.as_str()), "agent process stays alive before the idle deadline");
+    assert!(lock(&rig.deletes.0).is_empty(), "no premature release: {:?}", *lock(&rig.deletes.0));
+
+    tokio::time::advance(Duration::from_secs(2)).await;
+    eventually_on!(&[&handle.cell.stepped, &rig.deletes.1], || {
+        lock(&rig.deletes.0).contains(&format!("releaseIdleLoadedAgentProcess:{}", handle.id)).then_some(())
+    })
+    .await;
+    assert!(!lock(&rig.deletes.7).contains_key(handle.id.as_str()), "agent process was released once idle");
+    assert!(directory.handle(&handle.id).is_some(), "watched session remains loaded after its agent process is released");
+}
+
+/// Active background work (`work.has_active`) or a busy ACP agent (`release_idle_loaded == false`) prevents
+/// releasing the external agent process and re-arms the idle check so the process is released once the work clears.
+#[tokio::test(start_paused = true)]
+async fn a_watched_thread_defers_agent_process_release_while_background_work_or_agent_is_busy_and_releases_once_clear() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rig = Rig::new();
+    rig.set_script(echo());
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    subscribe(&handle);
+    lock(&rig.deletes.7).insert(handle.id.as_str().to_owned(), false);
+    rig.work.0.store(true, SeqCst);
+    turn(&handle, "hello", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
+    caught_up(&handle).await;
+
+    // Active background task prevents calling release at the first idle deadline.
+    tokio::time::advance(super::actor::AGENT_PROCESS_IDLE + Duration::from_secs(1)).await;
+    caught_up(&handle).await;
+    caught_up(&handle).await;
+    assert!(lock(&rig.deletes.0).is_empty(), "background task keeps agent process alive: {:?}", *lock(&rig.deletes.0));
+
+    // Background task finishes, but the ACP agent itself reports busy: release is deferred and re-armed.
+    rig.work.0.store(false, SeqCst);
+    tokio::time::advance(super::actor::AGENT_PROCESS_IDLE + Duration::from_secs(1)).await;
+    eventually_on!(&[&handle.cell.stepped, &rig.deletes.1], || {
+        lock(&rig.deletes.0).contains(&format!("releaseIdleLoadedAgentProcessBusy:{}", handle.id)).then_some(())
+    })
+    .await;
+    assert!(lock(&rig.deletes.7).contains_key(handle.id.as_str()), "busy agent process stays alive");
+
+    // Once the ACP agent is idle, the re-armed timer releases it while keeping the session loaded.
+    lock(&rig.deletes.7).insert(handle.id.as_str().to_owned(), true);
+    tokio::time::advance(super::actor::AGENT_PROCESS_IDLE + Duration::from_secs(1)).await;
+    eventually_on!(&[&handle.cell.stepped, &rig.deletes.1], || {
+        lock(&rig.deletes.0).contains(&format!("releaseIdleLoadedAgentProcess:{}", handle.id)).then_some(())
+    })
+    .await;
+    assert!(!lock(&rig.deletes.7).contains_key(handle.id.as_str()), "agent process released once clear");
+    assert!(directory.handle(&handle.id).is_some(), "watched session stays loaded");
+}
+
 /// A loaded session held its header four times: each of its two states, the live header it publishes and the open log. Once
 /// a turn is over and everything it wrote has landed, the two states and the live header are one allocation.
 #[tokio::test(start_paused = true)]

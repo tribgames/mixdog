@@ -240,16 +240,34 @@ impl Drop for Lease {
     }
 }
 
-/// Holds a shared server from retiring while a turn or session RPC is actively using a session on it.
-pub(crate) struct SessionUse(Arc<SharedServer>);
+/// Holds a session (and its shared server, when on one) actively in use while a turn or session RPC runs,
+/// preventing idle reaping or shared-server retirement underneath it.
+pub(crate) struct SessionUse {
+    shared: Option<Arc<SharedServer>>,
+    session: Option<crate::session::RoutingUse>,
+}
+
+impl SessionUse {
+    pub(crate) fn for_shared(server: Arc<SharedServer>) -> Self {
+        Self { shared: Some(server), session: None }
+    }
+
+    pub(crate) fn with_session(shared: Option<SessionUse>, session: crate::session::RoutingUse) -> Self {
+        let shared = shared.and_then(|mut guard| guard.shared.take());
+        Self { shared, session: Some(session) }
+    }
+}
 
 impl Drop for SessionUse {
     fn drop(&mut self) {
-        {
-            let mut state = lock(&self.0.state);
-            state.active_uses -= 1;
+        self.session.take();
+        if let Some(shared) = self.shared.take() {
+            {
+                let mut state = lock(&shared.state);
+                state.active_uses -= 1;
+            }
+            shared.settle();
         }
-        self.0.settle();
     }
 }
 
@@ -398,7 +416,7 @@ impl SharedServer {
             return None;
         }
         state.active_uses += 1;
-        Some(SessionUse(self.clone()))
+        Some(SessionUse::for_shared(self.clone()))
     }
 
     /// `session` was opened on the server: what the agent sends of it reaches it from here. A server that has exited

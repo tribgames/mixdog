@@ -417,11 +417,21 @@ impl SessionReleases {
 
 /// The process an external agent runs in for one session.
 pub trait SessionAgentProcesses: Send + Sync {
+    /// Whether this session currently has a running external agent process.
+    fn has_running(&self, _session_id: &str) -> bool {
+        false
+    }
     /// Ends the session's agent with its whole process tree; a session with none has nothing to end.
     fn release(&self, session_id: &str);
     /// Lets go of the session's agent process where its agent is idle, keeping what the session approved and holds so its
     /// next turn reopens it; an agent that is not idle keeps running.
     fn release_idle(&self, session_id: &str);
+    /// Lets go of the session's agent process while its Mixdog session stays loaded; returns `true` when no agent
+    /// process remains running for `session_id`, and `false` when the agent is busy so the caller can retry later.
+    fn release_idle_loaded(&self, session_id: &str) -> bool {
+        self.release_idle(session_id);
+        true
+    }
     /// The session's runtime unloaded while its agent process stays: the agent is not reopened before the session's
     /// next turn.
     fn unloaded(&self, session_id: &str);
@@ -475,10 +485,18 @@ impl DeleteSeams for SessionDeletion {
         }
     }
 
+    fn has_running_agent_process(&self, session_id: &str) -> bool {
+        self.agent_processes.as_ref().is_some_and(|agents| agents.has_running(session_id))
+    }
+
     fn release_idle_agent_process(&self, session_id: &str) {
         if let Some(agents) = &self.agent_processes {
             agents.release_idle(session_id);
         }
+    }
+
+    fn release_idle_loaded_agent_process(&self, session_id: &str) -> bool {
+        self.agent_processes.as_ref().is_none_or(|agents| agents.release_idle_loaded(session_id))
     }
 
     fn agent_process_unloaded(&self, session_id: &str) {

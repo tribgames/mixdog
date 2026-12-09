@@ -200,6 +200,20 @@ struct Routing {
     end_after_turn: bool,
     /// `detach` is finishing unread refusals; keeps `end_after_turn` deferred until refusals finish.
     detaching: bool,
+    /// Active turns or session RPCs holding this session; keeps idle reaping off until dropped.
+    active_uses: usize,
+    /// Claimed for idle reaping: no new turn or RPC may adopt this session while it closes.
+    closing_for_idle: bool,
+}
+
+/// Releases one [`Routing::active_uses`] claim when dropped.
+pub(crate) struct RoutingUse(Arc<Mutex<Routing>>);
+
+impl Drop for RoutingUse {
+    fn drop(&mut self) {
+        let mut routing = lock(&self.0);
+        routing.active_uses = routing.active_uses.saturating_sub(1);
+    }
 }
 
 impl Routing {
@@ -319,7 +333,7 @@ pub struct AgentSession {
     open_tools_digest: Option<String>,
     told_unconnected: AtomicBool,
     models: Mutex<Models>,
-    routing: Mutex<Routing>,
+    routing: Arc<Mutex<Routing>>,
     /// Calls of Mixdog tools that went on past the agent's deadline for them, each as its tool, its arguments and its
     /// background task.
     kept: Mutex<Vec<(String, Value, String)>>,
@@ -691,7 +705,8 @@ impl AgentSession {
         let (session, answer) = Self::open_session(open, on, wake).await?;
         let (own, capabilities) = server.disarm();
         own.set_session_id(session.session_id.clone());
-        let owned = OwnedSession::new(session.clone());
+        let use_guard = session.try_enter_use().ok().flatten();
+        let owned = OwnedSession::with_use(session.clone(), use_guard);
         drop(mixdog_rt::spawn("acp.route.own", mixdog_rt::TaskClass::Work, route_own(session.clone(), incoming, tools, files, on_exit)));
         own.first_answered(&session.preset, &capabilities, &answer).await;
         Ok(owned)
@@ -718,7 +733,7 @@ impl AgentSession {
         // From the agent's answer on, nothing awaits before the session is registered: a session it opened is the open's.
         let (session, answer) = Self::open_session(open, on, wake).await?;
         let first = shared.register(&session);
-        let use_guard = shared.enter_use();
+        let use_guard = session.try_enter_use().ok().flatten();
         let owned = OwnedSession::with_use(session.clone(), use_guard);
         drop(lease);
         drop(mixdog_rt::spawn("acp.route.shared", mixdog_rt::TaskClass::Work, route_on_shared(session.clone(), tools, on_exit)));
@@ -870,7 +885,7 @@ impl AgentSession {
             open_tools_digest,
             told_unconnected: AtomicBool::new(false),
             models: Mutex::new(Models::of(&answer)),
-            routing: Mutex::default(),
+            routing: Arc::default(),
             kept: Mutex::default(),
             attached: Mutex::default(),
             closed_prompt: tokio::sync::Notify::new(),
@@ -904,7 +919,10 @@ impl AgentSession {
     /// tool server closes.
     pub fn end(&self) {
         match &self.host {
-            Host::Own => self.connection.kill(),
+            Host::Own => {
+                self.gone.cancel();
+                self.connection.kill();
+            }
             Host::OwnServer(server) => {
                 self.gone.cancel();
                 server.close();
@@ -976,25 +994,57 @@ impl AgentSession {
         listed.is_ok_and(|listed| listed.as_ref().is_some_and(|names| names.iter().any(|listed| listed == name)))
     }
 
-    /// Whether this session has no turn running, no unanswered cancelled prompt, nothing that wakes a turn, and no
-    /// background tool call still running. What waits without waking a turn (a report, the last update of a background
-    /// call that ended) is shown by the next turn, and keeps no process alive until then.
+    /// Whether this session has no turn running, no active use guard, no unanswered cancelled prompt, nothing that
+    /// wakes a turn, and no background tool call still running. What waits without waking a turn (a report, the last
+    /// update of a background call that ended) is shown by the next turn, and keeps no process alive until then.
+    #[cfg(test)]
     pub(crate) fn is_idle(&self) -> bool {
         let routing = lock(&self.routing);
-        routing.turn.is_none()
+        !routing.closing_for_idle
+            && routing.active_uses == 0
+            && routing.turn.is_none()
             && !routing.detaching
             && !routing.woken
             && routing.unanswered.is_none()
             && !routing.background.values().any(|call| !call.tool.ended())
     }
 
-    /// Marks this session's shared server as actively in use by a turn or RPC; `Err(())` once the server is retiring or exited.
-    pub(crate) fn try_enter_use(&self) -> Result<Option<crate::shared::SessionUse>, ()> {
-        match &self.host {
-            Host::Own => Ok(None),
-            Host::OwnServer(server) => (!server.is_closing()).then_some(None).ok_or(()),
-            Host::Shared(shared) => shared.enter_use().map(Some).ok_or(()),
+    /// Atomically verifies [`Self::is_idle`] and closes this session to new [`Self::try_enter_use`] claims so an idle
+    /// reap cannot race a turn adopting the same session.
+    pub(crate) fn try_claim_idle(&self) -> bool {
+        let mut routing = lock(&self.routing);
+        let idle = !routing.closing_for_idle
+            && routing.active_uses == 0
+            && routing.turn.is_none()
+            && !routing.detaching
+            && !routing.woken
+            && routing.unanswered.is_none()
+            && !routing.background.values().any(|call| !call.tool.ended());
+        if idle {
+            routing.closing_for_idle = true;
         }
+        idle
+    }
+
+    /// Marks this session (and its shared server, when on one) as actively in use by a turn or RPC; `Err(())` once the
+    /// session is closing/ended or its host is retiring/exited.
+    pub(crate) fn try_enter_use(&self) -> Result<Option<crate::shared::SessionUse>, ()> {
+        let shared = match &self.host {
+            Host::Own => None,
+            Host::OwnServer(server) => {
+                if server.is_closing() {
+                    return Err(());
+                }
+                None
+            }
+            Host::Shared(shared) => Some(shared.enter_use().ok_or(())?),
+        };
+        let mut routing = lock(&self.routing);
+        if routing.closing_for_idle || routing.ended || self.gone.is_cancelled() {
+            return Err(());
+        }
+        routing.active_uses += 1;
+        Ok(Some(crate::shared::SessionUse::with_session(shared, RoutingUse(self.routing.clone()))))
     }
 
     pub(crate) fn settle_shared(&self) {
@@ -1523,7 +1573,7 @@ impl AgentSession {
             open_tools_digest: None,
             told_unconnected: AtomicBool::new(false),
             models: Mutex::default(),
-            routing: Mutex::default(),
+            routing: Arc::default(),
             kept: Mutex::default(),
             attached: Mutex::default(),
             closed_prompt: tokio::sync::Notify::new(),
@@ -1993,7 +2043,7 @@ mod tests {
             open_tools_digest: None,
             told_unconnected: AtomicBool::new(false),
             models: Mutex::default(),
-            routing: Mutex::default(),
+            routing: Arc::default(),
             kept: Mutex::default(),
             attached: Mutex::default(),
             closed_prompt: tokio::sync::Notify::new(),
@@ -2144,5 +2194,28 @@ mod tests {
         assert!(!supports_steering(&json!({ "_meta": { "steering": { "supported": null } } })));
         assert!(!supports_steering(&json!({ "_meta": { "steering": true } })));
         assert!(!supports_steering(&Value::Null));
+    }
+
+    #[tokio::test]
+    async fn try_enter_use_and_try_claim_idle_are_mutually_exclusive() {
+        let _ = mixdog_rt::testing::tokens();
+        let (connection, _rx) = Connection::start(
+            Arc::new(StalledProcesses { writes: Arc::default() }),
+            Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: here(), no_child_processes: false },
+        )
+        .await
+        .expect("connection");
+        let session = AgentSession::test_session_for(connection);
+
+        let guard = session.try_enter_use().expect("active use acquired");
+        assert!(guard.is_some(), "Host::Own acquires a SessionUse guard");
+        assert!(!session.is_idle(), "active use keeps session non-idle");
+        assert!(!session.try_claim_idle(), "idle reap cannot claim while active use is held");
+
+        drop(guard);
+        assert!(session.is_idle(), "dropping SessionUse restores idle state");
+        assert!(session.try_claim_idle(), "first idle claim succeeds");
+        assert!(!session.try_claim_idle(), "second idle claim fails");
+        assert!(session.try_enter_use().is_err(), "new turns cannot adopt a session claimed for idle reap");
     }
 }

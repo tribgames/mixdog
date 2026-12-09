@@ -808,9 +808,10 @@ struct Reply<'a> {
     withheld_tool_results: Vec<WithheldToolResult>,
     /// The cost the agent reported in `usage_update` during this turn.
     cost: Option<UsdTicks>,
-    /// The last text chunk, held back while it has the form of the agent's notice of a failure of its own: the prompt's
-    /// end tells whether it is one, and anything the agent sends after it shows it as the reply's.
-    held: Option<String>,
+    /// The last text chunk, held back while it has the form of the agent's notice of a failure of its own, paired with
+    /// any trailing whitespace-only message chunks received after it: the prompt's end tells whether it is a notice,
+    /// and any real output the agent sends after it flushes both as reply text.
+    held: Option<(String, String)>,
     draft: Draft,
     /// User-input calls (`ask_user`, `handoff_user`) moved to background tasks during this turn; follow-up tool calls
     /// in the same turn are refused while any of them is still running.
@@ -1198,7 +1199,10 @@ impl Reply<'_> {
     /// Shows the chunk held back as a possible notice: the agent went on after it, so it is the reply's.
     async fn show_held(&mut self) -> Result<(), RunError> {
         match self.held.take() {
-            Some(held) => self.text(&held).await,
+            Some((mut held, trailing)) => {
+                held.push_str(&trailing);
+                self.text(&held).await
+            }
             None => Ok(()),
         }
     }
@@ -2110,26 +2114,59 @@ impl Reply<'_> {
     async fn update(&mut self, update: &Value, report: Option<(u64, ContextUse)>, is_live: bool) -> Result<(), RunError> {
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
         let chunk = || update.pointer("/content/text").and_then(Value::as_str).filter(|text| !text.is_empty());
-        if matches!(kind, "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan") {
-            self.show_held().await?;
-        }
         match kind {
             "agent_message_chunk" => match chunk() {
-                Some(text) if self.session.preset.quirks.may_be_failure_notice(text) => {
-                    self.held = Some(text.to_owned());
-                    Ok(())
+                Some(text) if text.trim().is_empty() => {
+                    if let Some((_, trailing)) = &mut self.held {
+                        trailing.push_str(text);
+                        Ok(())
+                    } else {
+                        self.text(text).await
+                    }
                 }
-                Some(text) => self.text(text).await,
-                None => self.content_chunk(update.get("content")).await,
+                Some(text) => {
+                    self.show_held().await?;
+                    if self.session.preset.quirks.may_be_failure_notice(text) {
+                        self.held = Some((text.to_owned(), String::new()));
+                        Ok(())
+                    } else {
+                        self.text(text).await
+                    }
+                }
+                None => {
+                    let Some(content) = update.get("content").filter(|c| c.get("type").and_then(Value::as_str) != Some("text")) else {
+                        return Ok(());
+                    };
+                    let has_visible = rows::picture(content).is_some()
+                        || rows::image_fallback_text(content).is_some_and(|t| !t.trim().is_empty())
+                        || rows::block_text(content).is_some_and(|t| !t.trim().is_empty());
+                    if !has_visible && self.held.is_some() {
+                        return Ok(());
+                    }
+                    self.show_held().await?;
+                    self.content_chunk(Some(content)).await
+                }
             },
             "agent_thought_chunk" => {
-                match chunk().map(str::to_owned).or_else(|| update.get("content").and_then(|c| rows::block_text(c).or_else(|| rows::image_fallback_text(c)))) {
-                    Some(text) => self.thought(&text).await,
+                let thought =
+                    chunk().map(str::to_owned).or_else(|| update.get("content").and_then(|c| rows::block_text(c).or_else(|| rows::image_fallback_text(c))));
+                match thought {
+                    Some(text) if self.held.is_some() && text.trim().is_empty() => Ok(()),
+                    Some(text) => {
+                        self.show_held().await?;
+                        self.thought(&text).await
+                    }
                     None => Ok(()),
                 }
             }
-            "tool_call" | "tool_call_update" => self.call(update).await.map(drop),
-            "plan" => self.plan(update).await,
+            "tool_call" | "tool_call_update" => {
+                self.show_held().await?;
+                self.call(update).await.map(drop)
+            }
+            "plan" => {
+                self.show_held().await?;
+                self.plan(update).await
+            }
             "usage_update" => self.context_reported(update, report, is_live).await,
             _ => Ok(()),
         }
@@ -3346,17 +3383,16 @@ async fn finish_turn(
             // A held trailing chunk is a failure notice when it closes a usage-less prompt (`failure_mark`) or matches
             // the agent's verbatim in-band quota-exhausted notice (`quota_notice_prefix`); anything else is reply text.
             let quirks = &session.preset.quirks;
-            let has_usage = answer.as_ref().is_some_and(|answer| answer.get("usage").is_some_and(Value::is_object));
             let notice = match (reply.held.take(), &answer) {
-                (Some(held), Some(_)) => match quirks.trailing_failure_notice(&held, has_usage) {
+                (Some((held, trailing)), Some(answer)) => match quirks.trailing_failure_notice(&held, answer.get("usage").is_some()) {
                     Some(said) => Some(said),
                     None => {
-                        let _ = reply.text(&held).await;
+                        let _ = reply.text(&format!("{held}{trailing}")).await;
                         None
                     }
                 },
-                (Some(held), None) => {
-                    let _ = reply.text(&held).await;
+                (Some((held, trailing)), None) => {
+                    let _ = reply.text(&format!("{held}{trailing}")).await;
                     None
                 }
                 (None, _) => None,

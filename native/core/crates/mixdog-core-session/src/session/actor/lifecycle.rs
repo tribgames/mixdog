@@ -290,6 +290,79 @@ impl SessionActor {
         self.rest_at = Some(tokio::time::Instant::now() + WORKER_IDLE_EVICT);
     }
 
+    /// Arms the idle deadline for releasing an external (ACP) agent process while this session stays loaded.
+    /// Does nothing when no external agent process is currently running for this thread.
+    pub(super) fn arm_agent_idle(&mut self) {
+        self.agent_idle_at = (!self.tombstoned
+            && !self.shutting_down
+            && !self.cell.closed.load(SeqCst)
+            && self.deps.deletion.has_running_agent_process(self.id.as_str()))
+        .then(|| tokio::time::Instant::now() + AGENT_PROCESS_IDLE);
+    }
+
+    /// Local idle predicate for releasing an external (ACP) agent process without unloading session state:
+    /// unlike [`Self::evictable`], open/watched tabs (`self.cell.attached() != 0`) are still eligible once idle,
+    /// while any running/starting/settling turn, pending approval or `ask_user`, queued work, active steer,
+    /// blocking undo, or in-flight detached tool keeps the process alive.
+    fn agent_process_idle_local(&self) -> bool {
+        !(self.deleting
+            || self.carrying()
+            || self.settling
+            || self.quota.settling > 0
+            || !self.settling_retries.is_empty()
+            || self.starting
+            || self.goal_checking
+            || self.run.is_some()
+            || !self.sending_steers.is_empty()
+            || (!self.restored_queue && self.queue_holds_work())
+            || !self.projected.approvals.is_empty()
+            || self.book.open_asks().next().is_some())
+            && !self.session_busy()
+            && !self.pending_undo_blocking()
+            && self.cell.deferring.load(SeqCst) == 0
+            && self.cell.starting_turns.load(SeqCst) == 0
+            && self.cell.detached_tools_snapshot().is_empty()
+    }
+
+    /// The external agent process idle deadline fired: if locally idle, check background tasks before releasing.
+    pub(super) fn on_agent_process_idle(&mut self) {
+        self.agent_idle_at = None;
+        if self.tombstoned || self.shutting_down || self.cell.closed.load(SeqCst) {
+            return;
+        }
+        if !self.deps.deletion.has_running_agent_process(self.id.as_str()) {
+            return;
+        }
+        if !self.agent_process_idle_local() {
+            self.arm_agent_idle();
+            return;
+        }
+        let (jobs, work, thread) = (self.jobs_tx.clone(), self.deps.work.clone(), self.id.clone());
+        tokio::spawn(async move {
+            let working = work.has_active(thread.as_str(), "agent", false).await
+                || work.has_active(thread.as_str(), "tool", false).await
+                || work.has_active(thread.as_str(), "shell", false).await;
+            let _ = jobs.send(JobDone::AgentProcessIdleChecked { working });
+        });
+    }
+
+    /// Background-work check for releasing an idle external agent process answered.
+    pub(super) fn agent_process_idle_checked(&mut self, working: bool) {
+        if self.agent_idle_at.is_some() || self.tombstoned || self.shutting_down || self.cell.closed.load(SeqCst) {
+            return;
+        }
+        if !self.deps.deletion.has_running_agent_process(self.id.as_str()) {
+            return;
+        }
+        if working || !self.agent_process_idle_local() {
+            self.arm_agent_idle();
+            return;
+        }
+        if !self.deps.deletion.release_idle_loaded_agent_process(self.id.as_str()) {
+            self.arm_agent_idle();
+        }
+    }
+
     /// A watched thread stays loaded for as long as it is watched, off the idle clock, and its feed kept every frame of its last
     /// turns for a client to resume from. One found doing nothing lets them go: its subscribers have them, and a client that
     /// comes back from before them is served the view. One found working is looked at again.
