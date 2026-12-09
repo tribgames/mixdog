@@ -525,7 +525,7 @@ async fn a_link_opens_names_the_desktop_core_and_reports_its_view() {
     let (link, _conn, init) = open_link(&rig).await;
     assert_eq!(init["clientInfo"]["name"], "mixdog-desktop-core");
     assert_eq!(init["clientInfo"]["kind"], "desktop");
-    assert_eq!(init["clientInfo"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(init["clientInfo"]["version"], mixdog_rt::app_version());
     assert_eq!(init["capabilities"]["approvalsInbox"], true);
     assert_eq!(init["capabilities"]["modelProxy"], true);
     // This PC's desktop answers the server's `host/*` requests through this PC's core.

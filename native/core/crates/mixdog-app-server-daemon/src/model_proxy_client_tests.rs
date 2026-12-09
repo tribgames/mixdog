@@ -261,7 +261,7 @@ async fn attach_pc(server: Arc<dyn Connector>, dir: &std::path::Path) -> Pc {
     let service = Arc::new(ModelProxyService::new(Arc::new(runner), Arc::new(NoHost), Arc::new(NoHost)));
     let (cut, gone) = (Arc::new(tokio::sync::Notify::new()), Arc::new(AtomicBool::new(false)));
     let link = Arc::new(Link { inner: server, cut: cut.clone(), gone: gone.clone() });
-    let info = serde_json::from_value(json!({ "name": "pc", "version": env!("CARGO_PKG_VERSION"), "kind": "desktop" })).expect("the PC's client info");
+    let info = serde_json::from_value(json!({ "name": "pc", "version": mixdog_rt::app_version(), "kind": "desktop" })).expect("the PC's client info");
     let options = ConnectOptions {
         capabilities: InitializeCapabilities { model_proxy: Some(true), ..InitializeCapabilities::default() },
         ..ConnectOptions::new(Target { id: "server".into() }, link, info)
@@ -285,7 +285,7 @@ impl Desktop {
         let halves = server.open(&Target { id: "in-process".into() }).await.expect("a connection");
         let mut desktop = Self { halves, next: 0 };
         desktop
-            .call("initialize", json!({ "clientInfo": { "name": "desktop", "version": env!("CARGO_PKG_VERSION"), "kind": "desktop" }, "capabilities": {} }))
+            .call("initialize", json!({ "clientInfo": { "name": "desktop", "version": mixdog_rt::app_version(), "kind": "desktop" }, "capabilities": {} }))
             .await;
         desktop
     }

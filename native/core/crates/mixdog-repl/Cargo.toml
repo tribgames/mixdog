@@ -1,6 +1,6 @@
 [package]
 name = "mixdog-repl"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 description = "The plain REPL of the native mixdog binary (`mixdog --plain`): a readline loop over the session store with streamed replies, tool cards, a markdown re-render and a per-turn statusline"

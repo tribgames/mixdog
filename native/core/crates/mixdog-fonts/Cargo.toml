@@ -1,6 +1,6 @@
 [package]
 name = "mixdog-fonts"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 description = "Font faces, system font discovery, CSS font matching with fallback, HarfBuzz-equal shaping and canvas measureText"

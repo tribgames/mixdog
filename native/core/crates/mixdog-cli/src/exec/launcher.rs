@@ -204,6 +204,7 @@ impl CoreLauncher for InProcessLauncher {
         };
         // Composed inside the executors, as the daemon composes its core: every ambient handle lands on them. An interrupted
         // composition gives back what it acquired before it fails (`compose_interruptible`), and is awaited to that end.
+        mixdog_rt::set_app_version(crate::VERSION);
         let tokens = self.tokens.clone();
         let core = self
             .executors

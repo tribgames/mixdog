@@ -20,6 +20,7 @@ mixdog-app-protocol = { workspace = true }
 # program shares with `mixdogd exec` (`command`).
 mixdog-launch = { workspace = true }
 mixdog-js = { workspace = true }
+mixdog-rt = { workspace = true }
 # The two interactive runs: the terminal interface (`mixdog_tui::run::run_tui`) and the `--plain` REPL (`mixdog_repl::run`) with the
 # footer's renderer.
 mixdog-tui = { workspace = true }

@@ -1,6 +1,6 @@
 [package]
 name = "mixdog-office-com"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 # tests/fake_host.rs is a program (the stand-in host), not a test target.

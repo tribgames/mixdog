@@ -1,6 +1,6 @@
 [package]
 name = "mixdog-core-files"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 description = "The data folder's files the core writes and the terminal interface's footer reads, with the rules both read them by (statusline status, limits and agent rows, gateway routes and usage, shipped presets, per-cwd prompt history)"

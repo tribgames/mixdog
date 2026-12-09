@@ -53,7 +53,7 @@ pub struct HttpFetcher;
 #[async_trait]
 impl AssetFetcher for HttpFetcher {
     async fn fetch(&self, url: &str, length: u64) -> Result<Vec<u8>, String> {
-        let client = reqwest::Client::builder().user_agent(concat!("mixdog/", env!("CARGO_PKG_VERSION"))).build().map_err(|error| describe(&error))?;
+        let client = reqwest::Client::builder().user_agent(format!("mixdog/{}", mixdog_rt::app_version())).build().map_err(|error| describe(&error))?;
         fetch_with(&client, url, length).await
     }
 }

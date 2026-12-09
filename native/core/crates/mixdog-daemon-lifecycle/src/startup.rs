@@ -204,7 +204,7 @@ pub async fn start(
 /// barrier as `serve`, but never waits for or releases a prior owner itself.
 pub fn require_migration_barrier(lane: &mixdog_rt::InLane<DurabilityIo>, ownership: Arc<CoreOwnership>) -> Result<(), String> {
     let root = crate::discovery::runtime_root();
-    let record = BarrierRecord { version: env!("CARGO_PKG_VERSION").into(), update_text: crate::control::UPDATE_TEXT.into() };
+    let record = BarrierRecord { version: mixdog_rt::app_version().into(), update_text: crate::control::UPDATE_TEXT.into() };
     let mut gate = Gate::new(ownership, crate::discovery::path(&root), record).map_err(|error| error.to_string())?;
     match gate.step(lane).map_err(|error| error.to_string())? {
         GateStep::Clear => Ok(()),

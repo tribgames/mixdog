@@ -307,7 +307,7 @@ pub async fn begin(tokens: &LaneTokens, given: StartIn) -> Result<Booting, Servi
         .and_then(|queried| queried)
         .map_err(ServingError::StartTime)?
         .map_or(0, |info| info.identity.start_ms);
-    let version = env!("CARGO_PKG_VERSION");
+    let version = mixdog_rt::app_version();
     let instance_id = new_instance_id();
     let build = crate::server_ensure::running_build();
     let base = discovery::Discovery {

@@ -1,6 +1,6 @@
 [package]
 name = "mixdog-tui-style"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 description = "How the terminal UI looks: the fifteen themes and the live theme, the glyphs, the SGR colour helpers and the colour level Ink and chalk decide, the statusline colour bridge, the spinner verbs and byline, and the duration labels"

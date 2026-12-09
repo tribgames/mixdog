@@ -147,7 +147,7 @@ impl LateLifecycle {
     /// while nothing publishes, cancels, exits or withdraws on its behalf: the process ends when the exec does.
     pub fn bind_in_process(&self) -> Result<(), &'static str> {
         let ports = Ports { core: Arc::new(Inert), discovery: Arc::new(Inert), exiter: Arc::new(Inert) };
-        let config = LifecycleConfig { instance_id: new_instance_id(), version: env!("CARGO_PKG_VERSION").to_owned(), runtime_root: std::path::PathBuf::new() };
+        let config = LifecycleConfig { instance_id: new_instance_id(), version: mixdog_rt::app_version().to_owned(), runtime_root: std::path::PathBuf::new() };
         self.bind(Lifecycle::new(config, ports))
     }
 

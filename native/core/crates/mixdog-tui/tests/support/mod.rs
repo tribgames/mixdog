@@ -88,6 +88,7 @@ mod tests {
 /// parent. A failed run fails the child with the exit code's text.
 pub fn run_child() {
     let Ok(raw) = std::env::var(CHILD_ENV) else { return };
+    mixdog_rt::set_app_version(mixdog_cli::VERSION);
     let spec: Value = serde_json::from_str(&raw).expect("the child's options are JSON");
     let text = |name: &str| spec[name].as_str().map(str::to_owned);
     let options = mixdog_tui::run::TuiOptions {

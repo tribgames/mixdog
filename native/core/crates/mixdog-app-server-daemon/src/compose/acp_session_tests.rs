@@ -185,7 +185,7 @@ impl Desktop {
         let halves = server.open(&Target { id: "in-process".into() }).await.expect("a connection");
         let mut desktop = Self { halves, next: 0, approved: Vec::new(), asked: Default::default(), ended: Default::default() };
         desktop
-            .call("initialize", json!({ "clientInfo": { "name": "desktop", "version": env!("CARGO_PKG_VERSION"), "kind": "desktop" }, "capabilities": {} }))
+            .call("initialize", json!({ "clientInfo": { "name": "desktop", "version": mixdog_rt::app_version(), "kind": "desktop" }, "capabilities": {} }))
             .await;
         desktop
     }

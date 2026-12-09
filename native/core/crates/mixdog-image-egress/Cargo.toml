@@ -1,6 +1,6 @@
 [package]
 name = "mixdog-image-egress"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 description = "Leaf contract for every image that leaves the app: origins, destination policy, refusals, and the sealed prepared batch"

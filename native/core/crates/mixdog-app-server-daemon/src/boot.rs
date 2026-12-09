@@ -638,7 +638,7 @@ pub async fn boot(tokens: &LaneTokens, data_dir: &Path, host: ExtHostConfig, giv
     let (decide, releases) = mpsc::channel::<u32>();
     let interrupt = Arc::new(Interrupt::new().map_err(ServeError::Interrupt)?);
     let discovery_path = crate::discovery::path(&given.runtime_root);
-    let record = BarrierRecord { version: env!("CARGO_PKG_VERSION").to_owned(), update_text: given.update_text.clone() };
+    let record = BarrierRecord { version: mixdog_rt::app_version().to_owned(), update_text: given.update_text.clone() };
     let lifecycle: Arc<OnceLock<Arc<Lifecycle>>> = Arc::default();
     let booted: Mutex<Option<Booting>> = Mutex::new(None);
     let init = {

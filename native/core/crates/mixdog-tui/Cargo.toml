@@ -1,6 +1,6 @@
 [package]
 name = "mixdog-tui"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 autotests = false
@@ -26,6 +26,7 @@ mixdog-js = { workspace = true }
 mixdog-fsio = { workspace = true }
 # The footer's rules and the prompt history's files, without the core that also reads them.
 mixdog-core-files = { workspace = true }
+mixdog-rt = { workspace = true }
 mixdog-statefile = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync"] }
 serde = { workspace = true }

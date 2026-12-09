@@ -26,7 +26,7 @@ fn forced_stop_text_is_a_session_process_exit_reason() {
 #[test]
 fn the_initialize_gate_orders_a_client_by_precedence_and_refuses_what_it_cannot_read() {
     use mixdog_app_server::VersionOrder;
-    let core = env!("CARGO_PKG_VERSION");
+    let core = mixdog_rt::app_version();
     let gate = crate::server::server_config(Default::default(), Default::default()).version_gate;
     let order = |version: &str| gate(&serde_json::from_value(serde_json::json!({ "name": "t", "version": version, "kind": "cli" })).unwrap());
     assert!(matches!(order(core), VersionOrder::Equal), "the same version");
@@ -379,7 +379,7 @@ fn wedging_control_workers_inside_request_handlers_records_methods() {
         "id": 0,
         "method": "initialize",
         "params": {
-            "clientInfo": { "name": "test", "version": env!("CARGO_PKG_VERSION"), "kind": "desktop" },
+            "clientInfo": { "name": "test", "version": mixdog_rt::app_version(), "kind": "desktop" },
             "capabilities": {},
         },
     }))

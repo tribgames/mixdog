@@ -764,7 +764,7 @@ async fn connect(server: &mixdog_app_server::AppServer, id: u64, thread: &str) -
     client.request(
         0,
         "initialize",
-        json!({ "clientInfo": { "name": "Pixel", "version": env!("CARGO_PKG_VERSION"), "kind": "desktop" }, "capabilities": { "approvalsInbox": false } }),
+        json!({ "clientInfo": { "name": "Pixel", "version": mixdog_rt::app_version(), "kind": "desktop" }, "capabilities": { "approvalsInbox": false } }),
     );
     client.response(0).await;
     client.request(1, "thread/resume", json!({ "threadId": thread, "window": { "lastItems": 10 } }));

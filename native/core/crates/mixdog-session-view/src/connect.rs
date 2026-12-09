@@ -25,7 +25,7 @@ const TARGET: &str = "local";
 pub fn client_info() -> ClientInfo {
     serde_json::from_value(serde_json::json!({
         "name": "mixdog-tui",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": mixdog_rt::app_version(),
         "kind": "tui",
     }))
     .expect("the client info is a valid ClientInfo")

@@ -149,6 +149,7 @@ struct StopArgs {
 
 fn main() -> ExitCode {
     mixdog_rt::abort_on_panic();
+    mixdog_rt::set_app_version(mixdog_cli::VERSION);
     let cli = Cli::parse();
     match cli.command {
         Command::Serve { desktop_confirmation_pipe } => {

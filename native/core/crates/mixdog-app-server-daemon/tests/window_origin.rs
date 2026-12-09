@@ -75,7 +75,6 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 const TOKEN: &str = "window-origin-token";
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How long a frame or a state the test waits for is waited for before it says it never came.
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -185,7 +184,7 @@ fn server_config() -> ServerConfig {
         user_agent: "window-origin-test".to_owned(),
         platform_family: std::env::consts::FAMILY.to_owned(),
         platform_os: std::env::consts::OS.to_owned(),
-        server_version: VERSION.to_owned(),
+        server_version: mixdog_rt::app_version().to_owned(),
         server_build: "test".to_owned(),
         server_instance_id: "instance-1".to_owned(),
         defaults_separation: Default::default(),
@@ -346,7 +345,7 @@ impl Client {
     }
 
     async fn initialize(&mut self, capabilities: Value) -> Value {
-        self.call("initialize", json!({ "clientInfo": { "name": "window-origin", "version": VERSION, "kind": "desktop" }, "capabilities": capabilities })).await
+        self.call("initialize", json!({ "clientInfo": { "name": "window-origin", "version": mixdog_rt::app_version(), "kind": "desktop" }, "capabilities": capabilities })).await
     }
 }
 

@@ -1276,7 +1276,7 @@ impl McpServer {
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": capabilities,
-                    "clientInfo": {"name": "mixdog", "version": env!("CARGO_PKG_VERSION")},
+                    "clientInfo": {"name": "mixdog", "version": mixdog_rt::app_version()},
                 }),
                 RequestOptions::default(),
             )

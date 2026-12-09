@@ -89,7 +89,6 @@ use mixdog_tools::desktop::screen_source::ScreenViewer;
 
 const CRED: &str = "aaaaaaa1";
 const OTHER_CRED: &str = "bbbbbbb2";
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Publications of the core, with the latest `hostState.remoteViewing` readable by waiting.
 struct Published {
@@ -569,7 +568,7 @@ impl Harness {
             dir: path,
             migrated_activation: true,
             relay_env: Some(format!("ws://127.0.0.1:{}", relay.port)),
-            app_version: (VERSION.to_owned(), None),
+            app_version: (mixdog_rt::app_version().to_owned(), None),
             durability: tokens.durability_io,
             dialer: late_dialer.clone(),
             publisher: late_publisher.clone(),
@@ -712,7 +711,7 @@ impl Harness {
         let mut phone = self.relay.pair_phone(&self.identity, id, credential).await;
         phone.send(
             &json!({ "id": 0, "method": "initialize", "params": {
-                "clientInfo": { "name": "mixdog-phone", "title": "Mixdog Phone", "version": VERSION, "kind": "phone" }, "capabilities": {},
+                "clientInfo": { "name": "mixdog-phone", "title": "Mixdog Phone", "version": mixdog_rt::app_version(), "kind": "phone" }, "capabilities": {},
             } })
             .to_string(),
         );
@@ -737,7 +736,7 @@ impl Harness {
         crate::server::spawn_drive(self.server.clone(), accepted);
         let mut client = Client { to_server, from_server };
         let initialized = client
-            .call(&json!({ "id": 0, "method": "initialize", "params": { "clientInfo": { "name": "Pixel", "version": VERSION, "kind": kind }, "capabilities": {} } }))
+            .call(&json!({ "id": 0, "method": "initialize", "params": { "clientInfo": { "name": "Pixel", "version": mixdog_rt::app_version(), "kind": kind }, "capabilities": {} } }))
             .await;
         assert!(initialized.get("result").is_some(), "{initialized}");
         client

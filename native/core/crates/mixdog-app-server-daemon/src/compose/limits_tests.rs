@@ -88,7 +88,7 @@ async fn the_advertisement() {
     let handle = running.server.open(ConnectionId(1), wire.clone());
     let message = serde_json::from_value(serde_json::json!({
         "id": 0, "method": "initialize",
-        "params": { "clientInfo": { "name": "test", "version": env!("CARGO_PKG_VERSION"), "kind": "desktop" }, "capabilities": {} },
+        "params": { "clientInfo": { "name": "test", "version": mixdog_rt::app_version(), "kind": "desktop" }, "capabilities": {} },
     }))
     .expect("an initialize request");
     let _ = handle.on_message(message);

@@ -1,6 +1,6 @@
 [package]
 name = "mixdog-core-replays"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 description = "The replays of Node's recordings against mixdog-core, outside the library so an edit rebuilds one test target, not the library's unit-test binary."

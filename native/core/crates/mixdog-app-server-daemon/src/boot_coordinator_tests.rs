@@ -51,7 +51,7 @@ impl Wire {
             0,
             "initialize",
             serde_json::json!({
-                "clientInfo": { "name": "test", "version": env!("CARGO_PKG_VERSION"), "kind": kind },
+                "clientInfo": { "name": "test", "version": mixdog_rt::app_version(), "kind": kind },
                 "capabilities": {},
             }),
         );

@@ -1,6 +1,6 @@
 [package]
 name = "mixdog-core-rooms"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 

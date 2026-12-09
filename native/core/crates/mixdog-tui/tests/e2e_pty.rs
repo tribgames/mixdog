@@ -156,7 +156,7 @@ fn first_frame_typing_slash_palette_and_model_picker() {
     // The first frame: the logo, the version line with the folder, the prompt box and the statusline under it.
     session.with_grid(|grid| {
         assert!(any_row(grid, "\u{2588}\u{2588}\u{2588}\u{2557}"), "the logo\n{}", dump_text(grid));
-        assert!(any_row(grid, &format!("v{}", env!("CARGO_PKG_VERSION"))), "the version line");
+        assert!(any_row(grid, &format!("v{}", mixdog_cli::VERSION)), "the version line");
         assert!(prompt_top(grid).is_some_and(|top| any_row_below(grid, top, "\u{2570}")), "the prompt box is closed under its content");
         // An empty session shows a starter tip (or the tip that names a setup problem) under the banner.
         assert!(welcome_hint(grid).is_some(), "the welcome prompt hint\n{}", dump_text(grid));

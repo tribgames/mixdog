@@ -59,6 +59,7 @@ pub mod serial;
 pub mod ticker;
 pub mod time;
 pub mod tokens;
+mod version;
 #[cfg(feature = "virtual-clock")]
 pub mod virtual_clock;
 pub mod write_marks;
@@ -116,6 +117,10 @@ pub use serial::SerialChain;
 pub use ticker::Ticker;
 pub use ticker::TimerHandle;
 pub use ticker::ticker;
+#[cfg(any(test, feature = "test-support"))]
+pub use version::TEST_APP_VERSION;
+pub use version::app_version;
+pub use version::set_app_version;
 pub use write_marks::WriteMarks;
 
 pub use exec::job_progress;

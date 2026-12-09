@@ -613,7 +613,7 @@ fn client_info() -> ClientInfo {
     ClientInfo {
         name: "mixdog-desktop-core".to_owned(),
         title: None,
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: mixdog_rt::app_version().to_owned(),
         kind: ConnectionKind::Desktop,
         build: None,
     }

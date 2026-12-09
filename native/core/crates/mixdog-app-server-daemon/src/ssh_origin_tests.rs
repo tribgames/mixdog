@@ -102,7 +102,7 @@ async fn attach(port: u16, token: &str) -> tokio_tungstenite::WebSocketStream<Tc
     let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
     let (mut socket, _) = tokio_tungstenite::client_async(request, stream).await.unwrap();
     let initialize = serde_json::json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
-        "clientInfo":{"name":"test","version":env!("CARGO_PKG_VERSION"),"kind":"desktop"},"capabilities":{}}});
+        "clientInfo":{"name":"test","version":mixdog_rt::app_version(),"kind":"desktop"},"capabilities":{}}});
     socket.send(Message::text(initialize.to_string())).await.unwrap();
     loop {
         let frame = socket.next().await.expect("the connection stays open").unwrap();

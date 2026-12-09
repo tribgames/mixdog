@@ -1,6 +1,6 @@
 [package]
 name = "mixdog-xlsx-formula"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 

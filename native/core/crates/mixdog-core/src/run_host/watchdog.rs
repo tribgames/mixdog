@@ -53,7 +53,7 @@ pub fn stall_abort_ctx(
             ctx.insert("registrationId".into(), json!(registration_id));
         }
     }
-    ctx.insert("buildVersion".into(), json!(env!("CARGO_PKG_VERSION")));
+    ctx.insert("buildVersion".into(), json!(mixdog_rt::app_version()));
     ctx
 }
 

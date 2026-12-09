@@ -1,6 +1,6 @@
 [package]
 name = "mixdog-tui-widgets"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 description = "The widgets of the terminal UI: each one a pure function from its props and the columns to painted rows and their exact row count (pickers, slash palette, question panel, confirm bar, sign-in URL, text entry panel, right hint)"
