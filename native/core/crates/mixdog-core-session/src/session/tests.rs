@@ -4044,6 +4044,52 @@ async fn prompt_history_follows_todays_derivation_and_updates_incrementally() {
     );
 }
 
+/// A bot's round trips with a target start over on a person's own message in its home (#529): the session tells of the message a
+/// client's composer sent, started or queued, and of no kickoff and no message a sender inside the core submits.
+#[tokio::test(start_paused = true)]
+async fn a_persons_own_message_is_told_and_a_kickoff_or_an_internal_submission_is_not() {
+    #[derive(Default)]
+    struct Typed(Mutex<Vec<String>>);
+    impl super::TurnStarts for Typed {
+        fn turn_started(&self, _: &ThreadId, _: &mixdog_core_api::ids::TurnId) {}
+        fn person_typed(&self, thread: &ThreadId) {
+            self.0.lock().unwrap().push(thread.as_str().to_owned());
+        }
+    }
+
+    let rig = Rig::new();
+    let typed = Arc::new(Typed::default());
+    assert!(rig.turn_starts.bind(typed.clone()).is_ok());
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    let start = |prompt: &str, op: &'static str, options: Value| {
+        request("turn/start", json!({ "threadId": handle.id, "opId": op, "input": { "prompt": prompt, "options": options } }), op)
+    };
+    handle.request(start("greet the user", "op-1", json!({ "clientSubmissionId": "sub-k", "kickoff": true }))).await.expect("started");
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    let mut internal = start("from a routine", "op-2", json!({}));
+    internal.ctx = CallContext::internal("test");
+    handle.request(internal).await.expect("started");
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert!(typed.0.lock().unwrap().is_empty(), "nobody typed these");
+
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let held = gate.clone();
+    rig.set_script(Arc::new(move |_| {
+        let held = held.clone();
+        Box::pin(async move {
+            held.acquire().await.expect("the gate stays open").forget();
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    turn(&handle, "typed", "op-3").await;
+    assert_eq!(*typed.0.lock().unwrap(), [handle.id.as_str().to_owned()]);
+    assert_eq!(turn(&handle, "typed while it runs", "op-4").await["kind"], "queued");
+    assert_eq!(typed.0.lock().unwrap().len(), 2, "a message queued behind the running turn is told too");
+    gate.add_permits(2);
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+}
+
 /// A kickoff pushes no user row in Node (drain.mjs `renderBatchItems` skips `suppressDisplay`), so it never reaches the prompt
 /// history, neither the session's list nor the cwd's file (recorded: `running-runtime-turn`'s states keep `promptHistoryList` empty).
 #[tokio::test(start_paused = true)]

@@ -212,7 +212,9 @@ struct WaitEnd {
 impl WaitEnd {
     fn note(&self, task_id: &str) -> Option<String> {
         match self.wake.as_ref()? {
-            WakeReason::UserInput => Some("\n\nWait ended by new user input; task still running in the background. Handle the new message first.".to_owned()),
+            WakeReason::UserInput => {
+                Some("\n\nWait ended by new user input; task still running in the background. Answer the message before any further wait.".to_owned())
+            }
             WakeReason::Notification(notified_id) => {
                 let from = match notified_id.as_deref() {
                     Some(id) if !id.is_empty() && id != task_id => format!(" (task_id: {id})"),

@@ -361,10 +361,12 @@ pub use mixdog_core_api::StartHold;
 /// A turn of any origin started on a thread (`session-activity-signal.mjs`
 /// `onSessionTurnStart`): the worker index clears the owner's release mark, and a Lead's pool row
 /// reads running, and a worker's row counts the turn `turn`; and it settled (`turn-settle.mjs:105`): a Lead's pool row
-/// reads idle.
+/// reads idle. A person's own message accepted on a thread (started or queued) is told too: an agent home's round trips
+/// start over on it.
 pub trait TurnStarts: Send + Sync {
     fn turn_started(&self, thread: &mixdog_core_api::ids::ThreadId, turn: &mixdog_core_api::ids::TurnId);
     fn turn_settled(&self, _thread: &mixdog_core_api::ids::ThreadId) {}
+    fn person_typed(&self, _thread: &mixdog_core_api::ids::ThreadId) {}
 }
 
 /// The core lifecycle's count of the sessions' running work (Node's `busySessions`, `daemon.mjs:452`, `busy.mjs` `sessionTurnBusy`):
@@ -418,6 +420,12 @@ impl TurnStarts for LateTurnStarts {
     fn turn_settled(&self, thread: &mixdog_core_api::ids::ThreadId) {
         if let Some(listener) = self.0.get() {
             listener.turn_settled(thread);
+        }
+    }
+
+    fn person_typed(&self, thread: &mixdog_core_api::ids::ThreadId) {
+        if let Some(listener) = self.0.get() {
+            listener.person_typed(thread);
         }
     }
 }

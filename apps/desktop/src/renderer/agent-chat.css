@@ -231,6 +231,10 @@ html[data-mixdog-mobile-tabs] .conversation[data-chat-mode="agent"] {
 .transcript-virtual-row-content[data-tag="UserMessage"]:has(.mx-chat-row):not(:has(.message-steer)) {
   padding-bottom: 24px;
 }
+/* With a steer line the foot is in flow and is those 24px itself. */
+.transcript-virtual-row-content[data-tag="UserMessage"]:has(.mx-chat-row):has(.message-steer) {
+  padding-bottom: 0;
+}
 .mx-chat-row[data-side="user"] .message.user > .message-body {
   /* The page ink: the wash is a light blue on paper, where white read 1.5:1. */
   color: var(--mx-text);

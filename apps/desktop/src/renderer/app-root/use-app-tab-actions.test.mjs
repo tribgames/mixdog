@@ -4,6 +4,8 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { useAppTabActions } from './use-app-tab-actions.ts';
+import { setSessionTabMode } from '../session-tab-mode.ts';
+import { navigationKey } from '../text-format.ts';
 
 async function mountBasicActions() {
   const { dom } = installTestDom(null, {
@@ -417,7 +419,7 @@ async function mountStudioEntry(t, leaves, focusedLeafId = 'leaf-1') {
     jsdom: { url: 'about:blank' },
     expose: ['navigator', 'HTMLElement', 'Event', 'CustomEvent'],
   });
-  const calls = { activated: [], opened: [] };
+  const calls = { activated: [], opened: [], sessions: [] };
   let actions = null;
   function Harness() {
     actions = useAppTabActions({
@@ -446,7 +448,9 @@ async function mountStudioEntry(t, leaves, focusedLeafId = 'leaf-1') {
         showSessionSurface() {},
       },
       openFileTab() {},
-      openSession: async () => {},
+      openSession: async (sessionId) => {
+        calls.sessions.push(sessionId);
+      },
       activeProjectPath: '/p',
       openQuickOpen() {},
     });
@@ -457,6 +461,31 @@ async function mountStudioEntry(t, leaves, focusedLeafId = 'leaf-1') {
   t.after(async () => act(async () => root.unmount()));
   return { calls, actions: () => actions };
 }
+
+test('single tab: the Sessions entry brings the pane’s conversation forward from behind Studio', async (t) => {
+  const studioInFront = (behind) => ({ id: 'leaf-1', tabs: [behind, { kind: 'studio', id: 'a' }], activeKey: 'studio:a' });
+  const withSession = await mountStudioEntry(t, [studioInFront({ kind: 'session', id: 's1' })]);
+  setSessionTabMode('single');
+  t.after(() => setSessionTabMode('multiple'));
+  withSession.actions().focusConversationTab();
+  assert.deepEqual(withSession.calls.sessions, ['s1'], 'the session opens through the normal path');
+
+  const draft = { kind: 'new', draftId: 'd1' };
+  const withDraft = await mountStudioEntry(t, [studioInFront(draft)]);
+  setSessionTabMode('single');
+  withDraft.actions().focusConversationTab();
+  assert.deepEqual(withDraft.calls.activated, [['leaf-1', navigationKey(draft)]]);
+
+  // A conversation already in front stays; with multiple tabs the strip leads back, so the entry moves nothing.
+  const inFront = await mountStudioEntry(t, [
+    { id: 'leaf-1', tabs: [{ kind: 'session', id: 's1' }, { kind: 'studio', id: 'a' }], activeKey: 'session:s1' },
+  ]);
+  setSessionTabMode('single');
+  inFront.actions().focusConversationTab();
+  setSessionTabMode('multiple');
+  withSession.actions().focusConversationTab();
+  assert.deepEqual([inFront.calls.sessions, inFront.calls.activated, withSession.calls.sessions], [[], [], ['s1']]);
+});
 
 test('the Studio entry brings an open Studio tab forward instead of opening another', async (t) => {
   const leaf = {

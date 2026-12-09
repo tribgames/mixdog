@@ -1250,12 +1250,7 @@ async fn a_foreground_only_shell_rejects_background_options_before_starting() {
 async fn held_command_moves_to_background_and_task_cancels_it() {
     let rig = rig();
     let text = body(rig.shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "sleep 100", "background": true})).await);
-    assert!(
-        text.ends_with(
-            "\nstarted in the background; still running. Its result is delivered automatically when it finishes; use task wait only if no other work remains."
-        ),
-        "{text}"
-    );
+    assert!(text.ends_with("\nstarted in the background; still running. Its result is delivered automatically when it finishes."), "{text}");
     assert!(!text.contains("since you last saw it"), "{text}");
     let c = ctx(&rig, "c2");
     let cancelled = body(rig.task.call(&c, serde_json::json!({"action": "cancel", "task_id": "task-c1"})).await);
@@ -1320,7 +1315,7 @@ async fn a_wait_ends_the_moment_the_session_reports_user_input() {
         hub.user_input(&ThreadId::from("t"));
     };
     let (waited, ()) = tokio::join!(waiter, wake);
-    assert!(body(waited).ends_with("\n\nWait ended by new user input; task still running in the background. Handle the new message first."));
+    assert!(body(waited).ends_with("\n\nWait ended by new user input; task still running in the background. Answer the message before any further wait."));
 }
 /// A wait does not start while a user message waits undelivered; once the session reports it delivered, a wait
 /// starts and runs to its ceiling.
@@ -2477,13 +2472,13 @@ async fn a_timeout_a_cancel_a_hold_and_a_background_start_each_answer_with_their
     let held = body(rig.shell.call(&ctx(&rig, "g3"), serde_json::json!({"command": "echo tick; Start-Sleep 30", "wait_ms": 1000})).await);
     assert_eq!(
         normalize(&held),
-        "background task\ntask_id: JOB\nlabel: echo tick; Start-Sleep 30\nstatus: running\nstarted: TS\nlogs: LOGS\nmoved to background after the 1s hold; still running. Its result is delivered automatically when it finishes; use task wait only if no other work remains.\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n"
+        "background task\ntask_id: JOB\nlabel: echo tick; Start-Sleep 30\nstatus: running\nstarted: TS\nlogs: LOGS\nmoved to background after the 1s hold; still running. Its result is delivered automatically when it finishes.\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n"
     );
 
     let started = body(rig.shell.call(&ctx(&rig, "g4"), serde_json::json!({"command": "echo tick; Start-Sleep 30", "background": true})).await);
     assert_eq!(
         normalize(&started),
-        "background task\ntask_id: JOB\nlabel: echo tick; Start-Sleep 30\nstatus: running\nstarted: TS\nlogs: LOGS\nstarted in the background; still running. Its result is delivered automatically when it finishes; use task wait only if no other work remains.\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n"
+        "background task\ntask_id: JOB\nlabel: echo tick; Start-Sleep 30\nstatus: running\nstarted: TS\nlogs: LOGS\nstarted in the background; still running. Its result is delivered automatically when it finishes.\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n"
     );
 
     let c = ctx(&rig, "g5");

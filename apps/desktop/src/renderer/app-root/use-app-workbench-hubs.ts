@@ -188,8 +188,15 @@ function useSidebarHubWiring(
   const { closeSidebarForNavigation, onboardingOpen, setOnboardingOpen } = nav;
   const { taskLifecycle, runningAutomationNames, updateDialogOpen, updaterState, closeDesktopUpdate } = lifecycle;
   const { openSession, renameProject, removeProject } = commands;
-  const { openStudioTab, focusStudioTab, navigateTab, closeTab, pendingUnsavedClose, cancelPendingTabClose } =
-    tabWorkflow;
+  const {
+    openStudioTab,
+    focusStudioTab,
+    focusConversationTab,
+    navigateTab,
+    closeTab,
+    pendingUnsavedClose,
+    cancelPendingTabClose,
+  } = tabWorkflow;
 
   return useAppSidebarHub({
     ...shellPanels,
@@ -205,6 +212,7 @@ function useSidebarHubWiring(
     startTask: taskLifecycle.startTask,
     openStudioTab,
     focusStudioTab,
+    focusConversationTab,
     openSession,
     renameProject,
     removeProject,

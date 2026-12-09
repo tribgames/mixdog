@@ -13,7 +13,8 @@ import type { usePaneWorkspace } from '../pane-workspace-state';
 import { beginStudioLoad, reportStudioLoadStage } from '../renderer-load-metrics';
 import { loadStudioViewModule } from '../studio-loader';
 import { prefetchBrowserPane, prefetchDiffView, prefetchEditorPane, prefetchTerminalPane } from '../lazy-widgets';
-import { findStudioTab } from '../studio-panel-model';
+import { conversationBehindStudio, findStudioTab } from '../studio-panel-model';
+import { getSessionTabMode } from '../session-tab-mode';
 import { useAgentBrowserSurfaceRequests } from '../use-agent-browser-surface-requests';
 import {
   browserSurfaceRevealPlan,
@@ -116,6 +117,16 @@ export function useAppTabActions({
     if (!existing) return openStudioTab();
     paneWorkspace.activateTab(existing.leafId, existing.key);
     return existing.key;
+  });
+
+  // The Sessions rail entry in single-tab mode, where no tab strip leads back: the pane's conversation comes
+  // forward from behind Studio.
+  const focusConversationTab = useStableEvent(() => {
+    if (getSessionTabMode() !== 'single') return;
+    const behind = conversationBehindStudio(paneWorkspace.leaves, paneWorkspace.focusedLeafId);
+    if (!behind) return;
+    if (behind.sessionId) void openSession(behind.sessionId);
+    else paneWorkspace.activateTab(behind.leafId, behind.key);
   });
 
   const openBrowserTab = (url: string, title: string | undefined, leafId = paneWorkspace.focusedLeafId) => {
@@ -326,6 +337,7 @@ export function useAppTabActions({
     openUtilityTab,
     openStudioTab,
     focusStudioTab,
+    focusConversationTab,
     openTerminalTab,
     openBrowserTab,
     openDiffTab,

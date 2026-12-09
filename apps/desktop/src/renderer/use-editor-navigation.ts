@@ -27,6 +27,8 @@ interface UseEditorNavigationOptions {
   openSession(sessionId: string): void | Promise<void>;
   /** False for a session that no longer exists: Back/Forward skip it. */
   sessionAvailable(sessionId: string): boolean;
+  /** Whether the focused pane shows this session now (not Studio or a draft in front of it). */
+  sessionOnScreen?(sessionId: string): boolean;
   /** Single tab: opens the file in the focused pane's side dock and answers
    *  true; false where files open as main tabs. */
   openInSideDock?(project: string, rel: string, line?: number, accessToken?: string): boolean;
@@ -94,6 +96,7 @@ export function useEditorNavigation({
   navigationHistory,
   openSession,
   sessionAvailable,
+  sessionOnScreen,
   openInSideDock,
 }: UseEditorNavigationOptions): EditorNavigationState {
   const [fileReveal, setFileReveal] = useState<{ key: string; line: number; nonce: number } | null>(null);
@@ -210,6 +213,7 @@ export function useEditorNavigation({
     (offset: -1 | 1) => {
       void walkNavigationHistory(navigationHistory.current, offset, {
         available: (entry) => entry.kind === 'editor' || sessionAvailable(entry.id),
+        onScreen: (entry) => entry.kind === 'editor' || !sessionOnScreen || sessionOnScreen(entry.id),
         openSession,
         openEditor: ({ project, rel, line, accessToken }) => openFileHere(project, rel, line, accessToken, false),
       })
@@ -221,7 +225,7 @@ export function useEditorNavigation({
           showErrorToast(t('Could not open · {{reason}}', { reason: errorSummary(error) }), error);
         });
     },
-    [navigationHistory, openFileHere, openSession, sessionAvailable]
+    [navigationHistory, openFileHere, openSession, sessionAvailable, sessionOnScreen]
   );
 
   return {

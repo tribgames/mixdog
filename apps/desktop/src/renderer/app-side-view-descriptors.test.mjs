@@ -9,15 +9,32 @@ test('Studio is a rail panel whose selection also brings Studio forward', () => 
     () => {},
     () => {
       opened += 1;
-    }
+    },
+    () => {}
   ).get('studio');
   assert.equal(studio.label, 'Studio');
   const skills = createAppSideViewDescriptors(
+    () => {},
     () => {},
     () => {}
   ).get('skills');
   assert.notEqual(studio.icon, skills.icon, 'Studio does not share Skills’ icon');
   assert.equal(studio.icon, Image, 'Studio uses lucide Image');
-  studio.onActivate();
+  studio.onActivate(false);
   assert.equal(opened, 1);
+});
+
+test('Sessions brings the conversation forward when its panel is revealed, not when its drawer folds', () => {
+  let focused = 0;
+  const sessions = createAppSideViewDescriptors(
+    () => {},
+    () => {},
+    () => {
+      focused += 1;
+    }
+  ).get('sessions');
+  sessions.onActivate(true);
+  assert.equal(focused, 0, 'folding the drawer leaves Studio in front');
+  sessions.onActivate(false);
+  assert.equal(focused, 1);
 });

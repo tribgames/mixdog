@@ -1008,7 +1008,7 @@ impl Agents {
         }
     }
 
-    fn kill_and_track(&self, preset: Option<String>, task: &'static str, connection: Arc<Connection>) {
+    pub(crate) fn kill_and_track(&self, preset: Option<String>, task: &'static str, connection: Arc<Connection>) {
         connection.kill();
         self.track_stop_for(preset, task, async move {
             connection.exited().cancelled().await;
@@ -1105,10 +1105,13 @@ impl Agents {
         }
         drop(self.close_own_servers(true));
         self.close_shared();
-        self.forget_checks();
+        let running_checks = self.forget_checks();
         let logins: Vec<_> = lock(&self.logins).drain().collect();
         for (_, login) in logins {
             login.cancel();
+        }
+        for done in running_checks {
+            crate::upkeep::ended(done).await;
         }
         loop {
             let starting_done = self.close_own_servers(true);

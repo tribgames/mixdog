@@ -60,8 +60,8 @@ export interface WorkbenchSideViewDescriptor {
   icon: LucideIcon;
   onPrefetch?(): void;
   /** Runs when the rail selects this view, besides showing its panel (Studio
-   *  brings its tab forward in the centre). */
-  onActivate?(): void;
+   *  brings its tab forward in the centre). `folding`: the click folds the drawer on this view, already shown. */
+  onActivate?(folding: boolean): void;
 }
 
 type WorkbenchSideDragPayload = {

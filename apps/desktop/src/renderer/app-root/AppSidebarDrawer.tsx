@@ -146,7 +146,7 @@ export function AppSidebarDrawer({
   });
   const selectSideView = useStableEvent((id: WorkbenchSideViewId) => {
     cancelSettingsOpen();
-    sideViewDescriptors.get(id)?.onActivate?.();
+    sideViewDescriptors.get(id)?.onActivate?.(activeSideViews.left === id && sidebarOpen);
     selectWorkbenchSideView(id);
   });
   // A routine view with no bot sends the user to make the representative bot.

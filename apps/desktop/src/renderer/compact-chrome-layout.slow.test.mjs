@@ -182,7 +182,7 @@ test('compact chrome preserves input growth, readable rows and accessible action
       };
     });
     assert.deepEqual(desktop, {
-      question: '24px',
+      question: '36px',
       answer: '0px',
       answerStep: '8px',
       turnGap: '20px',

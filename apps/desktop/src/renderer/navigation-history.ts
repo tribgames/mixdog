@@ -92,22 +92,31 @@ interface NavigationStepOpeners {
   /** Opens a session through the normal path; its activation commits the step. */
   openSession(sessionId: string): void | Promise<void>;
   openEditor(location: EditorNavigationLocation): void;
+  /** False when the focused pane has left the entry for a view the history
+   *  does not record (Studio, a draft, a terminal). */
+  onScreen?(entry: NavigationHistoryEntry): boolean;
 }
 
 /** One step back (-1) or forward (1). Dead entries and repeats of the current
  *  entry are skipped; the index moves only once the target activated, and a
- *  session that fails to activate gives way to the next live entry. Resolves
- *  true when a step was taken. */
+ *  session that fails to activate gives way to the next live entry. Back from
+ *  a view the history does not record returns to the current entry first.
+ *  Resolves true when a step was taken. */
 export async function walkNavigationHistory(
   history: NavigationHistory,
   offset: -1 | 1,
-  { available, openSession, openEditor }: NavigationStepOpeners
+  { available, openSession, openEditor, onScreen = () => true }: NavigationStepOpeners
 ): Promise<boolean> {
   const current = history.entries[history.index];
+  const left = current !== undefined && !onScreen(current);
   let failure: unknown = null;
-  for (let next = history.index + offset; next >= 0 && next < history.entries.length; next += offset) {
+  for (
+    let next = left && offset < 0 ? history.index : history.index + offset;
+    next >= 0 && next < history.entries.length;
+    next += offset
+  ) {
     const entry = history.entries[next];
-    if (sameNavigationEntry(current, entry) || !available(entry)) continue;
+    if ((!left && sameNavigationEntry(current, entry)) || !available(entry)) continue;
     if (entry.kind === 'editor') {
       try {
         openEditor(entry.location);
@@ -123,6 +132,7 @@ export async function walkNavigationHistory(
       await openSession(entry.id);
     } catch (error) {
       failure = error;
+      continue;
     } finally {
       history.replaying = -1;
     }

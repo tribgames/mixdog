@@ -26,10 +26,22 @@ import type { WorkbenchSideViewDescriptor, WorkbenchSideViewId } from './workben
 
 export function createAppSideViewDescriptors(
   onPrefetch: (id: WorkbenchSideViewId) => void,
-  onFocusStudio: () => void
+  onFocusStudio: () => void,
+  onFocusConversation: () => void
 ): ReadonlyMap<WorkbenchSideViewId, WorkbenchSideViewDescriptor> {
   return new Map([
-    ['sessions', { id: 'sessions', label: t('Sessions'), icon: MessageSquare }],
+    // Selecting it also brings the pane's conversation forward from behind Studio; folding its drawer moves nothing.
+    [
+      'sessions',
+      {
+        id: 'sessions',
+        label: t('Sessions'),
+        icon: MessageSquare,
+        onActivate: (folding: boolean) => {
+          if (!folding) onFocusConversation();
+        },
+      },
+    ],
     // Selecting it also brings Studio forward in the centre.
     [
       'studio',
@@ -38,7 +50,7 @@ export function createAppSideViewDescriptors(
         label: t('Studio'),
         icon: Image,
         onPrefetch: () => void loadStudioViewModule().catch(() => undefined),
-        onActivate: onFocusStudio,
+        onActivate: () => onFocusStudio(),
       },
     ],
     [

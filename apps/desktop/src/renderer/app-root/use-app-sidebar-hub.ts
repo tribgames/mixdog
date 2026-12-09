@@ -49,6 +49,8 @@ export interface UseAppSidebarHubOptions {
   /** The Studio rail entry: the open Studio tab comes forward, else one opens.
    *  Returns that tab's key. */
   focusStudioTab: () => string;
+  /** The Sessions rail entry: in single-tab mode the pane's conversation comes forward from behind Studio. */
+  focusConversationTab: () => void;
   openSession: (sessionId: string, force?: boolean, title?: string) => Promise<void>;
   refreshProjects: ReturnType<typeof useAppProjectCatalog>['refreshProjects'];
   renameProject: (oldPath: string, newPath: string) => Promise<void>;
@@ -118,6 +120,7 @@ export function useAppSidebarHub({
   startTask,
   openStudioTab,
   focusStudioTab,
+  focusConversationTab,
   openSession,
   refreshProjects,
   renameProject,
@@ -270,8 +273,8 @@ export function useAppSidebarHub({
 
   const prefetchWorkbenchSideView = useSideViewPrefetch(trackSidebarPanelModule, quickAccessProjectPath);
   const sideViewDescriptors = useMemo(
-    () => createAppSideViewDescriptors(prefetchWorkbenchSideView, focusStudioTab),
-    [prefetchWorkbenchSideView, focusStudioTab]
+    () => createAppSideViewDescriptors(prefetchWorkbenchSideView, focusStudioTab, focusConversationTab),
+    [prefetchWorkbenchSideView, focusStudioTab, focusConversationTab]
   );
   // A Studio panel row (a board, or "전체"): Studio comes forward showing it
   // (the phone drawer closes first so it is visible).

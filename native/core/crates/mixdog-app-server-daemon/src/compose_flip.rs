@@ -1628,6 +1628,37 @@ impl mixdog_core_session::session::purge::RetiredAgents for RetiredAgentPurge {
     }
 }
 
+/// The worker index's turn starts, and a person's own message in an agent's home: that home's round trips with every target start
+/// over (`AgentHomeDelivery::reset_rounds`). The delivery is built over the sessions, so it binds late.
+struct HomeTurnStarts {
+    registry: Arc<dyn mixdog_core_session::session::TurnStarts>,
+    delivery: std::sync::OnceLock<Arc<mixdog_services::bots::delivery::home::AgentHomeDelivery>>,
+}
+
+impl mixdog_core_session::session::TurnStarts for HomeTurnStarts {
+    fn turn_started(&self, thread: &mixdog_core_api::ids::ThreadId, turn: &mixdog_core_api::ids::TurnId) {
+        self.registry.turn_started(thread, turn);
+    }
+
+    fn turn_settled(&self, thread: &mixdog_core_api::ids::ThreadId) {
+        self.registry.turn_settled(thread);
+    }
+
+    fn person_typed(&self, thread: &mixdog_core_api::ids::ThreadId) {
+        let home = thread.as_str();
+        if mixdog_core_base::rooms::ids::agent_id_of_home_session(home).is_none() {
+            return;
+        }
+        let Some(delivery) = self.delivery.get().cloned() else { return };
+        let home = home.to_owned();
+        drop(mixdog_rt::spawn("home-rounds-reset", mixdog_rt::TaskClass::Work, async move {
+            if let Err(error) = delivery.reset_rounds(&home).await {
+                mixdog_rt::node_stderr!("resetting the round trips of {home} failed: {error}");
+            }
+        }));
+    }
+}
+
 /// The sessions' runtime hooks with the saved-login turn count started first and stopped last: a runtime's fills are admitted from
 /// its start, which the actor reports before it takes any work.
 struct SavedLoginRuntimeHooks {
@@ -4224,7 +4255,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             compaction_world.clone(),
         ));
     // `onSessionTurnStart(store.clearReleased)`: a turn of any origin clears the owner's release mark and its parked flag in the worker index.
-    let turn_starts: Arc<dyn mixdog_core_session::session::TurnStarts> = agent_registry.clone();
+    let home_turn_starts = Arc::new(HomeTurnStarts { registry: agent_registry.clone(), delivery: std::sync::OnceLock::new() });
+    let turn_starts: Arc<dyn mixdog_core_session::session::TurnStarts> = home_turn_starts.clone();
     // An idle worker's completion wake is its owner's agent task: the agent tool, assembled after the sessions, takes it.
     let late_worker_wakes = Arc::new(mixdog_core_session::session::LateWorkerWakes::default());
     // `writeStatuslineRoute` / `clearGatewaySessionRoute`: ONE value, cloned (a clone shares the write queue): the route hop and the session deletion.
@@ -4724,6 +4756,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         mixdog_services::bots::delivery::env::DeliveryConfig::node(),
     );
     home_delivery.redact_with(sensitive.clone());
+    home_turn_starts.delivery.set(home_delivery.clone()).map_err(|_| ComposeError::AlreadyBound("home turn starts delivery"))?;
     held_home.bind_delivery(home_delivery.clone()).map_err(|_| ComposeError::AlreadyBound("held home delivery"))?;
     bot_world.bind(home_delivery.clone()).map_err(|_| ComposeError::AlreadyBound("bot world delivery"))?;
     b.thread_gates.bind(directory.thread_ops()).map_err(|_| ComposeError::AlreadyBound("thread op gates"))?; // `thread_ops()` is called exactly once, here

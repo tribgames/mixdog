@@ -122,6 +122,10 @@ async function withDictation({ muted = false, nativeStarts, sessionId, projectSc
       this.transcriptGate = new Promise((resolve) => {
         this.releaseTranscript = resolve;
       });
+      // Resolved when the held transcription is asked of the daemon.
+      this.transcriptAsked = new Promise((resolve) => {
+        this.askedTranscript = resolve;
+      });
     },
     track,
     stream: { getTracks: () => [track], getAudioTracks: () => [track] },
@@ -211,6 +215,7 @@ async function withDictation({ muted = false, nativeStarts, sessionId, projectSc
       ctx.uploaded = args[0];
       ctx.uploadedSessionId = reqSessionId;
       ctx.uploadedSignal = options?.signal;
+      ctx.askedTranscript?.();
       await ctx.transcriptGate;
       if (ctx.transcriptError) throw ctx.transcriptError;
       if (ctx.failTranscript) throw new Error('transcription failed');
@@ -758,7 +763,7 @@ test('cancelling a transcription the daemon never answers frees the composer and
     ctx.holdTranscript();
     await act(async () => {
       await ctx.hook.toggleDictation();
-      await tick();
+      await ctx.transcriptAsked;
     });
     assert.equal(ctx.hook.dictationState, 'transcribing');
     assert.equal(typeof ctx.uploaded?.takeId, 'string', 'transcribeAudio carries a client takeId');

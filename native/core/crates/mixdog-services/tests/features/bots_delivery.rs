@@ -509,6 +509,18 @@ async fn a_round_trip_end_counts_per_target_and_a_send_outside_a_bot_turn_counts
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_users_own_message_in_a_home_starts_its_round_trips_over() {
+    let r = rig();
+    let trip = |run_id: &str| json!({"kind": "agent-task", "runId": run_id, "roundTrip": true, "taskSessionId": "sess_a", "hop": 2});
+    r.queue.add("home", trip("t1"), AddOptions::default()).await.unwrap();
+    r.queue.add("home", trip("t2"), AddOptions::default()).await.unwrap();
+    r.delivery.reset_rounds("home").await.unwrap();
+    r.queue.add("home", trip("t3"), AddOptions::default()).await.unwrap();
+    let rounds: Vec<f64> = r.queue.items("home").await.unwrap().iter().map(|row| row["round"].as_f64().unwrap()).collect();
+    assert_eq!(rounds, [1.0, 2.0, 1.0]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_add_notes_the_progressed_turn_and_drops_the_named_watches_in_one_write() {
     let r = rig();
     for run_id in ["w1", "w2"] {

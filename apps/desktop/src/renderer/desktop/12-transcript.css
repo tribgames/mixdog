@@ -363,15 +363,16 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
   padding-right: calc(var(--pane-inset) + var(--transcript-text-inset) - var(--mx-scrollbar-gutter));
   padding-bottom: 8px;
 }
-/* Questions get a full line of breathing room before the answer; parts
+/* Questions get a line and a half of breathing room before the answer; parts
    within the same answer use the smaller 8px step above. */
 .transcript-virtual-row-content[data-tag="UserMessage"] {
-  padding-bottom: 24px;
+  padding-bottom: 36px;
 }
-/* A prompt's foot line (.message-user-foot: its steer line and actions) is that room: the row keeps the same
-   24px under the bubble whatever the line holds, so a steer line going or actions showing moves nothing. */
+/* A prompt's foot line (.message-user-foot: its steer line and actions) takes 24px of that room and leaves 12px
+   under it: the row keeps the same 36px under the bubble whatever the line holds, so a steer line going or
+   actions showing moves nothing, and shown actions never touch the row below. */
 .transcript-virtual-row-content[data-tag="UserMessage"]:has(.message-user-foot) {
-  padding-bottom: 0;
+  padding-bottom: 12px;
 }
 /* A reply part, tool card or error never pads its own bottom: the row after
    it takes the 8px step (data-step-before), so appending that row leaves the
@@ -393,7 +394,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 /* The live band under a reply part or tool card is the 40px status slot (see
    .response-footer:has(.turn-status)): the row above it takes no step, the
    band leads in 16px over its 24px row. Under a prompt it keeps the prompt's
-   own 24px breathing room instead. A turn end or error that takes the band's place leads in the same 16px. */
+   own 36px breathing room instead. A turn end or error that takes the band's place leads in the same 16px. */
 .transcript-virtual-row-content[data-band-lead="true"] {
   padding-top: 16px;
 }

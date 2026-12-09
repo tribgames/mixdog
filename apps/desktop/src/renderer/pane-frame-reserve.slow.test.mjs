@@ -164,6 +164,9 @@ function sharedBrowser() {
       puppeteer.launch({
         ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
         headless: true,
+        // Software raster: the GPU rasterizer (Skia Graphite) gives one anti-aliased corner a few levels apart with
+        // the other draws in the frame, so equal paint would not shoot equal.
+        args: ['--disable-gpu'],
       }),
     ]);
     return { css, browser };
@@ -507,15 +510,17 @@ test('inline → expanded → inline keeps the column, with the spacer and with 
 
 async function settledShot(page, clip) {
   await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)));
-  // The clip lies inside the viewport. Left to its default, the capture resizes the page to reach beyond it and a
-  // busy machine is shot mid-resize, a few levels off on an anti-aliased corner.
-  return page.screenshot({ clip, captureBeyondViewport: false });
+  // The whole viewport, cropped here: a clipped capture makes Chrome re-emulate the viewport at the clip's offset and
+  // resize the view, which rasters anti-aliased corners a few levels off the page's own frame, and on a busy machine
+  // the shot is sometimes taken from the frame before that switch.
+  const full = PNG.sync.read(await page.screenshot({ captureBeyondViewport: false }));
+  const shot = new PNG({ width: clip.width, height: clip.height });
+  PNG.bitblt(full, shot, clip.x, clip.y, clip.width, clip.height, 0, 0);
+  return shot;
 }
 
-/** Max per-channel difference between two screenshots outside `skip`. */
-function pixelDiff(before, after, skip) {
-  const a = PNG.sync.read(before);
-  const b = PNG.sync.read(after);
+/** Max per-channel difference between two shots outside `skip`. */
+function pixelDiff(a, b, skip) {
   let max = 0;
   let at = null;
   for (let y = 0; y < a.height; y++) {
@@ -540,7 +545,8 @@ function pixelDiff(before, after, skip) {
 
 test('the frame handoff paints the same ring, dividers and corners in dark, light and a skin', async (t) => {
   const page = await launch(t);
-  const clip = { x: PANEL.left - 4, y: PANEL.top - 4, width: PANEL.width + 8, height: PANEL.height + 8 };
+  // The panel ends on the viewport's right edge.
+  const clip = { x: PANEL.left - 4, y: PANEL.top - 4, width: VIEWPORT.width - PANEL.left + 4, height: PANEL.height + 8 };
   const worst = {};
   const recoloured = [];
   const closedShots = new Map();
@@ -597,7 +603,7 @@ async function paintedLine(page, direction, state) {
   if (state === 'hover') await page.mouse.move(row ? start + 0.5 : along, row ? along : start + 0.5);
   else await page.mouse.move(5, 5);
   const clip = row ? { x: start - 4, y: along, width: 9, height: 1 } : { x: along, y: start - 4, width: 1, height: 9 };
-  const shot = PNG.sync.read(await settledShot(page, clip));
+  const shot = await settledShot(page, clip);
   const value = (i) => shot.data.slice(i * 4, i * 4 + 3).join(',');
   const plate = value(0);
   const painted = [];

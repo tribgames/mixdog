@@ -5,8 +5,8 @@ import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-l
 import { appStyles } from './test-support/app-styles.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 
-// A user message's actions and steer line share one line inside the 24px room a prompt always had under its bubble
-// (12-transcript.css, "Questions get a full line of breathing room"): never a second line of their own, whether the
+// A user message's actions and steer line share one 24px line inside the 36px room a prompt has under its bubble
+// (12-transcript.css, "Questions get a line and a half of breathing room"): never a second line of their own, whether the
 // actions rest hidden, show on hover or show on keyboard focus, on the desktop and on the phone.
 const { restore } = installTestDom(null, {
   html: '<!doctype html><body><main></main></body>',
@@ -28,7 +28,7 @@ const { TranscriptRow } = await import('./transcript-row.tsx');
 const { MessageUndoProvider } = await import('./message-undo.tsx');
 const { setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
 
-const ROOM = 24;
+const ROOM = 36;
 const steer = {
   actions: { sendNow() {}, cancel() {}, edit() {}, retry() {} },
   draft: { current: null },
@@ -84,7 +84,7 @@ async function rowsMarkup(phone) {
   return html;
 }
 
-test('a user message keeps one 24px line under its bubble for its actions and steer line', async (t) => {
+test('a user message keeps one 24px line and 12px of room under its bubble for its actions and steer line', async (t) => {
   const css = await appStyles();
   const browser = await launchPuppeteerBrowser(puppeteer, {
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
@@ -136,7 +136,7 @@ test('a user message keeps one 24px line under its bubble for its actions and st
       await page.focus('#before');
       const idle = await measure(id);
       const expectShown = phone || !hoverPointer;
-      assert.equal(idle.below, ROOM, `${where}: at rest the row ends 24px under the bubble`);
+      assert.equal(idle.below, ROOM, `${where}: at rest the row ends 36px under the bubble`);
       assert.equal(idle.oneLine, true, `${where}: the steer line and the actions share one line`);
       assert.equal(idle.shown, expectShown, `${where}: the actions rest ${expectShown ? 'shown' : 'hidden'}`);
 

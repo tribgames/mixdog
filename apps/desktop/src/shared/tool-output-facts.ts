@@ -232,6 +232,12 @@ const GUIDANCE_WAIT_WHEN = /use task wait only if (?:no other work remains|you n
 export const TOOL_ACTIVITY_MODEL_INSTRUCTION: Array<Array<string | RegExp>> = [
   ['Retrieve output with task read (task_id: ', GUIDANCE_ID, ') only if it has not already been received.'],
   [GUIDANCE_PROMOTED, '; still running. Its result is delivered automatically when it finishes; ', GUIDANCE_WAIT_WHEN],
+  [GUIDANCE_PROMOTED, '; still running. Its result is delivered automatically when it finishes.'],
+  [
+    'moved to background after ',
+    GUIDANCE_NUMBER,
+    's because a notification arrived (delivered to you now); still running. Its result is delivered automatically when it finishes.',
+  ],
   [
     'moved to background after ',
     GUIDANCE_NUMBER,
@@ -266,6 +272,7 @@ export const TOOL_ACTIVITY_MODEL_INSTRUCTION: Array<Array<string | RegExp>> = [
   ['Job still running; ', GUIDANCE_NUMBER, ' new lines.'],
   ['Job still running; ', GUIDANCE_NUMBER, ' new line.'],
   ['Wait ended by new user input; task still running in the background. Handle the new message first.'],
+  ['Wait ended by new user input; task still running in the background. Answer the message before any further wait.'],
   [
     'Wait ended because a notification arrived (task_id: ',
     GUIDANCE_ID,

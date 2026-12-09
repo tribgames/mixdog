@@ -612,6 +612,25 @@ fn version_answered(ran: &Ran) -> bool {
     ran.code == Some(0) && (Version::find(&ran.stdout).is_some() || Version::find(&ran.stderr).is_some())
 }
 
+/// Ensures a probe connection's exit is tracked in `Agents::stops` if dropped before exit (e.g. cancelled by shutdown).
+struct TrackProbeExit<'a> {
+    agents: &'a Agents,
+    preset: String,
+    connection: Arc<Connection>,
+}
+
+impl Drop for TrackProbeExit<'_> {
+    fn drop(&mut self) {
+        if !self.connection.exited().is_cancelled() {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                self.agents.kill_and_track(Some(self.preset.clone()), "acp.check.kill", self.connection.clone());
+            } else {
+                self.connection.kill();
+            }
+        }
+    }
+}
+
 impl Agents {
     fn plain(program: &str, args: &[String], cwd: &AbsPath) -> Launch {
         Launch { program: program.to_owned(), args: args.to_vec(), env: Vec::new(), env_remove: Vec::new(), cwd: cwd.clone(), no_child_processes: false }
@@ -851,12 +870,14 @@ impl Agents {
         // In the bound the registry agent's probe has: an ACP mode that never answers fails the check, which a check again retries.
         let opened = async {
             let (connection, _incoming) = Connection::start(self.parts.processes.clone(), launch(preset, &program, cwd.clone())).await?;
+            let _guard = TrackProbeExit { agents: self, preset: preset.id.clone(), connection: connection.clone() };
             let opened = tokio::select! {
                 biased;
                 () = mixdog_rt::time::sleep(PROBE_LIMIT) => Err(Fault::Start(format!("it did not open a session within {} s", PROBE_LIMIT.as_secs()))),
                 opened = open_probe(&connection, cwd, None) => opened,
             };
             connection.kill();
+            connection.exited().cancelled().await;
             opened
         }
         .await;
@@ -934,6 +955,7 @@ impl Agents {
         let probed = async {
             let temp = Temp { folder: self.server_temp().await?, files: self.parts.files.clone() };
             let (connection, _incoming) = Connection::start_in(self.parts.processes.clone(), launch(preset, program, cwd.clone()), Some(temp)).await?;
+            let _guard = TrackProbeExit { agents: self, preset: preset.id.clone(), connection: connection.clone() };
             let mut lines = connection.stderr_lines();
             let probed = tokio::select! {
                 biased;
@@ -1239,8 +1261,8 @@ impl Agents {
 
     /// The running check of `preset`, or a new one with `plan`.
     pub(crate) fn share_check(self: &Arc<Self>, slots: &mut HashMap<String, Slot>, preset: &AgentPreset, plan: Plan) -> watch::Receiver<bool> {
-        // While the feature is off no CLI runs: whoever waits finds the check ended with nothing found.
-        if !self.enabled() {
+        // While the feature is off or stopping no CLI runs: whoever waits finds the check ended with nothing found.
+        if !self.enabled() || self.stopping.load(Ordering::SeqCst) {
             return watch::channel(true).1;
         }
         let slot = slots.entry(preset.id.clone()).or_default();
@@ -1711,11 +1733,13 @@ impl Agents {
     }
 
     /// Ends every check and quota read and forgets what they found: the feature was turned off.
-    pub(crate) fn forget_checks(&self) {
+    pub(crate) fn forget_checks(&self) -> Vec<watch::Receiver<bool>> {
         let slots: Vec<(String, Slot)> = lock(&self.slots).drain().collect();
+        let mut running = Vec::new();
         for (id, slot) in slots {
-            if let Some(running) = slot.running {
-                running.cancel.cancel();
+            if let Some(check) = slot.running {
+                check.cancel.cancel();
+                running.push(check.done);
             }
             for (_, read) in slot.usage_reads {
                 read.cancel();
@@ -1723,6 +1747,7 @@ impl Agents {
             self.tell(&id, AccountEvent::Left);
         }
         self.sign_in_answers.notify_waiters();
+        running
     }
 }
 
@@ -1804,13 +1829,29 @@ mod tests {
         silent: bool,
         /// Its version run never ends.
         version_hangs: bool,
+        /// Holds `ProcessEvent::Exited` after `kill()` until `release_held_exits()` is called.
+        hold_kill_exit: bool,
         /// A program name that simulates a launcher requiring a child process: any spawn of this
         /// program with `no_child_processes = true` exits non-zero as if blocked by `ActiveProcessLimit = 1`.
         launcher_program: Option<String>,
         spawns: Mutex<Vec<RecordedSpawn>>,
         events: Mutex<HashMap<String, mpsc::UnboundedReceiver<ProcessEvent>>>,
         senders: Mutex<HashMap<String, mpsc::UnboundedSender<ProcessEvent>>>,
+        held_exits: Mutex<HashMap<String, mpsc::UnboundedSender<ProcessEvent>>>,
         stdin_buf: Mutex<HashMap<String, String>>,
+        acp_started: tokio::sync::Notify,
+        kill_called: tokio::sync::Notify,
+    }
+
+    impl AgyProbeProcesses {
+        fn release_held_exits(&self) -> usize {
+            let held: Vec<_> = self.held_exits.lock().unwrap().drain().collect();
+            let count = held.len();
+            for (_, tx) in held {
+                let _ = tx.send(ProcessEvent::Exited { seq: 1, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+            }
+            count
+        }
     }
 
     #[async_trait]
@@ -1844,6 +1885,7 @@ mod tests {
                 let _ = tx.send(ProcessEvent::Exited { seq: 1, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
             } else {
                 self.senders.lock().unwrap().insert(request.handle.0.clone(), tx);
+                self.acp_started.notify_one();
             }
             self.events.lock().unwrap().insert(request.handle.0.clone(), rx);
             Ok(SpawnedProcess { handle: request.handle, pid: 1 })
@@ -1894,7 +1936,12 @@ mod tests {
 
         fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
             if let Some(tx) = self.senders.lock().unwrap().remove(&handle.0) {
-                let _ = tx.send(ProcessEvent::Exited { seq: 1, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+                if self.hold_kill_exit {
+                    self.held_exits.lock().unwrap().insert(handle.0.clone(), tx);
+                    self.kill_called.notify_one();
+                } else {
+                    let _ = tx.send(ProcessEvent::Exited { seq: 1, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+                }
             }
             Ok(())
         }
@@ -2645,5 +2692,79 @@ mod tests {
             assert_eq!(spawn.args, expected_usage_args, "{spawn:?}");
             assert!(spawn.no_child_processes, "{spawn:?}");
         }
+    }
+
+    /// `check_cli` waits for its killed ACP probe process to exit before completing, and `Agents::shutdown`
+    /// waits for a probe process killed mid-check to exit before returning.
+    #[tokio::test]
+    async fn cli_probe_check_and_shutdown_wait_for_probe_process_to_exit() {
+        let _ = mixdog_rt::testing::tokens();
+        let preset = crate::preset::builtin().into_iter().find(|preset| preset.id == "antigravity-cli").expect("antigravity-cli preset");
+        let cwd = std::env::temp_dir();
+
+        // Normal check completion: `check_cli` must await the killed ACP probe's exit before returning.
+        let processes = Arc::new(AgyProbeProcesses { hold_kill_exit: true, ..AgyProbeProcesses::default() });
+        let agents = Agents::new(AgentsParts {
+            refusals: Arc::new(NoRefusals),
+            presets: vec![preset.clone()],
+            processes: processes.clone(),
+            files: Arc::new(NoFiles),
+            fit: crate::mcp::in_process_fit(),
+            enabled: Arc::new(|| true),
+            changed: Arc::new(|| {}),
+            probe_cwd: cwd.clone(),
+            definitions: cwd.clone(),
+            data_dir: cwd.clone(),
+            temp_dir: cwd.join("tmp"),
+            env: Arc::new(|_| None),
+            mcp_bridge: None,
+            registry: None,
+        });
+        let look = tokio::spawn({
+            let agents = agents.clone();
+            let preset = preset.clone();
+            async move { agents.look(&preset).await }
+        });
+        mixdog_rt::time::timeout(std::time::Duration::from_secs(5), processes.kill_called.notified()).await.expect("check_cli kills probe");
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!look.is_finished(), "CLI check must not finish while its killed ACP probe process is still running");
+        assert_eq!(processes.release_held_exits(), 1);
+        let readiness = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), look).await.expect("look finishes").expect("join");
+        assert!(matches!(readiness, Some(Readiness::Ready { .. })), "{readiness:?}");
+        mixdog_rt::time::timeout(std::time::Duration::from_secs(5), agents.shutdown()).await.expect("shutdown finishes");
+
+        // Shutdown during an in-flight check: `Agents::shutdown` must await the cancelled probe's exit before returning.
+        let processes = Arc::new(AgyProbeProcesses { silent: true, hold_kill_exit: true, ..AgyProbeProcesses::default() });
+        let agents = Agents::new(AgentsParts {
+            refusals: Arc::new(NoRefusals),
+            presets: vec![preset.clone()],
+            processes: processes.clone(),
+            files: Arc::new(NoFiles),
+            fit: crate::mcp::in_process_fit(),
+            enabled: Arc::new(|| true),
+            changed: Arc::new(|| {}),
+            probe_cwd: cwd.clone(),
+            definitions: cwd.clone(),
+            data_dir: cwd.clone(),
+            temp_dir: cwd.join("tmp"),
+            env: Arc::new(|_| None),
+            mcp_bridge: None,
+            registry: None,
+        });
+        agents.recheck();
+        mixdog_rt::time::timeout(std::time::Duration::from_secs(5), processes.acp_started.notified()).await.expect("ACP probe starts");
+        let shutdown = tokio::spawn({
+            let agents = agents.clone();
+            async move { agents.shutdown().await }
+        });
+        mixdog_rt::time::timeout(std::time::Duration::from_secs(5), processes.kill_called.notified()).await.expect("shutdown kills in-flight probe");
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!shutdown.is_finished(), "shutdown must wait for a cancelled check's ACP probe process to exit");
+        assert_eq!(processes.release_held_exits(), 1);
+        mixdog_rt::time::timeout(std::time::Duration::from_secs(5), shutdown).await.expect("shutdown finishes after probe exit").expect("join");
     }
 }

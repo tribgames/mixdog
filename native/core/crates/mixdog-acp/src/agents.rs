@@ -1770,7 +1770,7 @@ impl Agents {
         drop(self.close_own_servers(false));
         // Each closes as the end of its input closes it, in a task of its own.
         self.close_shared();
-        self.forget_checks();
+        drop(self.forget_checks());
         let logins: Vec<_> = lock(&self.logins).drain().collect();
         for (_, login) in logins {
             login.cancel();

@@ -1918,6 +1918,8 @@ mod pause {
         Granted,
         /// [`super::deliver`] found the next file (the hook's path) with no reader, before it looks for places.
         Regrow,
+        /// [`super::settle`], before it queues a file's outcome.
+        BeforeSettle,
     }
 
     type Hook = Arc<dyn Fn(&Path) + Send + Sync>;
@@ -4389,6 +4391,68 @@ mod tests {
         until(&producers, "the dropped stream's producer ends at its next read", |c| c == ProducerCounts::default()).await;
         assert_eq!(probe::search(root.as_path()).live, 0);
         assert!(read.load(Ordering::SeqCst) < GIB);
+    }
+    /// A deadline the stream's timer observes after a file's search saw it, before `settle` has queued the
+    /// path-bearing timeout, still reports the cut file instead of overtaking it with a pathless timeout.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mid_file_deadline_is_not_overtaken_by_the_stream_timer_before_settle() {
+        let (_dir, root) = root();
+        let producers = Arc::new(Producers::new(scheduler(16, NODE_QUEUE, Duration::from_secs(30))));
+        struct Gated {
+            inner: Box<dyn Read + Send>,
+            reached: Option<Arc<Latch>>,
+            release: Arc<Latch>,
+        }
+        impl Read for Gated {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if let Some(reached) = self.reached.take() {
+                    reached.open();
+                    self.release.hold();
+                }
+                self.inner.read(buf)
+            }
+        }
+        let (reached, release, settling, resume) = (latch(), latch(), latch(), latch());
+        {
+            let (settling, resume) = (settling.clone(), resume.clone());
+            pause::set(root.as_path(), pause::Point::BeforeSettle, move |_| {
+                settling.open();
+                resume.hold();
+            });
+        }
+        let (listing, open, _read) = one_gib_file(&root);
+        let state = Mutex::new(Some((reached.clone(), release.clone())));
+        let open: Opener = Box::new(move |path| {
+            let (reached, release) = state.lock().unwrap().take().expect("one open");
+            Ok(Box::new(Gated { inner: open(path)?, reached: Some(reached), release }) as Box<dyn Read + Send>)
+        });
+        let mut stream = search_over(&producers, &needle_request(&root, Some(Instant::now() + Duration::from_secs(3600))), listing, open);
+        reached.wait("inside the file's first read");
+        pause::expire(root.as_path());
+        release.open();
+        settling.wait("before settle queues the mid-file timeout");
+        pause::expire_stream(root.as_path());
+        let err = {
+            let next = stream.next();
+            let mut next = std::pin::pin!(next);
+            match next.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+                std::task::Poll::Ready(item) => {
+                    resume.open();
+                    item.unwrap().unwrap_err()
+                }
+                std::task::Poll::Pending => {
+                    resume.open();
+                    within("the mid-file timeout", next).await.unwrap().unwrap_err()
+                }
+            }
+        };
+        assert!(matches!(err.kind, FsErrorKind::TimedOut), "{err:?}");
+        assert_eq!(err.path.map(|p| p.as_path().to_path_buf()), Some(root.join("big.txt").as_path().to_path_buf()), "the cut file is named");
+        assert!(within("end after mid-file timeout", stream.next()).await.is_none());
+        within("close after mid-file timeout", stream.close()).await;
+        assert_eq!(producers.counts(), ProducerCounts::default());
+        assert_eq!(probe::search(root.as_path()).live, 0);
+        pause::clear(root.as_path());
     }
     /// Waits until `test` holds of `producers`' counts, at most 10 s.
     async fn until(producers: &Producers, what: &str, test: impl Fn(ProducerCounts) -> bool) {
@@ -7129,10 +7193,10 @@ impl Scan {
                 let mut queue = Queue { out, left: &mut *left, found: &found };
                 search_file(searcher, matcher, Linked { link, ctl }, ctl, &path, how, &mut queue, &mut sent)
             });
-            ctl.in_file.store(false, Ordering::SeqCst);
             if !settle(out, left, sent, path, searched) {
                 return;
             }
+            ctl.in_file.store(false, Ordering::SeqCst);
         }
         if ctl.expired_at_end() {
             out.send(Err(timed_out(None)));
@@ -7206,6 +7270,8 @@ fn search_file<M: Matcher, R: Read>(
 /// The scan's answer to a file's search (`searched`, [`search_file`]) once its `sent` items are queued; `false`: the
 /// search ends.
 fn settle(out: &Out<SearchMatch>, left: &mut Option<usize>, sent: usize, path: AbsPath, searched: io::Result<bool>) -> bool {
+    #[cfg(test)]
+    pause::at(path.as_path(), pause::Point::BeforeSettle, path.as_path());
     match searched {
         Ok(true) => false,
         Ok(false) => {
@@ -7893,7 +7959,6 @@ fn deliver<M: Matcher + Clone + Send + 'static>(readers: &Readers<M>, out: &Out<
         win.turn = None;
         window.changed.notify_all();
         drop(win);
-        ctl.in_file.store(false, Ordering::SeqCst);
         let sent = match turn {
             Some((after, sent)) => {
                 *left = after;
@@ -7904,6 +7969,7 @@ fn deliver<M: Matcher + Clone + Send + 'static>(readers: &Readers<M>, out: &Out<
         if !settle(out, left, sent, path, searched) {
             return;
         }
+        ctl.in_file.store(false, Ordering::SeqCst);
     }
     if ctl.expired_at_end() {
         out.send(Err(timed_out(None)));
@@ -8071,8 +8137,14 @@ impl<T: Weigh + Send + 'static> Streamed<T> {
                         self.late = true;
                         queued(rx.recv().await)
                     } else {
-                        self.ctl.halt();
-                        Some((Err(timed_out(None)), None))
+                        match rx.try_recv() {
+                            Ok(item) => queued(Some(item)),
+                            Err(mpsc::error::TryRecvError::Disconnected) => None,
+                            Err(mpsc::error::TryRecvError::Empty) => {
+                                self.ctl.halt();
+                                Some((Err(timed_out(None)), None))
+                            }
+                        }
                     }
                 }
             },

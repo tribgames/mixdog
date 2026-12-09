@@ -1,4 +1,5 @@
 import { sessionStillExists } from '../navigation-history';
+import { paneActiveSelection } from '../pane-layout';
 import { useEditorNavigation } from '../use-editor-navigation';
 import { useStableEvent } from '../use-stable-event';
 import { usePaneTabClose } from '../use-pane-tab-close';
@@ -42,6 +43,13 @@ export function useAppTabWorkflow(
   const sessionAvailable = useStableEvent((sessionId: string) =>
     sessionStillExists(sessionId, nav.sessions, paneWorkspace.leaves)
   );
+  const sessionOnScreen = useStableEvent((sessionId: string) => {
+    // Any pane's front tab: a session shown in a pane without focus is on screen, so Back steps past it.
+    return paneWorkspace.now().leaves.some((leaf) => {
+      const shown = paneActiveSelection(leaf);
+      return shown?.kind === 'session' && shown.id === sessionId;
+    });
+  });
   // Single tab: files and diffs open in the focused pane's side dock, when
   // the layout gives panes one.
   const singleTabLeaf = useStableEvent(() =>
@@ -69,6 +77,7 @@ export function useAppTabWorkflow(
     navigationHistory: nav.navigationHistory,
     openSession,
     sessionAvailable,
+    sessionOnScreen,
     openInSideDock: openInSingleTabDock,
   });
   // Every main-tab open passes the side-file guard (bound below).
@@ -78,6 +87,7 @@ export function useAppTabWorkflow(
   const {
     openStudioTab,
     focusStudioTab,
+    focusConversationTab,
     openTerminalTab,
     dockOpenFile,
     dockOpenFileAt,
@@ -164,6 +174,7 @@ export function useAppTabWorkflow(
     openPreviewToSide,
     openStudioTab,
     focusStudioTab,
+    focusConversationTab,
     openTerminalTab,
     dockOpenFile,
     dockOpenFileAt,

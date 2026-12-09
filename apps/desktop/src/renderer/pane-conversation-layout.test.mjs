@@ -53,7 +53,7 @@ test('transcript content rows retain their shared width and turn spacing', async
         if (turnEnd) row.dataset.turnEnd = 'true';
         dom.window.document.querySelector('main').append(row);
         const style = dom.window.getComputedStyle(row);
-        let padding = tag === 'UserMessage' ? '24px' : '8px';
+        let padding = tag === 'UserMessage' ? '36px' : '8px';
         // A part's step lives on the row after it (data-step-before; checked
         // in a real browser by compact-chrome-layout), so appending that row
         // never resizes the part. A prompt that ends its turn keeps its room.

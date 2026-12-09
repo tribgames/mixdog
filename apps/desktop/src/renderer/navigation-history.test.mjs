@@ -146,7 +146,7 @@ async function mountNavigation(t, sessions) {
     splitFocused() {},
   };
   const navigationHistory = { current: createNavigationHistory() };
-  const view = { history: navigationHistory.current, leaf, sessions };
+  const view = { history: navigationHistory.current, leaf, sessions, opens: [] };
   const noop = () => {};
   function Harness() {
     const [selection, setSelection] = React.useState({ kind: 'new' });
@@ -223,8 +223,12 @@ async function mountNavigation(t, sessions) {
       setTabs: lifecycle.setTabs,
       openSelectionInFocusedPane: paneWorkspace.openInFocused,
       navigationHistory,
-      openSession: (id) => (view.failOpens ? Promise.reject(new Error(`${id} failed to open`)) : openSession(id)),
+      openSession: (id) => {
+        view.opens.push(id);
+        return view.failOpens ? Promise.reject(new Error(`${id} failed to open`)) : openSession(id);
+      },
       sessionAvailable: (id) => sessionStillExists(id, view.sessions, paneWorkspace.leaves),
+      sessionOnScreen: (id) => !view.studioInFront && view.shown() === id,
     });
     Object.assign(view, {
       selection,
@@ -256,6 +260,18 @@ test('sessions opened A, B, C walk Back to B and A and Forward to B without reco
   assert.deepEqual(view.history.entries, [session('A'), session('B'), session('D')]);
   await view.run(view.forward);
   assert.equal(view.shown(), 'D');
+});
+
+test('Back from Studio in front of session B returns to B, not to A before it', async (t) => {
+  const view = await mountNavigation(t, [{ id: 'A' }, { id: 'B' }]);
+  for (const id of ['A', 'B']) await view.run(() => view.openSession(id));
+  view.studioInFront = true;
+  await view.run(view.back);
+  assert.deepEqual(view.opens, ['B']);
+  view.studioInFront = false;
+  assert.deepEqual(view.history.entries, [session('A'), session('B')]);
+  await view.run(view.back);
+  assert.deepEqual(view.opens, ['B', 'A']);
 });
 
 test('an agent-link open is recorded and walkable', async (t) => {
