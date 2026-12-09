@@ -2238,3 +2238,339 @@ async fn fill_submit_with_target_selector_preresolves_ref_so_ordinary_textarea_i
     assert_eq!(payment_prompts.len(), 1);
     assert!(payment_prompts[0].payment, "fill+submit whose form submits a commit control must still ask as payment");
 }
+
+#[tokio::test]
+async fn sequence_with_stale_step_ref_recovers_consistently_and_preserves_approval_and_failure_semantics() {
+    let run_case = |step2_label: &'static str, commit_label: bool, allow_approval: bool, step2_missing_in_s2: bool, detach_step2_after_step1: bool| async move {
+        let snapshots = Arc::new(AtomicU64::new(0));
+        let batches = Arc::new(AtomicU64::new(0));
+        let snapshots_host = snapshots.clone();
+        let batches_host = batches.clone();
+        let host = DynamicHost::new(move |method, params| match method {
+            "host/browser/pages/resolve" => Ok(json!({"page": page_row("p1", "v1"), "leaseId": "lease-1"})),
+            "host/browser/snapshot" => {
+                let n = snapshots_host.fetch_add(1, Ordering::SeqCst) + 1;
+                let sid = format!("p1-s{n}");
+                let mut elements = vec![element(&format!("{sid}-e4"), "button", "Filter")];
+                let omit_step2 = (n >= 2 && step2_missing_in_s2) || (n >= 3 && detach_step2_after_step1);
+                if !omit_step2 {
+                    elements.push(element(&format!("{sid}-e5"), "button", step2_label));
+                }
+                let body = payload(&sid, elements, "https://a.test/");
+                Ok(json!({
+                    "snapshotId": sid,
+                    "documentId": "p1:1",
+                    "revision": n as u32,
+                    "payload": serde_json::to_value(body).expect("payload"),
+                    "warnings": [],
+                    "facts": page_facts("p1", n + 1),
+                }))
+            }
+            "host/browser/page/eval" => Ok(json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": page_facts("p1", 10)})),
+            "host/browser/ref/call" => {
+                let ref_id = params.get("ref").and_then(Value::as_str).unwrap_or("");
+                let decl = params.get("functionDeclaration").and_then(Value::as_str).unwrap_or("");
+                let snap_n = snapshots_host.load(Ordering::SeqCst);
+                let step1_done = batches_host.load(Ordering::SeqCst) >= 1;
+                let is_stale = ref_id == "p1-s1-e5"
+                    || (snap_n >= 2 && ref_id.starts_with("p1-s1-"))
+                    || (detach_step2_after_step1 && step1_done && ref_id == "p1-s2-e5");
+                if is_stale {
+                    if decl.contains("cc-(number|exp") {
+                        return Ok(json!({"value": {"payment": false, "pageCardEvidence": false, "resolved": [], "stale": true}, "facts": page_facts("p1", 11)}));
+                    }
+                    if decl.contains("mixdog.approval.nodes") {
+                        return Ok(json!({"value": {"resolved": false, "stale": true}, "facts": page_facts("p1", 11)}));
+                    }
+                    return Err(HostCallError::Failed { message: format!("ref {ref_id} is stale; element is detached") });
+                }
+                let is_step2 = ref_id.ends_with("-e5");
+                let (label, key, commit) = if is_step2 {
+                    (step2_label, "k-step2-recovered", commit_label)
+                } else {
+                    ("Filter", "k-filter", false)
+                };
+                if decl.contains("cc-(number|exp") {
+                    return Ok(json!({
+                        "value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": commit, "payLabel": commit}]},
+                        "facts": page_facts("p1", 12),
+                    }));
+                }
+                if decl.contains("mixdog.approval.nodes") {
+                    if decl.contains("isSubmitControl") {
+                        return Ok(json!({
+                            "value": {"resolved": true, "elementKey": key, "label": label, "text": label, "role": "button", "isSubmitControl": false, "isButtonLike": true},
+                            "facts": page_facts("p1", 12),
+                        }));
+                    }
+                    return Ok(json!({"value": key, "facts": page_facts("p1", 12)}));
+                }
+                Ok(json!({"value": {"x": 40, "y": 20, "via": "control"}, "facts": page_facts("p1", 13)}))
+            }
+            "host/browser/input/batch" => {
+                batches_host.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({
+                    "outcome": "completed",
+                    "completedSteps": 1,
+                    "timing": {"inputMs": 1.0, "keyEvents": 0, "mouseEvents": 3},
+                    "facts": page_facts("p1", 14),
+                }))
+            }
+            "host/browser/page/renderCheckpoint" => Ok(json!({"reached": true, "facts": page_facts("p1", 15)})),
+            "host/browser/page/domQuiet" => Ok(json!({"quiet": true, "mutations": 0, "facts": page_facts("p1", 16)})),
+            "host/browser/downloads" => Ok(json!({"items": []})),
+            other => panic!("unexpected RPC: {other}"),
+        });
+        let approvals = Asked::answering(allow_approval);
+        let engine = BrowserEngine::new(
+            host.clone(),
+            EnginePorts {
+                mirror: Arc::new(Mirror::new()),
+                hold: Arc::new(UserHold::new()),
+                approvals: approvals.clone(),
+                takeover: Arc::new(Takeovers(None)),
+                blobs: Arc::new(NoBlobs),
+                files: Arc::new(NoFiles),
+                secrets: Arc::new(Masks),
+                approval_policy: ActionPolicy::from_env(None, None, None, is_action),
+                urls: UrlPolicy::default(),
+                frame_dir: PathBuf::from("frames"),
+            },
+        );
+        run(&engine, "snapshot", json!({})).await.expect("initial snapshot");
+        let outcome = run(
+            &engine,
+            "sequence",
+            json!({
+                "steps": [
+                    {"action": "click", "ref": "p1-s1-e4"},
+                    {"action": "click", "ref": "p1-s1-e5"},
+                ]
+            }),
+        )
+        .await;
+        (outcome, approvals.prompts(), host.calls(), snapshots.load(Ordering::SeqCst), batches.load(Ordering::SeqCst))
+    };
+
+    // 1. Ordinary sequence with stale step 2 recovers both steps to p1-s2 and completes unasked.
+    let (ordinary, ordinary_prompts, ordinary_calls, ordinary_snaps, ordinary_batches) =
+        run_case("시계열", false, false, false, false).await;
+    let reply = ordinary.expect("ordinary sequence with stale step ref should recover and complete");
+    assert!(ordinary_prompts.is_empty(), "ordinary sequence must not ask for approval");
+    assert!(reply.text.contains("Sequence completed 2 steps (1:click, 2:click)"), "{}", reply.text);
+    assert_eq!(ordinary_batches, 2, "both sequence steps must dispatch");
+    assert_eq!(ordinary_snaps, 3, "initial p1-s1, pre-approval recovery p1-s2, final post-sequence p1-s3");
+    let click_refs: Vec<&str> = ordinary_calls
+        .iter()
+        .filter(|(m, p)| {
+            m == "host/browser/ref/call"
+                && !p.get("functionDeclaration").and_then(Value::as_str).unwrap_or("").contains("cc-(number|exp")
+                && !p.get("functionDeclaration").and_then(Value::as_str).unwrap_or("").contains("mixdog.approval.nodes")
+        })
+        .filter_map(|(_, p)| p.get("ref").and_then(Value::as_str))
+        .collect();
+    assert!(click_refs.contains(&"p1-s2-e4") && click_refs.contains(&"p1-s2-e5"), "clicks ran on recovered refs: {click_refs:?}");
+
+    // 2. Approved payment sequence: approval inspects recovered node, post-approval recheck and step-2 dispatch use p1-s2-e5 with recovery off.
+    let (payment, payment_prompts, _payment_calls, payment_snaps, payment_batches) =
+        run_case("결제하기", true, true, false, false).await;
+    let pay_reply = payment.expect("approved payment sequence with stale step ref should complete");
+    assert_eq!(payment_prompts.len(), 1);
+    assert!(payment_prompts[0].payment, "recovered payment step must ask as payment");
+    assert!(payment_prompts[0].steps.iter().any(|s| s.label == "결제하기"), "{:?}", payment_prompts[0].steps);
+    assert!(pay_reply.text.contains("Sequence completed 2 steps (1:click, 2:click)"), "{}", pay_reply.text);
+    assert_eq!(payment_batches, 2, "both steps must dispatch after approval");
+    assert_eq!(payment_snaps, 3, "no extra recovery snapshot during post-approval recheck or step dispatch");
+
+    // 3. Truly unrecoverable payment-probed step stops before step 1 so nothing a payment check gates runs without it.
+    let (missing_before, missing_prompts, _missing_calls, _missing_snaps, missing_batches) =
+        run_case("결제하기", true, true, true, false).await;
+    let missing_err = missing_before.expect_err("unrecoverable stale step must stop before dispatch");
+    assert!(
+        missing_err.message_for_model.contains("ref p1-s1-e5 became stale; automatic recovery stopped because"),
+        "{}",
+        missing_err.message_for_model
+    );
+    assert!(missing_prompts.is_empty());
+    assert_eq!(missing_batches, 0, "step 1 must not dispatch when step 2 fails recovery before payment check");
+
+    // 4. Ordinary step 2 that disappears after step 1 runs stops the sequence at step 2 with the existing message.
+    let (lost_mid_seq, lost_prompts, _lost_calls, _lost_snaps, lost_batches) =
+        run_case("시계열", false, false, false, true).await;
+    let lost_err = lost_mid_seq.expect_err("step 2 disappearing after step 1 must stop at step 2");
+    assert!(lost_prompts.is_empty());
+    assert_eq!(lost_batches, 1, "only step 1 should have dispatched");
+    assert!(
+        lost_err.message_for_model.contains("Sequence stopped at step 2 (click); completed 1:click.")
+            && lost_err.message_for_model.contains("became stale; automatic recovery stopped because"),
+        "{}",
+        lost_err.message_for_model
+    );
+}
+
+#[tokio::test]
+async fn sequence_and_single_click_refuse_ambiguous_source_recovery_when_duplicate_sibling_disappears() {
+    // Regression: s1 has e4 "Follow" (User A) and e7 "Follow" (User B), plus a unique e1 "Filter".
+    // User B disappears so s2 contains only e4 "Follow" (User A) and e1 "Filter". Neither e4 nor e7 may
+    // collapse onto User A's surviving "Follow" button, while two steps naming the same unique ref e1 still map together.
+    let run_case = |action: &'static str, command: Value, e1_stale: bool| async move {
+        let snapshots = Arc::new(AtomicU64::new(0));
+        let batches = Arc::new(AtomicU64::new(0));
+        let snapshots_host = snapshots.clone();
+        let batches_host = batches.clone();
+        let host = DynamicHost::new(move |method, params| match method {
+            "host/browser/pages/resolve" => Ok(json!({"page": page_row("p1", "v1"), "leaseId": "lease-1"})),
+            "host/browser/snapshot" => {
+                let n = snapshots_host.fetch_add(1, Ordering::SeqCst) + 1;
+                let sid = format!("p1-s{n}");
+                let mut elements = vec![
+                    element(&format!("{sid}-e1"), "button", "Filter"),
+                    element(&format!("{sid}-e4"), "button", "Follow"),
+                ];
+                if n == 1 {
+                    elements.push(element(&format!("{sid}-e7"), "button", "Follow"));
+                }
+                let body = payload(&sid, elements, "https://a.test/");
+                Ok(json!({
+                    "snapshotId": sid,
+                    "documentId": "p1:1",
+                    "revision": n as u32,
+                    "payload": serde_json::to_value(body).expect("payload"),
+                    "warnings": [],
+                    "facts": page_facts("p1", n + 1),
+                }))
+            }
+            "host/browser/page/eval" => Ok(json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": page_facts("p1", 10)})),
+            "host/browser/ref/call" => {
+                let ref_id = params.get("ref").and_then(Value::as_str).unwrap_or("");
+                let decl = params.get("functionDeclaration").and_then(Value::as_str).unwrap_or("");
+                let snap_n = snapshots_host.load(Ordering::SeqCst);
+                let is_stale = ref_id == "p1-s1-e7"
+                    || (e1_stale && ref_id == "p1-s1-e1")
+                    || (snap_n >= 2 && ref_id.starts_with("p1-s1-"));
+                if is_stale {
+                    if decl.contains("cc-(number|exp") {
+                        return Ok(json!({"value": {"payment": false, "pageCardEvidence": false, "resolved": [], "stale": true}, "facts": page_facts("p1", 11)}));
+                    }
+                    if decl.contains("mixdog.approval.nodes") {
+                        return Ok(json!({"value": {"resolved": false, "stale": true}, "facts": page_facts("p1", 11)}));
+                    }
+                    return Err(HostCallError::Failed { message: format!("ref {ref_id} is stale; element is detached") });
+                }
+                let (label, key) = if ref_id.ends_with("-e1") { ("Filter", "k-filter") } else { ("Follow", "k-user-a") };
+                if decl.contains("cc-(number|exp") {
+                    return Ok(json!({
+                        "value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": false, "payLabel": false}]},
+                        "facts": page_facts("p1", 12),
+                    }));
+                }
+                if decl.contains("mixdog.approval.nodes") {
+                    if decl.contains("isSubmitControl") {
+                        return Ok(json!({
+                            "value": {"resolved": true, "elementKey": key, "label": label, "text": label, "role": "button", "isSubmitControl": false, "isButtonLike": true},
+                            "facts": page_facts("p1", 12),
+                        }));
+                    }
+                    return Ok(json!({"value": key, "facts": page_facts("p1", 12)}));
+                }
+                Ok(json!({"value": {"x": 40, "y": 20, "via": "control"}, "facts": page_facts("p1", 13)}))
+            }
+            "host/browser/input/batch" => {
+                batches_host.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({
+                    "outcome": "completed",
+                    "completedSteps": 1,
+                    "timing": {"inputMs": 1.0, "keyEvents": 0, "mouseEvents": 3},
+                    "facts": page_facts("p1", 14),
+                }))
+            }
+            "host/browser/page/renderCheckpoint" => Ok(json!({"reached": true, "facts": page_facts("p1", 15)})),
+            "host/browser/page/domQuiet" => Ok(json!({"quiet": true, "mutations": 0, "facts": page_facts("p1", 16)})),
+            "host/browser/downloads" => Ok(json!({"items": []})),
+            other => panic!("unexpected RPC: {other}"),
+        });
+        let approvals = Asked::answering(false);
+        let engine = BrowserEngine::new(
+            host.clone(),
+            EnginePorts {
+                mirror: Arc::new(Mirror::new()),
+                hold: Arc::new(UserHold::new()),
+                approvals: approvals.clone(),
+                takeover: Arc::new(Takeovers(None)),
+                blobs: Arc::new(NoBlobs),
+                files: Arc::new(NoFiles),
+                secrets: Arc::new(Masks),
+                approval_policy: ActionPolicy::from_env(None, None, None, is_action),
+                urls: UrlPolicy::default(),
+                frame_dir: PathBuf::from("frames"),
+            },
+        );
+        run(&engine, "snapshot", json!({})).await.expect("initial snapshot");
+        let outcome = run(&engine, action, command).await;
+        (outcome, host.calls(), batches.load(Ordering::SeqCst))
+    };
+
+    // 1. Sequence [click e4 (User A Follow), click e7 (User B Follow, gone)]: must refuse, never clicking User A twice.
+    let (seq_dup, _calls, seq_batches) = run_case(
+        "sequence",
+        json!({"steps": [{"action": "click", "ref": "p1-s1-e4"}, {"action": "click", "ref": "p1-s1-e7"}]}),
+        false,
+    )
+    .await;
+    let seq_err = seq_dup.expect_err("duplicate-fingerprint sequence must refuse when User B disappears");
+    assert!(
+        seq_err.message_for_model.contains("ref p1-s1-e7 became stale; automatic recovery stopped because")
+            && seq_err.message_for_model.contains("ambiguous"),
+        "{}",
+        seq_err.message_for_model
+    );
+    assert_eq!(seq_batches, 0, "no click may be dispatched when sequence recovery is ambiguous");
+
+    // 2. When a later unique ref (e1) triggers recovery, an earlier ambiguous ref (e4) is left unrewritten and fails as not-latest.
+    let (mixed, _calls, mixed_batches) = run_case(
+        "sequence",
+        json!({"steps": [{"action": "hover", "ref": "p1-s1-e4"}, {"action": "click", "ref": "p1-s1-e1"}]}),
+        true,
+    )
+    .await;
+    let mixed_err = mixed.expect_err("unrewritten ambiguous ref must stop at step 1");
+    assert!(
+        mixed_err.message_for_model.contains("Sequence stopped at step 1 (hover); no step completed.")
+            && mixed_err.message_for_model.contains("ref p1-s1-e4 is not from the latest snapshot"),
+        "{}",
+        mixed_err.message_for_model
+    );
+    assert_eq!(mixed_batches, 0, "ambiguous step 1 must not dispatch");
+
+    // 3. Single-ref click on User B's disappeared Follow button also refuses instead of clicking User A.
+    let (single_dup, _calls, single_batches) = run_case("click", json!({"ref": "p1-s1-e7"}), false).await;
+    let single_err = single_dup.expect_err("single click on disappeared duplicate sibling must refuse");
+    assert!(
+        single_err.message_for_model.contains("ref p1-s1-e7 became stale; automatic recovery stopped because")
+            && single_err.message_for_model.contains("ambiguous"),
+        "{}",
+        single_err.message_for_model
+    );
+    assert_eq!(single_batches, 0, "User A must not be clicked");
+
+    // 4. Two steps naming the same unique stale ref (e1) still map together to p1-s2-e1 and complete.
+    let (same_ref, same_calls, same_batches) = run_case(
+        "sequence",
+        json!({"steps": [{"action": "click", "ref": "p1-s1-e1"}, {"action": "click", "ref": "p1-s1-e1"}]}),
+        true,
+    )
+    .await;
+    let same_reply = same_ref.expect("two steps targeting the same unique stale ref should both recover");
+    assert!(same_reply.text.contains("Sequence completed 2 steps (1:click, 2:click)"), "{}", same_reply.text);
+    assert_eq!(same_batches, 2);
+    let dispatched_refs: Vec<&str> = same_calls
+        .iter()
+        .filter(|(m, p)| {
+            m == "host/browser/ref/call"
+                && !p.get("functionDeclaration").and_then(Value::as_str).unwrap_or("").contains("cc-(number|exp")
+                && !p.get("functionDeclaration").and_then(Value::as_str).unwrap_or("").contains("mixdog.approval.nodes")
+        })
+        .filter_map(|(_, p)| p.get("ref").and_then(Value::as_str))
+        .collect();
+    assert!(dispatched_refs.iter().all(|r| *r == "p1-s2-e1") && !dispatched_refs.is_empty(), "{dispatched_refs:?}");
+}

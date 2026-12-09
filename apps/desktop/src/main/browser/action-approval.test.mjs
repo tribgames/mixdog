@@ -2380,3 +2380,431 @@ test('stale ref recovers during payment check for an ordinary toggle button whil
   assert.equal(payment.asked[0].payment, true);
   assert.deepEqual(payment.dispatched, []);
 });
+
+test('sequence with a stale step ref recovers consistently across pinning, approval recheck, and step dispatch', async () => {
+  const runCase = async ({
+    step2Label,
+    commitLabel,
+    allowApproval,
+    step2MissingInS2 = false,
+    detachStep2AfterStep1 = false,
+  }) => {
+    const sessions = new BrowserSessionRegistry();
+    const guest = {
+      id: 1,
+      isDestroyed: () => false,
+      isLoading: () => false,
+      getURL: () => 'http://127.0.0.1:4173/chart',
+    };
+    sessions.registerVisibleGuest(guest);
+    sessions.bindVisibleGuest('sess_home_bot', 1, true);
+    let snapshotSeq = 1;
+    const makePayload = (sid, seq) => {
+      const elements = [{ ref: `${sid}-e4`, role: 'button', name: 'Filter' }];
+      const omitStep2 = (seq >= 2 && step2MissingInS2) || (seq >= 3 && detachStep2AfterStep1);
+      if (!omitStep2) {
+        elements.push({ ref: `${sid}-e5`, role: 'button', name: step2Label });
+      }
+      return {
+        snapshotId: sid,
+        url: 'http://127.0.0.1:4173/chart',
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        elements,
+        totalElements: elements.length,
+      };
+    };
+    const guestState = {
+      refSet: createBrowserRefSet(makePayload('p1-s1', 1)),
+      documentGeneration: 1,
+      pendingDialog: null,
+      cdpSessions: new Map(),
+    };
+    const state = {
+      peek: () => guestState,
+      for: () => guestState,
+      pageId: () => 'p1',
+      redactText: (_guest, text) => text,
+      invalidateInteraction() {},
+    };
+    const asked = [];
+    const dispatched = [];
+    const guardedRefs = [];
+    const { withRefRecovery } = createRefRecovery(
+      {
+        state,
+        captureSnapshotPayload: async () => {
+          snapshotSeq += 1;
+          const payload = makePayload(`p1-s${snapshotSeq}`, snapshotSeq);
+          guestState.refSet = createBrowserRefSet(payload);
+          return payload;
+        },
+      },
+      {
+        dialogResult: () => null,
+        reportSnapshot: () => 'snapshot',
+      }
+    );
+    const services = {
+      state,
+      cdp: {
+        waitForIdle: async () => {},
+        evaluate: async () => ({ pageCardEvidence: false, resolved: [] }),
+      },
+      reply: {
+        dialogResult: () => null,
+        refRecoveryFor: (g) => refRecoveryFor(state, g),
+        withRefRecovery,
+        decorateRecovery: (result) => result,
+        snapshotResult: async () => ({ text: 'snapshot' }),
+      },
+      settle: {
+        stepSettleResult: async () => ({ outcome: 'completed', text: '' }),
+      },
+      input: {
+        clickAt: async () => {
+          dispatched.push('click');
+        },
+      },
+      refPoints: {
+        resolveRefPoint: async (_g, ref) => ({ x: 40, y: 20, ref }),
+        guardRef: async (_g, ref) => {
+          guardedRefs.push(ref);
+          return async () => {};
+        },
+      },
+      refActions: {
+        prepareRef: async (_g, ref) => ref,
+        callRef: async (_g, ref, declaration) => {
+          const isStale =
+            ref === 'p1-s1-e5' ||
+            (snapshotSeq >= 2 && ref.startsWith('p1-s1-')) ||
+            (detachStep2AfterStep1 && dispatched.length >= 1 && ref === 'p1-s2-e5');
+          if (isStale) {
+            return declaration.includes('cc-(number|exp')
+              ? { payment: false, pageCardEvidence: false, resolved: [], stale: true }
+              : { resolved: false, stale: true };
+          }
+          const isStep2 = ref.endsWith('-e5');
+          const label = isStep2 ? step2Label : 'Filter';
+          const elementKey = isStep2 ? 'k-step2-recovered' : 'k-filter';
+          const commit = isStep2 ? commitLabel : false;
+          if (declaration.includes('cc-(number|exp')) {
+            return {
+              pageCardEvidence: false,
+              resolved: [{ index: 0, commitLabel: commit, payLabel: commit }],
+            };
+          }
+          if (!declaration.includes('isSubmitControl')) {
+            return elementKey;
+          }
+          return {
+            resolved: true,
+            elementKey,
+            label,
+            text: label,
+            role: 'button',
+            isSubmitControl: false,
+            isButtonLike: true,
+          };
+        },
+      },
+      runCommand: async () => assert.fail('runCommand not wired'),
+    };
+    const run = createBrowserCommandRunner({
+      state,
+      approvals: createBrowserActionApproval({
+        ask: async (request) => {
+          asked.push(request);
+          return allowApproval;
+        },
+      }),
+      browserSessions: sessions,
+      lifecycle: {
+        restoreSession: async () => {},
+        ensureGuest: async () => guest,
+        recoverCrashedGuest: async () => {},
+        discardUntouchedBlank() {},
+      },
+      tabs: { resolveTargetGuest: () => null },
+      downloads: {},
+      taskLifecycle: { begin() {}, use() {} },
+      retainGuest() {},
+      drivePage: () => () => {},
+      assertNoTakeover() {},
+      services,
+    });
+    services.runCommand = (cmd, sig) => run(cmd, sig);
+
+    let error = null;
+    let reply = null;
+    try {
+      reply = await run({
+        action: 'sequence',
+        session_id: 'sess_home_bot',
+        steps: [
+          { action: 'click', ref: 'p1-s1-e4' },
+          { action: 'click', ref: 'p1-s1-e5' },
+        ],
+      });
+    } catch (err) {
+      error = err;
+    }
+    return { reply, error, asked, dispatched, guardedRefs, snapshotSeq };
+  };
+
+  // 1. Ordinary sequence recovers stale step 2 and completes unasked against p1-s2.
+  const ordinary = await runCase({ step2Label: '시계열', commitLabel: false, allowApproval: false });
+  assert.equal(ordinary.error, null, ordinary.error?.message);
+  assert.equal(ordinary.asked.length, 0);
+  assert.match(ordinary.reply.text, /Sequence completed 2 steps \(1:click, 2:click\)/);
+  assert.deepEqual(ordinary.dispatched, ['click', 'click']);
+  assert.deepEqual(ordinary.guardedRefs, ['p1-s2-e4', 'p1-s2-e5']);
+  assert.equal(ordinary.snapshotSeq, 2);
+
+  // 2. Approved payment sequence: approval inspects recovered node, rechecks and dispatches on p1-s2-e5 with recovery off.
+  const payment = await runCase({ step2Label: '결제하기', commitLabel: true, allowApproval: true });
+  assert.equal(payment.error, null, payment.error?.message);
+  assert.equal(payment.asked.length, 1);
+  assert.equal(payment.asked[0].payment, true);
+  assert.ok(payment.asked[0].steps?.some((s) => s.label === '결제하기'));
+  assert.match(payment.reply.text, /Sequence completed 2 steps \(1:click, 2:click\)/);
+  assert.deepEqual(payment.dispatched, ['click', 'click']);
+  assert.deepEqual(payment.guardedRefs, ['p1-s2-e4', 'p1-s2-e5']);
+  assert.equal(payment.snapshotSeq, 2);
+
+  // 3. Truly unrecoverable payment-probed step stops before step 1 so nothing a payment check gates runs without it.
+  const missingBefore = await runCase({
+    step2Label: '결제하기',
+    commitLabel: true,
+    allowApproval: true,
+    step2MissingInS2: true,
+  });
+  assert.ok(missingBefore.error);
+  assert.match(missingBefore.error.message, /ref p1-s1-e5 became stale; automatic recovery stopped because/);
+  assert.equal(missingBefore.asked.length, 0);
+  assert.deepEqual(missingBefore.dispatched, []);
+
+  // 4. Ordinary step 2 that disappears after step 1 runs stops the sequence at step 2 with the existing message.
+  const lostMidSeq = await runCase({
+    step2Label: '시계열',
+    commitLabel: false,
+    allowApproval: false,
+    detachStep2AfterStep1: true,
+  });
+  assert.ok(lostMidSeq.error);
+  assert.match(lostMidSeq.error.message, /Sequence stopped at step 2 \(click\); completed 1:click\./);
+  assert.match(lostMidSeq.error.message, /became stale; automatic recovery stopped because/);
+  assert.equal(lostMidSeq.asked.length, 0);
+  assert.deepEqual(lostMidSeq.dispatched, ['click']);
+});
+
+test('sequence and single click refuse recovery when a duplicate sibling disappears while repeated unique refs map together', async () => {
+  const runCase = async ({ command, e1Stale = false }) => {
+    const sessions = new BrowserSessionRegistry();
+    const guest = {
+      id: 1,
+      isDestroyed: () => false,
+      isLoading: () => false,
+      getURL: () => 'http://127.0.0.1:4173/feed',
+    };
+    sessions.registerVisibleGuest(guest);
+    sessions.bindVisibleGuest('sess_home_bot', 1, true);
+    let snapshotSeq = 1;
+    const makePayload = (sid, seq) => {
+      const elements = [
+        { ref: `${sid}-e1`, role: 'button', name: 'Filter' },
+        { ref: `${sid}-e4`, role: 'button', name: 'Follow' },
+      ];
+      if (seq === 1) {
+        elements.push({ ref: `${sid}-e7`, role: 'button', name: 'Follow' });
+      }
+      return {
+        snapshotId: sid,
+        url: 'http://127.0.0.1:4173/feed',
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        elements,
+        totalElements: elements.length,
+      };
+    };
+    const guestState = {
+      refSet: createBrowserRefSet(makePayload('p1-s1', 1)),
+      documentGeneration: 1,
+      pendingDialog: null,
+      cdpSessions: new Map(),
+    };
+    const state = {
+      peek: () => guestState,
+      for: () => guestState,
+      pageId: () => 'p1',
+      redactText: (_guest, text) => text,
+      invalidateInteraction() {},
+    };
+    const dispatched = [];
+    const guardedRefs = [];
+    const { withRefRecovery } = createRefRecovery(
+      {
+        state,
+        captureSnapshotPayload: async () => {
+          snapshotSeq += 1;
+          const payload = makePayload(`p1-s${snapshotSeq}`, snapshotSeq);
+          guestState.refSet = createBrowserRefSet(payload);
+          return payload;
+        },
+      },
+      {
+        dialogResult: () => null,
+        reportSnapshot: () => 'snapshot',
+      }
+    );
+    const services = {
+      state,
+      cdp: {
+        waitForIdle: async () => {},
+        evaluate: async () => ({ pageCardEvidence: false, resolved: [] }),
+      },
+      reply: {
+        dialogResult: () => null,
+        refRecoveryFor: (g) => refRecoveryFor(state, g),
+        withRefRecovery,
+        decorateRecovery: (result) => result,
+        snapshotResult: async () => ({ text: 'snapshot' }),
+      },
+      settle: {
+        stepSettleResult: async () => ({ outcome: 'completed', text: '' }),
+      },
+      input: {
+        clickAt: async () => {
+          dispatched.push('click');
+        },
+        hoverAt: async () => {
+          dispatched.push('hover');
+        },
+      },
+      refPoints: {
+        resolveRefPoint: async (_g, ref) => ({ x: 40, y: 20, ref }),
+        guardRef: async (_g, ref) => {
+          guardedRefs.push(ref);
+          return async () => {};
+        },
+      },
+      refActions: {
+        prepareRef: async (_g, ref) => ref,
+        callRef: async (_g, ref, declaration) => {
+          const isStale =
+            ref === 'p1-s1-e7' || (e1Stale && ref === 'p1-s1-e1') || (snapshotSeq >= 2 && ref.startsWith('p1-s1-'));
+          if (isStale) {
+            return declaration.includes('cc-(number|exp')
+              ? { payment: false, pageCardEvidence: false, resolved: [], stale: true }
+              : { resolved: false, stale: true };
+          }
+          const isFilter = ref.endsWith('-e1');
+          const label = isFilter ? 'Filter' : 'Follow';
+          const elementKey = isFilter ? 'k-filter' : 'k-user-a';
+          if (declaration.includes('cc-(number|exp')) {
+            return {
+              pageCardEvidence: false,
+              resolved: [{ index: 0, commitLabel: false, payLabel: false }],
+            };
+          }
+          if (!declaration.includes('isSubmitControl')) {
+            return elementKey;
+          }
+          return {
+            resolved: true,
+            elementKey,
+            label,
+            text: label,
+            role: 'button',
+            isSubmitControl: false,
+            isButtonLike: true,
+          };
+        },
+      },
+      runCommand: async () => assert.fail('runCommand not wired'),
+    };
+    const run = createBrowserCommandRunner({
+      state,
+      approvals: createBrowserActionApproval({
+        ask: async () => false,
+      }),
+      browserSessions: sessions,
+      lifecycle: {
+        restoreSession: async () => {},
+        ensureGuest: async () => guest,
+        recoverCrashedGuest: async () => {},
+        discardUntouchedBlank() {},
+      },
+      tabs: { resolveTargetGuest: () => null },
+      downloads: {},
+      taskLifecycle: { begin() {}, use() {} },
+      retainGuest() {},
+      drivePage: () => () => {},
+      assertNoTakeover() {},
+      services,
+    });
+    services.runCommand = (cmd, sig) => run(cmd, sig);
+
+    let error = null;
+    let reply = null;
+    try {
+      reply = await run({ ...command, session_id: 'sess_home_bot' });
+    } catch (err) {
+      error = err;
+    }
+    return { reply, error, dispatched, guardedRefs };
+  };
+
+  // 1. Sequence [click e4 (User A Follow), click e7 (User B Follow, gone)]: refuses before step 1, 0 clicks.
+  const seqDup = await runCase({
+    command: {
+      action: 'sequence',
+      steps: [
+        { action: 'click', ref: 'p1-s1-e4' },
+        { action: 'click', ref: 'p1-s1-e7' },
+      ],
+    },
+  });
+  assert.ok(seqDup.error);
+  assert.match(seqDup.error.message, /ref p1-s1-e7 became stale; automatic recovery stopped because.*ambiguous/);
+  assert.deepEqual(seqDup.dispatched, []);
+
+  // 2. When a later unique ref (e1) triggers recovery, an earlier ambiguous ref (e4) stays unrewritten and fails as not-latest.
+  const mixed = await runCase({
+    e1Stale: true,
+    command: {
+      action: 'sequence',
+      steps: [
+        { action: 'hover', ref: 'p1-s1-e4' },
+        { action: 'click', ref: 'p1-s1-e1' },
+      ],
+    },
+  });
+  assert.ok(mixed.error);
+  assert.match(mixed.error.message, /Sequence stopped at step 1 \(hover\); no step completed\./);
+  assert.match(mixed.error.message, /ref p1-s1-e4 is not from the latest snapshot/);
+  assert.deepEqual(mixed.dispatched, []);
+
+  // 3. Single-ref click on User B's disappeared Follow button also refuses instead of clicking User A.
+  const singleDup = await runCase({ command: { action: 'click', ref: 'p1-s1-e7' } });
+  assert.ok(singleDup.error);
+  assert.match(singleDup.error.message, /ref p1-s1-e7 became stale; automatic recovery stopped because.*ambiguous/);
+  assert.deepEqual(singleDup.dispatched, []);
+
+  // 4. Two steps naming the same unique stale ref (e1) still map together to p1-s2-e1 and complete.
+  const sameRef = await runCase({
+    e1Stale: true,
+    command: {
+      action: 'sequence',
+      steps: [
+        { action: 'click', ref: 'p1-s1-e1' },
+        { action: 'click', ref: 'p1-s1-e1' },
+      ],
+    },
+  });
+  assert.equal(sameRef.error, null, sameRef.error?.message);
+  assert.match(sameRef.reply.text, /Sequence completed 2 steps \(1:click, 2:click\)/);
+  assert.deepEqual(sameRef.dispatched, ['click', 'click']);
+  assert.deepEqual(sameRef.guardedRefs, ['p1-s2-e1', 'p1-s2-e1']);
+});

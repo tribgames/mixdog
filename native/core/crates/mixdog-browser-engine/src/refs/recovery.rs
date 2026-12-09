@@ -19,13 +19,32 @@ pub struct Recovery;
 impl Recovery {
     /// One exact semantic match (role, name and link target) on the same page and URL, else why not.
     pub fn refind(source: &RefFingerprint, fresh: &RefSet) -> Refind {
+        Self::refind_inner(source, None, fresh)
+    }
+
+    /// One exact semantic match that is unique in both `origin` and `fresh` on the same page and URL, else why not.
+    pub fn refind_from(source: &RefFingerprint, origin: &RefSet, fresh: &RefSet) -> Refind {
+        Self::refind_inner(source, Some(origin), fresh)
+    }
+
+    fn refind_inner(source: &RefFingerprint, origin: Option<&RefSet>, fresh: &RefSet) -> Refind {
         if source.url != fresh.url || page_id(&source.snapshot_id) != page_id(&fresh.snapshot_id) {
             return Refind::Stopped("the page or URL changed".into());
         }
         if source.name.is_empty() && source.href.is_empty() {
             return Refind::Stopped("the original element has no stable semantic name or link target".into());
         }
-        let mut matches = fresh.iter().filter(|candidate| candidate.role == source.role && candidate.name == source.name && candidate.href == source.href);
+        let same_identity =
+            |candidate: &&RefFingerprint| candidate.role == source.role && candidate.name == source.name && candidate.href == source.href;
+        if let Some(origin) = origin {
+            let source_count = origin.iter().filter(same_identity).count();
+            if source_count > 1 {
+                return Refind::Stopped(format!(
+                    "{source_count} elements in the original snapshot share that semantic identity, making recovery ambiguous"
+                ));
+            }
+        }
+        let mut matches = fresh.iter().filter(same_identity);
         match (matches.next(), matches.next()) {
             (Some(only), None) => Refind::Found(only.ref_id.clone()),
             (None, _) => Refind::Stopped("no exact semantic match exists in the fresh snapshot".into()),

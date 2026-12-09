@@ -645,6 +645,17 @@ export function createBrowserCommandRunner(host: BrowserCommandRunnerHost) {
         if (approved?.approvedSequenceSteps) {
           internalCmd._approvedSequenceSteps = approved.approvedSequenceSteps;
         }
+        if (action === 'sequence' && Array.isArray(command.steps) && refRecovery.replacements?.size) {
+          command.steps = command.steps.map((step) => {
+            if (!step || typeof step !== 'object') return step;
+            const nextStep = { ...step };
+            if (typeof nextStep.ref === 'string') {
+              const replaced = refRecovery.replacements.get(nextStep.ref);
+              if (replaced) nextStep.ref = replaced;
+            }
+            return nextStep;
+          });
+        }
       }
       await host.linkedSignIn?.beforeAction(guest, action, command, signal);
       const result = await handler({

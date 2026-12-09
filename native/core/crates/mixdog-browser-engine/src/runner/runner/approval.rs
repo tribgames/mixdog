@@ -303,6 +303,23 @@ fn preceding_focus_target(raw_steps: &[Value], steps: &[StepFacts], index: usize
     None
 }
 
+/// Rewrites sequence step refs to their uniquely recovered replacements so every step runs against the fresh snapshot
+/// taken during approval and matches the nodes inspected and bound there.
+fn apply_recovered_sequence_refs(command: &mut Value, recovery: Option<&RefRecoveryContext>) {
+    let Some(ctx) = recovery.filter(|ctx| !ctx.replacements.is_empty()) else { return };
+    let Some(steps) = command.get_mut("steps").and_then(Value::as_array_mut) else { return };
+    for step in steps {
+        if let Some(obj) = step.as_object_mut()
+            && let Some(ref_id) = obj.get("ref").and_then(Value::as_str)
+        {
+            let effective = ctx.effective_ref(ref_id);
+            if effective != ref_id {
+                obj.insert("ref".to_owned(), Value::String(effective.to_owned()));
+            }
+        }
+    }
+}
+
 /// Calls a read-only ref function on `source_ref`, recovering a stale ref once through `recovery` when the ref belongs
 /// to the latest snapshot. A definitive recovery refusal (navigation, ambiguity, missing, blocking dialog) or cancel
 /// surfaces as `Err(RunError)`; any other read failure returns `Ok(None)`.
@@ -733,9 +750,14 @@ impl Inner {
             }
         }
 
-        let Some(asked) = plan(&self.ports.approval_policy, &approval)? else { return Ok(None) };
-        let grounding = page.and_then(|page| page.visual_grounding());
         let is_sequence = approval.step.action == "sequence" && !approval.steps.is_empty();
+        let Some(asked) = plan(&self.ports.approval_policy, &approval)? else {
+            if is_sequence {
+                apply_recovered_sequence_refs(command, recovery.as_deref());
+            }
+            return Ok(None);
+        };
+        let grounding = page.and_then(|page| page.visual_grounding());
 
         // Probe payment per step in a sequence so each independently actionable payment step is its own occurrence
         // and its own card, and each step's binding records whether that specific step was approved as payment.
@@ -789,6 +811,9 @@ impl Inner {
         }
 
         let payment = if is_sequence { !payment_indices.is_empty() } else { single_probe.payment };
+        if is_sequence {
+            apply_recovered_sequence_refs(command, recovery.as_deref());
+        }
         if !asked.needs_ask(payment) {
             return Ok(None);
         }

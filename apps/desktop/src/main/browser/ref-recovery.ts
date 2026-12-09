@@ -83,16 +83,28 @@ export function createBrowserRefSet(payload: BrowserSnapshotPayload): BrowserRef
   };
 }
 
-export function recoverBrowserRef(source: BrowserRefFingerprint, fresh: BrowserRefSet): BrowserRefRecoveryResult {
+export function recoverBrowserRef(
+  source: BrowserRefFingerprint,
+  fresh: BrowserRefSet,
+  origin?: BrowserRefSet
+): BrowserRefRecoveryResult {
   if (source.url !== fresh.url || pageId(source.snapshotId) !== pageId(fresh.snapshotId)) {
     return { reason: 'the page or URL changed' };
   }
   if (!source.name && !source.href) {
     return { reason: 'the original element has no stable semantic name or link target' };
   }
-  const matches = [...fresh.refs.values()].filter(
-    (candidate) => candidate.role === source.role && candidate.name === source.name && candidate.href === source.href
-  );
+  const sameIdentity = (candidate: BrowserRefFingerprint) =>
+    candidate.role === source.role && candidate.name === source.name && candidate.href === source.href;
+  if (origin) {
+    const sourceMatches = [...origin.refs.values()].filter(sameIdentity);
+    if (sourceMatches.length > 1) {
+      return {
+        reason: `${sourceMatches.length} elements in the original snapshot share that semantic identity, making recovery ambiguous`,
+      };
+    }
+  }
+  const matches = [...fresh.refs.values()].filter(sameIdentity);
   if (matches.length === 1) return { ref: matches[0].ref };
   if (matches.length === 0) return { reason: 'no exact semantic match exists in the fresh snapshot' };
   return { reason: `${matches.length} exact semantic matches are ambiguous` };
