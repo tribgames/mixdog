@@ -29,6 +29,8 @@ pub fn enter_session() -> io::Result<()> {
     if unsafe { libc::setsid() } < 0 {
         return Err(io::Error::last_os_error());
     }
+    #[cfg(target_os = "macos")]
+    mark_extra_fds_cloexec();
     let fd = TIE.load(Ordering::Acquire);
     if fd < 0 {
         return Ok(());
@@ -43,6 +45,79 @@ pub fn enter_session() -> io::Result<()> {
     // SAFETY: as above.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     written
+}
+
+/// Marks every open descriptor above stderr (`fd >= 3`) close-on-exec in the forked child before `exec`.
+///
+/// On macOS, `std` lacks `pipe2` and sets `FD_CLOEXEC` after `pipe()` (`rust-lang/rust#95584`), so a concurrent
+/// `fork()` in that gap can inherit another spawn's exec-error pipe write end without `FD_CLOEXEC` and block that
+/// sibling's `Command::spawn()` in `read()` until this child exits. Setting `FD_CLOEXEC` (never `close`) keeps this
+/// child's own exec-error pipe alive until `exec` succeeds and skips descriptors that already carry `FD_CLOEXEC`
+/// (including guarded fds). Async-signal-safe: stack buffer and raw syscalls only.
+#[cfg(target_os = "macos")]
+pub(crate) fn mark_extra_fds_cloexec() {
+    /// `PROC_PIDLISTFDS` of `sys/proc_info.h`.
+    const PROC_PIDLISTFDS: libc::c_int = 1;
+    /// `struct proc_fdinfo` of `sys/proc_info.h`.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct ProcFdInfo {
+        proc_fd: i32,
+        _proc_fdtype: u32,
+    }
+
+    // 2048 entries = 16 KiB on the stack: covers normal processes in one syscall without touching the heap.
+    const STACK_FDS: usize = 2048;
+    let mut buf = [std::mem::MaybeUninit::<ProcFdInfo>::uninit(); STACK_FDS];
+    let buf_bytes = (STACK_FDS * std::mem::size_of::<ProcFdInfo>()) as libc::c_int;
+    // SAFETY: `getpid` and `proc_pidinfo` (a thin `__proc_info` syscall wrapper on Darwin) perform no heap allocation
+    // or locking; `buf` is valid for `buf_bytes` bytes.
+    let got = unsafe { libc::proc_pidinfo(libc::getpid(), PROC_PIDLISTFDS, 0, buf.as_mut_ptr().cast(), buf_bytes) };
+    if got > 0 {
+        let count = ((got as usize) / std::mem::size_of::<ProcFdInfo>()).min(STACK_FDS);
+        let mut max_seen: libc::c_int = 2;
+        for slot in &buf[..count] {
+            // SAFETY: the kernel initialized the first `count` `ProcFdInfo` entries.
+            let fd = unsafe { slot.assume_init_ref().proc_fd };
+            if fd > max_seen {
+                max_seen = fd;
+            }
+            if fd >= 3 {
+                set_cloexec_if_missing(fd);
+            }
+        }
+        if count < STACK_FDS {
+            return;
+        }
+        sweep_cloexec_from(max_seen.saturating_add(1));
+        return;
+    }
+    sweep_cloexec_from(3);
+}
+
+#[cfg(target_os = "macos")]
+fn set_cloexec_if_missing(fd: libc::c_int) {
+    // SAFETY: `fcntl(F_GETFD/F_SETFD)` is async-signal-safe and returns `EBADF` for closed descriptors.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFD);
+        if flags >= 0 && (flags & libc::FD_CLOEXEC) == 0 {
+            let _ = libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn sweep_cloexec_from(start: libc::c_int) {
+    /// macOS `OPEN_MAX` default when `getrlimit` fails.
+    const FALLBACK_LIMIT: libc::c_int = 10_240;
+    /// Upper bound on the fallback scan so `RLIM_INFINITY` cannot stall a spawn.
+    const MAX_SWEEP_FD: libc::rlim_t = 65_536;
+    let mut rlim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: `rlim` is a valid out-parameter and `getrlimit` is async-signal-safe.
+    let limit = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) } == 0 { rlim.rlim_cur.min(MAX_SWEEP_FD) as libc::c_int } else { FALLBACK_LIMIT };
+    for fd in start.max(3)..limit {
+        set_cloexec_if_missing(fd);
+    }
 }
 
 /// How the warden ends a session named to it.
@@ -459,5 +534,77 @@ mod tests {
             panic!("the tied session outlived its owner");
         }
         assert_eq!(shell.wait().unwrap().signal(), Some(libc::SIGKILL), "the session's leader was killed");
+    }
+
+    /// The defect this catches: on macOS (`pre_exec` disables `posix_spawn` and there is no `pipe2`), a sibling spawn's
+    /// `pipe()` created a write end without `FD_CLOEXEC` before `fcntl` ran. A concurrent child forked in that gap
+    /// inherited the write end across `exec`, blocking the sibling's `Command::spawn()` in `read()` until this child
+    /// exited.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn enter_session_marks_inherited_descriptors_close_on_exec() {
+        use std::io::BufRead;
+        use std::os::fd::AsRawFd;
+        use std::os::fd::FromRawFd;
+        use std::os::fd::OwnedFd;
+        use std::os::unix::process::CommandExt;
+
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut fds: [libc::c_int; 2] = [0; 2];
+        // SAFETY: `fds` is a valid 2-element out-array.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0, "pipe: {}", io::Error::last_os_error());
+        // SAFETY: fresh descriptors owned only here; left without `FD_CLOEXEC` to model the `pipe()`/`fcntl()` gap.
+        let (leak_rd, leak_wr) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        assert!(leak_wr.as_raw_fd() >= 3);
+
+        let mut child_cmd = std::process::Command::new("sh");
+        child_cmd
+            .args(["-c", "printf 'ready\\n'; cat"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        // SAFETY: `enter_session` only performs async-signal-safe syscalls.
+        unsafe {
+            child_cmd.pre_exec(enter_session);
+        }
+        let mut child = child_cmd.spawn().expect("child spawns");
+        drop(leak_wr);
+
+        let mut ready = String::new();
+        std::io::BufReader::new(child.stdout.take().expect("piped stdout")).read_line(&mut ready).expect("read ready");
+        assert_eq!(ready, "ready\n");
+
+        // SAFETY: `leak_rd` is open; `F_GETFL`/`F_SETFL` with `O_NONBLOCK` are standard descriptor operations.
+        let rd_flags = unsafe { libc::fcntl(leak_rd.as_raw_fd(), libc::F_GETFL) };
+        assert!(rd_flags >= 0, "fcntl F_GETFL: {}", io::Error::last_os_error());
+        assert_eq!(unsafe { libc::fcntl(leak_rd.as_raw_fd(), libc::F_SETFL, rd_flags | libc::O_NONBLOCK) }, 0, "fcntl F_SETFL: {}", io::Error::last_os_error());
+        let mut byte = 0u8;
+        let read_result = loop {
+            // SAFETY: `leak_rd` is open and `byte` is a live 1-byte buffer.
+            let n = unsafe { libc::read(leak_rd.as_raw_fd(), std::ptr::from_mut(&mut byte).cast(), 1) };
+            if n < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break Err(err);
+            }
+            break Ok(n);
+        };
+
+        drop(child.stdin.take());
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert!(matches!(read_result, Ok(0)), "expected immediate EOF on sibling pipe after child exec, got {read_result:?} (child still held unflagged fd)");
+
+        // `enter_session` must mark descriptors `FD_CLOEXEC` without closing `std`'s own exec-error pipe.
+        let mut missing = std::process::Command::new("/nonexistent/mixdog-warden-exec-error-check");
+        // SAFETY: `enter_session` only performs async-signal-safe syscalls.
+        unsafe {
+            missing.pre_exec(enter_session);
+        }
+        let err = missing.spawn().expect_err("missing binary must report exec error");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound, "exec error lost: {err:?}");
     }
 }

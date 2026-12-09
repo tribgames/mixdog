@@ -25,12 +25,14 @@ pub fn spawn_detached(program: &str, args: &[String]) -> std::io::Result<u32> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
-    // SAFETY: the closure only calls the async-signal-safe `setsid`.
+    // SAFETY: the closure only calls async-signal-safe syscalls.
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(&mut command, || {
             if libc::setsid() < 0 {
                 return Err(std::io::Error::last_os_error());
             }
+            #[cfg(target_os = "macos")]
+            crate::warden::mark_extra_fds_cloexec();
             Ok(())
         });
     }
