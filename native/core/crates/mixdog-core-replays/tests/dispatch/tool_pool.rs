@@ -156,6 +156,89 @@ async fn a_user_is_available_unless_the_session_has_no_approval_surface() {
     assert!(!callers.user_available(&ThreadId::from("sess_gone")).await);
 }
 
+#[tokio::test]
+async fn can_ask_user_decides_per_caller_kind() {
+    use mixdog_tools::policy::RunKind;
+
+    let marks = HeartbeatSessions::new();
+    let registry = UnattendedRunRegistry::new(Arc::new(NoStamps));
+    let threads = Threads::with("sess_human", json!({}));
+    {
+        let mut map = threads.0.lock().expect("threads");
+        for (id, header) in [
+            ("sess_cli", json!({ "sourceType": "cli" })),
+            ("sess_home_lead", json!({})),
+            ("sess_home_bot", json!({})),
+            ("sess_rmem_room01_bot", json!({})),
+            ("sess_implicit", json!({ "approvalMode": "implicit" })),
+            ("sess_rmem_room01_quiet", json!({ "approvalMode": "implicit" })),
+            ("sess_worker", json!({ "owner": "agent", "parentSessionId": "sess_human" })),
+            ("sess_headless", json!({ "sourceType": "webhook" })),
+            ("sess_beat", json!({})),
+        ] {
+            map.insert(id.into(), header.as_object().expect("object").clone());
+        }
+    }
+    marks.mark("sess_beat");
+    let callers = ThreadCallers::new(threads, marks, registry.clone());
+
+    assert!(callers.can_ask_user(&ThreadId::from("sess_human")).await, "human desktop chat can ask");
+    assert!(callers.can_ask_user(&ThreadId::from("sess_cli")).await, "human CLI chat can ask");
+    assert!(callers.can_ask_user(&ThreadId::from("sess_home_lead")).await, "Mixy home chat can ask");
+    assert!(callers.can_ask_user(&ThreadId::from("sess_home_bot")).await, "attended bot home can ask");
+    assert!(callers.can_ask_user(&ThreadId::from("sess_rmem_room01_bot")).await, "room member with approval surface can ask");
+
+    assert!(!callers.can_ask_user(&ThreadId::from("sess_implicit")).await, "implicit approvalMode has no user");
+    assert!(!callers.can_ask_user(&ThreadId::from("sess_rmem_room01_quiet")).await, "room member without approval surface cannot ask");
+    assert!(!callers.can_ask_user(&ThreadId::from("sess_worker")).await, "delegated agent worker cannot ask");
+    assert!(!callers.can_ask_user(&ThreadId::from("sess_headless")).await, "non-interactive source cannot ask");
+    assert!(!callers.can_ask_user(&ThreadId::from("sess_beat")).await, "heartbeat session cannot ask");
+    assert!(!callers.can_ask_user(&ThreadId::from("sess_gone")).await, "missing thread cannot ask");
+
+    let schedule_mark = registry.mark("sess_home_bot", RunKind::Schedule, "bot", "daily");
+    assert!(!callers.can_ask_user(&ThreadId::from("sess_home_bot")).await, "unattended schedule run on bot home cannot ask");
+    drop(schedule_mark);
+    assert!(callers.can_ask_user(&ThreadId::from("sess_home_bot")).await, "attended bot home can ask again after schedule finishes");
+
+    let webhook_mark = registry.mark("sess_home_lead", RunKind::Webhook, "lead", "hook");
+    assert!(!callers.can_ask_user(&ThreadId::from("sess_home_lead")).await, "unattended webhook run on Mixy home cannot ask");
+    drop(webhook_mark);
+}
+
+#[tokio::test]
+async fn a_user_attends_a_worker_delegated_under_a_session_they_can_answer_in() {
+    use mixdog_tools::policy::RunKind;
+
+    let marks = HeartbeatSessions::new();
+    let registry = UnattendedRunRegistry::new(Arc::new(NoStamps));
+    let threads = Threads::with("sess_human", json!({}));
+    {
+        let mut map = threads.0.lock().expect("threads");
+        for (id, header) in [
+            ("sess_home_bot", json!({})),
+            ("sess_worker", json!({ "owner": "agent", "parentSessionId": "sess_human" })),
+            ("sess_sub", json!({ "owner": "agent", "parentSessionId": "sess_worker" })),
+            ("sess_bot_worker", json!({ "owner": "agent", "parentSessionId": "sess_home_bot" })),
+            ("sess_orphan", json!({ "owner": "agent", "parentSessionId": "sess_gone" })),
+            ("sess_headless", json!({ "sourceType": "webhook" })),
+        ] {
+            map.insert(id.into(), header.as_object().expect("object").clone());
+        }
+    }
+    let callers = ThreadCallers::new(threads, marks, registry.clone());
+
+    assert!(callers.user_attends(&ThreadId::from("sess_human")).await);
+    assert!(callers.user_attends(&ThreadId::from("sess_worker")).await, "a worker under a human chat");
+    assert!(callers.user_attends(&ThreadId::from("sess_sub")).await, "a worker's worker");
+    assert!(!callers.user_attends(&ThreadId::from("sess_orphan")).await);
+    assert!(!callers.user_attends(&ThreadId::from("sess_headless")).await);
+
+    assert!(callers.user_attends(&ThreadId::from("sess_bot_worker")).await, "a worker under an attended bot home");
+    let schedule_mark = registry.mark("sess_home_bot", RunKind::Schedule, "bot", "daily");
+    assert!(!callers.user_attends(&ThreadId::from("sess_bot_worker")).await, "a worker under a scheduled run");
+    drop(schedule_mark);
+}
+
 fn ctx() -> ToolContext {
     let tokens = mixdog_rt::testing::tokens();
     ToolContext {

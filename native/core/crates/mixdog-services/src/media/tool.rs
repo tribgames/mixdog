@@ -5,8 +5,10 @@
 //! (Node's injectable `deps`), [`StudioGraph`] over `MediaJobs` and `MediaStore` in production.
 
 use std::cmp::Reverse;
+use std::future::Future;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,7 +46,6 @@ pub const MEDIA_ACTIONS: [&str; 14] = [
     "set_board",
     "dreamina",
 ];
-const DEFAULT_LANE: &str = "openai-oauth";
 
 /// What the tool reads of the media graph: Node's `deps` (`lanes`, `jobs`, `store`, `defaults`,
 /// `accounts`) as one seam.
@@ -64,9 +65,9 @@ pub trait MediaGraph: Send + Sync {
     fn cancel(&self, id: &str) -> Value;
     /// `resolveMediaFile(id, { variant: 'original' }).path`.
     async fn original_path(&self, asset_id: &str) -> Option<PathBuf>;
-    /// `getMediaDefault(kind)`: the lane and model last chosen.
+    /// `getMediaDefault(kind)`: the lane and model last generated with for `kind`.
     async fn remembered(&self, kind: &str) -> Option<Value>;
-    /// `getMediaPin(kind)`.
+    /// `getMediaPin(kind)`: the user's pinned default generator in Settings, or `None` on Auto.
     async fn pin(&self, kind: &str) -> Option<Value>;
     /// Looks up a saved Studio asset by `jobId` or `assetId` when the in-memory job has expired.
     async fn asset_for(&self, id: &str) -> Option<Value> {
@@ -529,6 +530,81 @@ fn catalog_model_controls(lane: &Value, kind: &str, model_id: &str, voices: Voic
 
 // ── list ──────────────────────────────────────────────────────────────────
 
+enum ConfiguredOrigin {
+    Pin,
+    Remembered,
+}
+
+fn resolve_configured_lane(lanes: &[Value], kind: &str, lane_id: &str, model_hint: &str, origin: ConfiguredOrigin) -> Done<(usize, String)> {
+    let found = lanes.iter().enumerate().find(|(_, l)| l.get("id").and_then(Value::as_str) == Some(lane_id));
+    if let Some((idx, lane)) = found
+        && truthy(lane.get("authenticated"))
+        && includes_kind(lane, kind)
+    {
+        let model_id = match origin {
+            ConfiguredOrigin::Pin => {
+                [model_hint.to_owned(), text(&lane[kind], "defaultModel")].into_iter().find(|candidate| !candidate.is_empty()).unwrap_or_default()
+            }
+            ConfiguredOrigin::Remembered => {
+                if !model_hint.is_empty() && models_of(lane, kind).iter().any(|e| e.get("id").and_then(Value::as_str) == Some(model_hint)) {
+                    model_hint.to_owned()
+                } else {
+                    text(&lane[kind], "defaultModel")
+                }
+            }
+        };
+        return Ok((idx, model_id));
+    }
+    let label = found.map(|(_, l)| text(l, "label")).unwrap_or_default();
+    let target = if model_hint.is_empty() { lane_id.to_owned() } else { format!("{lane_id}/{model_hint}") };
+    let generator = if label.is_empty() { target } else { format!("{label} ({target})") };
+    let (reason, code) = match found {
+        Some((_, lane)) if truthy(lane.get("catalogError")) => (
+            format!("its model list could not be loaded ({}).", text(lane, "catalogError")),
+            lane.get("catalogErrorCode").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned),
+        ),
+        Some((_, lane)) if truthy(lane.get("catalogPending")) => ("its model list is still loading.".to_owned(), None),
+        Some((_, lane)) if truthy(lane.get("unavailableReason")) => (format!("not signed in ({}).", text(lane, "unavailableReason")), None),
+        Some((_, lane)) if !truthy(lane.get("authenticated")) => ("not signed in.".to_owned(), None),
+        Some(_) => (format!("it does not generate {kind}."), None),
+        None => ("not signed in.".to_owned(), None),
+    };
+    let message = match origin {
+        ConfiguredOrigin::Pin => format!("The Settings default for {kind} ({generator}) cannot run now: {reason}"),
+        ConfiguredOrigin::Remembered => format!("The last-used {kind} generator ({generator}) cannot run now: {reason}"),
+    };
+    let mut failure = ToolFailure::new(message);
+    failure.code = code;
+    Err(failure)
+}
+
+fn sole_lane_for_kind(lanes: &[Value], kind: &str) -> Option<(usize, String)> {
+    let mut matches = lanes.iter().enumerate().filter(|(_, l)| truthy(l.get("authenticated")) && includes_kind(l, kind));
+    let (idx, lane) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some((idx, text(&lane[kind], "defaultModel")))
+}
+
+fn edit_capable_lanes(lanes: &[Value], edit: &str) -> Vec<(usize, String)> {
+    lanes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, lane)| {
+            if !truthy(lane.get("authenticated")) || !includes_kind(lane, "image") {
+                return None;
+            }
+            let default_model = text(&lane["image"], "defaultModel");
+            if !default_model.is_empty() && makes_edit(lane, &default_model, edit) {
+                return Some((idx, default_model));
+            }
+            let model = models_of(lane, "image").iter().map(|entry| text(entry, "id")).find(|model| !model.is_empty() && makes_edit(lane, model, edit))?;
+            Some((idx, model))
+        })
+        .collect()
+}
+
 fn default_model_entry(lanes: &[Value], rows: &[&Value], kind: &str, pin: Option<&Value>, remembered: Option<&Value>, voices: VoicePage) -> Option<Value> {
     if let Some(pin) = pin.filter(|p| truthy(p.get("lane"))) {
         let lane_id = text(pin, "lane");
@@ -549,14 +625,15 @@ fn default_model_entry(lanes: &[Value], rows: &[&Value], kind: &str, pin: Option
         }
         return Some(Value::Object(entry));
     }
-    let (lane, lane_source) = pick_lane(lanes, kind, "", remembered).ok()?;
+    let (idx, model_id, lane_source) = if let Some(rem) = remembered.filter(|r| truthy(r.get("lane"))) {
+        let (idx, model_id) = resolve_configured_lane(lanes, kind, &text(rem, "lane"), &text(rem, "model"), ConfiguredOrigin::Remembered).ok()?;
+        (idx, model_id, "remembered")
+    } else {
+        let (idx, model_id) = sole_lane_for_kind(lanes, kind)?;
+        (idx, model_id, "only")
+    };
+    let lane = &lanes[idx];
     let lane_id = text(lane, "id");
-    let remembered_model = remembered
-        .filter(|r| lane_source == "remembered" && truthy(r.get("model")))
-        .map(|r| text(r, "model"))
-        .filter(|m| models_of(lane, kind).iter().any(|e| e.get("id").and_then(Value::as_str) == Some(m.as_str())))
-        .unwrap_or_default();
-    let model_id = if remembered_model.is_empty() { text(&lane[kind], "defaultModel") } else { remembered_model };
     let mut entry = Map::new();
     entry.insert("lane".into(), json!(lane_id));
     entry.insert("model".into(), json!(model_id));
@@ -612,9 +689,10 @@ fn find_signed_in_lane<'a>(lanes: &'a [Value], requested: &str) -> Done<&'a Valu
 }
 
 /// `listMediaCatalog`: nothing gives the lanes; a kind the lanes with model ids and the active
-/// default's controls (`pinned`, `remembered`, or `first`); a lane narrows to that lane; a model
-/// returns that model's controls (with or without kind/lane). Model voices are omitted by default
-/// (only `voiceCount` is shown) and returned paged when `voices.include` is true.
+/// default's controls (`pinned`, `remembered`, or `only`, omitted when unset with multiple lanes);
+/// a lane narrows to that lane; a model returns that model's controls (with or without kind/lane).
+/// Model voices are omitted by default (only `voiceCount` is shown) and returned paged when
+/// `voices.include` is true.
 fn list_media_catalog(lanes: &[Value], kind: &str, lane: &str, model: &str, pin: Option<&Value>, remembered: Option<&Value>, voices: VoicePage) -> Done<Value> {
     if !kind.is_empty() && !MEDIA_KINDS.contains(&kind) {
         return Err(ToolFailure::new(format!("kind must be one of {}", MEDIA_KINDS.join(", "))));
@@ -688,7 +766,7 @@ fn list_media_catalog(lanes: &[Value], kind: &str, lane: &str, model: &str, pin:
         return Ok(Value::Object(out));
     }
     let rows: Vec<&Value> =
-        if !lane.is_empty() { vec![pick_lane(lanes, kind, lane, None)?.0] } else { signed_in.into_iter().filter(|entry| includes_kind(entry, kind)).collect() };
+        if !lane.is_empty() { vec![pick_lane(lanes, kind, lane)?] } else { signed_in.into_iter().filter(|entry| includes_kind(entry, kind)).collect() };
     if model.is_empty() {
         out.insert("kind".into(), json!(kind));
         let lanes_out: Vec<Value> = rows
@@ -742,46 +820,62 @@ fn list_media_catalog(lanes: &[Value], kind: &str, lane: &str, model: &str, pin:
     Ok(json!({ "kind": kind, "models": matches }))
 }
 
-/// `pickLane`: the requested lane, else the one the user last chose for this kind, else the
-/// signed-in ChatGPT-subscription lane, else the first signed-in lane. Implicit selection never
-/// routes to Dreamina.
-fn pick_lane<'a>(lanes: &'a [Value], kind: &str, requested: &str, remembered: Option<&Value>) -> Done<(&'a Value, &'static str)> {
+fn no_signed_in_lane_error(lanes: &[Value], kind: &str) -> ToolFailure {
+    let failures: Vec<String> = lanes.iter().filter(|lane| truthy(lane.get("catalogError"))).map(|lane| text(lane, "catalogError")).collect();
+    if !failures.is_empty() {
+        return ToolFailure::new(failures.join("\n")).with("lanes", json!([]));
+    }
+    ToolFailure::new(format!("No signed-in lane generates {kind} (Settings → Providers). Use user-supplied files or continue without media."))
+        .with("lanes", json!([]))
+}
+
+/// Short list of every signed-in lane supporting `kind` in catalog order (lane + its own defaultModel).
+fn available_lanes_for_choice(lanes: &[Value], kind: &str) -> Vec<Value> {
+    lanes
+        .iter()
+        .filter(|lane| truthy(lane.get("authenticated")) && includes_kind(lane, kind))
+        .map(|lane| {
+            json!({
+                "id": lane["id"],
+                "label": lane["label"],
+                "defaultModel": lane[kind]["defaultModel"],
+            })
+        })
+        .collect()
+}
+
+fn edit_lanes_for_choice(lanes: &[Value], capable: &[(usize, String)]) -> Vec<Value> {
+    capable
+        .iter()
+        .map(|(idx, model)| {
+            let lane = &lanes[*idx];
+            json!({
+                "id": lane["id"],
+                "label": lane["label"],
+                "defaultModel": model,
+            })
+        })
+        .collect()
+}
+
+/// Resolves an explicitly requested lane for `kind`.
+fn pick_lane<'a>(lanes: &'a [Value], kind: &str, requested: &str) -> Done<&'a Value> {
     let available: Vec<&Value> = lanes.iter().filter(|lane| truthy(lane.get("authenticated")) && includes_kind(lane, kind)).collect();
     let catalog = || Value::Array(available.iter().map(|lane| compact_lane(lane)).collect());
-    if !requested.is_empty() {
-        let lane = available.iter().copied().find(|entry| entry.get("id").and_then(Value::as_str) == Some(requested));
-        if let Some(broken) = lanes.iter().find(|entry| entry.get("id").and_then(Value::as_str) == Some(requested) && truthy(entry.get("catalogError"))) {
-            return Err(ToolFailure::new(text(broken, "catalogError")).with("lanes", catalog()));
-        }
-        if lane.is_none()
-            && let Some(unavailable) = lanes.iter().find(|entry| {
-                entry.get("id").and_then(Value::as_str) == Some(requested)
-                    && truthy(entry.get("unavailableReason"))
-                    && entry.get("supportedKinds").and_then(Value::as_array).is_some_and(|kinds| kinds.iter().any(|k| k.as_str() == Some(kind)))
-            })
-        {
-            return Err(ToolFailure::new(text(unavailable, "unavailableReason")).with("lanes", catalog()));
-        }
-        return match lane {
-            Some(lane) => Ok((lane, "requested")),
-            None => Err(ToolFailure::new(format!("lane \"{requested}\" is not signed in or does not generate {kind}")).with("lanes", catalog())),
-        };
+    let lane = available.iter().copied().find(|entry| entry.get("id").and_then(Value::as_str) == Some(requested));
+    if let Some(broken) = lanes.iter().find(|entry| entry.get("id").and_then(Value::as_str) == Some(requested) && truthy(entry.get("catalogError"))) {
+        return Err(ToolFailure::new(text(broken, "catalogError")).with("lanes", catalog()));
     }
-    let implicit: Vec<&Value> = available.iter().copied().filter(|lane| lane.get("id").and_then(Value::as_str) != Some(DREAMINA_LANE)).collect();
-    if implicit.is_empty() {
-        let failures: Vec<String> = lanes.iter().filter(|lane| truthy(lane.get("catalogError"))).map(|lane| text(lane, "catalogError")).collect();
-        if !failures.is_empty() {
-            return Err(ToolFailure::new(failures.join("\n")).with("lanes", json!([])));
-        }
-        return Err(ToolFailure::new(format!("No signed-in lane generates {kind} (Settings → Providers). Use user-supplied files or continue without media."))
-            .with("lanes", json!([])));
+    if lane.is_none()
+        && let Some(unavailable) = lanes.iter().find(|entry| {
+            entry.get("id").and_then(Value::as_str) == Some(requested)
+                && truthy(entry.get("unavailableReason"))
+                && entry.get("supportedKinds").and_then(Value::as_array).is_some_and(|kinds| kinds.iter().any(|k| k.as_str() == Some(kind)))
+        })
+    {
+        return Err(ToolFailure::new(text(unavailable, "unavailableReason")).with("lanes", catalog()));
     }
-    let remembered_lane = remembered.filter(|r| truthy(r.get("lane"))).and_then(|r| implicit.iter().copied().find(|entry| entry.get("id") == r.get("lane")));
-    if let Some(lane) = remembered_lane {
-        return Ok((lane, "remembered"));
-    }
-    let lane = implicit.iter().copied().find(|entry| entry.get("id").and_then(Value::as_str) == Some(DEFAULT_LANE)).or(implicit.first().copied());
-    Ok((lane.expect("a lane is available"), "first"))
+    lane.ok_or_else(|| ToolFailure::new(format!("lane \"{requested}\" is not signed in or does not generate {kind}")).with("lanes", catalog()))
 }
 
 // ── generate ──────────────────────────────────────────────────────────────
@@ -1407,11 +1501,30 @@ async fn copy_assets(graph: &dyn MediaGraph, assets: &[String], target: &Path, o
 
 // ── the service ───────────────────────────────────────────────────────────
 
+type CanAsk = Arc<dyn Fn(&str) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+
+enum RouteOutcome {
+    Resolved(Route),
+    NeedsDefault { choices: Vec<Value>, edit: Option<String> },
+}
+
+enum RequestOutcome {
+    Ready(Request),
+    NeedsDefault { choices: Vec<Value>, edit: Option<String> },
+}
+
 pub struct MediaToolService {
     graph: Arc<dyn MediaGraph>,
     io: DurabilityIo,
     /// `getSession(sessionId)?.sourceType`: attributes generation spend in the usage ledger.
     source_type: Arc<dyn Fn(&str) -> String + Send + Sync>,
+    /// Whether a live user can answer `ask_user` in `session_id` (false for schedules, webhooks,
+    /// heartbeat, headless runs, and delegated workers; true for human, room member, and attended
+    /// bot-home sessions).
+    can_ask: CanAsk,
+    /// Whether a user is behind `session_id`'s work: it can ask them, or it is a worker delegated
+    /// under a session that can. Only such a generation becomes the last-used generator.
+    attended: CanAsk,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     poll: Duration,
 }
@@ -1435,7 +1548,35 @@ impl MediaToolService {
     pub fn new(graph: Arc<dyn MediaGraph>, io: DurabilityIo, source_type: Arc<dyn Fn(&str) -> String + Send + Sync>) -> Self {
         let now: Arc<dyn Fn() -> i64 + Send + Sync> =
             Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64));
-        Self { graph, io, source_type, now, poll: Duration::from_millis(750) }
+        Self {
+            graph,
+            io,
+            source_type,
+            can_ask: Arc::new(|_| Box::pin(async { true })),
+            attended: Arc::new(|_| Box::pin(async { true })),
+            now,
+            poll: Duration::from_millis(750),
+        }
+    }
+
+    /// Sets how the service checks whether a user is behind the calling session's work.
+    pub fn with_attended<F, Fut>(mut self, attended: F) -> Self
+    where
+        F: Fn(&str) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
+    {
+        self.attended = Arc::new(move |session_id| Box::pin(attended(session_id)));
+        self
+    }
+
+    /// Sets how the service checks whether the calling session can ask a user to choose a default.
+    pub fn with_can_ask<F, Fut>(mut self, can_ask: F) -> Self
+    where
+        F: Fn(&str) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
+    {
+        self.can_ask = Arc::new(move |session_id| Box::pin(can_ask(session_id)));
+        self
     }
 
     /// A clock and a polling interval of the caller's (the tests').
@@ -1490,7 +1631,7 @@ impl MediaToolService {
                 Ok(Value::Object(out))
             }
             "generate" => self.generate(args, cwd, session_id, cancel).await,
-            "price" => self.price(args, cwd).await,
+            "price" => self.price(args, cwd, session_id).await,
             "status" => self.status(args, cwd).await,
             "cancel" => self.cancel(args),
             "jobs" => Ok(self.jobs(args)),
@@ -1539,7 +1680,11 @@ impl MediaToolService {
         let requested_path = clean(args.get("path"));
         let target = (!requested_path.is_empty()).then(|| full_path(&requested_path, cwd));
         let overwrite = args.get("overwrite") == Some(&Value::Bool(true));
-        let request = self.request(&kind, &prompt, args, &inputs, cwd).await?;
+        let can_ask = (self.can_ask)(session_id).await;
+        let request = match self.request(&kind, &prompt, args, &inputs, cwd).await? {
+            RequestOutcome::Ready(request) => request,
+            RequestOutcome::NeedsDefault { choices, edit } => return self.needs_default_reply(&kind, choices, edit.as_deref(), can_ask),
+        };
         if let Some(target) = target.as_ref().filter(|target| !overwrite && !extname(&target.to_string_lossy()).is_empty()) {
             // Several results are written as name-1, name-2, …: each must be free before a paid run starts.
             let count = request.options.get("count").map_or(1, |count| to_number(count) as usize);
@@ -1553,6 +1698,7 @@ impl MediaToolService {
         let Request { mut input, lane, model, lane_source, options, references, clips } = request;
         input.insert("sessionId".into(), json!(session_id));
         input.insert("sourceType".into(), json!((self.source_type)(session_id)));
+        input.insert("recordLastUsed".into(), json!((self.attended)(session_id).await));
         let started = self.graph.start(&Value::Object(input)).await.map_err(super::edits::for_agent)?;
         // What runs is what the start names: an edit may run on the model that makes it, with that edit's options.
         let lane_id = Some(text(&started, "lane")).filter(|named| !named.is_empty()).unwrap_or(lane);
@@ -1633,15 +1779,42 @@ impl MediaToolService {
         Ok(Value::Object(out))
     }
 
+    /// Returned when neither a Settings pin nor a last-used generator exists and multiple signed-in
+    /// generators could run the request.
+    fn needs_default_reply(&self, kind: &str, choices: Vec<Value>, edit: Option<&str>, can_ask: bool) -> Done<Value> {
+        let subject = match edit {
+            Some(name) => format!("image generator that supports the \"{name}\" edit"),
+            None => format!("{kind} generator"),
+        };
+        if can_ask {
+            return Err(ToolFailure::new(format!(
+                "No default {subject} is set yet. Ask the user which generator from `lanes` to use (ask_user takes 2-4 options; when more than four are listed, offer up to four or ask in plain text); then call again with the chosen `lane` and `model`."
+            ))
+            .with_code("MEDIA_DEFAULT_NOT_SET")
+            .with("kind", json!(kind))
+            .with("lanes", Value::Array(choices)));
+        }
+        Err(ToolFailure::new(format!(
+            "No default {subject} is set, and no user is available to choose one in this run. Set a default in Settings › Media generation; if you are running as a delegated agent, report this back instead of choosing a generator."
+        ))
+        .with_code("MEDIA_DEFAULT_NOT_SET"))
+    }
+
     /// `price`: what the generate these arguments name would spend, quoted without starting it.
-    async fn price(&self, args: &Value, cwd: &Path) -> Done<Value> {
+    async fn price(&self, args: &Value, cwd: &Path, session_id: &str) -> Done<Value> {
         if truthy(args.get("edit")) {
             return Err(ToolFailure::new("price quotes a generation; an edit names no price before it runs"));
         }
         let kind = kind_of(args, "price")?;
         let inputs = Inputs::of(args)?;
         let prompt = self.prompt_of(args, &inputs).await;
-        let request = self.request(&kind, &prompt, args, &inputs, cwd).await?;
+        let request = match self.request(&kind, &prompt, args, &inputs, cwd).await? {
+            RequestOutcome::Ready(request) => request,
+            RequestOutcome::NeedsDefault { choices, edit } => {
+                let can_ask = (self.can_ask)(session_id).await;
+                return self.needs_default_reply(&kind, choices, edit.as_deref(), can_ask);
+            }
+        };
         let quote = self.graph.price(&Value::Object(request.input)).await?;
         let mut out = Map::new();
         for (key, value) in [
@@ -1657,40 +1830,74 @@ impl MediaToolService {
         Ok(Value::Object(out))
     }
 
+    async fn lanes_for_entry(&self, entry: &Value) -> Done<(Vec<Value>, Option<String>)> {
+        let account = Some(text(entry, "account")).filter(|a| !a.is_empty());
+        let lane = text(entry, "lane");
+        let account_provider = if account.is_some() { self.graph.account_provider(&lane) } else { String::new() };
+        let scoped = account.as_deref().filter(|_| !account_provider.is_empty());
+        let lanes = match scoped {
+            Some(account) => self.graph.lanes(Some((&account_provider, account))).await,
+            None => self.graph.lanes(None).await,
+        }
+        .map_err(ToolFailure::new)?;
+        Ok((lanes, scoped.map(str::to_owned)))
+    }
+
     /// The lane and model a request runs on, and why that lane.
-    async fn route(&self, kind: &str, requested_lane: &str, requested_model: &str) -> Done<Route> {
+    async fn route(&self, kind: &str, requested_lane: &str, requested_model: &str) -> Done<RouteOutcome> {
         let (kind, requested_lane, requested_model) = (kind.to_owned(), requested_lane.to_owned(), requested_model.to_owned());
         let (lanes, lane_idx, lane_source, model_id, active_account) = if !requested_lane.is_empty() {
             let lanes = self.graph.lanes(None).await.map_err(ToolFailure::new)?;
-            let (lane, source) = pick_lane(&lanes, &kind, &requested_lane, None)?;
+            let lane = pick_lane(&lanes, &kind, &requested_lane)?;
             let idx = lanes.iter().position(|l| std::ptr::eq(l, lane)).unwrap();
             let model_id = if !requested_model.is_empty() { requested_model } else { text(&lane[kind.as_str()], "defaultModel") };
-            (lanes, idx, source, model_id, None)
+            (lanes, idx, "requested", model_id, None)
         } else if !requested_model.is_empty() {
-            // Model-only call: prefer the pinned lane when it lists the model, else the unique signed-in lane listing it.
-            let pin = self.graph.pin(&kind).await;
-            let pin_lane = pin.as_ref().map(|p| text(p, "lane")).unwrap_or_default();
-            let pin_account = pin.as_ref().map(|p| text(p, "account")).filter(|a| !a.is_empty());
-            let account_provider = if pin_account.is_some() { self.graph.account_provider(&pin_lane) } else { String::new() };
-            let scoped_pin = pin_account.as_deref().filter(|_| !account_provider.is_empty());
+            // Model-only call: prefer the pinned lane when it lists the model, else the last-used lane,
+            // else the unique signed-in non-Dreamina lane listing it.
             let mut chosen = None;
             let mut cached_unscoped: Option<Vec<Value>> = None;
-            if !pin_lane.is_empty() {
-                let pin_lanes = match scoped_pin {
-                    Some(account) => self.graph.lanes(Some((&account_provider, account))).await.map_err(ToolFailure::new)?,
-                    None => {
-                        let l = self.graph.lanes(None).await.map_err(ToolFailure::new)?;
-                        cached_unscoped = Some(l.clone());
-                        l
-                    }
-                };
+            if let Some(pin) = self.graph.pin(&kind).await.filter(|p| truthy(p.get("lane"))) {
+                let pin_lane = text(&pin, "lane");
+                let (pin_lanes, scoped_pin) = self.lanes_for_entry(&pin).await?;
+                if scoped_pin.is_none() {
+                    cached_unscoped = Some(pin_lanes.clone());
+                }
                 if let Some(idx) = pin_lanes.iter().position(|l| {
                     truthy(l.get("authenticated"))
                         && includes_kind(l, &kind)
                         && l.get("id").and_then(Value::as_str) == Some(pin_lane.as_str())
                         && model_controls(l, &kind, &requested_model).is_some()
                 }) {
-                    chosen = Some((pin_lanes, idx, "pinned", requested_model.clone(), scoped_pin.map(str::to_owned)));
+                    chosen = Some((pin_lanes, idx, "pinned", requested_model.clone(), scoped_pin));
+                }
+            }
+            if chosen.is_none()
+                && let Some(rem) = self.graph.remembered(&kind).await.filter(|r| truthy(r.get("lane")))
+            {
+                let rem_lane = text(&rem, "lane");
+                let rem_account = Some(text(&rem, "account")).filter(|a| !a.is_empty());
+                let rem_provider = if rem_account.is_some() { self.graph.account_provider(&rem_lane) } else { String::new() };
+                let (rem_lanes, scoped_rem) = if let Some(account) = rem_account.as_deref().filter(|_| !rem_provider.is_empty()) {
+                    (self.graph.lanes(Some((&rem_provider, account))).await.map_err(ToolFailure::new)?, Some(account.to_owned()))
+                } else {
+                    let l = match cached_unscoped.clone() {
+                        Some(l) => l,
+                        None => {
+                            let l = self.graph.lanes(None).await.map_err(ToolFailure::new)?;
+                            cached_unscoped = Some(l.clone());
+                            l
+                        }
+                    };
+                    (l, None)
+                };
+                if let Some(idx) = rem_lanes.iter().position(|l| {
+                    truthy(l.get("authenticated"))
+                        && includes_kind(l, &kind)
+                        && l.get("id").and_then(Value::as_str) == Some(rem_lane.as_str())
+                        && model_controls(l, &kind, &requested_model).is_some()
+                }) {
+                    chosen = Some((rem_lanes, idx, "remembered", requested_model.clone(), scoped_rem));
                 }
             }
             if let Some(found) = chosen {
@@ -1707,10 +1914,10 @@ impl MediaToolService {
                     .map(|(i, _)| i)
                     .collect();
                 if available_lanes.is_empty() {
-                    let _ = pick_lane(&lanes, &kind, "", None)?;
-                    unreachable!()
+                    return Err(no_signed_in_lane_error(&lanes, &kind));
                 }
-                let matches: Vec<usize> = available_lanes.iter().copied().filter(|&i| model_controls(&lanes[i], &kind, &requested_model).is_some()).collect();
+                let matches: Vec<usize> =
+                    available_lanes.iter().copied().filter(|&i| model_controls(&lanes[i], &kind, &requested_model).is_some()).collect();
                 match matches.as_slice() {
                     [idx] => (lanes, *idx, "requested", requested_model, None),
                     [] => {
@@ -1734,66 +1941,79 @@ impl MediaToolService {
                 }
             }
         } else {
-            // Bare generate: a pinned default never falls back to another lane.
-            let pin = self.graph.pin(&kind).await;
-            let remembered = if pin.is_some() { None } else { self.graph.remembered(&kind).await };
-            let pin_account = pin.as_ref().map(|p| text(p, "account")).filter(|a| !a.is_empty());
-            let pin_lane = pin.as_ref().map(|p| text(p, "lane")).unwrap_or_default();
-            let account_provider = if pin_account.is_some() { self.graph.account_provider(&pin_lane) } else { String::new() };
-            let scoped_pin = pin_account.as_deref().filter(|_| !account_provider.is_empty());
-            let lanes = match scoped_pin {
-                Some(account) => self.graph.lanes(Some((&account_provider, account))).await,
-                None => self.graph.lanes(None).await,
+            // Bare generate: Settings pin (never falls back), else last-used (never falls back when
+            // signed out or catalog failed), else sole signed-in lane, else ask / fail closed.
+            if let Some(pin) = self.graph.pin(&kind).await.filter(|p| truthy(p.get("lane"))) {
+                let (lanes, scoped_pin) = self.lanes_for_entry(&pin).await?;
+                let (idx, model_id) = resolve_configured_lane(&lanes, &kind, &text(&pin, "lane"), &text(&pin, "model"), ConfiguredOrigin::Pin)?;
+                (lanes, idx, "pinned", model_id, scoped_pin)
+            } else if let Some(rem) = self.graph.remembered(&kind).await.filter(|r| truthy(r.get("lane"))) {
+                let (lanes, scoped_rem) = self.lanes_for_entry(&rem).await?;
+                let (idx, model_id) = resolve_configured_lane(&lanes, &kind, &text(&rem, "lane"), &text(&rem, "model"), ConfiguredOrigin::Remembered)?;
+                (lanes, idx, "remembered", model_id, scoped_rem)
+            } else {
+                let lanes = self.graph.lanes(None).await.map_err(ToolFailure::new)?;
+                let choices = available_lanes_for_choice(&lanes, &kind);
+                match choices.len() {
+                    0 => return Err(no_signed_in_lane_error(&lanes, &kind)),
+                    1 => {
+                        let (idx, model_id) = sole_lane_for_kind(&lanes, &kind).expect("one signed-in lane");
+                        (lanes, idx, "only", model_id, None)
+                    }
+                    _ => return Ok(RouteOutcome::NeedsDefault { choices, edit: None }),
+                }
             }
-            .map_err(ToolFailure::new)?;
-            let requested = if pin.is_some() { pin_lane.clone() } else { String::new() };
-            let (lane, source) = pick_lane(&lanes, &kind, &requested, remembered.as_ref())?;
-            let idx = lanes.iter().position(|l| std::ptr::eq(l, lane)).unwrap();
-            let lane_source = if pin.is_some() { "pinned" } else { source };
-            let spec = &lane[kind.as_str()];
-            let remembered_model = remembered
-                .as_ref()
-                .filter(|r| lane_source == "remembered" && truthy(r.get("model")))
-                .map(|r| text(r, "model"))
-                .filter(|model| models_of(lane, &kind).iter().any(|entry| entry.get("id").and_then(Value::as_str) == Some(model.as_str())))
-                .unwrap_or_default();
-            let model_id = [pin.as_ref().map(|p| text(p, "model")).unwrap_or_default(), remembered_model, text(spec, "defaultModel")]
-                .into_iter()
-                .find(|candidate| !candidate.is_empty())
-                .unwrap_or_default();
-            (lanes, idx, lane_source, model_id, scoped_pin.map(str::to_owned))
         };
-        Ok(Route { lanes, index: lane_idx, source: lane_source, model: model_id, account: active_account })
+        Ok(RouteOutcome::Resolved(Route { lanes, index: lane_idx, source: lane_source, model: model_id, account: active_account }))
     }
 
-    /// The engine an edit runs on when the call names none, as Studio picks it: the model a bare generate would use when
-    /// it makes the edit, else the first signed-in model that does. Dreamina is that engine only as the pinned one.
-    async fn edit_route(&self, edit: &str) -> Done<Route> {
-        let route = self.route("image", "", "").await?;
-        if makes_edit(&route.lanes[route.index], &route.model, edit) {
-            return Ok(route);
+    /// The engine an edit runs on when the call names none: the Settings pin, else the last-used
+    /// generator, when its model makes the edit; else the sole edit-capable lane, else ask / fail closed.
+    async fn edit_route(&self, edit: &str) -> Done<RouteOutcome> {
+        let configured = match self.graph.pin("image").await.filter(|p| truthy(p.get("lane"))) {
+            Some(pin) => Some((pin, ConfiguredOrigin::Pin, "pinned")),
+            None => self.graph.remembered("image").await.filter(|r| truthy(r.get("lane"))).map(|rem| (rem, ConfiguredOrigin::Remembered, "remembered")),
+        };
+        if let Some((entry, origin, source)) = configured {
+            let (lanes, account) = self.lanes_for_entry(&entry).await?;
+            let (index, model) = resolve_configured_lane(&lanes, "image", &text(&entry, "lane"), &text(&entry, "model"), origin)?;
+            if makes_edit(&lanes[index], &model, edit) {
+                return Ok(RouteOutcome::Resolved(Route { lanes, index, source, model, account }));
+            }
+            let unscoped = if account.is_some() { self.graph.lanes(None).await.map_err(ToolFailure::new)? } else { lanes.clone() };
+            let capable = edit_capable_lanes(&unscoped, edit);
+            return match capable.as_slice() {
+                // No signed-in model makes it: the start says the configured model does not.
+                [] => Ok(RouteOutcome::Resolved(Route { lanes, index, source, model, account })),
+                [(idx, c_model)] => Ok(RouteOutcome::Resolved(Route { lanes: unscoped, index: *idx, source: "only", model: c_model.clone(), account: None })),
+                _ => Ok(RouteOutcome::NeedsDefault { choices: edit_lanes_for_choice(&unscoped, &capable), edit: Some(edit.to_owned()) }),
+            };
         }
-        let engine = route.lanes.iter().enumerate().find_map(|(index, lane)| {
-            let open = truthy(lane.get("authenticated")) && includes_kind(lane, "image") && text(lane, "id") != DREAMINA_LANE;
-            let model = models_of(lane, "image").iter().map(|entry| text(entry, "id")).find(|model| open && makes_edit(lane, model, edit))?;
-            Some((index, model))
-        });
-        Ok(match engine {
-            Some((index, model)) => Route { index, model, source: "first", account: None, lanes: route.lanes },
-            // No signed-in model makes it: the start says the default does not.
-            None => route,
-        })
+        let lanes = self.graph.lanes(None).await.map_err(ToolFailure::new)?;
+        if !lanes.iter().any(|l| truthy(l.get("authenticated")) && includes_kind(l, "image")) {
+            return Err(no_signed_in_lane_error(&lanes, "image"));
+        }
+        let capable = edit_capable_lanes(&lanes, edit);
+        match capable.as_slice() {
+            [] => Err(ToolFailure::new(format!("No signed-in image generator supports the \"{edit}\" edit."))),
+            [(index, model)] => Ok(RouteOutcome::Resolved(Route { lanes, index: *index, source: "only", model: model.clone(), account: None })),
+            _ => Ok(RouteOutcome::NeedsDefault { choices: edit_lanes_for_choice(&lanes, &capable), edit: Some(edit.to_owned()) }),
+        }
     }
 
     /// The start request a generate or a price makes: the lane and model chosen, the options checked against the
     /// model's controls, the pictures and clips read in, the edit, and the board.
-    async fn request(&self, kind: &str, prompt: &str, args: &Value, inputs: &Inputs, cwd: &Path) -> Done<Request> {
+    async fn request(&self, kind: &str, prompt: &str, args: &Value, inputs: &Inputs, cwd: &Path) -> Done<RequestOutcome> {
         let (lane_arg, model_arg) = (clean(args.get("lane")), clean(args.get("model")));
         let settings = settings_of(args)?;
         let edit = args.get("edit").filter(|edit| !edit.is_null());
         let route = match edit.filter(|edit| edit.is_object()) {
             Some(edit) if lane_arg.is_empty() && model_arg.is_empty() => self.edit_route(&clean(edit.get("id"))).await?,
             _ => self.route(kind, &lane_arg, &model_arg).await?,
+        };
+        let route = match route {
+            RouteOutcome::Resolved(route) => route,
+            RouteOutcome::NeedsDefault { choices, edit } => return Ok(RequestOutcome::NeedsDefault { choices, edit }),
         };
         let lane = &route.lanes[route.index];
         let lane_id = text(lane, "id");
@@ -1848,7 +2068,7 @@ impl MediaToolService {
         if let Some(account) = route.account {
             input.insert("account".into(), json!(account));
         }
-        Ok(Request { input, lane: lane_id, model: route.model, lane_source: route.source, options, references: references.len(), clips: clips.len() })
+        Ok(RequestOutcome::Ready(Request { input, lane: lane_id, model: route.model, lane_source: route.source, options, references: references.len(), clips: clips.len() }))
     }
 
     async fn status(&self, args: &Value, cwd: &Path) -> Done<Value> {
@@ -2230,20 +2450,6 @@ mod tests {
 
     use super::*;
 
-    fn dreamina_lane() -> Value {
-        json!({
-            "id": "dreamina",
-            "label": "Dreamina",
-            "authType": "connector",
-            "authenticated": true,
-            "kinds": ["image"],
-            "image": {
-                "defaultModel": "seedream_4.5",
-                "models": [{ "id": "seedream_4.5", "label": "Seedream 4.5", "controls": { "aspectRatio": ["1:1"], "resolution": ["2K"] } }]
-            }
-        })
-    }
-
     fn openai_lane() -> Value {
         json!({
             "id": "openai-oauth",
@@ -2264,22 +2470,6 @@ mod tests {
                 }]
             }
         })
-    }
-
-    #[test]
-    fn pick_lane_never_selects_dreamina_implicitly_but_allows_explicit_request() {
-        let only_dreamina = vec![dreamina_lane()];
-        assert!(pick_lane(&only_dreamina, "image", "", None).is_err(), "dreamina as only signed-in lane must not be picked implicitly");
-        assert!(
-            pick_lane(&only_dreamina, "image", "", Some(&json!({ "lane": "dreamina", "model": "seedream_4.5" }))).is_err(),
-            "remembered Studio default dreamina must not be picked implicitly"
-        );
-        let (explicit, source) = pick_lane(&only_dreamina, "image", "dreamina", None).unwrap();
-        assert_eq!((explicit["id"].as_str(), source), (Some("dreamina"), "requested"));
-
-        let both = vec![dreamina_lane(), openai_lane()];
-        let (picked, source) = pick_lane(&both, "image", "", Some(&json!({ "lane": "dreamina", "model": "seedream_4.5" }))).unwrap();
-        assert_eq!((picked["id"].as_str(), source), (Some("openai-oauth"), "first"));
     }
 
     #[test]

@@ -1,23 +1,19 @@
-import { type Dispatch, type SetStateAction, useEffect, useRef } from 'react';
+import { type Dispatch, type SetStateAction, useEffect } from 'react';
 import { studioVideoWay, studioWayReworks } from './studio-request-options';
 import {
-  callCapability,
   type laneSpec,
   type MediaKind,
   type MediaLane,
   modelControls,
-  type StudioApi,
   type StudioOptions,
 } from './studio-support';
 
 type LaneSpec = ReturnType<typeof laneSpec>;
 
-// Mirrors the pane's settled route to the runtime as its default for agent `media` calls
-// without overwriting a remembered lane/model when a catalog is pending, failed, or unavailable.
+// Snaps composer options onto the settled model's contract without touching the
+// runtime default (only a completed user-started Studio generation moves defaults.json).
 export function useStudioRouteSync({
-  active,
   activeModel,
-  api,
   kind,
   lane,
   laneId,
@@ -26,9 +22,7 @@ export function useStudioRouteSync({
   setOptions,
   spec,
 }: {
-  active: boolean;
   activeModel: string;
-  api: StudioApi | undefined;
   kind: MediaKind;
   lane: MediaLane | null;
   laneId: string;
@@ -37,20 +31,7 @@ export function useStudioRouteSync({
   setOptions: Dispatch<SetStateAction<StudioOptions>>;
   spec: LaneSpec;
 }) {
-  const pushedDefault = useRef('');
-  // Only a route with a picked lane and model may update the runtime default; an unpicked
-  // stand-in (including a lane-only default with an empty model) never overwrites media/defaults.json.
-  const showsPickedRoute = Boolean(laneId && model && lane?.id === laneId && model === activeModel);
   const showsRemembered = (!laneId && !model) || (lane?.id === laneId && (!model || model === activeModel));
-  useEffect(() => {
-    if (!active || !lane || !activeModel || lanePending || !showsPickedRoute) return;
-    const key = `${kind}|${lane.id}|${activeModel}`;
-    if (pushedDefault.current === key) return;
-    pushedDefault.current = key;
-    void callCapability(api, 'setMediaDefault', [{ kind, lane: lane.id, model: activeModel }]).catch(() => {
-      // A host without the capability keeps the local selection only.
-    });
-  }, [active, activeModel, api, kind, lane, lanePending, showsPickedRoute]);
 
   // Snap options onto the chosen model's contract so its chips show values it takes (a 12s clip carried onto
   // Veo shows 4s). A stand-in shown while the remembered route loads, or after its catalog failed, is not the

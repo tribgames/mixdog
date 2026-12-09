@@ -273,12 +273,16 @@ fn an_asset_name_that_leaves_the_assets_folder_resolves_to_no_file() {
 #[test]
 fn defaults_and_pins_survive_a_new_store_and_a_pin_remembers_its_account() {
     let r = rig();
-    r.store.set_default(&json!({"kind": "image", "lane": " gemini ", "model": "m"})).unwrap();
+    r.store.set_default(&json!({"kind": "image", "lane": " gemini ", "model": "m", "account": "acct-img"})).unwrap();
     r.store.set_pin(&json!({"kind": "video", "lane": "xai", "model": "v", "account": "acct"})).unwrap();
     let fresh = MediaStore::new(r.dir.path(), mixdog_rt::testing::tokens().durability_io);
-    assert_eq!(fresh.get_default(Some(&json!("image"))), json!({"kind": "image", "lane": "gemini", "model": "m"}));
+    assert_eq!(fresh.get_default(Some(&json!("image"))), json!({"kind": "image", "lane": "gemini", "model": "m", "account": "acct-img"}));
+    assert_eq!(fresh.get_pins()["image"], Value::Null);
     assert_eq!(fresh.get_pins()["video"], json!({"kind": "video", "lane": "xai", "model": "v", "account": "acct"}));
+    assert_eq!(fresh.get_default(Some(&json!("video"))), Value::Null);
     assert_eq!(fresh.get_default(Some(&json!("audio"))), Value::Null);
+    r.store.set_default(&json!({"kind": "image", "lane": "xai", "model": "grok-imagine-image"})).unwrap();
+    assert_eq!(r.store.get_default(Some(&json!("image"))), json!({"kind": "image", "lane": "xai", "model": "grok-imagine-image"}));
     assert!(matches!(r.store.set_default(&json!({"kind": "image"})), Err(MediaError::Invalid(m)) if m == "lane is required"));
     assert!(matches!(r.store.set_pin(&json!({"kind": "3d", "lane": "x"})), Err(MediaError::Invalid(m)) if m == "kind must be one of image, video, audio"));
     assert_eq!(MediaError::BoardNotFound.code(), "boardNotFound");

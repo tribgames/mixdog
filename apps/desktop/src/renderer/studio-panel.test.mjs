@@ -152,6 +152,8 @@ function studioApi(calls = []) {
       if (capability === 'readMediaAsset')
         return value({ base64: PIXEL.split(',')[1], mime: 'image/png', variant: args[1]?.variant });
       if (capability === 'cacheMediaThumbnail') return value({ id: args[0], available: true });
+      if (capability === 'getMediaDefault')
+        return value(args[0] === 'image' ? { kind: 'image', lane: 'gemini', model: 'image-model' } : null);
       if (capability === 'setMediaDefault') return value(args[0]);
       throw new Error(`unexpected capability: ${capability}`);
     },

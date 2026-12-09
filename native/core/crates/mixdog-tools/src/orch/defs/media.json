@@ -37,11 +37,11 @@
       },
       "lane": {
         "type": "string",
-        "description": "From list; omit for default. Dreamina only when named or pinned in Settings."
+        "description": "From list; omit for the user's default (if none is set, generate says so and lists available generators)."
       },
       "model": {
         "type": "string",
-        "description": "From list; omit for lane default. Dreamina rework: model from list reworks, source in references/clips."
+        "description": "From list; omit for the user's default (or lane default when lane is named). If no default is set, generate says so and lists available generators. Dreamina rework: model from list reworks, source in references/clips."
       },
       "prompt": {
         "type": "string",

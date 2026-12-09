@@ -214,11 +214,10 @@ export function useMediaGeneration(api: StudioApi | undefined, active: boolean):
   return { lanes, pins, pinsReady, accounts, laneError, pinError, error, save, retry };
 }
 
-/** Every generator for the kind, ChatGPT first (the auto order); a provider
- *  that is not signed in is listed but cannot be chosen. */
+/** Every generator for the kind in catalog order; a provider that is not
+ *  signed in is listed but cannot be chosen. */
 function modelEntries(lanes: MediaLane[], kind: MediaKind): StudioModelEntry[] {
-  const ordered = [...lanes].sort((a, b) => Number(b.id === 'openai-oauth') - Number(a.id === 'openai-oauth'));
-  return ordered.flatMap<StudioModelEntry>((lane) => {
+  return lanes.flatMap<StudioModelEntry>((lane) => {
     const base = { lane: lane.id, laneLabel: providerDisplayName(lane.authProvider), authType: lane.authType };
     if (!lane.authenticated) {
       return lane.supportedKinds?.includes(kind)
@@ -266,7 +265,8 @@ function GeneratorRow({ kind, data }: { kind: MediaKind; data: MediaGenerationDa
       : [];
   const title = mediaKindLabel(kind);
   const canPick = data.lanes !== null && data.pinsReady;
-  let triggerLabel = t('Auto');
+  const autoLabel = t('Auto (last used)');
+  let triggerLabel = autoLabel;
   if (pin) triggerLabel = pinnedLabel || pinnedModel || pinnedLane?.label || pin.lane;
   else if (!data.pinsReady) triggerLabel = data.pinError ? t('Unavailable') : t('Loading…');
   return (
@@ -286,7 +286,16 @@ function GeneratorRow({ kind, data }: { kind: MediaKind; data: MediaGenerationDa
           triggerLabel={triggerLabel}
           suffix={accountLabel}
           rows={accountRow}
-          auto={canPick ? { label: t('Auto'), selected: !pin, onSelect: () => void data.save(kind, null) } : undefined}
+          auto={
+            canPick
+              ? {
+                  label: autoLabel,
+                  description: t('Uses the generator last used.'),
+                  selected: !pin,
+                  onSelect: () => void data.save(kind, null),
+                }
+              : undefined
+          }
           onSelect={(entry) =>
             void data.save(kind, {
               lane: entry.lane,

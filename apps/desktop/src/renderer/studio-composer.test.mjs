@@ -1214,3 +1214,83 @@ test('overflowing prompt marks top/bottom fade edges for touch browsers that hid
   assert.equal(field.getAttribute('data-overflow-top'), 'true');
   assert.equal(field.getAttribute('data-overflow-bottom'), null);
 });
+
+test('Studio Generate is blocked when signed-in lanes exist but no model is chosen yet', async (t) => {
+  const started = [];
+  const lanes = [
+    {
+      id: 'grok-oauth',
+      label: 'Grok Imagine',
+      authType: 'oauth',
+      authProvider: 'grok-oauth',
+      authenticated: true,
+      kinds: ['image'],
+      supportedKinds: ['image'],
+      image: {
+        defaultModel: 'grok-imagine-image',
+        controls: {},
+        models: [{ id: 'grok-imagine-image', label: 'Grok Imagine Image', controls: {} }],
+      },
+      video: null,
+    },
+    {
+      id: 'openai-oauth',
+      label: 'OpenAI Images',
+      authType: 'oauth',
+      authProvider: 'openai-oauth',
+      authenticated: true,
+      kinds: ['image'],
+      supportedKinds: ['image'],
+      image: {
+        defaultModel: 'gpt-image-2',
+        controls: {},
+        models: [{ id: 'gpt-image-2', label: 'GPT Image 2', controls: {} }],
+      },
+      video: null,
+    },
+  ];
+  const api = {
+    invokeCapability: async ({ capability, args = [] }) => {
+      if (capability === 'listMediaLanes') return { value: lanes };
+      if (capability === 'getMediaDefault') return { value: null };
+      if (capability === 'listMediaAssets') return { value: { assets: [], total: 0 } };
+      if (capability === 'listMediaBoards') return { value: { boards: [], total: 0 } };
+      if (capability === 'listMediaJobs') return { value: [] };
+      if (capability === 'startMediaJob') {
+        started.push(args[0]);
+        return { value: { id: 'job-unexpected', status: 'running' } };
+      }
+      return { value: undefined };
+    },
+  };
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  await act(async () => root.render(React.createElement(StudioPane, { api, active: true })));
+  await nextTask();
+
+  const prompt = host.querySelector('.studio-composer textarea');
+  const send = host.querySelector('.studio-composer button.send-button');
+  assert.ok(prompt && send, 'composer prompt and Generate button render');
+  assert.ok(host.textContent.includes('Select model'), 'unset Studio shows Select model rather than a chosen model');
+
+  await act(async () => {
+    setTextValue(prompt, 'a red lantern');
+    prompt.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  assert.equal(send.disabled, true, 'Generate button is disabled while no model is chosen');
+  assert.equal(send.getAttribute('aria-label'), 'Generate · Select model');
+  await act(async () => {
+    send.click();
+    prompt.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  });
+  await nextTask();
+
+  assert.equal(started.length, 0, 'Generate and Enter with no model chosen must not start a job');
+});

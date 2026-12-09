@@ -76,7 +76,7 @@ export function StudioRouteMenu({
   suffix?: string;
   ariaLabel?: string;
   /** A first, model-less choice at the top of the model list. */
-  auto?: { label: string; selected: boolean; onSelect(): void };
+  auto?: { label: string; description?: string; selected: boolean; onSelect(): void };
   onSelect(entry: StudioModelEntry): void;
 }) {
   const field = variant === 'field';

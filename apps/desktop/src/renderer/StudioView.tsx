@@ -255,9 +255,7 @@ function StudioPaneSurface({
   });
 
   useStudioRouteSync({
-    active,
     activeModel,
-    api,
     kind,
     lane,
     laneId,
@@ -612,6 +610,7 @@ function StudioPaneSurface({
   const railTaken = Boolean(railHost) && !railSlot.covered;
 
   const { block, errorNotice, modelEmptyText, selectingNotice, spend, warningNotice } = useStudioPaneNotices({
+    availableCount: available.length,
     balance,
     catalogErrorText,
     catalogSettled,

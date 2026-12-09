@@ -142,6 +142,11 @@ struct Rig {
 fn rig() -> Rig {
     let graph = Arc::new(Graph::default());
     *graph.lanes.lock().unwrap() = lanes();
+    {
+        let mut remembered = graph.remembered.lock().unwrap();
+        remembered.insert("image".into(), json!({"lane": "openai-oauth", "model": "gpt-image-2"}));
+        remembered.insert("video".into(), json!({"lane": "xai", "model": "grok-imagine-video"}));
+    }
     let clock = Arc::new(AtomicI64::new(1_000_000));
     let now = clock.clone();
     let service = MediaToolService::new(graph.clone(), mixdog_rt::testing::tokens().durability_io, Arc::new(|session| format!("source-of-{session}")))
@@ -202,17 +207,11 @@ async fn listing_without_a_kind_shows_the_signed_in_lanes_with_their_default_mod
 #[tokio::test]
 async fn listing_a_kind_names_each_lanes_models_and_what_a_generate_without_a_lane_would_use() {
     let r = rig();
-    let (first, _) = r.run(json!({"action": "list", "kind": "image"})).await;
-    assert_eq!(
-        first["default"],
-        json!({
-            "lane": "openai-oauth",
-            "model": "gpt-image-2",
-            "laneSource": "first",
-            "controls": {"maxReferences": 5, "background": ["auto", "transparent", "opaque"]},
-            "description": "ChatGPT engine"
-        })
-    );
+    r.graph.remembered.lock().unwrap().clear();
+    let (unset, _) = r.run(json!({"action": "list", "kind": "image"})).await;
+    assert!(unset.get("default").is_none(), "with no pin and no last-used model, list must not fabricate a default: {unset}");
+    assert_eq!(unset["lanes"].as_array().map(Vec::len), Some(2));
+
     r.graph.remembered.lock().unwrap().insert("image".into(), json!({"lane": "xai", "model": "grok-imagine-image"}));
     let (body, _) = r.run(json!({"action": "list", "kind": "image"})).await;
     assert_eq!(
@@ -244,8 +243,16 @@ async fn listing_a_kind_names_each_lanes_models_and_what_a_generate_without_a_la
     assert!(pinned.get("remembered").is_none());
     let (video, _) = r.run(json!({"action": "list", "kind": "video"})).await;
     assert_eq!(video["lanes"].as_array().map(Vec::len), Some(1));
-    assert_eq!(video["default"]["lane"], "xai");
-    assert_eq!(video["default"]["controls"]["durationRange"], json!([1, 15]));
+    assert_eq!(
+        (video["default"]["lane"].as_str(), video["default"]["laneSource"].as_str()),
+        (Some("xai"), Some("only")),
+        "when only one signed-in lane supports video, list reports it as laneSource: only"
+    );
+    r.graph.remembered.lock().unwrap().insert("video".into(), json!({"lane": "xai", "model": "grok-imagine-video"}));
+    let (video_set, _) = r.run(json!({"action": "list", "kind": "video"})).await;
+    assert_eq!(video_set["default"]["lane"], "xai");
+    assert_eq!(video_set["default"]["laneSource"], "remembered");
+    assert_eq!(video_set["default"]["controls"]["durationRange"], json!([1, 15]));
     let bad = failed(&r, json!({"action": "list", "kind": "3d"})).await;
     assert_eq!(bad["error"], "kind must be one of image, video, audio");
 }
@@ -320,7 +327,7 @@ async fn a_generate_runs_the_job_waits_for_it_and_copies_the_asset_to_the_path_w
             body["elapsedMs"].clone(),
             body["referenceCount"].clone()
         ),
-        (json!("openai-oauth"), json!("gpt-image-2"), json!("first"), json!("asset-1"), json!(4000), json!(0))
+        (json!("openai-oauth"), json!("gpt-image-2"), json!("remembered"), json!("asset-1"), json!(4000), json!(0))
     );
     assert_eq!(body["options"], json!({}));
     assert_eq!(
@@ -504,24 +511,51 @@ async fn a_start_that_the_graph_refuses_keeps_its_message_and_code() {
 // ---- generate: choosing the lane and model ----
 
 #[tokio::test]
-async fn the_lane_is_the_named_one_else_the_remembered_one_else_the_chatgpt_lane_else_the_first() {
+async fn the_lane_is_the_named_one_else_the_pinned_one_else_the_remembered_one_else_asks_when_unset() {
     let r = rig();
+    r.graph.remembered.lock().unwrap().clear();
     r.job("j1", vec![json!({"id": "j1", "status": "failed", "error": "stop here"})]);
     let rig = &r;
     let run = |args: Value| async move { failed(rig, args).await["error"].as_str().unwrap().to_owned() };
     assert!(run(json!({"action": "generate", "kind": "image", "prompt": "p", "path": "o", "lane": "xai"})).await.contains("xai/grok-imagine-image"));
+
     r.graph.remembered.lock().unwrap().insert("image".into(), json!({"lane": "xai", "model": "grok-imagine-image"}));
     assert!(run(json!({"action": "generate", "kind": "image", "prompt": "p", "path": "o"})).await.contains("xai/grok-imagine-image"), "the remembered lane");
     assert_eq!(r.started().last().unwrap()["lane"], "xai");
+
     r.graph.remembered.lock().unwrap().insert("image".into(), json!({"lane": "xai", "model": "unlisted"}));
     run(json!({"action": "generate", "kind": "image", "prompt": "p", "path": "o"})).await;
     assert_eq!(r.started().last().unwrap()["model"], "grok-imagine-image", "a remembered model counts only while the lane lists it");
+
+    // A remembered lane that is no longer signed in returns a named error (never falls through or overwrites).
+    let before = r.started().len();
     r.graph.remembered.lock().unwrap().insert("image".into(), json!({"lane": "gemini"}));
-    run(json!({"action": "generate", "kind": "image", "prompt": "p", "path": "o"})).await;
-    assert_eq!(r.started().last().unwrap()["lane"], "openai-oauth", "a remembered lane that is not signed in is passed over");
+    let signed_out = failed(&r, json!({"action": "generate", "kind": "image", "prompt": "p", "path": "o"})).await;
+    assert_eq!(signed_out["error"], "The last-used image generator (Google Gemini (gemini)) cannot run now: not signed in.");
+    assert!(signed_out.get("lanes").is_none(), "signed-out last-used error does not ask for a replacement");
+    assert_eq!(r.started().len(), before, "must not start a generation when the remembered lane is signed out");
+
+    // Nothing set with 2+ signed-in image lanes -> ask-first coded refusal with short lane list.
     r.graph.remembered.lock().unwrap().clear();
-    run(json!({"action": "generate", "kind": "video", "prompt": "p", "path": "o"})).await;
-    assert_eq!(r.started().last().unwrap()["lane"], "xai", "the only lane with video");
+    let needs = failed(&r, json!({"action": "generate", "kind": "image", "prompt": "p", "path": "o"})).await;
+    assert_eq!(needs["code"], json!("MEDIA_DEFAULT_NOT_SET"));
+    let msg = needs["error"].as_str().unwrap();
+    assert!(msg.contains("Ask the user") && msg.contains("ask_user") && msg.contains("then call again with the chosen"), "{msg}");
+    assert_eq!(r.started().len(), before, "must not start a generation when default is unset");
+    assert_eq!(
+        needs["lanes"],
+        json!([
+            {"id": "openai-oauth", "label": "OpenAI Images", "defaultModel": "gpt-image-2"},
+            {"id": "xai", "label": "Grok Imagine", "defaultModel": "grok-imagine-image"},
+        ]),
+        "short lane list carries id, label, and defaultModel only in catalog order"
+    );
+
+    // Nothing set for video with only one signed-in lane (xai) -> uses that sole lane directly.
+    let (vid_only, is_error) = r.run(json!({"action": "generate", "kind": "video", "prompt": "p", "path": "o", "wait": false})).await;
+    assert!(!is_error, "{vid_only}");
+    assert_eq!((vid_only["lane"].as_str(), vid_only["laneSource"].as_str()), (Some("xai"), Some("only")));
+    assert_eq!(r.started().len(), before + 1);
 }
 
 #[tokio::test]
@@ -560,16 +594,29 @@ async fn a_pinned_default_applies_unless_the_call_names_a_lane_or_model_and_a_pi
     assert_eq!(body["laneSource"], "pinned");
     r.graph.pins.lock().unwrap().insert("image".into(), json!({"lane": "gemini"}));
     let refused = failed(&r, json!({"action": "generate", "kind": "image", "prompt": "p", "path": "o"})).await;
-    assert!(refused["error"].as_str().unwrap().contains("lane \"gemini\" is not signed in"), "a pin never falls back to another lane");
+    assert_eq!(
+        refused["error"],
+        "The Settings default for image (Google Gemini (gemini)) cannot run now: not signed in.",
+        "a signed-out pin names the Settings default and never falls back"
+    );
+    r.graph.pins.lock().unwrap().insert("image".into(), json!({"lane": "xai", "model": "grok-imagine-image"}));
+    r.graph.lanes.lock().unwrap()[1]["kinds"] = json!([]);
+    r.graph.lanes.lock().unwrap()[1]["catalogError"] = json!("Token expired");
+    r.graph.lanes.lock().unwrap()[1]["catalogErrorCode"] = json!("AUTH_EXPIRED");
+    let broken_pin = failed(&r, json!({"action": "generate", "kind": "image", "prompt": "p", "path": "o"})).await;
+    assert_eq!(
+        broken_pin["error"],
+        "The Settings default for image (Grok Imagine (xai/grok-imagine-image)) cannot run now: its model list could not be loaded (Token expired)."
+    );
+    assert_eq!(broken_pin["code"], json!("AUTH_EXPIRED"));
 }
 
 #[tokio::test]
 async fn model_only_call_prefers_pinned_lane_or_unique_lane_and_refuses_ambiguity() {
     let r = rig();
     r.graph.pins.lock().unwrap().insert("image".into(), json!({"lane": "openai-oauth"}));
-    r.graph.remembered.lock().unwrap().insert("image".into(), json!({"lane": "xai", "model": "grok-imagine-image"}));
 
-    // Pin = openai-oauth, last-used = xai: model-only for gpt-image-2 must run on openai-oauth.
+    // Saved default = openai-oauth: model-only for gpt-image-2 must run on openai-oauth.
     let (pinned_model, is_error) =
         r.run(json!({"action": "generate", "kind": "image", "model": "gpt-image-2", "prompt": "p", "path": "o", "wait": false})).await;
     assert!(!is_error, "{pinned_model}");
@@ -581,7 +628,7 @@ async fn model_only_call_prefers_pinned_lane_or_unique_lane_and_refuses_ambiguit
     assert!(!is_error, "{unique_model}");
     assert_eq!((unique_model["lane"].as_str(), unique_model["laneSource"].as_str()), (Some("xai"), Some("requested")));
 
-    // Model present on two signed-in lanes (neither pinned) -> refused listing each lane/model pair.
+    // Model present on two signed-in lanes (neither pinned nor remembered) -> refused listing each lane/model pair.
     r.graph.lanes.lock().unwrap().push(json!({
         "id": "openrouter", "label": "OpenRouter", "authType": "api-key", "authenticated": true, "kinds": ["image"],
         "image": {"defaultModel": "shared-model", "models": [{"id": "shared-model", "label": "Shared", "controls": {}}]}, "video": null
@@ -589,6 +636,30 @@ async fn model_only_call_prefers_pinned_lane_or_unique_lane_and_refuses_ambiguit
     r.graph.lanes.lock().unwrap()[1]["image"]["models"].as_array_mut().unwrap().push(json!({"id": "shared-model", "label": "Shared", "controls": {}}));
     let ambiguous = failed(&r, json!({"action": "generate", "kind": "image", "model": "shared-model", "prompt": "p", "path": "o"})).await;
     assert_eq!(ambiguous["available"], json!(["xai/shared-model", "openrouter/shared-model"]));
+
+    // Model-only prefers the last-used (remembered) lane when no pin covers it.
+    r.graph.pins.lock().unwrap().clear();
+    r.graph.remembered.lock().unwrap().insert("image".into(), json!({"lane": "xai", "model": "grok-imagine-image"}));
+    let (rem_model, is_error) =
+        r.run(json!({"action": "generate", "kind": "image", "model": "shared-model", "prompt": "p", "path": "o", "wait": false})).await;
+    assert!(!is_error, "{rem_model}");
+    assert_eq!((rem_model["lane"].as_str(), rem_model["laneSource"].as_str()), (Some("xai"), Some("remembered")));
+
+    // Dreamina is excluded from non-pinned/non-remembered model-only resolution (no false ambiguity).
+    r.graph.remembered.lock().unwrap().clear();
+    r.graph.lanes.lock().unwrap().push(json!({
+        "id": "dreamina", "label": "Dreamina", "authType": "connector", "authenticated": true, "kinds": ["image"],
+        "image": {"defaultModel": "seedream_4.5", "models": [
+            {"id": "seedream_4.5", "label": "Seedream 4.5", "controls": {}},
+            {"id": "grok-imagine-image", "label": "Overlap", "controls": {}}
+        ]}, "video": null
+    }));
+    let (not_ambiguous, is_error) =
+        r.run(json!({"action": "generate", "kind": "image", "model": "grok-imagine-image", "prompt": "p", "path": "o", "wait": false})).await;
+    assert!(!is_error, "{not_ambiguous}");
+    assert_eq!((not_ambiguous["lane"].as_str(), not_ambiguous["laneSource"].as_str()), (Some("xai"), Some("requested")));
+    let dreamina_only = failed(&r, json!({"action": "generate", "kind": "image", "model": "seedream_4.5", "prompt": "p", "path": "o"})).await;
+    assert!(dreamina_only["error"].as_str().unwrap().contains("not available for image"), "{dreamina_only}");
 }
 
 // ---- generate: the options ----
@@ -1014,7 +1085,7 @@ async fn an_edit_runs_on_a_model_that_makes_it_and_reports_what_ran() {
     );
     assert_eq!(
         (body["lane"].clone(), body["model"].clone(), body["options"].clone(), body["laneSource"].clone()),
-        (json!("studio-x"), json!("img-upscaler"), json!({"resolution": "2K"}), json!("first")),
+        (json!("studio-x"), json!("img-upscaler"), json!({"resolution": "2K"}), json!("only")),
         "the reply names what the start ran, not what was asked"
     );
     for (args, error) in [
@@ -1024,6 +1095,65 @@ async fn an_edit_runs_on_a_model_that_makes_it_and_reports_what_ran() {
         assert_eq!(failed(&r, with(json!({"action": "generate", "edit": edit.clone()}), args)).await["error"], error);
     }
     assert_eq!(r.started().len(), 1);
+}
+
+#[tokio::test]
+async fn edit_with_nothing_set_uses_sole_capable_lane_or_asks_and_fails_closed_unattended() {
+    let r = rig();
+    r.graph.remembered.lock().unwrap().clear();
+    r.graph.lanes.lock().unwrap().push(studio_lane());
+    r.graph.lanes.lock().unwrap().push(json!({
+        "id": "studio-y", "label": "Studio Y", "authType": "api-key", "authenticated": true, "kinds": ["image"],
+        "image": {"defaultModel": "img-y", "models": [{"id": "img-y", "label": "Img Y", "controls": {}, "edits": {"upscale": {"resolutions": ["2K"]}}}]},
+        "video": null
+    }));
+    r.graph.assets.lock().unwrap().insert("src-1".into(), json!({"id": "src-1", "kind": "image", "prompt": "a red fox"}));
+    let edit = json!({"id": "upscale", "assetId": "src-1", "resolution": "2K"});
+
+    // With two edit-capable lanes and nothing set: interactive refuses with ask-first short list (no code-order pick).
+    let ask = failed(&r, json!({"action": "generate", "wait": false, "edit": edit.clone()})).await;
+    assert_eq!(ask["code"], json!("MEDIA_DEFAULT_NOT_SET"));
+    assert!(ask["error"].as_str().unwrap().contains("Ask the user"), "{ask}");
+    assert_eq!(
+        ask["lanes"],
+        json!([
+            {"id": "studio-x", "label": "Studio X", "defaultModel": "img"},
+            {"id": "studio-y", "label": "Studio Y", "defaultModel": "img-y"},
+        ])
+    );
+    assert!(r.started().is_empty(), "edit with nothing set must not silently pick a lane");
+
+    // Unattended fails closed naming Settings without listing lanes.
+    let unattended = MediaToolService::new(r.graph.clone(), mixdog_rt::testing::tokens().durability_io, Arc::new(|_| "schedule".into()))
+        .with_timing(Arc::new(|| 1_000_000), Duration::from_millis(1))
+        .with_can_ask(|_| async { false })
+        .with_attended(|_| async { false });
+    let env = unattended.execute(&json!({"action": "generate", "wait": false, "edit": edit.clone()}), r.dir.path(), "sched_1", &CancellationToken::new()).await;
+    assert_eq!(env["isError"], json!(true), "{env}");
+    let err: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(err["code"], json!("MEDIA_DEFAULT_NOT_SET"));
+    assert!(err["error"].as_str().unwrap().contains("Settings › Media generation"), "{err}");
+    assert!(err.get("lanes").is_none());
+    assert!(r.started().is_empty());
+
+    // When last-used can make the edit, it runs on that lane with laneSource: remembered.
+    r.graph.remembered.lock().unwrap().insert("image".into(), json!({"lane": "studio-y", "model": "img-y"}));
+    let (body, is_error) = r.run(json!({"action": "generate", "wait": false, "edit": edit})).await;
+    assert!(!is_error, "{body}");
+    assert_eq!((body["lane"].as_str(), body["model"].as_str(), body["laneSource"].as_str()), (Some("studio-y"), Some("img-y"), Some("remembered")));
+
+    // A pinned generator that makes no such edit does not run it: the lanes that do are offered instead.
+    r.graph.lanes.lock().unwrap().push(json!({
+        "id": "studio-z", "label": "Studio Z", "authType": "api-key", "authenticated": true, "kinds": ["image"],
+        "image": {"defaultModel": "img-z", "models": [{"id": "img-z", "label": "Img Z", "controls": {}}]},
+        "video": null
+    }));
+    r.graph.pins.lock().unwrap().insert("image".into(), json!({"lane": "studio-z", "model": "img-z"}));
+    let before = r.started().len();
+    let ask = failed(&r, json!({"action": "generate", "wait": false, "edit": {"id": "upscale", "assetId": "src-1", "resolution": "2K"}})).await;
+    assert_eq!(ask["code"], json!("MEDIA_DEFAULT_NOT_SET"), "{ask}");
+    assert_eq!(ask["lanes"].as_array().map(Vec::len), Some(2), "{ask}");
+    assert_eq!(r.started().len(), before, "nothing starts on the pinned model that cannot make the edit");
 }
 
 #[tokio::test]
@@ -1272,7 +1402,7 @@ async fn agent_generate_leaves_studio_defaults_alone_and_empty_area_mask_tells_a
     let graph = Arc::new(StudioGraph { jobs: jobs.clone(), store: store.clone(), accounts: None, dreamina: None });
     let service = MediaToolService::new(graph, io, Arc::new(|_| "lead".into())).with_timing(Arc::new(|| 1_000_000), Duration::from_millis(5));
 
-    // Agent generate on xai must not overwrite Studio's remembered default (openai-oauth/gpt-image-2).
+    // Agent generate on xai updates the per-kind last-used model so Studio and Auto follow it.
     let env = service
         .execute(
             &json!({ "action": "generate", "kind": "image", "lane": "xai", "model": "grok-imagine-image", "prompt": "a lamp" }),
@@ -1286,8 +1416,8 @@ async fn agent_generate_leaves_studio_defaults_alone_and_empty_area_mask_tells_a
     let asset_id = generated["assetId"].as_str().unwrap().to_owned();
     assert_eq!(
         store.get_default(Some(&json!("image"))),
-        json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2" }),
-        "agent media generate must never overwrite Studio's defaults.json"
+        json!({ "kind": "image", "lane": "xai", "model": "grok-imagine-image" }),
+        "a completed agent media generate updates last-used in defaults.json"
     );
 
     // An area edit with an all-transparent mask explains what is wrong with the mask to the agent,
@@ -1328,6 +1458,239 @@ async fn agent_generate_leaves_studio_defaults_alone_and_empty_area_mask_tells_a
         .unwrap_err();
     assert_eq!(studio_err.code.as_deref(), Some("MEDIA_EDIT_INVALID"));
     assert_eq!(studio_err.message, edits::STUDIO_EMPTY_MASK_ERROR);
+}
+
+#[tokio::test]
+async fn auto_last_used_pin_unset_ask_and_unattended_end_to_end_for_image_and_video() {
+    use mixdog_services::media::{GeneratedMedia, GenerationRequest, MediaGenerator, MediaJobs, MediaStore, ResolvedMedia, StudioGraph};
+
+    struct ToggleGen {
+        lanes: Mutex<Value>,
+        fail: Mutex<bool>,
+    }
+
+    #[async_trait]
+    impl MediaGenerator for ToggleGen {
+        async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+            Ok(ResolvedMedia {
+                kind: kind.into(),
+                lane: lane.into(),
+                model: model.into(),
+                max_references: 4,
+                request_model: None,
+                controls: json!({ "aspectRatio": ["1:1"] }),
+            })
+        }
+        async fn generate(&self, request: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+            if *self.fail.lock().unwrap() {
+                return Err(MediaFailure::new("upstream failed", "UPSTREAM"));
+            }
+            let (bytes, mime) = if request.resolved.kind == "video" {
+                (b"\x00\x00\x00\x18ftypmp42".to_vec(), "video/mp4")
+            } else {
+                (b"\x89PNG\r\n\x1a\nPNG".to_vec(), "image/png")
+            };
+            Ok(GeneratedMedia::single(bytes, mime, None, None, None))
+        }
+        async fn lanes(&self) -> Value {
+            self.lanes.lock().unwrap().clone()
+        }
+    }
+
+    async fn wait_job(jobs: &MediaJobs, id: &str) -> Value {
+        let mut rx = jobs.subscribe();
+        loop {
+            if let Some(snap) = jobs.get(id)
+                && !matches!(snap["status"].as_str(), Some("running" | "queued"))
+            {
+                return snap;
+            }
+            let _ = rx.recv().await;
+        }
+    }
+
+    let data_dir = tempfile::tempdir().unwrap();
+    let project_dir = tempfile::tempdir().unwrap();
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let store = Arc::new(MediaStore::new(data_dir.path(), io));
+
+    // Catalog order puts grok-oauth ahead of openai-oauth and dreamina (no ChatGPT-first privilege).
+    let catalog = Value::Array(vec![
+        json!({
+            "id": "grok-oauth", "label": "Grok Imagine", "authType": "oauth", "authenticated": true, "kinds": ["image", "video"],
+            "image": {"defaultModel": "grok-imagine-image", "models": [{"id": "grok-imagine-image", "label": "Grok Imagine Image", "controls": {}}]},
+            "video": {"defaultModel": "grok-imagine-video", "models": [{"id": "grok-imagine-video", "label": "Grok Imagine Video", "controls": {}}]}
+        }),
+        json!({
+            "id": "openai-oauth", "label": "OpenAI Images", "authType": "oauth", "authenticated": true, "kinds": ["image"],
+            "image": {"defaultModel": "gpt-image-2", "models": [{"id": "gpt-image-2", "label": "GPT Image 2", "controls": {"maxReferences": 4}}]}
+        }),
+        json!({
+            "id": "dreamina", "label": "Dreamina", "authType": "connector", "authenticated": true, "kinds": ["image", "video"],
+            "image": {"defaultModel": "seedream_4.5", "models": [
+                {"id": "seedream_4.5", "label": "Seedream 4.5", "controls": {"aspectRatio": ["1:1"]}},
+                {"id": "jm_image_model_gg_bp_3", "label": "Nano Banana 3", "controls": {"aspectRatio": ["1:1"]}}
+            ]},
+            "video": {"defaultModel": "seedance-2", "models": [
+                {"id": "seedance-2", "label": "Seedance 2.0", "controls": {}},
+                {"id": "seedance-2-mini", "label": "Seedance 2.0 Mini", "controls": {}}
+            ]}
+        }),
+    ]);
+    let generator = Arc::new(ToggleGen { lanes: Mutex::new(catalog), fail: Mutex::new(false) });
+    let jobs = MediaJobs::new(store.clone(), generator.clone(), Some(4));
+    let graph = Arc::new(StudioGraph { jobs: jobs.clone(), store: store.clone(), accounts: None, dreamina: None });
+    let interactive = MediaToolService::new(graph.clone(), io, Arc::new(|_| "lead".into()))
+        .with_timing(Arc::new(|| 1_000_000), Duration::from_millis(5))
+        .with_can_ask(|_| async { true });
+    let unattended = MediaToolService::new(graph, io, Arc::new(|_| "schedule".into()))
+        .with_timing(Arc::new(|| 1_000_000), Duration::from_millis(5))
+        .with_can_ask(|_| async { false })
+        .with_attended(|_| async { false });
+
+    // 1. Nothing set -> interactive omitted-model generate refuses with coded ask-first and short lane list in catalog order.
+    for kind in ["image", "video"] {
+        let env = interactive.execute(&json!({ "action": "generate", "kind": kind, "prompt": "p" }), project_dir.path(), "sess_1", &CancellationToken::new()).await;
+        assert_eq!(env["isError"], json!(true), "{env}");
+        let body: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!((body["ok"].clone(), body["code"].clone()), (json!(false), json!("MEDIA_DEFAULT_NOT_SET")));
+        let msg = body["error"].as_str().unwrap();
+        assert!(msg.contains("Ask the user") && msg.contains("ask_user") && msg.contains("more than four"), "must use ask-first form: {body}");
+        let expected_lanes = if kind == "image" {
+            json!([
+                {"id": "grok-oauth", "label": "Grok Imagine", "defaultModel": "grok-imagine-image"},
+                {"id": "openai-oauth", "label": "OpenAI Images", "defaultModel": "gpt-image-2"},
+                {"id": "dreamina", "label": "Dreamina", "defaultModel": "seedream_4.5"},
+            ])
+        } else {
+            json!([
+                {"id": "grok-oauth", "label": "Grok Imagine", "defaultModel": "grok-imagine-video"},
+                {"id": "dreamina", "label": "Dreamina", "defaultModel": "seedance-2"},
+            ])
+        };
+        assert_eq!(body["lanes"], expected_lanes, "short choice list carries id, label, and defaultModel only");
+        assert!(jobs.list().is_empty(), "must not start a job when default is unset");
+
+        // Unattended with nothing set -> clear error naming Settings › Media generation and reporting back, never listing generators.
+        let env = unattended.execute(&json!({ "action": "generate", "kind": kind, "prompt": "p" }), project_dir.path(), "sched_1", &CancellationToken::new()).await;
+        assert_eq!(env["isError"], json!(true), "{env}");
+        let err: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(err["code"], "MEDIA_DEFAULT_NOT_SET");
+        let err_msg = err["error"].as_str().unwrap();
+        assert!(err_msg.contains("Settings › Media generation") && err_msg.contains("delegated agent"), "{err}");
+        assert!(!err_msg.contains("pass lane"), "unattended error must not suggest passing lane/model: {err}");
+        assert!(err.get("lanes").is_none(), "unattended error must not attach generators to pick from: {err}");
+        assert!(jobs.list().is_empty(), "unattended must not start a job when default is unset");
+    }
+
+    // 2. User picks a generator and generates once -> next omitted-model call uses it and Studio hydrates it.
+    let env = interactive
+        .execute(
+            &json!({ "action": "generate", "kind": "image", "lane": "dreamina", "model": "jm_image_model_gg_bp_3", "prompt": "first" }),
+            project_dir.path(),
+            "sess_1",
+            &CancellationToken::new(),
+        )
+        .await;
+    assert_ne!(env["isError"], json!(true), "{env}");
+    assert_eq!(store.get_default(Some(&json!("image"))), json!({ "kind": "image", "lane": "dreamina", "model": "jm_image_model_gg_bp_3" }));
+    assert_eq!(store.get_pins()["image"], Value::Null, "generation records last-used, not a Settings pin");
+
+    // An unattended generation with an explicit lane/model runs without overwriting last-used.
+    let env = unattended
+        .execute(
+            &json!({ "action": "generate", "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2", "prompt": "scheduled explicit" }),
+            project_dir.path(),
+            "sched_1",
+            &CancellationToken::new(),
+        )
+        .await;
+    assert_ne!(env["isError"], json!(true), "{env}");
+    assert_eq!(
+        store.get_default(Some(&json!("image"))),
+        json!({ "kind": "image", "lane": "dreamina", "model": "jm_image_model_gg_bp_3" }),
+        "unattended generation must never record last-used"
+    );
+
+    let env = interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "second" }), project_dir.path(), "sess_1", &CancellationToken::new()).await;
+    assert_ne!(env["isError"], json!(true), "{env}");
+    let reply: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("dreamina"), Some("jm_image_model_gg_bp_3"), Some("remembered")));
+
+    // 3. Studio generation with X -> Auto resolves X and Studio/get_default shows X (image and video).
+    let img_job = jobs.start(&json!({ "kind": "image", "lane": "grok-oauth", "model": "grok-imagine-image", "prompt": "lantern" })).await.unwrap();
+    assert_eq!(wait_job(&jobs, img_job["id"].as_str().unwrap()).await["status"], "done");
+    assert_eq!(store.get_default(Some(&json!("image"))), json!({ "kind": "image", "lane": "grok-oauth", "model": "grok-imagine-image" }));
+    let env = interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "fox" }), project_dir.path(), "sess_2", &CancellationToken::new()).await;
+    let reply: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("grok-oauth"), Some("grok-imagine-image"), Some("remembered")));
+
+    let vid_job = jobs.start(&json!({ "kind": "video", "lane": "dreamina", "model": "seedance-2-mini", "prompt": "waves" })).await.unwrap();
+    assert_eq!(wait_job(&jobs, vid_job["id"].as_str().unwrap()).await["status"], "done");
+    assert_eq!(store.get_default(Some(&json!("video"))), json!({ "kind": "video", "lane": "dreamina", "model": "seedance-2-mini" }));
+    let env = interactive.execute(&json!({ "action": "generate", "kind": "video", "prompt": "clouds" }), project_dir.path(), "sess_2", &CancellationToken::new()).await;
+    let reply: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("dreamina"), Some("seedance-2-mini"), Some("remembered")));
+
+    // 4. Agent media generation with Y -> Auto resolves Y and Studio/get_default shows Y (image and video).
+    let env = interactive
+        .execute(&json!({ "action": "generate", "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2", "prompt": "cup" }), project_dir.path(), "sess_3", &CancellationToken::new())
+        .await;
+    assert_ne!(env["isError"], json!(true), "{env}");
+    assert_eq!(store.get_default(Some(&json!("image"))), json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2" }));
+    let env = interactive
+        .execute(&json!({ "action": "generate", "kind": "video", "lane": "grok-oauth", "model": "grok-imagine-video", "prompt": "rain" }), project_dir.path(), "sess_3", &CancellationToken::new())
+        .await;
+    assert_ne!(env["isError"], json!(true), "{env}");
+    assert_eq!(store.get_default(Some(&json!("video"))), json!({ "kind": "video", "lane": "grok-oauth", "model": "grok-imagine-video" }));
+
+    // 5. Explicit pin P -> omitted-model call uses P while generations with X leave the pin fixed and still update last-used underneath.
+    store.set_pin(&json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2", "account": "" })).unwrap();
+    let img_job = jobs.start(&json!({ "kind": "image", "lane": "dreamina", "model": "jm_image_model_gg_bp_3", "prompt": "under pin" })).await.unwrap();
+    assert_eq!(wait_job(&jobs, img_job["id"].as_str().unwrap()).await["status"], "done");
+    assert_eq!(store.get_pins()["image"], json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2", "account": "" }), "pin stays fixed");
+    assert_eq!(store.get_default(Some(&json!("image"))), json!({ "kind": "image", "lane": "dreamina", "model": "jm_image_model_gg_bp_3" }), "last-used updates underneath");
+    let env = interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "uses pin" }), project_dir.path(), "sess_4", &CancellationToken::new()).await;
+    let reply: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("openai-oauth"), Some("gpt-image-2"), Some("pinned")));
+
+    // Returning Settings to Auto resumes using last-used (Dreamina Nano Banana 3).
+    store.set_pin(&json!({ "kind": "image", "lane": "" })).unwrap();
+    let env = interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "back to auto" }), project_dir.path(), "sess_4", &CancellationToken::new()).await;
+    let reply: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("dreamina"), Some("jm_image_model_gg_bp_3"), Some("remembered")));
+
+    // 6. Failed generation records nothing.
+    *generator.fail.lock().unwrap() = true;
+    let failed_job = jobs.start(&json!({ "kind": "image", "lane": "grok-oauth", "model": "grok-imagine-image", "prompt": "broken" })).await.unwrap();
+    assert_eq!(wait_job(&jobs, failed_job["id"].as_str().unwrap()).await["status"], "failed");
+    assert_eq!(store.get_default(Some(&json!("image"))), json!({ "kind": "image", "lane": "dreamina", "model": "jm_image_model_gg_bp_3" }));
+
+    // 7. Signing out of the last-used lane names the generator and reason without asking for or overwriting a replacement.
+    *generator.fail.lock().unwrap() = false;
+    generator.lanes.lock().unwrap()[2]["authenticated"] = json!(false);
+    generator.lanes.lock().unwrap()[2]["kinds"] = json!([]);
+    let env = interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "signed out last-used" }), project_dir.path(), "sess_5", &CancellationToken::new()).await;
+    assert_eq!(env["isError"], json!(true), "{env}");
+    let signed_out: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(signed_out["error"], "The last-used image generator (Dreamina (dreamina/jm_image_model_gg_bp_3)) cannot run now: not signed in.");
+    assert!(signed_out.get("lanes").is_none());
+    assert_eq!(store.get_default(Some(&json!("image"))), json!({ "kind": "image", "lane": "dreamina", "model": "jm_image_model_gg_bp_3" }));
+
+    // 8. Transient catalog failure on the last-used lane names the generator and error without overwriting last-used.
+    generator.lanes.lock().unwrap()[2]["authenticated"] = json!(true);
+    generator.lanes.lock().unwrap()[2]["catalogError"] = json!("Token expired");
+    generator.lanes.lock().unwrap()[2]["catalogErrorCode"] = json!("AUTH_EXPIRED");
+    let env = interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "catalog failed last-used" }), project_dir.path(), "sess_6", &CancellationToken::new()).await;
+    assert_eq!(env["isError"], json!(true), "{env}");
+    let broken: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        broken["error"],
+        "The last-used image generator (Dreamina (dreamina/jm_image_model_gg_bp_3)) cannot run now: its model list could not be loaded (Token expired)."
+    );
+    assert_eq!(broken["code"], json!("AUTH_EXPIRED"));
+    assert!(broken.get("lanes").is_none());
+    assert_eq!(store.get_default(Some(&json!("image"))), json!({ "kind": "image", "lane": "dreamina", "model": "jm_image_model_gg_bp_3" }));
 }
 
 #[tokio::test]

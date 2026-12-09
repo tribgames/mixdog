@@ -200,7 +200,7 @@ export function useStudioLaneChoice({
     [kind, laneId, lanes]
   );
   const lane = useMemo(
-    () => available.find((entry) => entry.id === laneId) || available[0] || null,
+    () => (laneId ? available.find((entry) => entry.id === laneId) || null : null),
     [available, laneId]
   );
   const spec = laneSpec(lane, kind);

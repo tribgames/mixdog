@@ -95,6 +95,40 @@ impl ThreadCallers {
             _ => CallerScope::Agent { agent_id: run.agent_id, unattended: true },
         }
     }
+
+    /// Whether a live user can answer `ask_user` in `thread`: the session has an approval surface
+    /// (`user_available`, the same check `ask_user` runs), is not Mixy's hidden heartbeat, and is
+    /// neither an unattended schedule/webhook run nor a headless/delegated worker (`owner: "agent"`
+    /// removes `ask_user` via `AGENT_DENIED_TOOLS`). Human chats, room members, and attended bot
+    /// homes can ask.
+    pub async fn can_ask_user(&self, thread: &ThreadId) -> bool {
+        if !self.user_available(thread).await || self.is_heartbeat(thread).await {
+            return false;
+        }
+        !matches!(self.scope(thread).await, CallerScope::Headless | CallerScope::Agent { unattended: true, .. })
+    }
+
+    /// Whether a user is behind `thread`'s work: it can ask them itself, or it is a worker
+    /// delegated, at any depth, under a session that can.
+    pub async fn user_attends(&self, thread: &ThreadId) -> bool {
+        let mut current = thread.clone();
+        // Records come from disk: a parent chain that loops ends the walk.
+        let mut walked: Vec<String> = Vec::new();
+        loop {
+            if self.can_ask_user(&current).await {
+                return true;
+            }
+            let Ok(Some(header)) = self.header(&current).await else {
+                return false;
+            };
+            let parent = text(&header, "parentSessionId").to_owned();
+            if parent.is_empty() || parent == current.as_str() || walked.contains(&parent) {
+                return false;
+            }
+            walked.push(current.as_str().to_owned());
+            current = ThreadId::from(parent.as_str());
+        }
+    }
 }
 
 #[async_trait]

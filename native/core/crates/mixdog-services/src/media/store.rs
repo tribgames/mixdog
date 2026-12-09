@@ -876,7 +876,7 @@ impl MediaStore {
         Ok(json!({"ids": moved, "boardId": target}))
     }
 
-    // ---- Remembered selection and user pins (`defaults.json`).
+    // ---- Last-used selection and user pins (`defaults.json`).
 
     #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
     fn read_defaults(&self) -> Map<String, Value> {
@@ -905,7 +905,15 @@ impl MediaStore {
         let all = self.read_defaults();
         let row = all.get(&key);
         let lane = text_of(row.and_then(|r| r.get("lane")));
-        if lane.is_empty() { Value::Null } else { json!({"kind": key, "lane": lane, "model": text_of(row.and_then(|r| r.get("model")))}) }
+        if lane.is_empty() {
+            return Value::Null;
+        }
+        let mut out = json!({"kind": key, "lane": lane, "model": text_of(row.and_then(|r| r.get("model")))});
+        let account = text_of(row.and_then(|r| r.get("account")));
+        if !account.is_empty() {
+            out["account"] = json!(account);
+        }
+        out
     }
 
     pub fn set_default(&self, p: &Value) -> Result<Value, MediaError> {
@@ -915,11 +923,20 @@ impl MediaStore {
             return Err(invalid("lane is required"));
         }
         let model = text_of(p.get("model"));
+        let account = text_of(p.get("account"));
         let _guard = self.lock.lock().unwrap();
         let mut all = self.read_defaults();
-        all.insert(key.clone(), json!({"lane": lane, "model": model, "updatedAt": now_ms()}));
+        let mut stored = json!({"lane": lane, "model": model, "updatedAt": now_ms()});
+        if !account.is_empty() {
+            stored["account"] = json!(account);
+        }
+        all.insert(key.clone(), stored);
         self.write_defaults(all)?;
-        Ok(json!({"kind": key, "lane": lane, "model": model}))
+        let mut out = json!({"kind": key, "lane": lane, "model": model});
+        if !account.is_empty() {
+            out["account"] = json!(account);
+        }
+        Ok(out)
     }
 
     fn pin_of(&self, key: &str) -> Value {

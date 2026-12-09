@@ -47,21 +47,14 @@ export function useStudioDraft(active: boolean, api?: StudioApi) {
   const kind = route.kind;
   const laneId = route.routes[kind]?.laneId ?? '';
   const model = route.routes[kind]?.model ?? '';
-  const routesRef = useRef(route.routes);
-  routesRef.current = route.routes;
   const hydratedDefaultsForApi = useRef<StudioApi | null>(null);
+  const lastCoreDefaults = useRef<Partial<Record<MediaKind, StudioKindRoute>>>({});
   useEffect(() => {
-    if (!active || !api || hydratedDefaultsForApi.current === api) return;
-    const missingKinds = MEDIA_KINDS.filter(
-      (entry) => !routesRef.current[entry]?.laneId && !routesRef.current[entry]?.model
-    );
-    if (!missingKinds.length) {
-      hydratedDefaultsForApi.current = api;
-      return;
-    }
+    if (!active || !api) return;
+    const firstHydration = hydratedDefaultsForApi.current !== api;
     let cancelled = false;
     void Promise.all(
-      missingKinds.map(async (entry) => {
+      MEDIA_KINDS.map(async (entry) => {
         try {
           const value = await callCapability(api, 'getMediaDefault', [entry]);
           const raw = record(value);
@@ -75,13 +68,22 @@ export function useStudioDraft(active: boolean, api?: StudioApi) {
     ).then((results) => {
       if (cancelled) return;
       hydratedDefaultsForApi.current = api;
-      const recovered = results.filter((item): item is readonly [MediaKind, StudioKindRoute] => item !== null);
-      if (!recovered.length) return;
+      const updates: Array<readonly [MediaKind, StudioKindRoute]> = [];
+      for (const item of results) {
+        if (!item) continue;
+        const [entry, saved] = item;
+        const prev = lastCoreDefaults.current[entry];
+        const changed = !prev || prev.laneId !== saved.laneId || prev.model !== saved.model;
+        lastCoreDefaults.current[entry] = saved;
+        if (firstHydration || changed) updates.push([entry, saved]);
+      }
+      if (!updates.length) return;
       setRoute((current) => {
         let changed = false;
         const nextRoutes = { ...current.routes };
-        for (const [entry, saved] of recovered) {
-          if (!nextRoutes[entry]?.laneId && !nextRoutes[entry]?.model) {
+        for (const [entry, saved] of updates) {
+          const existing = nextRoutes[entry];
+          if (existing?.laneId !== saved.laneId || existing?.model !== saved.model) {
             nextRoutes[entry] = saved;
             changed = true;
           }

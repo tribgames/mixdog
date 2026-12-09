@@ -141,17 +141,18 @@ test('the model sheet lists Auto first, groups by provider, and mutes a provider
   try {
     assert.deepEqual(
       ['image', 'video'].map((kind) => trigger(kind).textContent),
-      ['Auto', 'Auto']
+      ['Auto (last used)', 'Auto (last used)']
     );
     await click(trigger('image'));
     assert.ok(sheetRow('Model'), 'model row');
     assert.equal(sheetRow('Account'), undefined, 'no account row while the generator is Auto');
     await click(sheetRow('Model'));
     const rows = optionRows();
-    assert.equal(name(rows[0]), 'Auto');
+    assert.equal(name(rows[0]), 'Auto (last used)');
+    assert.match(rows[0].textContent, /Uses the generator last used\./);
     assert.equal(rows[0].getAttribute('aria-checked'), 'true');
     const labels = rows.map(name);
-    assert.ok(labels.indexOf('GPT Image 2') < labels.indexOf('Grok Imagine Image'), 'ChatGPT first');
+    assert.ok(labels.indexOf('Grok Imagine Image') < labels.indexOf('GPT Image 2'), 'catalog order without ChatGPT-first privilege');
     const signedOut = rows.find((row) => name(row) === 'Google Antigravity');
     assert.match(signedOut.textContent, /Sign-in required/);
     assert.equal(signedOut.disabled, true);
@@ -315,13 +316,13 @@ test('choosing a model persists the pin and Auto clears it', async () => {
     await click(optionRows().find((row) => name(row) === 'GPT Image 2'));
     assert.deepEqual(api.saved, [{ kind: 'image', lane: 'openai-oauth', model: 'gpt-image-2', account: '' }]);
     assert.equal(trigger('image').textContent, 'GPT Image 2');
-    assert.equal(trigger('video').textContent, 'Auto', 'the other kind is untouched');
+    assert.equal(trigger('video').textContent, 'Auto (last used)', 'the other kind is untouched');
 
     await click(trigger('image'));
     await click(sheetRow('Model'));
     await click(optionRows()[0]);
     assert.deepEqual(api.saved.at(-1), { kind: 'image', lane: '', model: '', account: '' });
-    assert.equal(trigger('image').textContent, 'Auto');
+    assert.equal(trigger('image').textContent, 'Auto (last used)');
   } finally {
     await view.dispose();
   }
@@ -346,7 +347,7 @@ test('Retry recovers a failed Media settings read without clearing saved default
     try {
       assert.equal(trigger('image').disabled, true, failedRead);
       assert.equal(trigger('video').disabled, true, failedRead);
-      assert.notEqual(trigger('image').textContent, 'Auto', failedRead);
+      assert.notEqual(trigger('image').textContent, 'Auto (last used)', failedRead);
       const retry = [...document.querySelectorAll('[data-media-generation] button')].find(
         (button) => button.textContent === 'Retry'
       );

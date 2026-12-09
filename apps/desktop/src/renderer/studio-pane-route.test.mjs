@@ -849,7 +849,8 @@ test('a stand-in shown when nothing is remembered locally never overwrites the r
     );
     assert.deepEqual(defaults, [], 'unpicked stand-in must not overwrite media/defaults.json');
 
-    // Picking Dreamina Seedance 2.0 Mini explicitly pushes that pick as the runtime default.
+    // Picking Dreamina Seedance 2.0 Mini in Studio never overwrites media/defaults.json on selection;
+    // only a completed user-started generation moves the runtime default.
     await act(async () =>
       root.render(
         React.createElement(Probe, {
@@ -861,68 +862,7 @@ test('a stand-in shown when nothing is remembered locally never overwrites the r
         })
       )
     );
-    assert.deepEqual(defaults, [{ kind: 'video', lane: 'dreamina', model: 'seedance-2-mini' }]);
-  } finally {
-    await act(async () => root.unmount());
-    host.remove();
-  }
-});
-
-test('a remembered lane with an empty model never overwrites media/defaults.json with the lane’s first model', async () => {
-  const dreaminaSpec = {
-    defaultModel: 'seedance-2',
-    controls: {},
-    models: [
-      { id: 'seedance-2', label: 'Dreamina Seedance 2.0', controls: {} },
-      { id: 'seedance-2-mini', label: 'Dreamina Seedance 2.0 Mini', controls: {} },
-    ],
-  };
-  const dreaminaLane = {
-    id: 'dreamina',
-    label: 'Dreamina',
-    authType: 'connector',
-    authProvider: 'dreamina',
-    authenticated: true,
-    kinds: ['video'],
-    image: null,
-    video: dreaminaSpec,
-  };
-  const defaults = [];
-  const api = {
-    invokeCapability: async ({ capability, args }) => {
-      if (capability === 'setMediaDefault') defaults.push(args[0]);
-      return { value: null, snapshot: null };
-    },
-  };
-  function Probe({ activeModel, model }) {
-    const [, setOptions] = React.useState(DEFAULT_STUDIO_OPTIONS);
-    useStudioRouteSync({
-      active: true,
-      activeModel,
-      api,
-      kind: 'video',
-      lane: dreaminaLane,
-      laneId: 'dreamina',
-      lanePending: false,
-      model,
-      setOptions,
-      spec: dreaminaSpec,
-    });
-    return null;
-  }
-  const host = document.createElement('main');
-  document.body.append(host);
-  const root = createRoot(host);
-  try {
-    await act(async () =>
-      root.render(React.createElement(Probe, { activeModel: 'seedance-2', model: '' }))
-    );
-    assert.deepEqual(defaults, [], 'a lane-only remembered default must not be overwritten with the list’s first model');
-
-    await act(async () =>
-      root.render(React.createElement(Probe, { activeModel: 'seedance-2-mini', model: 'seedance-2-mini' }))
-    );
-    assert.deepEqual(defaults, [{ kind: 'video', lane: 'dreamina', model: 'seedance-2-mini' }]);
+    assert.deepEqual(defaults, [], 'selecting a model in Studio must not overwrite media/defaults.json before generation');
   } finally {
     await act(async () => root.unmount());
     host.remove();

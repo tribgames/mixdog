@@ -369,6 +369,10 @@ struct Who {
     source_type: String,
 }
 
+fn default_record_last_used() -> bool {
+    true
+}
+
 /// Persisted metadata for an in-flight Dreamina job so a paid submission can be picked up after restart.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -403,6 +407,8 @@ struct PersistedJob {
     clip_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expected_count: Option<usize>,
+    #[serde(default = "default_record_last_used")]
+    record_last_used: bool,
     started_at: i64,
 }
 
@@ -706,16 +712,17 @@ impl MediaJobs {
 
     /// Validates and starts one Studio generation; returns the initial snapshot at once.
     pub async fn start(self: &Arc<Self>, input: &Value) -> Result<Value, MediaFailure> {
-        self.start_with(input, true).await
+        self.start_inner(input, true).await
     }
 
-    /// Validates and starts one generation for the agent `media` tool without overwriting Studio's
-    /// remembered default (`defaults.json`).
+    /// Validates and starts one generation for the agent `media` tool; attended generations update
+    /// the per-kind last-used model (`defaults.json`), while unattended runs pass `recordLastUsed: false`.
     pub async fn start_for_tool(self: &Arc<Self>, input: &Value) -> Result<Value, MediaFailure> {
-        self.start_with(input, false).await
+        let allow_record = input.get("recordLastUsed").and_then(Value::as_bool).unwrap_or(true);
+        self.start_inner(input, allow_record).await
     }
 
-    async fn start_with(self: &Arc<Self>, input: &Value, remember_default: bool) -> Result<Value, MediaFailure> {
+    async fn start_inner(self: &Arc<Self>, input: &Value, allow_record: bool) -> Result<Value, MediaFailure> {
         let text = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
         let prompt = mixdog_js::js_trim(text("prompt")).to_owned();
         if prompt.is_empty() {
@@ -759,15 +766,11 @@ impl MediaJobs {
         let launch: Launch = {
             let (this, id, cancel) = (self.clone(), id.clone(), cancel.clone());
             let who = Who { account, session_id, source_type };
-            // An edit runs on the model that makes it, and an agent tool run is not a Studio pick,
-            // so neither overwrites the default Studio opens with (`defaults.json`).
-            let remember = remember_default && edit.is_none() && mixdog_js::js_trim(&who.session_id).is_empty();
+            // Studio edits, Dreamina reworks, and unattended runs never update last-used.
+            let record_last_used =
+                allow_record && edit.is_none() && !(resolved.lane == dreamina::DREAMINA_LANE && dreamina::is_edit(&resolved.model));
             Box::pin(async move {
-                if remember {
-                    let selection = json!({"kind": resolved.kind, "lane": resolved.lane, "model": resolved.model});
-                    let _ = this.store.run(move |store| store.set_default(&selection)).await;
-                }
-                this.run(id, resolved, prompt, (work, clips), board_id, who, edit_name, area_mask, cancel).await;
+                this.run(id, resolved, prompt, (work, clips), board_id, who, edit_name, area_mask, record_last_used, cancel).await;
             })
         };
         let ready = {
@@ -1058,6 +1061,10 @@ impl MediaJobs {
             }
         }
         let who = Who { account: record.account, session_id: record.session_id, source_type: record.source_type };
+        let record_last_used = record.record_last_used
+            && record.edit_name.is_none()
+            && !record.edit_meta.contains_key("edit")
+            && !(resolved.lane == dreamina::DREAMINA_LANE && dreamina::is_edit(&resolved.model));
         let work = Work { ask: record.prompt.clone(), options: record.options, references: Vec::new(), finish, meta: record.edit_meta };
         self.run_inner(
             record.id,
@@ -1067,6 +1074,7 @@ impl MediaJobs {
             (record.reference_count, record.clip_count),
             record.board_id,
             who,
+            record_last_used,
             Some(submission),
             cancel,
         )
@@ -1084,6 +1092,7 @@ impl MediaJobs {
         who: Who,
         edit_name: Option<String>,
         area_mask: Option<Vec<u8>>,
+        record_last_used: bool,
         cancel: CancellationToken,
     ) {
         let reference_count = if work.meta.contains_key("edit") { 0 } else { work.references.len() };
@@ -1117,6 +1126,7 @@ impl MediaJobs {
                     reference_count,
                     clip_count,
                     expected_count,
+                    record_last_used,
                     started_at,
                 })
                 .await
@@ -1126,7 +1136,7 @@ impl MediaJobs {
                 return;
             }
         }
-        self.run_inner(id, resolved, prompt, (work, clips), (reference_count, clip_count), board_id, who, None, cancel).await;
+        self.run_inner(id, resolved, prompt, (work, clips), (reference_count, clip_count), board_id, who, record_last_used, None, cancel).await;
     }
 
     #[allow(clippy::too_many_arguments, reason = "one job's whole input")]
@@ -1139,6 +1149,7 @@ impl MediaJobs {
         (reference_count, clip_count): (usize, usize),
         board_id: String,
         who: Who,
+        record_last_used: bool,
         resume: Option<dreamina::DreaminaSubmission>,
         cancel: CancellationToken,
     ) {
@@ -1356,6 +1367,10 @@ impl MediaJobs {
                     }
                 }
             }
+        }
+        if record_last_used && matches!(outcome, RunOutcome::Saved(_)) {
+            let selection = json!({"kind": resolved.kind, "lane": resolved.lane, "model": resolved.model, "account": who.account});
+            let _ = self.store.run(move |store| store.set_default(&selection)).await;
         }
         self.finish(&id, |s| {
             s.insert("endedAt".into(), json!((self.store.marks().now)()));
@@ -1587,21 +1602,25 @@ mod tests {
         assert_eq!(done["status"], "done");
         assert_eq!(done["progress"], 100);
         assert_eq!(store.list_assets(None, None, None, "").unwrap()["assets"][0]["id"], done["assetId"]);
-        assert_eq!(store.get_default(Some(&json!("image")))["lane"], "gemini");
+        assert_eq!(store.get_default(Some(&json!("image"))), json!({ "kind": "image", "lane": "gemini", "model": "m" }));
+        assert_eq!(store.get_pins()["image"], Value::Null, "a generation must not create a Settings pin");
     }
 
     #[tokio::test]
     async fn failures_and_cancels_are_distinct_terminal_states() {
-        let (_d, _s, jobs, fake) = jobs(true, 4);
+        let (_d, store, jobs, fake) = jobs(true, 4);
+        store.set_default(&json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2" })).unwrap();
         let id = jobs.start(&request()).await.unwrap()["id"].as_str().unwrap().to_owned();
         fake.gate.add_permits(1);
         let failed = settled(&jobs, &id).await;
         assert_eq!((failed["status"].as_str(), failed["errorCode"].as_str()), (Some("failed"), Some("UPSTREAM")));
+        assert_eq!(store.get_default(Some(&json!("image")))["lane"], "openai-oauth", "a failed generation must not record last-used");
 
         let id = jobs.start(&request()).await.unwrap()["id"].as_str().unwrap().to_owned();
         assert_eq!(jobs.cancel(&id)["canceled"], true);
         let canceled = settled(&jobs, &id).await;
         assert_eq!((canceled["status"].as_str(), canceled["error"].as_str()), (Some("canceled"), Some("canceled")));
+        assert_eq!(store.get_default(Some(&json!("image")))["lane"], "openai-oauth", "a canceled generation must not record last-used");
         assert_eq!(jobs.cancel(&id)["canceled"], false);
         assert_eq!(jobs.cancel("unknown")["canceled"], false);
     }
@@ -2351,24 +2370,149 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_tool_runs_do_not_overwrite_studio_defaults() {
+    async fn agent_tool_runs_update_last_used_without_changing_settings_pin() {
         let (_d, store, jobs, fake) = jobs(false, 4);
         store.set_default(&json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2" })).unwrap();
+        store.set_pin(&json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2" })).unwrap();
 
         let started = jobs.start_for_tool(&json!({ "lane": "xai", "kind": "image", "model": "grok-imagine-image", "prompt": "cat" })).await.unwrap();
         fake.gate.add_permits(1);
         assert_eq!(settled(&jobs, started["id"].as_str().unwrap()).await["status"], "done");
         assert_eq!(
             store.get_default(Some(&json!("image"))),
-            json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2" }),
-            "start_for_tool must leave Studio's remembered default untouched"
+            json!({ "kind": "image", "lane": "xai", "model": "grok-imagine-image" }),
+            "a completed agent generation updates last-used"
+        );
+        assert_eq!(
+            store.get_pins()["image"],
+            json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2", "account": "" }),
+            "an explicit Settings pin stays fixed across generations"
         );
 
         let with_session =
             jobs.start(&json!({ "lane": "xai", "kind": "video", "model": "grok-imagine-video", "prompt": "cat", "sessionId": "sess-1" })).await.unwrap();
         fake.gate.add_permits(1);
         assert_eq!(settled(&jobs, with_session["id"].as_str().unwrap()).await["status"], "done");
-        assert!(store.get_default(Some(&json!("video"))).is_null(), "an agent session run must not seed defaults.json");
+        assert_eq!(
+            store.get_default(Some(&json!("video"))),
+            json!({ "kind": "video", "lane": "xai", "model": "grok-imagine-video" }),
+            "a completed session generation records last-used for that kind"
+        );
+        assert!(store.get_pins()["video"].is_null(), "recording last-used never creates a Settings pin");
+    }
+
+    #[tokio::test]
+    async fn unattended_tool_run_does_not_record_last_used_and_attended_run_records_account() {
+        let (_d, store, jobs, fake) = jobs(false, 4);
+        let unattended = jobs
+            .start_for_tool(&json!({
+                "lane": "xai",
+                "kind": "image",
+                "model": "grok-imagine-image",
+                "prompt": "scheduled report banner",
+                "recordLastUsed": false,
+            }))
+            .await
+            .unwrap();
+        fake.gate.add_permits(1);
+        assert_eq!(settled(&jobs, unattended["id"].as_str().unwrap()).await["status"], "done");
+        assert!(store.get_default(Some(&json!("image"))).is_null(), "unattended generation must not populate last-used");
+
+        let attended = jobs
+            .start_for_tool(&json!({
+                "lane": "openai-oauth",
+                "kind": "image",
+                "model": "gpt-image-2",
+                "account": "acct-work",
+                "prompt": "user requested icon",
+                "recordLastUsed": true,
+            }))
+            .await
+            .unwrap();
+        fake.gate.add_permits(1);
+        assert_eq!(settled(&jobs, attended["id"].as_str().unwrap()).await["status"], "done");
+        assert_eq!(
+            store.get_default(Some(&json!("image"))),
+            json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2", "account": "acct-work" }),
+            "attended generation records last-used with its account"
+        );
+
+        let unattended_after = jobs
+            .start_for_tool(&json!({
+                "lane": "xai",
+                "kind": "image",
+                "model": "grok-imagine-image",
+                "prompt": "another scheduled run",
+                "recordLastUsed": false,
+            }))
+            .await
+            .unwrap();
+        fake.gate.add_permits(1);
+        assert_eq!(settled(&jobs, unattended_after["id"].as_str().unwrap()).await["status"], "done");
+        assert_eq!(
+            store.get_default(Some(&json!("image"))),
+            json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2", "account": "acct-work" }),
+            "unattended generation must not overwrite an existing last-used"
+        );
+    }
+
+    #[tokio::test]
+    async fn out_of_order_generations_record_the_last_one_that_finishes() {
+        struct GatedGen {
+            entered_a: Arc<tokio::sync::Notify>,
+            release_a: Arc<tokio::sync::Notify>,
+            entered_b: Arc<tokio::sync::Notify>,
+            release_b: Arc<tokio::sync::Notify>,
+        }
+        #[async_trait]
+        impl MediaGenerator for GatedGen {
+            async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+                Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 0, request_model: None, controls: json!({}) })
+            }
+            async fn generate(&self, req: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+                if req.resolved.model == "model-a" {
+                    self.entered_a.notify_one();
+                    self.release_a.notified().await;
+                } else {
+                    self.entered_b.notify_one();
+                    self.release_b.notified().await;
+                }
+                Ok(GeneratedMedia::single(b"\x89PNG\r\n\x1a\nPNG".to_vec(), "image/png", None, None, None))
+            }
+            async fn lanes(&self) -> Value {
+                json!([])
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let entered_a = Arc::new(tokio::sync::Notify::new());
+        let release_a = Arc::new(tokio::sync::Notify::new());
+        let entered_b = Arc::new(tokio::sync::Notify::new());
+        let release_b = Arc::new(tokio::sync::Notify::new());
+        let jobs = MediaJobs::new(
+            store.clone(),
+            Arc::new(GatedGen { entered_a: entered_a.clone(), release_a: release_a.clone(), entered_b: entered_b.clone(), release_b: release_b.clone() }),
+            Some(4),
+        );
+
+        let job_a = jobs.start(&json!({ "lane": "openai-oauth", "kind": "image", "model": "model-a", "prompt": "first started" })).await.unwrap();
+        entered_a.notified().await;
+        let job_b = jobs.start(&json!({ "lane": "xai", "kind": "image", "model": "model-b", "prompt": "second started" })).await.unwrap();
+        entered_b.notified().await;
+
+        // Job B finishes first, then job A finishes second: last finished (A) wins.
+        release_b.notify_one();
+        assert_eq!(settled(&jobs, job_b["id"].as_str().unwrap()).await["status"], "done");
+        assert_eq!(store.get_default(Some(&json!("image"))), json!({ "kind": "image", "lane": "xai", "model": "model-b" }));
+
+        release_a.notify_one();
+        assert_eq!(settled(&jobs, job_a["id"].as_str().unwrap()).await["status"], "done");
+        assert_eq!(
+            store.get_default(Some(&json!("image"))),
+            json!({ "kind": "image", "lane": "openai-oauth", "model": "model-a" }),
+            "out-of-order completion records the generation that finished last"
+        );
     }
 
     #[tokio::test(start_paused = true)]

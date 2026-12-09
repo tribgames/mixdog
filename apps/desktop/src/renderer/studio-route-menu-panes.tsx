@@ -115,7 +115,7 @@ export function StudioModelPane({
   entries: StudioModelEntry[];
   lane: string;
   model: string;
-  auto?: { label: string; selected: boolean; onSelect(): void };
+  auto?: { label: string; description?: string; selected: boolean; onSelect(): void };
   /** Why the list is empty before any search: the models are loading, or no provider makes this kind. */
   emptyText?: string;
   modelQuery: string;
@@ -344,6 +344,7 @@ export function StudioModelPane({
                   <span className="model-row-title">
                     <strong>{auto.label}</strong>
                   </span>
+                  {auto.description && <small className="studio-model-description">{auto.description}</small>}
                 </span>
                 {auto.selected && <RouteSelectionCheck />}
               </button>

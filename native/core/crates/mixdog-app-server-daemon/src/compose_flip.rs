@@ -3355,11 +3355,16 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         Arc::new(mixdog_core::run_host::tool_pool::session_port::ContactBotIds::new(mcp.agents.clone(), contacts.clone()));
     // What `session bots` reads besides the catalog; its report watches are the home delivery's, bound once that exists (in `verify_bound`).
     let bot_world = Arc::new(crate::late_session::DaemonBotWorld::new(bot_ids.clone(), config.clone(), channel_admin.clone(), held_requests.clone()));
+    let thread_callers = Arc::new(mixdog_core::run_host::tool_pool::callers::ThreadCallers::new(
+        thread_state.clone(),
+        heartbeats.clone(),
+        unattended.clone(),
+    ));
     let mut tool_pool: Vec<Arc<dyn mixdog_core_api::domain::tool::Tool>> = mixdog_tools::orch::register::tools(mixdog_tools::orch::register::Services {
-        facts: Arc::new(mixdog_core::run_host::tool_pool::callers::ThreadCallers::new(thread_state.clone(), heartbeats.clone(), unattended.clone())),
+        facts: thread_callers.clone(),
         sessions: Arc::new(
             mixdog_core::run_host::tool_pool::session_port::DirectorySessionPort::new(mixdog_core::run_host::tool_pool::session_port::SessionPortParts {
-                callers: Arc::new(mixdog_core::run_host::tool_pool::callers::ThreadCallers::new(thread_state.clone(), heartbeats.clone(), unattended.clone())),
+                callers: thread_callers.clone(),
                 threads: thread_state.clone(),
                 requests: late_requests.clone(),
                 titles: Arc::new(mixdog_core_session::session::session_title::StoredTitles::new(
@@ -3413,7 +3418,23 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                         .unwrap_or_default()
                 }
             }),
-        )),
+        )
+        .with_can_ask({
+            let callers = thread_callers.clone();
+            move |session: &str| {
+                let callers = callers.clone();
+                let thread = mixdog_core_api::ids::ThreadId::from(session);
+                async move { callers.can_ask_user(&thread).await }
+            }
+        })
+        .with_attended({
+            let callers = thread_callers.clone();
+            move |session: &str| {
+                let callers = callers.clone();
+                let thread = mixdog_core_api::ids::ThreadId::from(session);
+                async move { callers.user_attends(&thread).await }
+            }
+        })),
         tidy: Arc::new(mixdog_services::tidy::front::TidyToolService(mixdog_services::tidy::tool::TidyTool::new(
             Arc::new(mixdog_core::run_host::tidy_write_host::ProcessTidyHost {
                 plugin_data: b.data_dir.clone(),

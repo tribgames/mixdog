@@ -196,7 +196,7 @@ const pressArrow = (key, target = window) =>
     target.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
   });
 
-test('Studio leaves runtime defaults alone for an unpicked stand-in and pushes once the user picks a model', async () => {
+test('Studio leaves runtime defaults alone when opening or browsing models without generating', async () => {
   clearStudioDraft();
   const studio = await renderDetailStudio();
   try {
@@ -205,7 +205,7 @@ test('Studio leaves runtime defaults alone for an unpicked stand-in and pushes o
 
     await act(async () => document.querySelector('.studio-model-trigger')?.click());
     await act(async () => document.querySelector('.model-option-row')?.click());
-    assert.deepEqual(studio.record.rememberedDefaults, [{ kind: 'image', lane: 'gemini', model: 'image-model' }]);
+    assert.deepEqual(studio.record.rememberedDefaults, [], 'browsing models without generating never overwrites Settings defaults');
   } finally {
     await studio.unmount();
   }
@@ -1265,6 +1265,7 @@ test('switching kind keeps attachments, remembers per-kind models across restart
     routes: {
       image: { laneId: 'multi', model: 'img-pro' },
       video: { laneId: 'multi', model: 'vid-frames' },
+      audio: { laneId: 'multi', model: 'tts-default' },
     },
     options: {
       aspectRatio: 'auto',
@@ -1516,6 +1517,11 @@ test('a failed catalog falls back for display without overwriting the remembered
 
 test('switching to a model with the same room keeps an emptied slot empty; more room brings the kept item back', async () => {
   window.localStorage.clear();
+  writeStudioDraftMetadata({
+    kind: 'image',
+    laneId: 'multi',
+    model: 'img-a',
+  });
   const referenceStore = memoryReferenceStore();
   await writeStudioDraftReferences(
     [
@@ -1996,6 +2002,11 @@ test('opening a board shows the loading spinner until its first page read finish
 
 test('dragging mixed [video, png] and [png, video] onto a full image-only slot both offer Replace', async () => {
   clearStudioDraft();
+  writeStudioDraftMetadata({
+    kind: 'image',
+    laneId: 'gemini',
+    model: 'image-model',
+  });
   const referenceStore = memoryReferenceStore();
   await writeStudioDraftReferences([{ base64: btoa('held-img'), mime: 'image/png' }], referenceStore);
   const oneImageLane = {

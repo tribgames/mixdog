@@ -152,15 +152,15 @@ test('reloading in dev Electron restores the last kind and each kind’s last mo
     await act(async () => root2.render(React.createElement(Harness, { lanes: [geminiLane, dreaminaPendingLane] })));
     assert.equal(state.draft.kind, 'video', 'Studio reopens on the last kind');
     assert.equal(state.choice.lanePending, true, 'late Dreamina catalog is recognized as pending');
-    assert.equal(state.choice.lane?.id, 'gemini', 'Gemini stands in while Dreamina loads');
-    assert.deepEqual(pushedDefaults, [], 'stand-in Gemini Omni must never overwrite media/defaults.json');
+    assert.equal(state.choice.lane, null, 'no unrelated lane stands in while Dreamina loads');
+    assert.deepEqual(pushedDefaults, [], 'must never overwrite media/defaults.json while loading');
 
-    // Dreamina catalog lands late: Studio settles on Seedance 2.0 Mini and syncs it.
+    // Dreamina catalog lands late: Studio settles on Seedance 2.0 Mini without touching runtime defaults.
     await act(async () => root2.render(React.createElement(Harness, { lanes: [geminiLane, dreaminaReadyLane] })));
     assert.equal(state.choice.lanePending, false);
     assert.equal(state.choice.lane?.id, 'dreamina');
     assert.equal(state.choice.activeModel, 'seedance-2-mini');
-    assert.deepEqual(pushedDefaults, [{ kind: 'video', lane: 'dreamina', model: 'seedance-2-mini' }]);
+    assert.deepEqual(pushedDefaults, [], 'restoring Studio selection must not overwrite runtime defaults');
 
     // Switching back to image still remembers Imagen 4.
     await act(async () => state.draft.setKind('image'));
@@ -313,16 +313,69 @@ test('remembered kind stays selected while its only offering lane has a pending 
     assert.equal(state.choice.lanePending, true);
     assert.deepEqual(pushedDefaults, []);
 
-    // Once Dreamina's catalog lands, Studio settles on video -> Seedance 2.0 Mini.
+    // Once Dreamina's catalog lands, Studio settles on video -> Seedance 2.0 Mini without pushing setMediaDefault.
     await act(async () =>
       root2.render(React.createElement(Harness, { lanes: [geminiImageOnlyLane, dreaminaReadyLane] }))
     );
     assert.equal(state.draft.kind, 'video');
     assert.equal(state.choice.lane?.id, 'dreamina');
     assert.equal(state.choice.activeModel, 'seedance-2-mini');
-    assert.deepEqual(pushedDefaults, [{ kind: 'video', lane: 'dreamina', model: 'seedance-2-mini' }]);
+    assert.deepEqual(pushedDefaults, []);
   } finally {
     await act(async () => root2.unmount());
     host2.remove();
+  }
+});
+
+test('Studio leaves the model unset when nothing is saved, and hydrates last-used changes when reopened', async () => {
+  clearAllStorage();
+  const saved = { image: null, video: null, audio: null };
+  const api = {
+    invokeCapability: async ({ capability, args }) => {
+      if (capability === 'getMediaDefault') return { value: saved[args[0]] ?? null, snapshot: null };
+      return { value: null, snapshot: null };
+    },
+  };
+
+  let state;
+  function Harness({ active, lanes }) {
+    const draft = useStudioDraft(active, api);
+    const choice = useStudioLaneChoice({
+      lanes,
+      kind: draft.kind,
+      setKind: draft.setKind,
+      laneId: draft.laneId,
+      model: draft.model,
+    });
+    state = { draft, choice };
+    return null;
+  }
+
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  const allLanes = [geminiLane, dreaminaReadyLane];
+  try {
+    // Nothing set: Studio must not silently show a model as chosen even though signed-in lanes exist.
+    await act(async () => root.render(React.createElement(Harness, { active: true, lanes: allLanes })));
+    await act(async () => Promise.resolve());
+    assert.equal(state.choice.lane, null);
+    assert.equal(state.choice.activeModel, '');
+
+    // Agent generates an image and a video, recording last-used in core -> reopening Studio shows them.
+    await act(async () => root.render(React.createElement(Harness, { active: false, lanes: allLanes })));
+    saved.image = { kind: 'image', lane: 'gemini', model: 'imagen-4' };
+    saved.video = { kind: 'video', lane: 'dreamina', model: 'seedance-2-mini' };
+    await act(async () => root.render(React.createElement(Harness, { active: true, lanes: allLanes })));
+    await act(async () => Promise.resolve());
+    assert.equal(state.choice.lane?.id, 'gemini');
+    assert.equal(state.choice.activeModel, 'imagen-4');
+
+    await act(async () => state.draft.setKind('video'));
+    assert.equal(state.choice.lane?.id, 'dreamina');
+    assert.equal(state.choice.activeModel, 'seedance-2-mini');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
   }
 });

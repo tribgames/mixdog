@@ -14,6 +14,7 @@ import type { StudioLoadPart } from './studio-pane-catalog';
 import type { MediaKind, MediaLane } from './studio-support';
 
 export function useStudioPaneNotices({
+  availableCount,
   balance,
   catalogErrorText,
   catalogSettled,
@@ -32,6 +33,7 @@ export function useStudioPaneNotices({
   setError,
   visibleAssetsCount,
 }: {
+  availableCount: number;
   balance: number | string | null;
   catalogErrorText: string;
   catalogSettled: boolean;
@@ -60,15 +62,19 @@ export function useStudioPaneNotices({
   const catalogReady = catalogSettled && !anyCatalogPending;
   let block: StudioNotice | null = null;
   if (!lane) {
-    block = catalogReady
-      ? {
-          tone: 'warning',
-          text: noProvider,
-          action: { label: t('Connect providers'), onPress: openProviderSettings },
-          // An empty gallery already says so over its blank.
-          onAsk: visibleAssetsCount === 0 && pendingJobsCount === 0 && !galleryLoading,
-        }
-      : { tone: 'info', text: t('Loading models…') };
+    if (!catalogReady) {
+      block = { tone: 'info', text: t('Loading models…') };
+    } else if (availableCount > 0) {
+      block = { tone: 'info', text: t('Select model'), onAsk: true };
+    } else {
+      block = {
+        tone: 'warning',
+        text: noProvider,
+        action: { label: t('Connect providers'), onPress: openProviderSettings },
+        // An empty gallery already says so over its blank.
+        onAsk: visibleAssetsCount === 0 && pendingJobsCount === 0 && !galleryLoading,
+      };
+    }
   } else if (missing) {
     block = { tone: 'warning', text: missing };
   } else {
