@@ -9,7 +9,7 @@ import type { TranscriptRowModel } from './transcript-rows';
 import { useTranscriptRows } from './use-conversation-rows';
 import type { ConversationTranscriptSource } from './use-conversation-transcript-source';
 import type { ConversationViewport } from './use-conversation-viewport';
-import { TRANSCRIPT_HISTORY_TOP_PX, useTranscriptHistoryFill } from './use-transcript-history';
+import { TRANSCRIPT_HISTORY_TOP_PX, transcriptHistoryOf, useTranscriptHistoryFill } from './use-transcript-history';
 import { transcriptScrollExtent, transcriptScrollPosition } from './use-transcript-follow';
 import { NOTIFICATION_JUMP_LATEST_EVENT } from './use-push-notification-navigation';
 import { useTranscriptReveal } from './use-transcript-reveal';
@@ -191,10 +191,19 @@ export function useConversationTimeline({
     growing: source.transcriptOlderReading,
     asking: fillAsking,
   });
-  // A disabled reveal reads as revealed; only authoritative populated rows count as an entry.
+  // A lane with no row whose older history is stated is not entered as it lands (first-submit-stability.ts): its window
+  // reads the page above it (use-transcript-history.ts), and it is entered once that read is answered, whatever the
+  // answer. Rows it brings are revealed as any.
+  const rowlessAnswered =
+    transcriptListShown &&
+    transcriptRows.length === 0 &&
+    liveSettledItems.length === 0 &&
+    transcriptHistoryOf(snapshot) === 'older' &&
+    !source.transcriptOlderReading;
+  // A disabled reveal reads as revealed: rows count as an entry once revealed, and only an authoritative lane's.
   useLayoutEffect(() => {
-    if (transcriptRevealed && populated && authoritative) onEntryRevealed?.(sessionKey);
-  }, [authoritative, onEntryRevealed, populated, transcriptRevealed, sessionKey]);
+    if (authoritative && (populated ? transcriptRevealed : rowlessAnswered)) onEntryRevealed?.(sessionKey);
+  }, [authoritative, onEntryRevealed, populated, rowlessAnswered, transcriptRevealed, sessionKey]);
   useLayoutEffect(() => {
     onTranscriptHiddenChange?.(!transcriptRevealed);
     return () => onTranscriptHiddenChange?.(false);

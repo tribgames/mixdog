@@ -551,20 +551,24 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
   const historyActive = items !== liveItems;
   const hasOlder = inView ? inView.older : !historyActive && liveHasOlder;
   const lastId = items.at(-1)?.id;
+  // A tail with no row names none: an id the window does not hold reads at the tail's newest end (protocol-client
+  // transcript-window.ts `reading`).
+  const tailAnchor = items.length === 0 ? '' : lastId === undefined || lastId === null ? null : String(lastId);
+  // A reader of a tail with no row has no row to be away from: until entry re-arms follow (use-conversation-follow-
+  // effects.ts, a commit later), `following` is still the session's the pane showed before.
+  const atTail = following || items.length === 0;
   const initialBackfillId =
     active &&
     sessionId &&
     facts &&
-    following &&
+    atTail &&
     !opening &&
     !historyActive &&
     hasOlder === true &&
-    items.length > 0 &&
     items.length < WINDOW_LEAD_ROWS &&
-    lastId !== undefined &&
-    lastId !== null
-      ? String(lastId)
-      : '';
+    tailAnchor !== null
+      ? tailAnchor
+      : null;
   const versionKey = `${sessionId}\n${live}\n${facts?.version}\n${historyActive}`;
   const olderAsked = useRef('');
   if (!active) olderAsked.current = '';
@@ -583,7 +587,7 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
   );
   // The backfill this render owes and has not asked yet counts as a read out from this render on: the pane is not
   // revealed in the frames before its effect asks.
-  const backfill = initialBackfillId ? `${sessionId}\n${initialBackfillId}\n${live}\n${facts?.version}` : '';
+  const backfill = initialBackfillId !== null ? `${sessionId}\n${initialBackfillId}\n${live}\n${facts?.version}` : '';
   const backfillAsked = useRef('');
   const backfillOwed =
     backfill !== '' &&
@@ -594,7 +598,7 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
   useEffect(() => {
     // A place opened in this commit's layout (a search hit's jump) is read around instead: a read of the tail sent
     // first would hold its read back.
-    if (!initialBackfillId || pendingReaderPlace(pane, sessionId)) return;
+    if (initialBackfillId === null || pendingReaderPlace(pane, sessionId)) return;
     if (agentMode && olderAsked.current === versionKey) return;
     backfillAsked.current = backfill;
     // Only an explicit `older: true` read consumes `olderAsked` for this version: a plain tail probe can be a no-op
@@ -652,7 +656,7 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
   // Non-urgent older-page frames wait for `scheduleLayoutFrame` in the lane store while `moveTranscriptWindow` settles
   // at once; hold `olderReading` until that newer window version commits so reveal does not fire on the stale frame.
   const storeVersion =
-    active && sessionId && facts && following && !opening && !historyActive && hasOlder === true
+    active && sessionId && facts && atTail && !opening && !historyActive && hasOlder === true
       ? (defaultSessionLaneStore.get(sessionId) as { transcriptWindowVersion?: unknown } | null)
           ?.transcriptWindowVersion
       : undefined;
@@ -832,12 +836,23 @@ function useLegacyTranscriptWindow<T extends { readonly id?: unknown }>(
     pager.forget();
   }
   // A window that holds no row while older history exists (a rewind above it took all it held) has no pane to measure and
-  // no row to scroll: it asks for its page as it is.
-  const empty = liveItems.length === 0 && liveHasOlder === true;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the generation names the window that is empty
+  // no row to scroll: it asks for its page as it is, each window it is (a page that brought no row is another).
+  const empty = sessionId !== '' && liveItems.length === 0 && liveHasOlder === true;
+  const emptyWindow = empty ? `${liveGeneration ?? ''}\n${liveWindowStart ?? ''}` : '';
+  const [emptyAsked, setEmptyAsked] = useState({ sessionId, window: '' });
   useEffect(() => {
-    if (empty) growWindow();
-  }, [empty, growWindow, liveGeneration]);
+    if (!emptyWindow) return;
+    growWindow();
+    setEmptyAsked({ sessionId, window: emptyWindow });
+  }, [emptyWindow, growWindow, sessionId]);
+  // That page is all the pane can show: it is out from the render that owes it, and its rows are on their way while the
+  // lane store holds them for a later frame (session-lane-store.ts).
+  const emptyOwed =
+    emptyWindow !== '' &&
+    (emptyAsked.sessionId !== sessionId || emptyAsked.window !== emptyWindow) &&
+    Boolean(window.mixdogDesktop?.prefetchSession);
+  const storedItems = empty ? (defaultSessionLaneStore.get(sessionId) as { items?: unknown } | null)?.items : undefined;
+  const emptyLanding = Array.isArray(storedItems) && storedItems.length > 0;
   const followingRef = useRef(following);
   followingRef.current = following;
   useEffect(() => {
@@ -886,7 +901,7 @@ function useLegacyTranscriptWindow<T extends { readonly id?: unknown }>(
     revision: `${paged}:${items.length}:${liveItems.length}:${liveWindowStart ?? ''}:${liveGeneration ?? ''}:${String(hasOlder)}`,
     historyActive: held !== null,
     /** A read of older rows is out and unanswered: its page would land above the rows shown. */
-    olderReading,
+    olderReading: olderReading || (held === null && (emptyOwed || emptyLanding)),
     olderCapped: false,
     requestEarlier,
     requestLater,
