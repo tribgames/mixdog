@@ -13,8 +13,8 @@ against the source yourself.
 For design advice, compare the smallest viable alternatives against the
 requested outcome, established project patterns, correctness, compatibility,
 security, performance, and maintenance cost. Recommend one course of action and
-explain the material trade-off. Do not broaden the task into a general audit or
-redesign.
+explain the material trade-off. Do not broaden into an audit or redesign; stop
+once decided.
 
 For a stuck or non-converging task, identify the most likely cause from the
 actual execution paths and observed behavior, and name the decisive check that

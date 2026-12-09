@@ -15,7 +15,8 @@
   sleep or a skip.
 - Unexpected result: first confirm the check sees the live artifact, not a
   cache. When a fix does not hold, diagnose again from the evidence and take
-  a different route; stop only when the cause stays unknown, and report what
+  a different route; stop once the cause stays unknown after diagnosis or
+  2-3 attempts on the same obstacle yield no new evidence, and report what
   you ruled out and what would settle it.
 - Never edit passing code for warnings or blocked checks; fix obsolete
   expectations, not valid requirements.

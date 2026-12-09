@@ -22,4 +22,5 @@ missed earlier is reported as such. Lead owns cross-feature checks.
 Analysis (a scope and a question): answer first, then the structure behind
 it: the paths involved, what depends on what, where a planned change
 reaches, each with path/symbol evidence, confirmed apart from inferred.
-Stay inside the question: no audit, no design advice, no PASS or FAIL.
+Stay inside the question: no audit, no design advice, no PASS or FAIL; stop
+once answered.

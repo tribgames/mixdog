@@ -1880,7 +1880,13 @@ impl RunParts for HostRunParts {
             context_tokens: settings.compact.as_ref().and_then(|settings| settings.last_context_tokens),
             compact: policy,
             compact_settings: settings.compact.clone(),
-            limits: settings.limits,
+            limits: super::settings::resolve_turn_limits(
+                settings.limits,
+                header,
+                s.settings.heartbeats.is_heartbeat(thread.as_str()),
+                super::compaction_world::is_agent_owner(header),
+                s.clock.now_ms(),
+            ),
             skills: seams.skill_parts().map(|parts| {
                 struct MergedSkillNames {
                     primary: Arc<dyn mixdog_mcp::skill_select::SkillNames>,

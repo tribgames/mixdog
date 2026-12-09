@@ -18,9 +18,41 @@ use serde_json::Value;
 use super::assemble::RunSettings;
 use mixdog_core_run::run_host::hop_host::HopWiring;
 
-/// `HEARTBEAT_TURN_LIMITS` (`shared/routine-trigger.mjs:82`).
-const HEARTBEAT_MAX_TOOL_CALLS: u64 = 8;
-const HEARTBEAT_WRAP_UP_MS: i64 = 60_000;
+fn header_is_heartbeat(header: &Header) -> bool {
+    header.get("heartbeat") == Some(&Value::Bool(true))
+        || header.get("isHeartbeat") == Some(&Value::Bool(true))
+        || header.get("routineKind").and_then(Value::as_str) == Some("heartbeat")
+}
+
+fn explicit_header_limits(header: &Header) -> Option<TurnLimits> {
+    let obj = header.get("turnLimits").and_then(Value::as_object);
+    let max_tool_calls = obj.and_then(|o| o.get("maxToolCalls")).or_else(|| header.get("maxToolCalls")).and_then(Value::as_u64).filter(|n| *n > 0);
+    let max_tool_rounds = obj.and_then(|o| o.get("maxToolRounds")).or_else(|| header.get("maxToolRounds")).and_then(Value::as_u64).filter(|n| *n > 0);
+    let wrap_up_at_ms = obj.and_then(|o| o.get("wrapUpAtMs")).or_else(|| header.get("wrapUpAtMs")).and_then(Value::as_i64);
+    (max_tool_calls.is_some() || max_tool_rounds.is_some() || wrap_up_at_ms.is_some())
+        .then_some(TurnLimits { max_tool_calls, wrap_up_at_ms, max_tool_rounds })
+}
+
+/// Single `TurnLimits` resolver shared by native (`merge_settings`) and outside/ACP turns:
+/// explicit caller/config limits > header `turnLimits` > heartbeat (process mark or header) > delegated agent default.
+pub fn resolve_turn_limits(
+    explicit: Option<TurnLimits>,
+    header: &Header,
+    is_heartbeat_marked: bool,
+    is_agent_owner: bool,
+    now_ms: i64,
+) -> Option<TurnLimits> {
+    if let Some(limits) = explicit {
+        return Some(limits);
+    }
+    if let Some(limits) = explicit_header_limits(header) {
+        return Some(limits);
+    }
+    if is_heartbeat_marked || header_is_heartbeat(header) {
+        return Some(TurnLimits::heartbeat(now_ms));
+    }
+    is_agent_owner.then(TurnLimits::delegated_default)
+}
 
 /// `isHeartbeatSession(sessionId)` (`routine-trigger.mjs:98`): an in-process mark set when a heartbeat
 /// session is created, not a stored field. Owner: whoever creates heartbeat sessions (WP-CHANNELS).
@@ -117,12 +149,13 @@ pub fn merge_settings(mut base: RunSettings, sources: &SettingsSources, turn: &T
     base.escalated_max_output_tokens = ceilings.escalated;
     base.model_max_output_tokens = ceilings.model_max;
 
-    // Only the heartbeat marks a limit here; an explorer sets its own rounds.
-    base.limits = if sources.heartbeats.is_heartbeat(turn.thread.as_str()) {
-        Some(TurnLimits { max_tool_calls: Some(HEARTBEAT_MAX_TOOL_CALLS), wrap_up_at_ms: Some(turn.now_ms + HEARTBEAT_WRAP_UP_MS), max_tool_rounds: None })
-    } else {
-        base.limits
-    };
+    base.limits = resolve_turn_limits(
+        base.limits,
+        turn.header,
+        sources.heartbeats.is_heartbeat(turn.thread.as_str()),
+        super::compaction_world::is_agent_owner(turn.header),
+        turn.now_ms,
+    );
     base.attachments = Some(sources.attachments.clone());
     base.vision = sources.vision.clone();
     base.file_text = sources.media.as_ref().map(|media| {
@@ -278,6 +311,17 @@ mod tests {
 
         let heartbeat = merge_settings(base(), &sources("t1"), &turn(false), None);
         assert_eq!(heartbeat.limits, Some(TurnLimits { max_tool_calls: Some(8), wrap_up_at_ms: Some(61_000), max_tool_rounds: None }));
+
+        let delegated_header: Header = json!({ "provider": "anthropic", "model": "opus", "owner": "agent" }).as_object().unwrap().clone();
+        let delegated_turn = TurnFacts { header: &delegated_header, ..turn(false) };
+        let delegated = merge_settings(base(), &sources("other"), &delegated_turn, None);
+        assert_eq!(delegated.limits, Some(TurnLimits::delegated_default()));
+
+        let custom_header: Header =
+            json!({ "provider": "anthropic", "model": "opus", "owner": "agent", "turnLimits": { "maxToolCalls": 42 } }).as_object().unwrap().clone();
+        let custom_turn = TurnFacts { header: &custom_header, ..turn(false) };
+        let custom = merge_settings(base(), &sources("other"), &custom_turn, None);
+        assert_eq!(custom.limits, Some(TurnLimits { max_tool_calls: Some(42), wrap_up_at_ms: None, max_tool_rounds: None }));
     }
 
     /// `heartbeatTurnLimits` (`ask-turn-loop-options.mjs`): the limits ride the process mark, from marking to unmarking.

@@ -541,6 +541,7 @@ pub struct Run {
     /// Shared repeat guards used by concurrent [`crate::handed::HandedCalls`] lanes so skip/record mutate under one lock.
     pub(crate) shared_repeat: Option<Arc<std::sync::Mutex<crate::tools::RepeatGuards>>>,
     pub(crate) quiet_compact_retry_used: bool,
+    pub(crate) compaction_guard: crate::limits::CompactionGuard,
     pub(crate) eager: std::collections::HashMap<String, tokio::task::JoinHandle<crate::tools::Executed>>,
     /// What each streamed call and the batch tell each other about the call's group retry and its place at the file lock.
     pub(crate) eager_settles: std::collections::HashMap<String, crate::batch::SettleSlot>,
@@ -722,6 +723,7 @@ impl Run {
             carry,
             shared_repeat: None,
             quiet_compact_retry_used: false,
+            compaction_guard: crate::limits::CompactionGuard::default(),
             eager: std::collections::HashMap::new(),
             eager_settles: std::collections::HashMap::new(),
             settle_gate: tokio::sync::watch::Sender::new(true),
@@ -751,6 +753,11 @@ impl Run {
     /// Sets the effort judge after construction (tests; hosts set RunEnv).
     pub fn set_step_judge(&mut self, judge: Arc<dyn crate::step_effort::StepEffortJudge>) {
         self.env.step_judge = Some(judge);
+    }
+
+    pub fn with_compaction_budget(mut self, budget: crate::limits::CompactionBudget) -> Self {
+        self.compaction_guard = crate::limits::CompactionGuard::new(budget);
+        self
     }
 
     pub(crate) fn with_shared_repeat(mut self, repeat: Arc<std::sync::Mutex<crate::tools::RepeatGuards>>) -> Self {

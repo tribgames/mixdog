@@ -1769,7 +1769,7 @@ impl Run {
             let settings = self.config.compact.as_ref();
             (settings.and_then(CompactPolicy::resolve), settings.and_then(|s| s.context_window).filter(|window| *window > 0))
         };
-        if !self.context_overflow_retry_used && policy.is_some() && replay_safe {
+        if !self.context_overflow_retry_used && !self.compaction_guard.is_exhausted() && policy.is_some() && replay_safe {
             self.context_overflow_retry_used = true;
             self.reactive_overflow_retry_pending = true;
             return Ok(Recovery::RetryRound);

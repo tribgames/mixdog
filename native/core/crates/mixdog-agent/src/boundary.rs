@@ -730,7 +730,8 @@ impl Run {
         let estimate_only = session.tokens.is_none() && self.baseline.is_none();
         let measured_below = estimate_only && session.reading_count == Some(self.messages.len()) && session.reading.is_some_and(|reading| reading < trigger);
         let over = !session.unanchored && !(policy.single_shot && session.single_shot_consumed) && !measured_below && pressure >= trigger;
-        let mut should = !skip_proactive && (reactive || media_pressure || over);
+        let exhausted = self.compaction_guard.is_exhausted();
+        let mut should = !skip_proactive && !exhausted && (reactive || media_pressure || over);
         let budget = if should { policy.target_budget() } else { policy.boundary_tokens };
         let trigger_kind = if reactive { CompactTrigger::Reactive } else { CompactTrigger::Auto };
         // A proactive pass never replaces the transcript with an equal-sized
@@ -751,10 +752,19 @@ impl Run {
             tools,
             reactive,
         });
+        if exhausted {
+            if reactive {
+                self.reactive_overflow_retry_pending = false;
+            }
+            if reactive || media_pressure || over {
+                self.wrap_up_compaction_exhausted().await?;
+            }
+            return Ok(false);
+        }
         if !should {
             return Ok(false);
         }
-        let ran = self.run_compaction(compactor.clone(), &policy, trigger_kind.clone(), pressure, budget, reactive, require_reduction).await?;
+        let ran = self.run_compaction(compactor.clone(), &policy, trigger_kind.clone(), pressure, budget, reactive, require_reduction, media_pressure).await?;
         if ran == Ran::Unchanged && require_reduction && compactor.can_memoize_irreducible() {
             self.irreducible_compact = Some(IrreducibleCompactKey {
                 transcript: PreparedTranscriptKey::of(compactor.as_ref(), &self.messages),
@@ -791,6 +801,9 @@ impl Run {
         let Some((compactor, policy)) = sized else {
             return Ok(Resolution::NoSizing);
         };
+        if self.compaction_guard.is_exhausted() {
+            return Ok(Resolution::Irreducible);
+        }
         self.prepare_compactor(compactor.as_ref()).await;
         let tools = self.request_tools();
         let session = self.session_pressure_for(compactor.as_ref(), &tools).await;
@@ -805,7 +818,7 @@ impl Run {
         if !self.compactor_reduces(compactor.as_ref(), budget, CompactTrigger::CacheExpired, true).await {
             return Ok(Resolution::Irreducible);
         }
-        match self.run_compaction(compactor, &policy, CompactTrigger::CacheExpired, pressure, budget, false, true).await? {
+        match self.run_compaction(compactor, &policy, CompactTrigger::CacheExpired, pressure, budget, false, true, false).await? {
             Ran::Changed => Ok(Resolution::Compacted),
             Ran::Unchanged => Ok(Resolution::Irreducible),
             Ran::QuietFailure => {
@@ -826,6 +839,7 @@ impl Run {
         budget: u64,
         reactive: bool,
         require_reduction: bool,
+        media_pressure: bool,
     ) -> Result<Ran, AgentError> {
         self.emit(RunEvent::Stage(Stage::Compacting));
         let request_tools = self.tools.definitions();
@@ -876,6 +890,15 @@ impl Run {
                 };
                 self.emit(make_pass(pre_pass, request_tools, PassStage::Failed { message: message.clone(), duration_ms: duration(&*self.env.clock) }));
                 self.emit(RunEvent::Compact(event(CompactStatus::Failed, before, pressure, duration(&*self.env.clock), 0, None)));
+                self.compaction_guard.record_cycle();
+                self.compaction_guard.record_failure();
+                if let Some(reason) = self.compaction_guard.take_exhaustion_notice() {
+                    self.emit(RunEvent::Stage(Stage::CodedNotice {
+                        message: reason.user_message(),
+                        tone: crate::env::Tone::Warn,
+                        notice: reason.notice_payload(),
+                    }));
+                }
                 // Agent mode retries a failed compaction quietly once per
                 // turn: the context is still under the model's boundary and
                 // the next send's pass compacts again.
@@ -909,6 +932,13 @@ impl Run {
         self.prepare_compactor(compactor.as_ref()).await;
         let after_tokens = policy.estimate_with_reserve(compactor.estimate_tokens(&self.messages));
         let status = if changed { CompactStatus::Compacted } else { CompactStatus::NoChange };
+        let effective = changed && (media_pressure || after_tokens < before_tokens);
+        self.compaction_guard.record_cycle();
+        if effective {
+            self.compaction_guard.record_effective();
+        } else {
+            self.compaction_guard.record_ineffective();
+        }
         // Omit `after` when nothing changed (`pass_change` only reads `after` when `changed` is true).
         let done_after = if changed { self.messages.clone() } else { Vec::new() };
         self.emit(make_pass(
@@ -918,7 +948,25 @@ impl Run {
         ));
         self.emit(RunEvent::Compact(event(status, self.messages.len(), after_tokens, duration(&*self.env.clock), rewrite.dropped_count, rewrite.dropped)));
         folded?;
+        if !effective && self.compaction_guard.is_exhausted() {
+            self.wrap_up_compaction_exhausted().await?;
+        }
         Ok(if changed { Ran::Changed } else { Ran::Unchanged })
+    }
+
+    async fn wrap_up_compaction_exhausted(&mut self) -> Result<(), AgentError> {
+        if let Some(reason) = self.compaction_guard.take_exhaustion_notice() {
+            self.emit(RunEvent::Stage(Stage::CodedNotice {
+                message: reason.user_message(),
+                tone: crate::env::Tone::Warn,
+                notice: reason.notice_payload(),
+            }));
+        }
+        if !self.turn_limit_noticed {
+            self.turn_limit_noticed = true;
+            self.push(AgentMessage::sourced(crate::message::Source::TurnLimit, crate::limits::COMPACTION_EXHAUSTED_NOTICE)).await?;
+        }
+        Ok(())
     }
 
     /// The prompt fold a rewritten transcript owes, taken now: the request that follows writes the conversation anew, so

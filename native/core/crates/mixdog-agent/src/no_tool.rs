@@ -19,6 +19,10 @@ use crate::env::StopVerdict;
 use crate::env::TextRetraction;
 use crate::env::Tone;
 use crate::env::or_cancelled;
+use crate::limits::MAX_OUTPUT_RECOVERY_LIMIT;
+use crate::limits::MAX_OUTPUT_RESUME_PROMPT;
+use crate::limits::REFUSAL_RECOVERY_PROMPT;
+use crate::limits::STOP_CONTINUATION_LIMIT;
 use crate::message::AgentMessage;
 use crate::message::Source;
 use crate::message::ToolKind;
@@ -32,15 +36,9 @@ use crate::run::AgentError;
 use crate::run::Run;
 use crate::todo::TODO_TOOL;
 
-const MAX_OUTPUT_RECOVERY_LIMIT: u32 = 3;
 const EMPTY_NUDGE_MAX: u32 = 3;
-/// Stop-hook continuations one turn may make (the references leave the bound to the hook; a hook
-/// that ignores `stop_hook_active` would otherwise loop for ever).
-const STOP_CONTINUATION_LIMIT: u32 = 8;
 const MAX_OUTPUT_EXHAUSTED_NOTICE: &str = "[mixdog-runtime] The model hit its output limit and the response stayed truncated after 3 recovery attempts.";
-const MAX_OUTPUT_RESUME_PROMPT: &str = "[mixdog-runtime] Output token limit hit. Resume directly — no apology, no recap. Pick up exactly where you left off, and break the remaining work into smaller pieces.";
 const STREAM_CUT_RESUME_PROMPT: &str = "[mixdog-runtime] The previous response was cut off by a network interruption mid-stream. Resume directly — no apology, no recap. Pick up exactly where the previous text stopped.";
-const REFUSAL_RECOVERY_PROMPT: &str = "[mixdog-runtime] The previous completion was refused by the provider safety classifier (stopReason=refusal). Do not repeat it. Complete your assigned output within policy by omitting or reframing disallowed content; if no compliant output is possible, briefly state the refusal.";
 
 /// What the loop does after a no-tool turn.
 pub(crate) enum Outcome {
@@ -284,7 +282,10 @@ impl Run {
             self.no_tool.reset_output_limit();
             return Ok(Outcome::Continue);
         }
-        let completion = or_cancelled(&self.cancel, self.env.guards.completion_reminder(self.turn_limit_noticed)).await.ok_or(AgentError::Aborted)?;
+        let compaction_exhausted = self.compaction_guard.is_exhausted();
+        let completion = or_cancelled(&self.cancel, self.env.guards.completion_reminder(self.turn_limit_noticed || compaction_exhausted))
+            .await
+            .ok_or(AgentError::Aborted)?;
         if let Some(reminder) = completion {
             // Every segment since the previous ended answer is this answer (an output cut splits one).
             let from = self.no_tool.ended_parts_end;
@@ -296,7 +297,7 @@ impl Run {
             self.push(AgentMessage::user(reminder)).await?;
             return Ok(Outcome::Continue);
         }
-        if self.hold_stop(Some((&response, has_content))).await? {
+        if self.hold_stop((!compaction_exhausted).then_some((&response, has_content))).await? {
             return Ok(Outcome::Continue);
         }
         Ok(self.finish_turn(response))
