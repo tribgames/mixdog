@@ -31,7 +31,6 @@ use futures::future::Shared;
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::WireRequest;
 use mixdog_rt::LaneToken;
-use serde_json::value::RawValue;
 use tokio_util::sync::CancellationToken;
 
 use super::modelsdev::ModelsDev;
@@ -46,15 +45,6 @@ const FETCH_DEADLINE: Duration = Duration::from_secs(10);
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CacheFile<'a> {
-    #[serde(default)]
-    fetched_at: u64,
-    #[serde(borrow)]
-    data: &'a RawValue,
 }
 
 #[derive(Default)]
@@ -76,6 +66,8 @@ pub struct ModelsDevSource {
     io: CredentialIo,
     /// The overlay's document parser: models.dev's, or LiteLLM's.
     parse: fn(&[u8]) -> Option<ModelsDev>,
+    /// Parses the disk cache envelope `{"fetchedAt":...,"data":...}` from one byte slice in a single pass.
+    parse_cache: fn(&[u8]) -> Option<(ModelsDev, u64)>,
     label: &'static str,
     state: Mutex<State>,
 }
@@ -96,6 +88,7 @@ impl ModelsDevSource {
             path: data_dir.join(MODELS_DEV_CACHE_FILE),
             io,
             parse: ModelsDev::parse,
+            parse_cache: ModelsDev::parse_cache_slice,
             label: "models.dev ",
             state: Mutex::new(State::default()),
         })
@@ -110,6 +103,7 @@ impl ModelsDevSource {
             path: data_dir.join(LITELLM_CACHE_FILE),
             io,
             parse: ModelsDev::parse_litellm,
+            parse_cache: ModelsDev::parse_litellm_cache_slice,
             label: "",
             state: Mutex::new(State::default()),
         })
@@ -139,19 +133,18 @@ impl ModelsDevSource {
         self.lock().retry_at != 0
     }
 
-    /// Reads and parses the cache file as a lane job; the parse of the whole
-    /// document stays off the runtime threads.
+    /// Reads and parses the cache file as a lane job in one slice pass; the transient file buffer
+    /// drops before the job returns, leaving only the packed arena resident.
     async fn read_disk(&self) -> Option<(Arc<ModelsDev>, u64)> {
         let path = self.path.clone();
-        let parse = self.parse;
+        let parse_cache = self.parse_cache;
         let job = self
             .io
             .read
             .submit(&CancellationToken::new(), move |_| {
                 let bytes = read_file(&path)?;
-                let file: CacheFile<'_> = serde_json::from_slice(&bytes).ok()?;
-                let layer = parse(file.data.get().as_bytes())?;
-                Some((Arc::new(layer), file.fetched_at))
+                let (layer, fetched_at) = parse_cache(&bytes)?;
+                Some((Arc::new(layer), fetched_at))
             })
             .ok()?;
         job.await.ok().flatten()

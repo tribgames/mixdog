@@ -5,6 +5,8 @@ mod rates;
 mod registry;
 mod resolve;
 
+pub(crate) use projection::is_litellm_kept_key;
+pub(crate) use projection::is_models_dev_kept_key;
 pub(crate) use projection::litellm_row;
 pub(crate) use projection::models_dev_row;
 #[cfg(test)]

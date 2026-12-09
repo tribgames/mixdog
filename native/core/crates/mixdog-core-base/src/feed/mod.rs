@@ -261,6 +261,8 @@ impl CoreFeed {
             state.closed = Some(reason);
             state.detached.clear();
             state.snapshots.clear();
+            let seq = state.seq;
+            state.ring.rest(seq);
             std::mem::take(&mut state.subs)
         };
         for subscriber in subs.into_values() {

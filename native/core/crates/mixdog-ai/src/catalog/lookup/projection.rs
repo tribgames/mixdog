@@ -55,6 +55,23 @@ fn is_per_second_resolution(field: &str) -> bool {
     field.strip_prefix("output_cost_per_second_").is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
 }
 
+pub(crate) fn is_litellm_kept_key(field: &str) -> bool {
+    LITELLM_NUMBERS.contains(&field)
+        || LITELLM_FLAGS.contains(&field)
+        || LITELLM_STRINGS.contains(&field)
+        || field == "reasoning_options"
+        || field == "regional_endpoint_uplift_multiplier"
+        || is_rate_column(field)
+        || is_per_second_resolution(field)
+}
+
+pub(crate) fn is_models_dev_kept_key(field: &str) -> bool {
+    matches!(
+        field,
+        "cost" | "limit" | "modalities" | "reasoning" | "reasoning_options" | "interleaved" | "tool_call" | "family" | "release_date" | "name" | "provider"
+    )
+}
+
 pub(crate) fn litellm_row(row: &Value) -> Option<Value> {
     let row = row.as_object()?;
     let mut out = Obj::new();

@@ -5,7 +5,8 @@
 //! async runtime thread or touching banned `std::fs` APIs.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
@@ -93,6 +94,35 @@ fn state_opts() -> mixdog_statefile::Opts {
     mixdog_statefile::Opts { lock: true, ..mixdog_statefile::Opts::default() }
 }
 
+fn current_time_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn load_persisted<P: mixdog_fsio::ReadProof + mixdog_fsio::WriteProof>(proof: &P, path: &Path) -> Result<Option<PersistedState>, String> {
+    match mixdog_fsio::File::open(proof, path) {
+        Ok(file) => {
+            let mut reader = BufReader::with_capacity(64 * 1024, file);
+            if let Ok(buf) = reader.fill_buf()
+                && buf.starts_with(b"\xef\xbb\xbf")
+            {
+                reader.consume(3);
+            }
+            if let Ok(persisted) = serde_json::from_reader::<_, PersistedState>(reader) {
+                return Ok(Some(persisted));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // A read racing a rename-over fails briefly on Windows: `read_json` retries it.
+        Err(_) => {}
+    }
+    let opts = state_opts();
+    match mixdog_statefile::read_json(proof, path, None, &opts) {
+        Ok(Some(value)) => serde_json::from_value::<PersistedState>(value).map(Some).map_err(|error| format!("invalid work provenance state: {error}")),
+        Ok(None) => Ok(None),
+        Err(error) => Err(format!("could not read work provenance state: {error}")),
+    }
+}
+
 impl WorkProvenanceStore {
     /// Ephemeral in-memory store (useful for isolated unit tests that do not test restart recovery).
     pub fn in_memory() -> Arc<Self> {
@@ -104,23 +134,14 @@ impl WorkProvenanceStore {
     pub async fn open(path: PathBuf, lane: DurabilityIo) -> Result<Arc<Self>, String> {
         let read_path = path.clone();
         let loaded = lane
-            .submit(&CancellationToken::new(), move |proof| {
-                let opts = state_opts();
-                match mixdog_statefile::read_json(proof, &read_path, None, &opts) {
-                    Ok(Some(value)) => {
-                        serde_json::from_value::<PersistedState>(value).map(Some).map_err(|error| format!("invalid work provenance state: {error}"))
-                    }
-                    Ok(None) => Ok(None),
-                    Err(error) => Err(format!("could not read work provenance state: {error}")),
-                }
-            })
+            .submit(&CancellationToken::new(), move |proof| load_persisted(proof, &read_path))
             .map_err(|error| format!("durability lane unavailable for work provenance open: {error:?}"))?
             .await
             .map_err(|_| "work provenance open job was dropped".to_owned())??;
 
         let mut state = StoreState::default();
         let mut reconciled_agents = false;
-        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let now_ms = current_time_ms();
         if let Some(persisted) = loaded {
             for mut record in persisted.records {
                 // In-process agent tasks from an earlier runtime cannot survive a process restart.
@@ -803,5 +824,52 @@ mod tests {
         assert_eq!(decoded.version, FORMAT_VERSION);
         assert_eq!(decoded.records.len(), 2);
         assert_eq!(decoded.suppressions.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn open_streams_utf8_bom_and_recovers_corrupt_primary_from_backup() {
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("work-provenance.json");
+
+        let mut bom_bytes = b"\xef\xbb\xbf".to_vec();
+        let mut persisted_rec = record("bom-task", "lead", Some("turn-1"), None);
+        persisted_rec.state = WorkState::Completed;
+        persisted_rec.settled_at_ms = Some(420);
+        let payload = serde_json::to_vec_pretty(&PersistedState { version: FORMAT_VERSION, records: vec![persisted_rec], suppressions: Vec::new() }).unwrap();
+        bom_bytes.extend_from_slice(&payload);
+
+        let write_path = path.clone();
+        tokens
+            .durability_io
+            .submit(&CancellationToken::new(), move |proof| {
+                mixdog_statefile::write_file(proof, &write_path, &bom_bytes, &state_opts()).map(drop)
+            })
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+
+        let store = WorkProvenanceStore::open(path.clone(), tokens.durability_io).await.unwrap();
+        let loaded = store.get("bom-task").expect("BOM-prefixed state must stream-load");
+        assert_eq!(loaded.state, WorkState::Completed);
+        assert_eq!(loaded.settled_at_ms, Some(420));
+
+        // Corrupt the primary file while leaving a good `.bak`; open must fall back to statefile recovery.
+        let bak_path = PathBuf::from(format!("{}.bak", path.display()));
+        let bad_path = path.clone();
+        tokens
+            .durability_io
+            .submit(&CancellationToken::new(), move |proof| {
+                mixdog_statefile::write_file(proof, &bak_path, &payload, &state_opts()).map_err(|e| e.to_string())?;
+                mixdog_fsio::write(proof, &bad_path, b"{truncated").map_err(|e| e.to_string())
+            })
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+
+        let recovered = WorkProvenanceStore::open(path, tokens.durability_io).await.unwrap();
+        assert!(recovered.get("bom-task").is_some(), "corrupt primary must recover from backup");
     }
 }

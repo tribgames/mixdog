@@ -4395,7 +4395,6 @@ dependencies = [
  "httparse",
  "hyper",
  "hyper-util",
- "indexmap",
  "jsonschema",
  "mixdog-ai",
  "mixdog-app-protocol",

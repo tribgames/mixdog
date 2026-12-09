@@ -19,29 +19,43 @@ pub struct ModelsDev {
     provider_npm: BTreeMap<ProviderId, Option<String>>,
     /// The overlay as the metadata lookup reads it (`model-catalog-projection.mjs`):
     /// the narrowed models.dev document, or the narrowed LiteLLM one for the
-    /// layer [`ModelsDev::parse_litellm`] builds, one compact row each ([`Overlay`]).
+    /// layer [`ModelsDev::parse_litellm`] builds, packed into one flat arena ([`Overlay`]).
     projected: Overlay,
-    /// A digest of the document this layer was parsed from (0 for one built in a test): two fetches of the same document
-    /// have the same digest ([`ModelsDev::digest`]).
+    /// A digest of the projected document this layer was parsed from (0 for one built in a test): two fetches or disk reads
+    /// of the same document have the same digest ([`ModelsDev::digest`]).
     digest: u64,
 }
 
 fn strings(value: Option<&JsonValue>) -> Vec<String> {
     value.and_then(JsonValue::as_array).map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
-/// A digest of a fetched document's bytes, stable within the process.
-fn digest_of(bytes: &[u8]) -> u64 {
+
+/// A deterministic digest of the projected content, identical between raw-body and cache-envelope parses.
+fn digest_of_layer(provider_npm: &BTreeMap<ProviderId, Option<String>>, projected: &Overlay) -> u64 {
     use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    hasher.write(bytes);
+    hasher.write_usize(provider_npm.len());
+    for (provider, npm) in provider_npm {
+        let p = provider.as_str();
+        hasher.write_usize(p.len());
+        hasher.write(p.as_bytes());
+        match npm {
+            Some(pkg) => {
+                hasher.write_u8(1);
+                hasher.write_usize(pkg.len());
+                hasher.write(pkg.as_bytes());
+            }
+            None => hasher.write_u8(0),
+        }
+    }
+    projected.hash_into(&mut hasher);
     hasher.finish()
 }
 
-/// The documents are several megabytes of JSON and their value tree is ten times that. They are read member by member:
-/// one model row is a value at a time, narrowed to its record and its overlay text and dropped, so reading a document
-/// costs what the layer keeps and not the tree.
+/// The documents are several megabytes of JSON and their value tree is ten times that. They are streamed member by member
+/// over `&[u8]`: unkept keys of every row are skipped without allocating, kept fields are projected and written straight into
+/// the overlay's single string arena, and disk cache files parse their `{"fetchedAt","data"}` envelope in one slice pass.
 mod stream {
-    use indexmap::IndexMap;
     use serde::de::DeserializeSeed;
     use serde::de::Deserializer;
     use serde::de::MapAccess;
@@ -49,13 +63,43 @@ mod stream {
     use serde::de::Visitor;
 
     use super::JsonValue;
+    use crate::catalog::lookup::Obj;
+    use crate::catalog::overlay::ArenaBuilder;
+    use crate::catalog::overlay::PlacedSpans;
+    use crate::catalog::overlay::Span;
 
     /// The members of a JSON object handed to `each` one at a time; any other JSON value is read and is `None`.
     struct Object<F>(F);
 
-    /// A member's value: `each` reads it from the map it is given (exactly once).
+    /// A member's value: `read` reads it from the map it is given (exactly once).
     pub(super) trait Member {
-        fn read<'de, A: MapAccess<'de>>(&mut self, key: String, map: &mut A) -> Result<(), A::Error>;
+        fn read<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error>;
+    }
+
+    /// Reads one JSON object key into a caller-reused `String` buffer so streaming over thousands of keys never allocates
+    /// a fresh `String` per key.
+    struct KeyInto<'a>(&'a mut String);
+
+    impl<'de> Visitor<'de> for KeyInto<'_> {
+        type Value = ();
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON object key")
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<(), E> {
+            self.0.clear();
+            self.0.push_str(v);
+            Ok(())
+        }
+    }
+
+    impl<'de> DeserializeSeed<'de> for KeyInto<'_> {
+        type Value = ();
+
+        fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+            deserializer.deserialize_str(self)
+        }
     }
 
     impl<'de, F: Member> Visitor<'de> for Object<F> {
@@ -66,8 +110,9 @@ mod stream {
         }
 
         fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Self::Value, A::Error> {
-            while let Some(key) = map.next_key::<String>()? {
-                self.0.read(key, &mut map)?;
+            let mut key = String::new();
+            while map.next_key_seed(KeyInto(&mut key))?.is_some() {
+                self.0.read(&key, &mut map)?;
             }
             Ok(Some(self.0))
         }
@@ -163,6 +208,24 @@ mod stream {
         }
     }
 
+    /// Decodes a JSON object while skipping every member whose key fails `keep` without allocating key or value.
+    struct FilteredRow {
+        keep: fn(&str) -> bool,
+        obj: Obj,
+    }
+
+    impl Member for FilteredRow {
+        fn read<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error> {
+            if (self.keep)(key) {
+                let value: JsonValue = map.next_value()?;
+                self.obj.insert(key.to_owned(), value);
+            } else {
+                map.next_value::<Skipped>()?;
+            }
+            Ok(())
+        }
+    }
+
     /// `bytes` as one JSON object read through `members`; `None` when it is not JSON or not an object.
     pub(super) fn object<F: Member>(bytes: &[u8], members: F) -> Option<F> {
         let mut deserializer = serde_json::Deserializer::from_slice(bytes);
@@ -171,31 +234,68 @@ mod stream {
         read
     }
 
-    /// What a key holds once its last occurrence is read: a repeated key keeps its first place and its last value, as the
-    /// value tree did, so a value that is not kept still holds its key's place until the document ends.
-    type Placed<T> = IndexMap<String, Option<T>>;
+    /// `{"fetchedAt": <u64>, "data": <object>}` parsed in one `from_slice` pass directly into `F`.
+    pub(super) fn cache_envelope<F: Member + Default>(bytes: &[u8]) -> Option<(F, u64)> {
+        struct Envelope<F> {
+            fetched_at: u64,
+            parsed: Option<F>,
+        }
 
-    /// The kept values of `placed`, in the order their keys first appeared.
-    pub(super) fn kept<T>(placed: Placed<T>) -> impl Iterator<Item = (String, T)> {
-        placed.into_iter().filter_map(|(key, value)| value.map(|value| (key, value)))
+        impl<F: Member + Default> Member for Envelope<F> {
+            fn read<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error> {
+                match key {
+                    "fetchedAt" => {
+                        self.fetched_at = map.next_value::<u64>()?;
+                    }
+                    "data" => {
+                        self.parsed = map.next_value_seed(Object(F::default()))?;
+                    }
+                    _ => {
+                        map.next_value::<Skipped>()?;
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+        let env = Object(Envelope::<F> { fetched_at: 0, parsed: None }).deserialize(&mut deserializer).ok()??;
+        deserializer.end().ok()?;
+        Some((env.parsed?, env.fetched_at))
     }
 
-    /// One provider's `models` map: every row that is an object, as its record and its overlay text.
-    #[derive(Default)]
-    struct Models(Placed<Box<str>>);
+    /// One provider's `models` map: every row that is an object, projected directly into `builder`'s arena.
+    struct Models<'a> {
+        builder: &'a mut ArenaBuilder,
+        placed: PlacedSpans<Span>,
+    }
+
+    impl Member for Models<'_> {
+        fn read<'de, A: MapAccess<'de>>(&mut self, id: &str, map: &mut A) -> Result<(), A::Error> {
+            let filtered = map.next_value_seed(Object(FilteredRow { keep: crate::catalog::lookup::is_models_dev_kept_key, obj: Obj::new() }))?;
+            let kept = filtered
+                .and_then(|row| crate::catalog::lookup::models_dev_row(&JsonValue::Object(row.obj)))
+                .map(|projected| self.builder.push_json(&projected));
+            self.placed.insert(self.builder, id, kept);
+            Ok(())
+        }
+    }
 
     /// One provider entry: its package and its models, whichever order the document states them in.
-    #[derive(Default)]
-    struct Provider {
+    struct Provider<'a> {
+        builder: &'a mut ArenaBuilder,
         npm: Option<String>,
-        models: Option<Models>,
+        models: Option<Vec<(Span, Span)>>,
     }
 
-    impl Member for Provider {
-        fn read<'de, A: MapAccess<'de>>(&mut self, key: String, map: &mut A) -> Result<(), A::Error> {
-            match key.as_str() {
+    impl Member for Provider<'_> {
+        fn read<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error> {
+            match key {
                 "npm" => self.npm = map.next_value::<JsonValue>()?.as_str().map(str::to_owned),
-                "models" => self.models = map.next_value_seed(Object(Models::default()))?,
+                "models" => {
+                    let read = map.next_value_seed(Object(Models { builder: self.builder, placed: PlacedSpans::default() }))?;
+                    self.models = read.map(|m| m.placed.into_kept().collect());
+                }
                 _ => {
                     map.next_value::<Skipped>()?;
                 }
@@ -204,41 +304,41 @@ mod stream {
         }
     }
 
-    /// One provider of the models.dev document: its package and its models' overlay text.
-    pub(super) type ProviderEntry = (Option<String>, Vec<(String, Box<str>)>);
+    /// One provider of the models.dev document: its package and its models' arena spans.
+    pub(super) type ProviderEntry = (Option<String>, Vec<(Span, Span)>);
 
-    /// The models.dev document: provider → package and model id → overlay text, in document order. A provider without a
+    /// The models.dev document: provider → package and model id → row arena span, in document order. A provider without a
     /// models map is absent.
     #[derive(Default)]
-    pub(super) struct ModelsDevDocument(pub(super) Placed<ProviderEntry>);
+    pub(super) struct ModelsDevDocument {
+        pub(super) builder: ArenaBuilder,
+        pub(super) placed: PlacedSpans<ProviderEntry>,
+    }
 
     impl Member for ModelsDevDocument {
-        fn read<'de, A: MapAccess<'de>>(&mut self, key: String, map: &mut A) -> Result<(), A::Error> {
-            let provider = map.next_value_seed(Object(Provider::default()))?;
-            let entry = provider.and_then(|provider| provider.models.map(|models| (provider.npm, kept(models.0).collect())));
-            self.0.insert(key, entry);
+        fn read<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error> {
+            let provider = map.next_value_seed(Object(Provider { builder: &mut self.builder, npm: None, models: None }))?;
+            let entry = provider.and_then(|provider| provider.models.map(|models| (provider.npm, models)));
+            self.placed.insert(&mut self.builder, key, entry);
             Ok(())
         }
     }
 
-    /// The LiteLLM table: key → overlay text of the narrowed row.
+    /// The LiteLLM table: key → row arena span of the narrowed row.
     #[derive(Default)]
-    pub(super) struct LitellmDocument(pub(super) Placed<Box<str>>);
-
-    impl Member for Models {
-        fn read<'de, A: MapAccess<'de>>(&mut self, id: String, map: &mut A) -> Result<(), A::Error> {
-            let row: JsonValue = map.next_value()?;
-            let kept = crate::catalog::lookup::models_dev_row(&row).map(|projected| crate::catalog::overlay::text(&projected));
-            self.0.insert(id, kept);
-            Ok(())
-        }
+    pub(super) struct LitellmDocument {
+        pub(super) builder: ArenaBuilder,
+        pub(super) placed: PlacedSpans<Span>,
     }
+
     impl Member for LitellmDocument {
-        fn read<'de, A: MapAccess<'de>>(&mut self, key: String, map: &mut A) -> Result<(), A::Error> {
-            let row: JsonValue = map.next_value()?;
-            let kept =
-                crate::catalog::lookup::litellm_row(&row).filter(crate::catalog::overlay::holds).map(|projected| crate::catalog::overlay::text(&projected));
-            self.0.insert(key, kept);
+        fn read<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error> {
+            let filtered = map.next_value_seed(Object(FilteredRow { keep: crate::catalog::lookup::is_litellm_kept_key, obj: Obj::new() }))?;
+            let kept = filtered
+                .and_then(|row| crate::catalog::lookup::litellm_row(&JsonValue::Object(row.obj)))
+                .filter(crate::catalog::overlay::holds)
+                .map(|projected| self.builder.push_json(&projected));
+            self.placed.insert(&mut self.builder, key, kept);
             Ok(())
         }
     }
@@ -295,26 +395,176 @@ mod tests {
         let other = layer.find(&"missing".into(), "same").unwrap();
         assert_eq!((other.provider.as_str(), other.npm.as_deref()), ("a", Some("provider-a")));
     }
+
+    #[test]
+    fn cache_envelope_matches_reference_projection_and_digest() {
+        let body = fixture();
+        let doc: JsonValue = serde_json::from_slice(&body).unwrap();
+        let expected_models_dev = crate::catalog::lookup::project_models_dev(&doc);
+        let from_slice = ModelsDev::parse(&body).unwrap();
+        let envelope = format!("{{\"fetchedAt\":12345,\"data\":{}}}\n", std::str::from_utf8(&body).unwrap());
+        let (from_cache, fetched_at) = ModelsDev::parse_cache_slice(envelope.as_bytes()).unwrap();
+        assert_eq!(fetched_at, 12345);
+        assert_eq!(from_cache.digest(), from_slice.digest());
+        let expected_providers: Vec<&str> = expected_models_dev.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(from_cache.projected().providers().collect::<Vec<_>>(), expected_providers);
+        for provider in &expected_providers {
+            let expected_models = expected_models_dev[*provider]["models"].as_object().unwrap();
+            assert_eq!(from_cache.projected().provider_models(provider).as_ref(), Some(expected_models));
+        }
+        assert!(from_cache.projected().provider_models("broken").is_none());
+        assert!(from_cache.projected().provider_models("junk").is_none());
+        assert_eq!(from_cache.provider_package(&"openai".into()), Some("@ai-sdk/openai"));
+
+        let litellm_doc = json!({
+            "openai/gpt-x": {
+                "max_input_tokens": 128000, "max_output_tokens": 4096, "mode": "chat",
+                "input_cost_per_token": 0.0000025, "output_cost_per_token": 0.00001,
+                "output_cost_per_second_720p": 0.05,
+                "supports_vision": true,
+                "ignored_huge_field": { "nested": [1, 2, 3, "drop"] }
+            },
+            "not_an_object": 42
+        });
+        let litellm_bytes = serde_json::to_vec(&litellm_doc).unwrap();
+        let litellm_slice = ModelsDev::parse_litellm(&litellm_bytes).unwrap();
+        let litellm_env = format!("{{\"data\":{},\"fetchedAt\":99}}\n", std::str::from_utf8(&litellm_bytes).unwrap());
+        let (litellm_cache, litellm_at) = ModelsDev::parse_litellm_cache_slice(litellm_env.as_bytes()).unwrap();
+        assert_eq!(litellm_at, 99);
+        assert_eq!(litellm_cache.digest(), litellm_slice.digest());
+        let expected_litellm = crate::catalog::lookup::project_litellm(&litellm_doc);
+        assert_eq!(litellm_cache.projected().row("openai/gpt-x"), Some(expected_litellm["openai/gpt-x"].clone()));
+        assert_eq!(litellm_cache.projected().row("not_an_object"), None);
+    }
+
+    #[test]
+    fn duplicate_keys_keep_first_position_and_last_value() {
+        let models_dev_json = br#"{
+            "first": {
+                "npm": "@ai-sdk/old",
+                "models": {
+                    "m1": { "name": "Old 1" },
+                    "m2": { "name": "Keep 2" },
+                    "m1": { "name": "New 1" }
+                }
+            },
+            "second": { "models": { "s": { "name": "S" } } },
+            "drop-later": { "models": { "d": { "name": "D" } } },
+            "first": {
+                "npm": "@ai-sdk/new",
+                "models": {
+                    "a": { "name": "Old A" },
+                    "b": { "name": "B" },
+                    "a": { "name": "New A" }
+                }
+            },
+            "drop-later": 42
+        }"#;
+        let layer = ModelsDev::parse(models_dev_json).unwrap();
+        assert_eq!(layer.projected().providers().collect::<Vec<_>>(), vec!["first", "second"]);
+        assert_eq!(layer.provider_package(&"first".into()), Some("@ai-sdk/new"));
+        let first_models = layer.projected().provider_models("first").unwrap();
+        let keys: Vec<&str> = first_models.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["a", "b"], "repeated model key keeps first position");
+        assert_eq!(first_models["a"]["name"], "New A", "repeated model key keeps last value");
+        assert!(layer.projected().provider_models("drop-later").is_none());
+
+        let litellm_json = br#"{
+            "alpha": { "mode": "old", "max_tokens": 100 },
+            "beta": { "mode": "chat" },
+            "alpha": { "mode": "chat", "max_tokens": 200 },
+            "gone": { "mode": "chat" },
+            "gone": null
+        }"#;
+        let litellm = ModelsDev::parse_litellm(litellm_json).unwrap();
+        assert_eq!(litellm.projected().row_keys(), vec!["alpha", "beta"], "repeated LiteLLM key keeps first position");
+        assert_eq!(litellm.projected().row("alpha"), Some(json!({ "max_tokens": 200, "mode": "chat" })));
+        assert_eq!(litellm.projected().row("beta"), Some(json!({ "mode": "chat" })));
+        assert_eq!(litellm.projected().row("gone"), None);
+    }
+
+    #[test]
+    fn changed_document_changes_digest() {
+        let base_json = br#"{
+            "openai": {
+                "npm": "@ai-sdk/openai",
+                "models": {
+                    "gpt-x": { "name": "GPT X", "cost": { "input": 1.25, "output": 10.0 }, "ignored": "a" }
+                }
+            }
+        }"#;
+        let base = ModelsDev::parse(base_json).unwrap();
+
+        let same_projected = ModelsDev::parse(
+            br#"{"openai":{"npm":"@ai-sdk/openai","models":{"gpt-x":{"name":"GPT X","cost":{"input":1.25,"output":10.0},"ignored":"different"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(base.digest(), same_projected.digest(), "whitespace and unkept fields do not change the projected digest");
+
+        let changed_cost = ModelsDev::parse(
+            br#"{"openai":{"npm":"@ai-sdk/openai","models":{"gpt-x":{"name":"GPT X","cost":{"input":2.5,"output":10.0}}}}}"#,
+        )
+        .unwrap();
+        assert_ne!(base.digest(), changed_cost.digest(), "changed kept model field must change digest");
+
+        let changed_npm = ModelsDev::parse(
+            br#"{"openai":{"npm":"@ai-sdk/other","models":{"gpt-x":{"name":"GPT X","cost":{"input":1.25,"output":10.0}}}}}"#,
+        )
+        .unwrap();
+        assert_ne!(base.digest(), changed_npm.digest(), "changed provider package must change digest");
+
+        let litellm_a = ModelsDev::parse_litellm(br#"{"openai/gpt-x":{"mode":"chat","input_cost_per_token":0.001}}"#).unwrap();
+        let litellm_b = ModelsDev::parse_litellm(br#"{"openai/gpt-x":{"mode":"chat","input_cost_per_token":0.002}}"#).unwrap();
+        assert_ne!(litellm_a.digest(), litellm_b.digest(), "changed LiteLLM row must change digest");
+    }
 }
+
 impl ModelsDev {
+    fn from_models_dev_document(document: stream::ModelsDevDocument) -> Self {
+        let mut provider_npm = BTreeMap::new();
+        let mut providers = Vec::with_capacity(document.placed.len());
+        for (key_span, (npm, models)) in document.placed.into_kept() {
+            let key = document.builder.slice(key_span);
+            provider_npm.insert(ProviderId::from(key), npm);
+            providers.push((key_span, models));
+        }
+        let projected = document.builder.finish_models_dev(providers);
+        let digest = digest_of_layer(&provider_npm, &projected);
+        Self { provider_npm, projected, digest }
+    }
+
+    fn from_litellm_document(document: stream::LitellmDocument) -> Self {
+        let rows: Vec<_> = document.placed.into_kept().collect();
+        let projected = document.builder.finish_litellm(rows);
+        let provider_npm = BTreeMap::new();
+        let digest = digest_of_layer(&provider_npm, &projected);
+        Self { provider_npm, projected, digest }
+    }
+
     /// `None` when `bytes` is not the models.dev document (an object of
     /// providers); a malformed provider or model row is skipped.
     pub fn parse(bytes: &[u8]) -> Option<Self> {
-        let document = stream::object(bytes, stream::ModelsDevDocument::default())?.0;
-        let mut provider_npm = BTreeMap::new();
-        let mut projected = indexmap::IndexMap::with_capacity(document.len());
-        for (key, (npm, models)) in stream::kept(document) {
-            provider_npm.insert(ProviderId::from(key.as_str()), npm);
-            projected.insert(key, models.into_iter().collect());
-        }
-        Some(Self { provider_npm, projected: Overlay::of_rows(indexmap::IndexMap::new(), projected), digest: digest_of(bytes) })
+        let document = stream::object(bytes, stream::ModelsDevDocument::default())?;
+        Some(Self::from_models_dev_document(document))
+    }
+
+    /// Parses `{"fetchedAt":<ms>,"data":<body>}` from one byte slice in a single pass.
+    pub fn parse_cache_slice(bytes: &[u8]) -> Option<(Self, u64)> {
+        let (document, fetched_at) = stream::cache_envelope::<stream::ModelsDevDocument>(bytes)?;
+        Some((Self::from_models_dev_document(document), fetched_at))
     }
 
     /// The LiteLLM price table (`model_prices_and_context_window.json`) as a
     /// metadata overlay; it carries no per-provider records.
     pub fn parse_litellm(bytes: &[u8]) -> Option<Self> {
-        let rows = stream::kept(stream::object(bytes, stream::LitellmDocument::default())?.0).collect();
-        Some(Self { provider_npm: BTreeMap::new(), projected: Overlay::of_rows(rows, indexmap::IndexMap::new()), digest: digest_of(bytes) })
+        let document = stream::object(bytes, stream::LitellmDocument::default())?;
+        Some(Self::from_litellm_document(document))
+    }
+
+    /// Parses LiteLLM's `{"fetchedAt":<ms>,"data":<body>}` cache file from one byte slice in a single pass.
+    pub fn parse_litellm_cache_slice(bytes: &[u8]) -> Option<(Self, u64)> {
+        let (document, fetched_at) = stream::cache_envelope::<stream::LitellmDocument>(bytes)?;
+        Some((Self::from_litellm_document(document), fetched_at))
     }
 
     /// The layer of a document held as a value (a test's fixture): the layer [`ModelsDev::parse`] reads from its text,

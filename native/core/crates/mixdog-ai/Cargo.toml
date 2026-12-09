@@ -62,7 +62,6 @@ hyper-util = { workspace = true }
 tokio-rustls = { workspace = true, features = ["ring"] }
 serde = { workspace = true }
 # preserve_order: wire bodies keep insertion order (prompt-cache prefixes are byte prefixes).
-indexmap = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
 sha2 = { workspace = true }
 socket2 = { workspace = true }
