@@ -24,7 +24,7 @@ export function isCoveredBy(targetPath, exclusions) {
   });
 }
 
-/** Parses the `paths:` section written by D:\mixdog-build\tools\defender-exclusions.ps1. */
+/** Parses the `paths:` section written by defender-exclusions.ps1. */
 export function parseExclusionLog(text) {
   const lines = text.split(/\r?\n/);
   const header = lines[0]?.trim() ?? '';
@@ -60,11 +60,17 @@ export function defaultLogPath(env = process.env) {
     const parent = /\\runner$/i.test(root) ? win32.dirname(root) : root;
     return win32.join(parent, 'tmp', 'defender-exclusions.log');
   }
-  return 'D:\\mixdog-build\\tmp\\defender-exclusions.log';
+  return null;
 }
 
 export function evaluatePaths({ logPath, entries, read = (p) => readFileSync(p, 'utf8'), exists = existsSync }) {
   const checked = entries.filter(([, value]) => Boolean(value));
+  if (!logPath) {
+    return {
+      ok: false,
+      warnings: ['No Defender exclusion log to read: set MIXDOG_BUILD_ROOT or MIXDOG_DEFENDER_LOG, or pass --log <path>'],
+    };
+  }
   if (!exists(logPath)) {
     return {
       ok: false,
