@@ -19,6 +19,11 @@ Esta versión añade la revisión de Goal en el chat, estabiliza el desplazamien
 - Se cambió Configuración › Gestión de modelos para mostrar un estado de carga o de error en lugar de cero mientras se cargan las listas de modelos.
 - Se ajustaron la búsqueda, el explorador, el streaming y la supervisión del espacio de trabajo para usar menos CPU y memoria.
 - Se cambiaron las pantallas táctiles para mostrar Copiar y Deshacer debajo de tu mensaje como iconos separados en lugar de un menú ⋯.
+- Se ajustó el espacio debajo de tu mensaje para que sus iconos de Copiar y Deshacer ya no toquen la respuesta de abajo.
+- Se cambió el agente para que responda a un mensaje que envíes en mitad de una tarea antes de volver a esperar trabajo en segundo plano.
+- Se cambió la compactación para conservar un índice de los archivos y búsquedas explorados recientemente junto con fragmentos actualizados de los archivos activos, de modo que los agentes mantengan el contexto tras compactar.
+- Se cambió la compactación automática para pausarse con un aviso y pedir al agente que concluya cuando se ejecuta demasiadas veces en un mismo turno o deja de liberar espacio de contexto.
+- Se cambiaron los subagentes para que tengan un límite predeterminado de llamadas a herramientas por turno, y se aplicaron los límites de turno de forma uniforme en sesiones integradas y ACP.
 
 ### Correcciones de errores
 
@@ -33,6 +38,15 @@ Esta versión añade la revisión de Goal en el chat, estabiliza el desplazamien
 - Se corrigió que las sugerencias para el siguiente mensaje ofrecieran formato Markdown o avisos del asistente.
 - Se corrigió que el botón de enviar en teléfonos no llegara al extremo derecho del editor de mensajes mientras se ejecuta un turno.
 - Se corrigió que la marca de verificación de leído debajo de un mensaje enviado quedara lejos del botón de copiar en teléfonos.
+- Se corrigió que el límite de idas y vueltas de un bot con otro agente no volviera a empezar cuando tú mismo le enviabas un mensaje al bot (#529).
+- Se corrigió que el desglose del panel de Contexto parpadeara cada vez que se actualizaba la lectura de contexto.
+- Se corrigió que el modo de una sola pestaña se quedara en Studio al volver desde el botón Sesiones, y que Atrás omitiera la sesión que acababas de ver.
+- Se corrigió que una búsqueda detenida por su límite de tiempo a veces no indicara el archivo en el que se detuvo.
+- Se corrigió que al cerrar a veces quedara en ejecución un proceso de comprobación de CLI de agente.
+- Se corrigió que las sesiones saltaran o rebotaran al moverse entre categorías en la barra lateral de Sesiones, de modo que las filas ahora se deslizan con suavidad sin desplazar la lista mientras te desplazas.
+- Se corrigió que la transcripción saltara o cambiara de diseño mientras terminaba de cargar una sesión.
+- Se corrigió que las listas de modelos de Dreamina se quedaran atascadas o borraran los modelos cargados al cargar, y que las comprobaciones de precio en créditos de Studio a veces cargaran indefinidamente en lugar de agotar el tiempo de espera.
+- Se corrigió que las sesiones ACP contaran mal el uso de contexto a lo largo de los pasos de herramientas y compactaran antes del límite configurado.
 
 ## v1.5.4 - 2026-12-07
 

@@ -19,6 +19,11 @@ This release adds Goal revision in chat, steadies transcript scrolling, and fixe
 - Changed Settings › Model management to show a loading or failed status instead of zero while model lists load.
 - Adjusted search, the explorer, streaming, and workspace watching to use less CPU and memory.
 - Changed touch screens to show Copy and Undo under your message as separate icons instead of a ⋯ menu.
+- Adjusted the space under your message so its Copy and Undo icons no longer touch the reply below.
+- Changed the agent to answer a message you send mid-task before it goes back to waiting on background work.
+- Changed compaction to keep an index of recently explored files and searches along with fresh excerpts of active files so agents retain context after compacting.
+- Changed automatic compaction to pause with a notice and ask the agent to wrap up when it runs too many times in one turn or stops freeing context space.
+- Changed sub-agents to have a default per-turn tool-call limit, and applied turn limits consistently across built-in and ACP sessions.
 
 ### Bug fixes
 
@@ -33,6 +38,15 @@ This release adds Goal revision in chat, steadies transcript scrolling, and fixe
 - Fixed next-message suggestions offering Markdown formatting or assistant notices.
 - Fixed the send button on phones not reaching the right end of the composer while a turn runs.
 - Fixed the read check mark under a sent message sitting far from the copy button on phones.
+- Fixed a bot's round-trip limit with another agent not starting over when you sent the bot a message yourself (#529).
+- Fixed the Context panel's breakdown flickering each time the context reading updated.
+- Fixed single-tab mode staying on Studio when you returned through the Sessions button, and Back skipping the session you had just been viewing.
+- Fixed a search stopped by its time limit sometimes not naming the file it stopped in.
+- Fixed shutdown sometimes leaving an agent CLI check process running.
+- Fixed sessions jumping or bouncing when moving between categories in the Sessions sidebar, so rows now glide smoothly without shifting the list while you scroll.
+- Fixed the transcript jumping or shifting layout while a session finishes loading.
+- Fixed Dreamina model lists stalling or clearing loaded models while loading, and Studio credit price checks sometimes loading endlessly instead of timing out.
+- Fixed ACP sessions miscounting context usage across tool steps and compacting earlier than the configured limit.
 
 ## v1.5.4 - 2026-12-07
 

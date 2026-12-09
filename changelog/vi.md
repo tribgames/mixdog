@@ -18,6 +18,11 @@ Bản phát hành này bổ sung tính năng chỉnh sửa Goal ngay trong cuộ
 - Thay đổi Cài đặt › Quản lý mô hình để hiển thị trạng thái đang tải hoặc thất bại thay vì số 0 trong lúc tải danh sách mô hình.
 - Điều chỉnh tính năng tìm kiếm, trình khám phá, phát trực tuyến và theo dõi không gian làm việc để tiêu thụ ít CPU và bộ nhớ hơn.
 - Thay đổi màn hình cảm ứng để hiển thị Sao chép và Hoàn tác bên dưới tin nhắn của bạn dưới dạng các biểu tượng riêng biệt thay vì menu ⋯.
+- Điều chỉnh khoảng trống bên dưới tin nhắn của bạn để hai biểu tượng Sao chép và Hoàn tác không còn chạm vào phản hồi ở dưới.
+- Thay đổi agent để trả lời tin nhắn bạn gửi giữa chừng khi đang làm việc trước khi quay lại chờ tác vụ nền.
+- Thay đổi cơ chế nén để giữ lại mục lục các tệp và tìm kiếm vừa duyệt gần đây cùng các đoạn trích mới nhất của tệp đang làm việc, giúp agent giữ được ngữ cảnh sau khi nén.
+- Thay đổi cơ chế nén tự động để tạm dừng kèm thông báo và yêu cầu agent hoàn tất phản hồi khi quá trình nén chạy quá nhiều lần trong một lượt hoặc không còn giải phóng thêm dung lượng ngữ cảnh.
+- Thay đổi các agent phụ để có giới hạn lệnh gọi công cụ mặc định cho mỗi lượt, đồng thời áp dụng giới hạn lượt nhất quán trên cả phiên tích hợp sẵn lẫn phiên ACP.
 
 ### Sửa lỗi
 
@@ -32,6 +37,15 @@ Bản phát hành này bổ sung tính năng chỉnh sửa Goal ngay trong cuộ
 - Sửa lỗi gợi ý tin nhắn tiếp theo đề xuất định dạng Markdown hoặc các thông báo của trợ lý.
 - Sửa lỗi nút gửi trên điện thoại không chạm tới mép phải của ô nhập trong khi một lượt đang chạy.
 - Sửa lỗi dấu tích đã đọc bên dưới tin nhắn đã gửi nằm cách xa nút sao chép trên điện thoại.
+- Sửa lỗi giới hạn lượt trao đổi qua lại giữa một bot với agent khác không đặt lại từ đầu khi chính bạn gửi tin nhắn cho bot (#529).
+- Sửa lỗi phần phân tích chi tiết của bảng Ngữ cảnh bị nhấp nháy mỗi khi chỉ số ngữ cảnh cập nhật.
+- Sửa lỗi chế độ một tab vẫn ở lại Studio khi bạn quay về qua nút Phiên, và nút Quay lại bỏ qua phiên bạn vừa xem.
+- Sửa lỗi tìm kiếm bị dừng do giới hạn thời gian đôi khi không nêu tên tệp nơi nó dừng lại.
+- Sửa lỗi quá trình tắt ứng dụng đôi khi vẫn để lại một tiến trình kiểm tra CLI của agent đang chạy.
+- Sửa lỗi các phiên bị nhảy hoặc giật khi chuyển giữa các danh mục trong thanh bên Phiên, giúp các hàng giờ trượt mượt vào vị trí mới mà không làm xê dịch danh sách khi bạn đang cuộn.
+- Sửa lỗi bản ghi hội thoại bị nhảy hoặc xô lệch bố cục trong khi một phiên đang tải xong.
+- Sửa lỗi danh sách mô hình Dreamina bị kẹt hoặc mất các mô hình đã tải trong lúc tải, và thao tác kiểm tra giá tín dụng trong Studio đôi khi tải mãi không dừng thay vì hết thời gian chờ.
+- Sửa lỗi các phiên ACP tính sai mức dùng ngữ cảnh qua các bước công cụ và nén sớm hơn giới hạn đã cấu hình.
 
 ## v1.5.4 - 2026-12-07
 

@@ -18,6 +18,11 @@ Questa versione aggiunge la revisione di Goal in chat, rende più stabile lo sco
 - Modificata la sezione Impostazioni › Gestione modelli affinché mostri uno stato di caricamento o di errore invece di zero mentre vengono caricati gli elenchi dei modelli.
 - Regolati ricerca, esploratore, streaming e monitoraggio dello spazio di lavoro affinché utilizzino meno CPU e memoria.
 - Modificati gli schermi touch affinché mostrino Copia e Annulla sotto il tuo messaggio come icone separate invece di un menu ⋯.
+- Regolato lo spazio sotto il tuo messaggio affinché le icone Copia e Annulla non tocchino più la risposta sottostante.
+- Modificato l'agente affinché risponda a un messaggio inviato a metà di un'attività prima di tornare ad attendere il lavoro in background.
+- Modificata la compattazione affinché mantenga un indice dei file e delle ricerche esplorati di recente insieme a estratti aggiornati dei file attivi, così che gli agenti conservino il contesto dopo la compattazione.
+- Modificata la compattazione automatica affinché si metta in pausa con un avviso e chieda all'agente di concludere quando viene eseguita troppe volte in un singolo turno o smette di liberare spazio nel contesto.
+- Modificati i sotto-agenti affinché abbiano un limite predefinito di chiamate agli strumenti per turno, applicando in modo coerente i limiti di turno sia alle sessioni integrate sia a quelle ACP.
 
 ### Correzioni di bug
 
@@ -32,6 +37,15 @@ Questa versione aggiunge la revisione di Goal in chat, rende più stabile lo sco
 - Risolto il problema per cui i suggerimenti per il messaggio successivo proponevano formattazione Markdown o avvisi dell'assistente.
 - Risolto il problema per cui il pulsante di invio sui telefoni non raggiungeva il bordo destro del campo di input mentre un turno era in corso.
 - Risolto il problema per cui sui telefoni il segno di spunta di lettura sotto un messaggio inviato si trovava lontano dal pulsante di copia.
+- Risolto il problema per cui il limite di scambi di un bot con un altro agente non ripartiva da capo quando inviavi tu stesso un messaggio al bot (#529).
+- Risolto il problema per cui la ripartizione del pannello Contesto sfarfallava ogni volta che il valore del contesto si aggiornava.
+- Risolto il problema per cui la modalità scheda singola restava su Studio quando tornavi tramite il pulsante Sessioni e Indietro saltava la sessione appena visualizzata.
+- Risolto il problema per cui una ricerca interrotta dal limite di tempo a volte non indicava il file in cui si era fermata.
+- Risolto il problema per cui la chiusura a volte lasciava in esecuzione un processo di verifica CLI dell'agente.
+- Risolto il problema per cui le sessioni saltavano o rimbalzavano passando da una categoria all'altra nella barra laterale Sessioni, così le righe ora scorrono in modo fluido senza spostare l'elenco mentre scorri.
+- Risolto il problema per cui la trascrizione saltava o spostava il layout mentre una sessione terminava il caricamento.
+- Risolto il problema per cui gli elenchi di modelli Dreamina si bloccavano o azzeravano i modelli già caricati durante il caricamento e i controlli del prezzo in crediti in Studio a volte caricavano all'infinito invece di andare in timeout.
+- Risolto il problema per cui le sessioni ACP conteggiavano in modo errato l'utilizzo del contesto tra i passaggi degli strumenti e compattavano prima del limite configurato.
 
 ## v1.5.4 - 2026-12-07
 

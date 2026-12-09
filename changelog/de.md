@@ -18,6 +18,11 @@ Diese Version fügt die Goal-Überarbeitung im Chat hinzu, stabilisiert das Scro
 - Einstellungen › Modellverwaltung so geändert, dass beim Laden von Modelllisten statt null ein Lade- oder Fehlerstatus angezeigt wird.
 - Suche, Explorer, Streaming und Workspace-Überwachung so angepasst, dass sie weniger CPU und Arbeitsspeicher verbrauchen.
 - Touchscreens so geändert, dass „Kopieren“ und „Rückgängig“ unter Ihrer Nachricht als separate Symbole statt eines ⋯-Menüs angezeigt werden.
+- Den Abstand unter Ihrer Nachricht so angepasst, dass die Symbole „Kopieren“ und „Rückgängig“ die darunterliegende Antwort nicht mehr berühren.
+- Den Agenten so geändert, dass er eine mitten in einer Aufgabe gesendete Nachricht beantwortet, bevor er wieder auf Hintergrundarbeit wartet.
+- Die Komprimierung so geändert, dass ein Index kürzlich durchsuchter Dateien und Suchanfragen sowie aktuelle Auszüge aktiver Dateien erhalten bleiben, damit Agenten nach dem Komprimieren den Kontext behalten.
+- Die automatische Komprimierung so geändert, dass sie mit einem Hinweis pausiert und den Agenten bittet, abzuschließen, wenn sie in einem Durchgang zu oft läuft oder keinen Kontextplatz mehr freigibt.
+- Sub-Agenten so geändert, dass für sie ein Standardlimit für Werkzeugaufrufe pro Durchgang gilt, und Durchgangslimits einheitlich auf integrierte und ACP-Sitzungen angewendet.
 
 ### Fehlerbehebungen
 
@@ -32,6 +37,15 @@ Diese Version fügt die Goal-Überarbeitung im Chat hinzu, stabilisiert das Scro
 - Behoben, dass Vorschläge für die nächste Nachricht Markdown-Formatierung oder Assistentenhinweise anboten.
 - Behoben, dass die Senden-Schaltfläche auf Smartphones während eines laufenden Durchgangs nicht bis zum rechten Rand des Eingabefelds reichte.
 - Behoben, dass das Gelesen-Häkchen unter einer gesendeten Nachricht auf Smartphones weit von der Kopieren-Schaltfläche entfernt war.
+- Behoben, dass das Hin-und-her-Limit eines Bots mit einem anderen Agenten nicht von vorn begann, wenn Sie dem Bot selbst eine Nachricht schickten (#529).
+- Behoben, dass die Aufschlüsselung im Bereich „Kontext“ bei jeder Aktualisierung des Kontextwerts flackerte.
+- Behoben, dass der Modus „Einzelner Tab“ bei Rückkehr über die Schaltfläche „Sitzungen“ in Studio blieb und „Zurück“ die gerade angesehene Sitzung übersprang.
+- Behoben, dass eine durch ihr Zeitlimit gestoppte Suche manchmal die Datei nicht nannte, in der sie anhielt.
+- Behoben, dass beim Beenden manchmal ein Agenten-CLI-Prüfprozess weiterlief.
+- Behoben, dass Sitzungen beim Wechsel zwischen Kategorien in der Seitenleiste „Sitzungen“ sprangen oder zurückfederten, sodass Zeilen nun sanft gleiten, ohne die Liste beim Scrollen zu verschieben.
+- Behoben, dass das Transkript sprang oder sein Layout verschob, während eine Sitzung fertig geladen wurde.
+- Behoben, dass Dreamina-Modelllisten beim Laden hängen blieben oder bereits geladene Modelle leerten und Guthabenpreis-Prüfungen in Studio manchmal endlos luden, statt nach einer Zeitüberschreitung abzubrechen.
+- Behoben, dass ACP-Sitzungen die Kontextnutzung über Werkzeugschritte hinweg falsch zählten und früher als beim konfigurierten Limit komprimierten.
 
 ## v1.5.4 - 2026-12-07
 

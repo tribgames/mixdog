@@ -19,6 +19,11 @@ Cette version ajoute la révision de Goal dans la discussion, stabilise le défi
 - Modification de Réglages › Gestion des modèles pour afficher un état de chargement ou d'échec au lieu de zéro pendant le chargement des listes de modèles.
 - Ajustement de la recherche, de l'explorateur, du streaming et de la surveillance de l'espace de travail afin de consommer moins de CPU et de mémoire.
 - Modification des écrans tactiles pour afficher Copier et Annuler sous votre message sous forme d'icônes distinctes au lieu d'un menu ⋯.
+- Ajustement de l'espace sous votre message afin que ses icônes Copier et Annuler ne touchent plus la réponse en dessous.
+- Modification de l'agent afin qu'il réponde à un message envoyé en cours de tâche avant de retourner attendre les tâches en arrière-plan.
+- Modification du compactage pour conserver un index des fichiers et recherches récemment explorés ainsi que des extraits à jour des fichiers actifs, afin que les agents gardent le contexte après le compactage.
+- Modification du compactage automatique pour se mettre en pause avec un avis et demander à l'agent de conclure lorsqu'il se déclenche trop de fois au cours d'un même tour ou ne libère plus d'espace de contexte.
+- Modification des sous-agents pour leur appliquer une limite par défaut d'appels d'outils par tour, et application cohérente des limites de tour aux sessions intégrées et ACP.
 
 ### Corrections de bugs
 
@@ -33,6 +38,15 @@ Cette version ajoute la révision de Goal dans la discussion, stabilise le défi
 - Correction des suggestions de message suivant qui proposaient du formatage Markdown ou des avis de l'assistant.
 - Correction du bouton d'envoi sur téléphone qui n'atteignait pas l'extrémité droite de la zone de saisie pendant l'exécution d'un tour.
 - Correction de la coche de lecture sous un message envoyé qui se trouvait loin du bouton de copie sur téléphone.
+- Correction de la limite d'allers-retours d'un bot avec un autre agent qui ne repartait pas à zéro lorsque vous envoyiez vous-même un message au bot (#529).
+- Correction de la répartition du panneau Contexte qui clignotait à chaque mise à jour de la mesure du contexte.
+- Correction du mode onglet unique qui restait sur Studio lorsque vous reveniez via le bouton Sessions, et de Retour qui sautait la session que vous veniez de consulter.
+- Correction d'une recherche arrêtée par sa limite de temps qui n'indiquait parfois pas le fichier où elle s'était arrêtée.
+- Correction de la fermeture qui laissait parfois tourner un processus de vérification CLI d'agent.
+- Correction des sessions qui sautaient ou rebondissaient en changeant de catégorie dans la barre latérale Sessions, les lignes glissant désormais en douceur sans décaler la liste pendant le défilement.
+- Correction de la transcription qui sautait ou se décalait pendant la fin du chargement d'une session.
+- Correction des listes de modèles Dreamina qui se bloquaient ou effaçaient les modèles déjà chargés pendant le chargement, et des vérifications de prix en crédits dans Studio qui chargeaient parfois indéfiniment au lieu d'expirer.
+- Correction des sessions ACP qui comptaient mal l'utilisation du contexte au fil des étapes d'outils et compactaient avant la limite configurée.
 
 ## v1.5.4 - 2026-12-07
 
