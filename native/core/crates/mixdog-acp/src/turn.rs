@@ -698,6 +698,18 @@ enum MidTurnCompact {
     Withdrawn,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum StepUsage {
+    /// No model step is awaiting a live `usage_update`; the next quiet model output starts one.
+    #[default]
+    Idle,
+    /// The current/upcoming model step already received its live `usage_update` and has not finished any tool call yet.
+    Received,
+    /// The current model step started without a live `usage_update`; `sealed` holds prior tool tokens already submitted
+    /// into it, and `tools_handed` marks that this step already delivered at least one tool answer or closed an agent tool.
+    Awaiting { sealed: u64, tools_handed: bool },
+}
+
 struct Reply<'a> {
     session: &'a Arc<AgentSession>,
     surface: Arc<dyn TurnSurface>,
@@ -753,14 +765,15 @@ struct Reply<'a> {
     window: Option<u64>,
     /// The occupancy the session was last told the agent's context holds.
     occupancy: Option<u64>,
-    /// The estimated tokens of the tool answers handed to the agent since that occupancy was told: what its next
-    /// request holds beyond the reading.
+    /// Tracks whether the current model step is awaiting or has received its live `usage_update`, and holds the
+    /// estimated tokens of prior tool batch(es) already submitted into an unmeasured step (cleared in full on that
+    /// reading so per-round estimation error never accumulates across rounds).
+    step_usage: StepUsage,
+    /// The estimated tokens of the tool answers handed in the current batch, not yet entered into a model request.
     appended: u64,
     /// Inline UTF-16 characters of non-excluded tool results already handed in the current tool batch (reset on a new
     /// quiet live usage report or quiet model output).
     batch_inline_chars: usize,
-    /// True once a tool answer was handed to the agent and no assistant reply text has streamed since.
-    answered_since_reply: bool,
     /// Mid-turn compaction state once the agent's context, as read or as its next request is estimated, reaches Mixdog's trigger.
     mid_turn_compact: Option<MidTurnCompact>,
     /// Whether this segment has already observed a live `usage_update` with `used > 0`.
@@ -935,31 +948,24 @@ impl Reply<'_> {
             let occupancy_changed = self.occupancy != Some(context.used) && context.used > 0;
             let first_live = is_live && context.used > 0 && !self.saw_live_usage;
             if is_live && context.used > 0 {
-                // Only subtract what the reported jump actually absorbed: a delayed usage_update from an earlier model
-                // step can arrive during or right after a tool batch before those answers have entered any request.
-                match self.occupancy {
-                    _ if first_live => {
-                        self.appended = 0;
-                        if self.is_quiet() {
-                            self.batch_inline_chars = 0;
+                let duplicate = !first_live && self.occupancy == Some(context.used);
+                if !duplicate {
+                    let dropped = matches!(self.occupancy, Some(prev) if context.used < prev);
+                    match self.step_usage {
+                        StepUsage::Awaiting { tools_handed, .. } => {
+                            // Clears the sealed prior-batch estimate in full so estimation error never ratchets, while
+                            // preserving current-batch `appended` answers not included in this step's usage.
+                            self.step_usage = if tools_handed { StepUsage::Idle } else { StepUsage::Received };
+                        }
+                        StepUsage::Idle | StepUsage::Received => {
+                            if self.is_quiet() {
+                                self.appended = 0;
+                                self.step_usage = StepUsage::Received;
+                            }
                         }
                     }
-                    Some(prev) if context.used < prev => {
-                        self.appended = 0;
+                    if self.is_quiet() || dropped {
                         self.batch_inline_chars = 0;
-                    }
-                    Some(prev) => {
-                        let absorbed = context.used.saturating_sub(prev);
-                        self.appended = self.appended.saturating_sub(absorbed);
-                        if self.is_quiet() {
-                            self.batch_inline_chars = 0;
-                        }
-                    }
-                    None => {
-                        self.appended = 0;
-                        if self.is_quiet() {
-                            self.batch_inline_chars = 0;
-                        }
                     }
                 }
                 self.saw_live_usage = true;
@@ -983,10 +989,8 @@ impl Reply<'_> {
                 .then(|| self.context.mid_turn_compaction.as_ref().and_then(|cfg| (cfg.trigger)(effective).map(|trigger| (trigger, cfg.after_rollover))))
                 .flatten();
             if let Some((trigger, after_rollover)) = auto_config {
-                let reserve = crate::runs::next_round_reserve(effective, trigger);
-                let projected = context.used.saturating_add(self.appended);
-                let in_rollover_zone = projected.saturating_add(reserve) >= trigger;
-                if first_live && after_rollover && context.used.saturating_add(reserve) >= trigger {
+                let projected = context.used.saturating_add(self.pending_appended()).saturating_add(self.withheld_tokens());
+                if first_live && after_rollover && context.used >= trigger {
                     self.mid_turn_disabled = true;
                     if matches!(
                         self.mid_turn_compact,
@@ -1009,20 +1013,15 @@ impl Reply<'_> {
                         }
                         _ => MidTurnCompact::Armed { due, effective_window: effective },
                     });
-                } else if is_live && !self.mid_turn_disabled && in_rollover_zone {
-                    // Strictly below the 100% ceiling so no external self-compaction can have fired yet: trigger
-                    // immediately when work is in flight, unreflected answers push projected >= trigger, or tools were
-                    // just answered without a reply yet (agent is about to issue its next request, not end the turn).
+                } else if is_live && !self.mid_turn_disabled && projected >= trigger {
                     let due = crate::runs::Due { used: projected, trigger };
-                    let immediate = !self.is_quiet() || projected >= trigger || self.answered_since_reply;
                     self.mid_turn_compact = Some(match self.mid_turn_compact {
                         Some(MidTurnCompact::Withdrawn) => MidTurnCompact::Withdrawn,
                         Some(MidTurnCompact::Cancelling { .. }) => MidTurnCompact::Cancelling { due, effective_window: effective },
                         Some(MidTurnCompact::Trigger { .. }) => MidTurnCompact::Trigger { due, effective_window: effective },
-                        _ if immediate => MidTurnCompact::Trigger { due, effective_window: effective },
-                        _ => MidTurnCompact::Confirmed { due, effective_window: effective },
+                        _ => MidTurnCompact::Trigger { due, effective_window: effective },
                     });
-                } else if is_live && context.used > 0 && !in_rollover_zone {
+                } else if is_live && context.used > 0 && projected < trigger {
                     match self.mid_turn_compact {
                         Some(
                             MidTurnCompact::Armed { .. } | MidTurnCompact::Observing { .. } | MidTurnCompact::Confirmed { .. } | MidTurnCompact::Trigger { .. },
@@ -1031,7 +1030,7 @@ impl Reply<'_> {
                             self.mid_turn_compact = None;
                         }
                         Some(MidTurnCompact::Cancelling { .. }) => {
-                            // A below-zone reading arrived before Mixdog's rollover began: withdraw the rollover.
+                            // A below-trigger reading arrived before Mixdog's rollover began: withdraw the rollover.
                             self.mid_turn_compact = Some(MidTurnCompact::Withdrawn);
                         }
                         _ => {}
@@ -1150,8 +1149,8 @@ impl Reply<'_> {
             self.blank.push_str(chunk);
             return Ok(());
         }
-        self.answered_since_reply = false;
         if self.is_quiet() {
+            self.seal_appended();
             self.batch_inline_chars = 0;
         }
         self.mark_output();
@@ -1194,6 +1193,7 @@ impl Reply<'_> {
 
     async fn thought(&mut self, chunk: &str) -> Result<(), RunError> {
         if self.is_quiet() && !chunk.trim().is_empty() {
+            self.seal_appended();
             self.batch_inline_chars = 0;
         }
         self.context.mark(|progress, now| progress.stream_delta(StreamKind::Reasoning, now));
@@ -1318,6 +1318,9 @@ impl Reply<'_> {
             let surface = self.surface.clone();
             self.commit_assistant(surface.as_ref(), item, &text, vec![(id.clone(), name, arguments)]).await?;
             self.mark(CallMark::ToolCall).await;
+            if self.is_quiet() {
+                self.seal_appended();
+            }
             self.order.push(agent_id.clone());
             self.calls.insert(agent_id.clone(), Call { id, tool, closed: false, opened_as_media });
             self.note_mid_turn_tool_activity();
@@ -1330,6 +1333,7 @@ impl Reply<'_> {
             self.mark_after_call().await;
             // The agent ran the call itself: it holds the call's result as it tells of its end.
             if !self.calls_open() {
+                self.note_tool_handed();
                 self.model_time.resume((self.context.now_ms)());
             }
             self.settle_observing_if_quiet();
@@ -1525,10 +1529,14 @@ impl Reply<'_> {
         answer_tokens(answer, self.chars_per_token())
     }
 
+    fn answer_batch_inline_chars(&self, name: &str, answer: &Value) -> usize {
+        if mixdog_agent::offload::aggregate_excluded(name) { 0 } else { crate::mcp::answer_inline_u16_chars(answer) }
+    }
+
+    #[cfg(test)]
     fn record_batch_inline_chars(&mut self, name: &str, answer: &Value) {
-        if !mixdog_agent::offload::aggregate_excluded(name) {
-            self.batch_inline_chars = self.batch_inline_chars.saturating_add(crate::mcp::answer_inline_u16_chars(answer));
-        }
+        let chars = self.answer_batch_inline_chars(name, answer);
+        self.batch_inline_chars = self.batch_inline_chars.saturating_add(chars);
     }
 
     async fn fit_answer(&mut self, name: &str, answer: &mut Value) {
@@ -1541,11 +1549,8 @@ impl Reply<'_> {
         let sent = answer_tx.send(answer).is_ok();
         if !sent {
             tracing::warn!("[acp] {} gave up its call of {} before it was answered; the call's row holds its answer", self.agent(), name);
-        } else {
-            self.answered_since_reply = true;
-            if !self.calls_open() {
-                self.model_time.resume((self.context.now_ms)());
-            }
+        } else if !self.calls_open() {
+            self.model_time.resume((self.context.now_ms)());
         }
         sent
     }
@@ -1555,8 +1560,12 @@ impl Reply<'_> {
     async fn send_answer(&mut self, answer_tx: tokio::sync::oneshot::Sender<Value>, name: &str, arguments: &Value, mut answer: Value) -> bool {
         let budget_name = budget_tool_name(name, arguments);
         self.fit_answer(budget_name, &mut answer).await;
-        self.record_batch_inline_chars(budget_name, &answer);
-        self.send_fitted_answer(answer_tx, name, answer)
+        let inline_chars = self.answer_batch_inline_chars(budget_name, &answer);
+        let sent = self.send_fitted_answer(answer_tx, name, answer);
+        if sent {
+            self.batch_inline_chars = self.batch_inline_chars.saturating_add(inline_chars);
+        }
+        sent
     }
 
     /// A call the agent made of a Mixdog tool through the session's server: shown as that tool's call and run through
@@ -1649,6 +1658,9 @@ impl Reply<'_> {
             ended: self.launched.clone(),
             fit: self.context.fit.clone(),
         };
+        if self.is_quiet() {
+            self.seal_appended();
+        }
         self.running += 1;
         self.model_time.mark(CallMark::ToolCall, received);
         self.show_mark(CallMark::ToolCall).await;
@@ -1710,19 +1722,58 @@ impl Reply<'_> {
             self.withheld_tool_results.push(WithheldToolResult { tool_name: reply.ask.name.clone(), is_error, content });
             return Ok(Some(reply.ask));
         }
-        if self.occupancy.is_some() {
+        let inline_chars = self.answer_batch_inline_chars(budget_name, &answer);
+        let sent = self.send_fitted_answer(reply.ask.answer, &reply.ask.name, answer);
+        if sent {
             self.appended += handing;
+            self.note_tool_handed();
+            self.batch_inline_chars = self.batch_inline_chars.saturating_add(inline_chars);
         }
-        self.record_batch_inline_chars(budget_name, &answer);
-        self.send_fitted_answer(reply.ask.answer, &reply.ask.name, answer);
         self.settle_observing_if_quiet();
         Ok(None)
     }
 
+    fn pending_appended(&self) -> u64 {
+        match self.step_usage {
+            StepUsage::Awaiting { sealed, .. } => sealed.saturating_add(self.appended),
+            StepUsage::Idle | StepUsage::Received => self.appended,
+        }
+    }
+
+    fn withheld_tokens(&self) -> u64 {
+        let cpt = self.chars_per_token();
+        self.withheld_tool_results.iter().map(|r| crate::mcp::blocks_inline_tokens(&r.content, cpt)).sum()
+    }
+
+    fn seal_appended(&mut self) {
+        match self.step_usage {
+            StepUsage::Idle => {
+                self.step_usage = StepUsage::Awaiting { sealed: std::mem::take(&mut self.appended), tools_handed: false };
+            }
+            StepUsage::Received => {
+                if self.appended > 0 {
+                    self.step_usage = StepUsage::Awaiting { sealed: std::mem::take(&mut self.appended), tools_handed: false };
+                }
+            }
+            StepUsage::Awaiting { sealed, tools_handed } => {
+                if tools_handed || self.appended > 0 {
+                    self.step_usage =
+                        StepUsage::Awaiting { sealed: sealed.saturating_add(std::mem::take(&mut self.appended)), tools_handed: false };
+                }
+            }
+        }
+    }
+
+    fn note_tool_handed(&mut self) {
+        self.step_usage = match self.step_usage {
+            StepUsage::Awaiting { sealed, .. } => StepUsage::Awaiting { sealed, tools_handed: true },
+            StepUsage::Idle | StepUsage::Received => StepUsage::Idle,
+        };
+    }
+
     /// Decides the compaction before the agent's next request rather than after it: that request holds the context last
-    /// read, the answers handed to it since, and the `handing` tokens of the answer about to be handed, plus one batch
-    /// budget of headroom (`next_round_reserve`) for the next round. Once that reaches the session's trigger the turn
-    /// rolls over at its next quiet point before the external agent can cross its own checkpoint ceiling.
+    /// read, the answers handed to it since, and the `handing` tokens of the answer about to be handed. Once that
+    /// reaches the session's trigger the turn rolls over at its next quiet point.
     fn next_request_due(&mut self, handing: u64) {
         if self.replying || self.mid_turn_disabled || !matches!(self.mid_turn_compact, None | Some(MidTurnCompact::Confirmed { .. })) {
             return;
@@ -1735,9 +1786,8 @@ impl Reply<'_> {
         }
         let effective = self.context.selected_window.map_or(context.size, |selected| selected.min(context.size));
         let Some(trigger) = (compaction.trigger)(effective) else { return };
-        let next = used.saturating_add(self.appended).saturating_add(handing);
-        let reserve = crate::runs::next_round_reserve(effective, trigger);
-        if next.saturating_add(reserve) >= trigger {
+        let next = used.saturating_add(self.pending_appended()).saturating_add(handing);
+        if next >= trigger {
             self.mid_turn_compact = Some(MidTurnCompact::Trigger { due: crate::runs::Due { used: next, trigger }, effective_window: effective });
         }
     }
@@ -2563,9 +2613,9 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
         seen_context: None,
         window: None,
         occupancy: None,
+        step_usage: StepUsage::Idle,
         appended: 0,
         batch_inline_chars: 0,
-        answered_since_reply: false,
         mid_turn_compact: None,
         saw_live_usage: false,
         mid_turn_disabled: false,
@@ -3525,9 +3575,9 @@ mod tests {
             seen_context: None,
             window: None,
             occupancy: None,
+            step_usage: StepUsage::Idle,
             appended: 0,
             batch_inline_chars: 0,
-            answered_since_reply: false,
             mid_turn_compact: None,
             saw_live_usage: false,
             mid_turn_disabled: false,
@@ -5038,9 +5088,9 @@ mod tests {
             seen_context: Some((1, ContextUse { used: 255_999, size: 256_000 })),
             window: Some(256_000),
             occupancy: Some(255_999),
+            step_usage: StepUsage::Idle,
             appended: 0,
             batch_inline_chars: 0,
-            answered_since_reply: false,
             mid_turn_compact: None,
             saw_live_usage: false,
             mid_turn_disabled: false,
@@ -5055,107 +5105,23 @@ mod tests {
         reply.next_request_due(500);
         assert!(reply.mid_turn_compact.is_none(), "next_request_due must wait for saw_live_usage after rollover");
 
-        // Once a live usage_update below the rollover zone arrives, a tool answer whose next request plus reserve
-        // crosses the trigger (256,000) triggers compaction.
-        let reserve = crate::runs::next_round_reserve(256_000, 256_000);
-        let below_zone = 256_000 - reserve - 200;
-        reply.context_reported(&Value::Null, Some((2, ContextUse { used: below_zone, size: 256_000 })), true).await.expect("context_reported");
+        // Once a live usage_update below the trigger arrives, a tool answer whose next request crosses the configured
+        // trigger (256,000) triggers compaction without an extra reserve buffer.
+        reply.context_reported(&Value::Null, Some((2, ContextUse { used: 243_500, size: 256_000 })), true).await.expect("context_reported");
         assert!(reply.saw_live_usage && !reply.mid_turn_disabled);
+        reply.next_request_due(500);
+        assert!(reply.mid_turn_compact.is_none(), "244,000 must stay below the configured 256,000 trigger");
+
+        reply.context_reported(&Value::Null, Some((3, ContextUse { used: 255_800, size: 256_000 })), true).await.expect("context_reported");
         reply.next_request_due(500);
         assert!(matches!(
             reply.mid_turn_compact,
-            Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.trigger == 256_000 && due.used == below_zone + 500
+            Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.trigger == 256_000 && due.used == 256_300
         ));
     }
 
     #[tokio::test]
-    async fn delayed_usage_update_preserves_unreflected_appended_and_triggers_before_ceiling() {
-        let gated = gated_session().await;
-        let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
-        let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut ctx = test_context(CancellationToken::new());
-        ctx.mid_turn_compaction =
-            Some(MidTurnCompaction { trigger: Arc::new(Some), after_rollover: false, left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)) });
-        let mut reply = Reply {
-            session: &gated.session,
-            surface,
-            context: &ctx,
-            replying: false,
-            cwd: String::new(),
-            epoch: 0,
-            text: None,
-            blank: String::new(),
-            reasoning: None,
-            calls: HashMap::new(),
-            order: Vec::new(),
-            late: 0,
-            last_text: String::new(),
-            marked: None,
-            model_time: ModelTime::starting(0),
-            plans: 0,
-            handed: 0,
-            running: 0,
-            planning: 0,
-            launches: Vec::new(),
-            launched,
-            stop: CancellationToken::new(),
-            release: CancellationToken::new(),
-            pictures: 0,
-            shown: HashSet::new(),
-            reports: HashSet::new(),
-            listed: None,
-            tools_digest: None,
-            said: String::new(),
-            differ: LineDiffer::new(),
-            seen_context: Some((1, ContextUse { used: 228_652, size: 256_000 })),
-            window: Some(256_000),
-            occupancy: Some(228_652),
-            appended: 9_400,
-            batch_inline_chars: 90_000,
-            answered_since_reply: false,
-            mid_turn_compact: None,
-            saw_live_usage: true,
-            mid_turn_disabled: false,
-            withheld_tool_results: Vec::new(),
-            cost: None,
-            held: None,
-            draft: Draft::default(),
-            turn_end: CancellationToken::new(),
-        };
-
-        // Delayed usage_update from prior round (delta +2,174) arrives while another call is in flight after 2 answers
-        // of current batch were already handed: must only subtract what the jump absorbed from appended and preserve
-        // batch_inline_chars while in flight (resetting batch_inline_chars to 0 only once quiet).
-        reply.running = 1;
-        reply.context_reported(&Value::Null, Some((2, ContextUse { used: 230_826, size: 256_000 })), true).await.expect("context_reported");
-        reply.running = 0;
-        assert_eq!(reply.appended, 9_400 - 2_174);
-        assert_eq!(reply.batch_inline_chars, 90_000);
-        assert!(reply.mid_turn_compact.is_none());
-
-        // Subsequent tool answer completes the batch and pushes next + reserve past trigger (256,000).
-        reply.next_request_due(5_200);
-        assert!(matches!(
-            reply.mid_turn_compact,
-            Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.trigger == 256_000 && due.used == 230_826 + (9_400 - 2_174) + 5_200
-        ));
-
-        // Delayed usage_update strictly below ceiling (252,197) arriving right after answers (11,000) pushed
-        // projected occupancy past 256,000 triggers immediately instead of sitting in passive Confirmed, and
-        // resets batch_inline_chars once quiet.
-        reply.mid_turn_compact = None;
-        reply.occupancy = Some(250_000);
-        reply.appended = 11_000;
-        reply.context_reported(&Value::Null, Some((3, ContextUse { used: 252_197, size: 256_000 })), true).await.expect("context_reported");
-        assert_eq!(reply.batch_inline_chars, 0);
-        assert!(matches!(
-            reply.mid_turn_compact,
-            Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.used == 252_197 + (11_000 - 2_197)
-        ));
-    }
-
-    #[tokio::test]
-    async fn usage_headroom_answer_sizing_and_answered_since_reply_prevent_overshoot() {
+    async fn delayed_usage_update_preserves_unreflected_appended_and_triggers_at_configured_limit() {
         let gated = gated_session().await;
         let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
         let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -5196,9 +5162,9 @@ mod tests {
             seen_context: Some((1, ContextUse { used: 242_000, size: 256_000 })),
             window: Some(256_000),
             occupancy: Some(242_000),
+            step_usage: StepUsage::Idle,
             appended: 0,
             batch_inline_chars: 0,
-            answered_since_reply: false,
             mid_turn_compact: None,
             saw_live_usage: true,
             mid_turn_disabled: false,
@@ -5209,11 +5175,458 @@ mod tests {
             turn_end: CancellationToken::new(),
         };
 
-        // `next_round_reserve` stays intact solely for compaction trigger math; `fit_answer` no longer applies a
-        // runtime context-headroom cut, so `read` stays inline even when reported usage is near the compaction ceiling.
-        assert_eq!(crate::runs::next_round_reserve(256_000, 256_000), 12_800);
-        assert_eq!(crate::runs::next_round_reserve(64_000, 64_000), 3_200);
-        assert_eq!(crate::runs::next_round_reserve(256_000, 5_000), 4_999);
+        // Natural event sequence from `StepUsage::Idle, appended: 0`: model starts a new step, two answers of the
+        // current batch (9,400 tokens, 90,000 inline chars) are handed while a third call is still in flight
+        // (`running = 1`), and then the delayed usage_update for that step arrives (+2,174). Must clear the step
+        // marker, preserve all 9,400 unreflected current-batch tokens, and keep batch_inline_chars.
+        reply.thought("inspecting").await.expect("thought");
+        assert_eq!(reply.step_usage, StepUsage::Awaiting { sealed: 0, tools_handed: false });
+        reply.running = 1;
+        reply.appended = 9_400;
+        reply.batch_inline_chars = 90_000;
+        reply.note_tool_handed();
+        reply.context_reported(&Value::Null, Some((2, ContextUse { used: 244_174, size: 256_000 })), true).await.expect("context_reported");
+        reply.running = 0;
+        assert_eq!(reply.step_usage, StepUsage::Idle);
+        assert_eq!(reply.appended, 9_400);
+        assert_eq!(reply.batch_inline_chars, 90_000);
+        assert!(reply.mid_turn_compact.is_none());
+
+        // Subsequent tool answer completes the batch and pushes next (244,174 + 9,400 + 5,200 = 258,774) past trigger (256,000).
+        reply.next_request_due(5_200);
+        assert!(matches!(
+            reply.mid_turn_compact,
+            Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.trigger == 256_000 && due.used == 244_174 + 9_400 + 5_200
+        ));
+
+        // Delayed usage_update strictly below trigger (252,197) arriving right after a quiet batch whose answers
+        // (11,000) push projected occupancy past 256,000 clears the step marker set by the round's model output,
+        // preserves current-batch appended (11,000), triggers immediately, and resets batch_inline_chars once quiet.
+        reply.mid_turn_compact = None;
+        reply.occupancy = Some(250_000);
+        reply.step_usage = StepUsage::Idle;
+        reply.appended = 0;
+        reply.thought("next round").await.expect("thought");
+        assert_eq!(reply.step_usage, StepUsage::Awaiting { sealed: 0, tools_handed: false });
+        reply.appended = 11_000;
+        reply.note_tool_handed();
+        reply.context_reported(&Value::Null, Some((3, ContextUse { used: 252_197, size: 256_000 })), true).await.expect("context_reported");
+        assert_eq!(reply.step_usage, StepUsage::Idle);
+        assert_eq!(reply.appended, 11_000);
+        assert_eq!(reply.batch_inline_chars, 0);
+        assert!(matches!(
+            reply.mid_turn_compact,
+            Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.used == 252_197 + 11_000
+        ));
+
+        // Defect caught: while `Cancelling` with a withheld tool result, a delayed usage_update below 256,000 whose
+        // `used + withheld >= 256,000` must keep `Cancelling` (not withdraw into `Withdrawn`), whereas a real
+        // self-compaction drop (`used + withheld < 256,000`) withdraws cleanly.
+        reply.occupancy = Some(252_000);
+        reply.step_usage = StepUsage::Awaiting { sealed: 0, tools_handed: true };
+        reply.appended = 0;
+        reply.withheld_tool_results = vec![WithheldToolResult {
+            tool_name: "read".into(),
+            is_error: false,
+            content: vec![json!({ "type": "text", "text": "x".repeat(15_000) })],
+        }];
+        reply.mid_turn_compact =
+            Some(MidTurnCompact::Cancelling { due: crate::runs::Due { used: 257_000, trigger: 256_000 }, effective_window: 256_000 });
+        reply.context_reported(&Value::Null, Some((4, ContextUse { used: 253_000, size: 256_000 })), true).await.expect("context_reported");
+        assert!(
+            matches!(reply.mid_turn_compact, Some(MidTurnCompact::Cancelling { .. })),
+            "delayed usage_update must not withdraw Cancelling while withheld tokens cross trigger: {:?}",
+            reply.mid_turn_compact
+        );
+        reply.context_reported(&Value::Null, Some((5, ContextUse { used: 40_000, size: 256_000 })), true).await.expect("context_reported");
+        assert!(
+            matches!(reply.mid_turn_compact, Some(MidTurnCompact::Withdrawn)),
+            "real self-compaction below trigger must withdraw Cancelling: {:?}",
+            reply.mid_turn_compact
+        );
+    }
+
+    /// Defect caught:
+    /// 1. Starting from a natural fresh segment (`occupancy: None, saw_live_usage: false`), a delayed `usage_update`
+    ///    after tools previously set `usage_received_this_step = true`, causing every subsequent delayed round to drop
+    ///    its current-batch `appended` tokens to 0.
+    /// 2. Direct tool rounds with no `thought`/`text` and skipped `usage_update`s previously left prior batches in
+    ///    `appended` when `sealed` was already `Some`, triggering premature compaction once a later reading arrived.
+    /// 3. A `first_live` reading arriving between parallel tool completions (and abandoned tool calls whose receiver
+    ///    dropped) must preserve the delivered sibling's tokens and never record tokens for abandoned answers.
+    #[tokio::test]
+    async fn delayed_rounds_skipped_reports_and_parallel_first_live_accounting() {
+        let gated = gated_session().await;
+        let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+        let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ctx = test_context(CancellationToken::new());
+        ctx.mid_turn_compaction =
+            Some(MidTurnCompaction { trigger: Arc::new(Some), after_rollover: false, left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)) });
+        let make_reply = || Reply {
+            session: &gated.session,
+            surface: surface.clone(),
+            context: &ctx,
+            replying: false,
+            cwd: String::new(),
+            epoch: 0,
+            text: None,
+            blank: String::new(),
+            reasoning: None,
+            calls: HashMap::new(),
+            order: Vec::new(),
+            late: 0,
+            last_text: String::new(),
+            marked: None,
+            model_time: ModelTime::starting(0),
+            plans: 0,
+            handed: 0,
+            running: 0,
+            planning: 0,
+            launches: Vec::new(),
+            launched: launched.clone(),
+            stop: CancellationToken::new(),
+            release: CancellationToken::new(),
+            pictures: 0,
+            shown: HashSet::new(),
+            reports: HashSet::new(),
+            listed: None,
+            tools_digest: None,
+            said: String::new(),
+            differ: LineDiffer::new(),
+            seen_context: None,
+            window: None,
+            occupancy: None,
+            step_usage: StepUsage::Idle,
+            appended: 0,
+            batch_inline_chars: 0,
+            mid_turn_compact: None,
+            saw_live_usage: false,
+            mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
+            cost: None,
+            held: None,
+            draft: Draft::default(),
+            turn_end: CancellationToken::new(),
+        };
+
+        // 1. Fresh segment (`occupancy: None, saw_live_usage: false`), 3 delayed-after-tools rounds.
+        let mut reply = make_reply();
+        // Round 1: thought -> tool finishes (quiet, occupancy still None) -> delayed first_live arrives.
+        reply.thought("round 1").await.expect("thought r1");
+        reply.running = 1;
+        let (tx1, _rx1) = tokio::sync::oneshot::channel();
+        let ans1 = crate::mcp::result_text("a".repeat(9_000), false);
+        let expected_r1 = reply.answer_tokens(&ans1);
+        let fin1 = LaunchedResult {
+            row: rows::tool_result(new_item_id(), "c1", "a".repeat(9_000), false, None),
+            skill_bodies: Vec::new(),
+            committed: None,
+            reply: Some(LaunchedAnswer {
+                ask: ToolAsk { name: "grep".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx1 },
+                answer: ans1,
+                aborted: false,
+            }),
+        };
+        assert!(reply.launch_ended(fin1).await.expect("r1").is_none());
+        reply.context_reported(&Value::Null, Some((1, ContextUse { used: 50_000, size: 256_000 })), true).await.expect("u1");
+        assert_eq!(reply.pending_appended(), expected_r1, "round 1 delayed first_live must preserve round-1 tool batch");
+        assert_eq!(reply.step_usage, StepUsage::Idle);
+
+        // Round 2 & Round 3: delayed usage after each quiet batch must preserve the latest batch's tokens.
+        for (round, used, chars) in [(2u64, 58_000u64, 12_000usize), (3u64, 64_000u64, 15_000usize)] {
+            reply.thought(&format!("round {round}")).await.expect("thought");
+            reply.running = 1;
+            let (tx, _rx) = tokio::sync::oneshot::channel();
+            let body = "b".repeat(chars);
+            let answer = crate::mcp::result_text(body.clone(), false);
+            let expected = reply.answer_tokens(&answer);
+            let fin = LaunchedResult {
+                row: rows::tool_result(new_item_id(), &format!("c{round}"), body, false, None),
+                skill_bodies: Vec::new(),
+                committed: None,
+                reply: Some(LaunchedAnswer {
+                    ask: ToolAsk { name: "grep".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx },
+                    answer,
+                    aborted: false,
+                }),
+            };
+            assert!(reply.launch_ended(fin).await.expect("launch_ended").is_none());
+            reply.context_reported(&Value::Null, Some((round, ContextUse { used, size: 256_000 })), true).await.expect("context_reported");
+            assert_eq!(reply.pending_appended(), expected, "round {round} delayed reading must preserve current batch");
+            assert_eq!(reply.step_usage, StepUsage::Idle);
+        }
+
+        // 2. Direct tool rounds with NO thought/text and skipped usage reports (A -> B -> C -> usage 252k).
+        let mut reply = make_reply();
+        reply.occupancy = Some(237_000);
+        reply.seen_context = Some((1, ContextUse { used: 237_000, size: 256_000 }));
+        reply.window = Some(256_000);
+        reply.saw_live_usage = true;
+        // Round A (direct tool start seals, returns ~3-4k, no usage report)
+        reply.seal_appended();
+        reply.running = 1;
+        let (tx_a, _rx_a) = tokio::sync::oneshot::channel();
+        let body_a = "alpha ".repeat(2_000);
+        let ans_a = crate::mcp::result_text(body_a.clone(), false);
+        assert!(
+            reply
+                .launch_ended(LaunchedResult {
+                    row: rows::tool_result(new_item_id(), "ca", body_a, false, None),
+                    skill_bodies: Vec::new(),
+                    committed: None,
+                    reply: Some(LaunchedAnswer {
+                        ask: ToolAsk { name: "grep".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx_a },
+                        answer: ans_a,
+                        aborted: false,
+                    }),
+                })
+                .await
+                .expect("A")
+                .is_none()
+        );
+        // Round B (direct tool start while quiet seals A into sealed, returns ~5-7k, no usage report)
+        reply.seal_appended();
+        assert_eq!(reply.appended, 0);
+        reply.running = 1;
+        let (tx_b, _rx_b) = tokio::sync::oneshot::channel();
+        let body_b = "beta ".repeat(4_000);
+        let ans_b = crate::mcp::result_text(body_b.clone(), false);
+        assert!(
+            reply
+                .launch_ended(LaunchedResult {
+                    row: rows::tool_result(new_item_id(), "cb", body_b, false, None),
+                    skill_bodies: Vec::new(),
+                    committed: None,
+                    reply: Some(LaunchedAnswer {
+                        ask: ToolAsk { name: "grep".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx_b },
+                        answer: ans_b,
+                        aborted: false,
+                    }),
+                })
+                .await
+                .expect("B")
+                .is_none()
+        );
+        // Round C (direct tool start while quiet seals B into sealed; usage 252k reflects A and B)
+        reply.seal_appended();
+        reply.running = 1;
+        reply.context_reported(&Value::Null, Some((2, ContextUse { used: 252_000, size: 256_000 })), true).await.expect("C usage");
+        assert_eq!(reply.pending_appended(), 0, "skipped-report direct rounds must not leak prior batch into appended");
+        assert!(reply.mid_turn_compact.is_none(), "252,000 must not prematurely trigger compaction");
+
+        // 3. First live usage arriving between two parallel tool completions preserves sibling #1 and withholds #2.
+        let mut reply = make_reply();
+        reply.seal_appended();
+        reply.running = 2;
+        let (tx_p1, _rx_p1) = tokio::sync::oneshot::channel();
+        let ans_p1 = crate::mcp::result_text("p".repeat(12_000), false);
+        let p1_tokens = reply.answer_tokens(&ans_p1);
+        assert!(
+            reply
+                .launch_ended(LaunchedResult {
+                    row: rows::tool_result(new_item_id(), "p1", "p".repeat(12_000), false, None),
+                    skill_bodies: Vec::new(),
+                    committed: None,
+                    reply: Some(LaunchedAnswer {
+                        ask: ToolAsk { name: "read".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx_p1 },
+                        answer: ans_p1,
+                        aborted: false,
+                    }),
+                })
+                .await
+                .expect("p1")
+                .is_none()
+        );
+        assert_eq!(reply.appended, p1_tokens, "parallel sibling returned before first_live must be tracked");
+        // First live usage (251k) arrives while sibling #2 is still running (`running == 1`).
+        reply.context_reported(&Value::Null, Some((1, ContextUse { used: 251_000, size: 256_000 })), true).await.expect("first_live");
+        assert_eq!(reply.pending_appended(), p1_tokens, "first_live during parallel batch must preserve sibling #1");
+        // Sibling #2 finishes with ~2k tokens (6,000 chars): 251k + ~4k + ~2k >= 256k -> must withhold!
+        let (tx_p2, _rx_p2) = tokio::sync::oneshot::channel();
+        let ans_p2 = crate::mcp::result_text("q".repeat(6_000), false);
+        let withheld = reply
+            .launch_ended(LaunchedResult {
+                row: rows::tool_result(new_item_id(), "p2", "q".repeat(6_000), false, None),
+                skill_bodies: Vec::new(),
+                committed: None,
+                reply: Some(LaunchedAnswer {
+                    ask: ToolAsk { name: "read".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx_p2 },
+                    answer: ans_p2,
+                    aborted: false,
+                }),
+            })
+            .await
+            .expect("p2");
+        assert!(withheld.is_some(), "sibling #2 crossing 256,000 with preserved sibling #1 must be withheld");
+        assert!(matches!(reply.mid_turn_compact, Some(MidTurnCompact::Trigger { due, .. }) if due.used >= 256_000));
+
+        // 4. Abandoned call (receiver dropped before send) must not add phantom appended tokens or batch_inline_chars.
+        let mut reply = make_reply();
+        reply.occupancy = Some(100_000);
+        reply.saw_live_usage = true;
+        reply.running = 1;
+        let (tx_drop, rx_drop) = tokio::sync::oneshot::channel();
+        drop(rx_drop);
+        assert!(
+            reply
+                .launch_ended(LaunchedResult {
+                    row: rows::tool_result(new_item_id(), "drop", "d".repeat(6_000), false, None),
+                    skill_bodies: Vec::new(),
+                    committed: None,
+                    reply: Some(LaunchedAnswer {
+                        ask: ToolAsk { name: "grep".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx_drop },
+                        answer: crate::mcp::result_text("d".repeat(6_000), false),
+                        aborted: false,
+                    }),
+                })
+                .await
+                .expect("abandoned")
+                .is_none()
+        );
+        assert_eq!(reply.appended, 0, "abandoned call must not add phantom appended tokens");
+        assert_eq!(reply.batch_inline_chars, 0, "abandoned call must not add phantom batch_inline_chars");
+    }
+
+    /// Defect caught: repeated overestimated tool batches previously leaked `(estimated - actual_jump)` into `appended`
+    /// every round and triggered mid-turn compaction far below the configured 256,000 context limit.
+    #[tokio::test]
+    async fn overestimated_tool_rounds_do_not_ratchet_ghost_appended_tokens() {
+        let gated = gated_session().await;
+        let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+        let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ctx = test_context(CancellationToken::new());
+        ctx.mid_turn_compaction =
+            Some(MidTurnCompaction { trigger: Arc::new(Some), after_rollover: false, left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)) });
+        let mut reply = Reply {
+            session: &gated.session,
+            surface,
+            context: &ctx,
+            replying: false,
+            cwd: String::new(),
+            epoch: 0,
+            text: None,
+            blank: String::new(),
+            reasoning: None,
+            calls: HashMap::new(),
+            order: Vec::new(),
+            late: 0,
+            last_text: String::new(),
+            marked: None,
+            model_time: ModelTime::starting(0),
+            plans: 0,
+            handed: 0,
+            running: 0,
+            planning: 0,
+            launches: Vec::new(),
+            launched,
+            stop: CancellationToken::new(),
+            release: CancellationToken::new(),
+            pictures: 0,
+            shown: HashSet::new(),
+            reports: HashSet::new(),
+            listed: None,
+            tools_digest: None,
+            said: String::new(),
+            differ: LineDiffer::new(),
+            seen_context: Some((1, ContextUse { used: 30_000, size: 256_000 })),
+            window: Some(256_000),
+            occupancy: Some(30_000),
+            step_usage: StepUsage::Idle,
+            appended: 0,
+            batch_inline_chars: 0,
+            mid_turn_compact: None,
+            saw_live_usage: true,
+            mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
+            cost: None,
+            held: None,
+            draft: Draft::default(),
+            turn_end: CancellationToken::new(),
+        };
+
+        // Simulate 18 rounds where each tool batch is overestimated at 12,000 tokens while the agent's real usage
+        // grows by only 10,000 tokens per round (total real usage 30,000 -> 210,000; old code leaked +36,000 ghost tokens).
+        let mut used = 30_000u64;
+        for round in 1..=18u64 {
+            reply.appended += 12_000;
+            reply.thought("next step").await.expect("thought");
+            assert_eq!(reply.step_usage, StepUsage::Awaiting { sealed: 12_000, tools_handed: false });
+            assert_eq!(reply.appended, 0);
+            used += 10_000;
+            reply.context_reported(&Value::Null, Some((round + 1, ContextUse { used, size: 256_000 })), true).await.expect("context_reported");
+            assert_eq!(reply.pending_appended(), 0, "round {round} must not retain prior estimation error");
+            assert!(reply.mid_turn_compact.is_none(), "round {round} at {used} must not compact before 256,000");
+        }
+        assert_eq!(used, 210_000);
+
+        // Even at 245,000 with a 10,999-token answer (projected 255,999), compaction stays off; at 256,000 it triggers.
+        reply.context_reported(&Value::Null, Some((20, ContextUse { used: 245_000, size: 256_000 })), true).await.expect("context_reported");
+        reply.next_request_due(10_999);
+        assert!(reply.mid_turn_compact.is_none(), "255,999 is below configured 256,000 trigger");
+        reply.next_request_due(11_000);
+        assert!(matches!(
+            reply.mid_turn_compact,
+            Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.used == 256_000 && due.trigger == 256_000
+        ));
+    }
+
+    #[tokio::test]
+    async fn usage_headroom_answer_sizing_and_exact_trigger_boundary() {
+        let gated = gated_session().await;
+        let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+        let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ctx = test_context(CancellationToken::new());
+        ctx.mid_turn_compaction =
+            Some(MidTurnCompaction { trigger: Arc::new(Some), after_rollover: false, left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)) });
+        let mut reply = Reply {
+            session: &gated.session,
+            surface,
+            context: &ctx,
+            replying: false,
+            cwd: String::new(),
+            epoch: 0,
+            text: None,
+            blank: String::new(),
+            reasoning: None,
+            calls: HashMap::new(),
+            order: Vec::new(),
+            late: 0,
+            last_text: String::new(),
+            marked: None,
+            model_time: ModelTime::starting(0),
+            plans: 0,
+            handed: 0,
+            running: 0,
+            planning: 0,
+            launches: Vec::new(),
+            launched,
+            stop: CancellationToken::new(),
+            release: CancellationToken::new(),
+            pictures: 0,
+            shown: HashSet::new(),
+            reports: HashSet::new(),
+            listed: None,
+            tools_digest: None,
+            said: String::new(),
+            differ: LineDiffer::new(),
+            seen_context: Some((1, ContextUse { used: 242_000, size: 256_000 })),
+            window: Some(256_000),
+            occupancy: Some(242_000),
+            step_usage: StepUsage::Idle,
+            appended: 0,
+            batch_inline_chars: 0,
+            mid_turn_compact: None,
+            saw_live_usage: true,
+            mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
+            cost: None,
+            held: None,
+            draft: Draft::default(),
+            turn_end: CancellationToken::new(),
+        };
+
+        // `fit_answer` no longer applies a runtime context-headroom cut, so `read` stays inline even when reported
+        // usage is near the compaction ceiling.
         let read_24k = "token ".repeat(4_000);
         let mut oversized = crate::mcp::result_text(read_24k.clone(), false);
         assert!(reply.answer_tokens(&oversized) > 2_000);
@@ -5255,27 +5668,23 @@ mod tests {
         }
         assert_eq!(reply.batch_inline_chars, 0, "parallel read calls must not accumulate aggregate batch_inline_chars");
 
-        // Delayed rollover-zone usage_update (252,989) arriving right after a tool answer (before assistant reply text)
-        // triggers immediately instead of sitting in passive Confirmed.
+        // Readings strictly below the configured 256,000 trigger do not trigger compaction early.
         reply.mid_turn_compact = None;
         reply.occupancy = Some(231_805);
+        reply.step_usage = StepUsage::Idle;
         reply.appended = 0;
-        reply.answered_since_reply = true;
         reply.context_reported(&Value::Null, Some((3, ContextUse { used: 252_989, size: 256_000 })), true).await.expect("context_reported");
-        assert!(matches!(
-            reply.mid_turn_compact,
-            Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.used == 252_989
-        ));
+        assert!(reply.mid_turn_compact.is_none());
 
-        // Once assistant reply text streams, answered_since_reply clears so a turn-end rollover-zone usage_update
-        // stays passive Confirmed (letting the turn finish before pre-turn compaction).
-        reply.mid_turn_compact = None;
         reply.text("Done.").await.expect("text");
-        assert!(!reply.answered_since_reply);
         reply.context_reported(&Value::Null, Some((4, ContextUse { used: 253_100, size: 256_000 })), true).await.expect("context_reported");
+        assert!(reply.mid_turn_compact.is_none());
+
+        // Reaching the configured 256,000 trigger while quiet arms compaction cleanly.
+        reply.context_reported(&Value::Null, Some((5, ContextUse { used: 256_000, size: 256_000 })), true).await.expect("context_reported");
         assert!(matches!(
             reply.mid_turn_compact,
-            Some(MidTurnCompact::Confirmed { due, effective_window: 256_000 }) if due.used == 253_100
+            Some(MidTurnCompact::Armed { due, effective_window: 256_000 }) if due.used == 256_000 && due.trigger == 256_000
         ));
     }
 
@@ -5324,9 +5733,9 @@ mod tests {
             seen_context: None,
             window: None,
             occupancy: None,
+            step_usage: StepUsage::Idle,
             appended: 0,
             batch_inline_chars: 0,
-            answered_since_reply: false,
             mid_turn_compact: None,
             saw_live_usage: false,
             mid_turn_disabled: false,
@@ -5564,9 +5973,9 @@ mod tests {
                         seen_context: None,
                         window: None,
                         occupancy: None,
+                        step_usage: StepUsage::Idle,
                         appended: 0,
                         batch_inline_chars: 0,
-                        answered_since_reply: false,
                         mid_turn_compact: None,
                         saw_live_usage: false,
                         mid_turn_disabled: false,
@@ -6590,9 +6999,9 @@ mod tests {
             seen_context: None,
             window: None,
             occupancy: None,
+            step_usage: StepUsage::Idle,
             appended: 0,
             batch_inline_chars: mixdog_agent::offload::MESSAGE_MAX,
-            answered_since_reply: false,
             mid_turn_compact: None,
             saw_live_usage: false,
             mid_turn_disabled: false,
@@ -6666,9 +7075,9 @@ mod tests {
             seen_context: None,
             window: None,
             occupancy: None,
+            step_usage: StepUsage::Idle,
             appended: 0,
             batch_inline_chars: 0,
-            answered_since_reply: false,
             mid_turn_compact: None,
             saw_live_usage: false,
             mid_turn_disabled: false,
@@ -6679,7 +7088,8 @@ mod tests {
             turn_end: CancellationToken::new(),
         };
 
-        // 1. With `occupancy == None`, `launch_ended` does not accumulate pre-baseline `appended`.
+        // 1. With `occupancy == None` and `StepUsage::Idle`, `launch_ended` records the delivered answer in `appended`,
+        // and the first quiet live reading clears it to 0 instead of double-counting it.
         let (tx, _rx) = tokio::sync::oneshot::channel();
         let ask = ToolAsk { name: "read".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx };
         let finished = LaunchedResult {
@@ -6689,13 +7099,18 @@ mod tests {
             reply: Some(LaunchedAnswer { ask, answer: crate::mcp::result_text("x".repeat(4_000), false), aborted: false }),
         };
         reply.launch_ended(finished).await.expect("launch_ended");
-        assert_eq!(reply.appended, 0, "no baseline occupancy yet: appended must stay 0");
+        assert!(reply.appended > 0, "delivered answer is tracked so delayed first_live rounds can include it");
+        reply.context_reported(&Value::Null, Some((1, ContextUse { used: 101_000, size: 256_000 })), true).await.expect("first live usage");
+        assert!(reply.saw_live_usage);
+        assert_eq!(reply.appended, 0, "first quiet live usage in Idle must clear pre-live appended to 0");
 
-        // 2. With pre-live carryover `occupancy == Some(100_000)` and `saw_live_usage == false`, pre-live tool
-        // answers add to `appended`, and the first live reading clears `appended` to 0 instead of keeping stale delta.
+        // 2. With pre-live carryover `occupancy == Some(100_000)` and `saw_live_usage == false`, the first quiet live
+        // reading in `StepUsage::Idle` clears `appended` to 0 instead of keeping stale delta.
+        reply.saw_live_usage = false;
+        reply.step_usage = StepUsage::Idle;
         reply.occupancy = Some(100_000);
         reply.appended = 6_000;
-        reply.context_reported(&Value::Null, Some((1, ContextUse { used: 101_000, size: 256_000 })), true).await.expect("first live usage");
+        reply.context_reported(&Value::Null, Some((2, ContextUse { used: 101_000, size: 256_000 })), true).await.expect("first live usage carryover");
         assert!(reply.saw_live_usage);
         assert_eq!(reply.appended, 0, "first live usage reading must reset pre-live appended to 0");
     }

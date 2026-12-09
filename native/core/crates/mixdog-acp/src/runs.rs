@@ -134,14 +134,6 @@ pub(crate) fn effective_compaction_trigger(conversation: &dyn Conversation, effe
     conversation.auto_compaction_trigger(effective_window).map(|trigger| trigger.max(1))
 }
 
-/// Token headroom reserved for one next ACP tool round before the session reaches `trigger`, derived from compaction's
-/// execution-tail tool-history budget (`tool_history_budget(effective_window)`). Rolling over once projected occupancy
-/// plus this reserve reaches `trigger` lets Mixdog compact at the last quiet point before the next round could cross
-/// the external agent's own checkpoint ceiling.
-pub(crate) fn next_round_reserve(effective_window: u64, trigger: u64) -> u64 {
-    mixdog_agent::compact::execution_tail::tool_history_budget(effective_window).min(trigger.saturating_sub(1))
-}
-
 /// Resolves the agent's effective context window once across preset quirks, reported/header windows, and user-selected
 /// window cap.
 pub(crate) fn resolve_effective_context_window(
@@ -748,8 +740,7 @@ fn pre_turn_compaction_due(
         let known_window = header_window.or_else(|| agents.reported_window(preset, &context.model));
         let effective = resolve_effective_context_window(&preset.quirks, &context.model, active_model.as_deref(), known_window, context.selected_window)?;
         let trigger = effective_compaction_trigger(conversation, effective)?;
-        let reserve = next_round_reserve(effective, trigger);
-        (used.saturating_add(reserve) >= trigger).then_some(Due { used, trigger })
+        (used >= trigger).then_some(Due { used, trigger })
     });
     match (policy_due, cliff_due) {
         (Some(a), Some(b)) => Some(if b.trigger < a.trigger { b } else { a }),

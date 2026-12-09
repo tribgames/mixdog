@@ -838,8 +838,8 @@ impl Agent {
                     self.end(&id);
                 }
             }
-            // Quiet live usage_update below the 100% ceiling yet inside the batch-budget rollover zone: the very next
-            // tool call must be refused immediately at the quiet point so Mixdog rolls over before the agent checkpoints.
+            // Quiet live usage_update followed by a second tool call: tests whether Mixdog allows or refuses the next
+            // round at the given `used` reading.
             "proactivequiet" => {
                 let mut parts = rest.split_whitespace();
                 let used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(245_000);

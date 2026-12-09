@@ -12519,25 +12519,23 @@ async fn parallel_tool_batch_follows_native_offload_budget_and_keeps_normal_para
     }
 }
 
-/// Mixdog-first proactive rollover: the compaction trigger stays at 100% of the effective window (256,000), while
-/// reserving one batch inline budget (`tool_history_budget(256_000) == 12_800`) rolls over at the last quiet point
-/// before the next round could cross the external agent's checkpoint ceiling:
-/// 1. Quiet live usage below 256,000 yet inside the reserve zone (245,000 + 12,800 >= 256,000) rolls over immediately
-///    before the next tool round starts (without needing a stale-usage observation round).
-/// 2. Quiet live usage in the reserve zone followed by `end_turn` finishes normally without mid-turn cancel, then
-///    compacts cleanly pre-turn before the next user prompt.
-/// 3. Predictive `next_request_due`: an in-flight tool whose result pushes `used + handing + reserve >= 256,000`
-///    (240,000 + ~4,000 + 12,800 >= 256,000) finishes and commits its row, then rolls over before handing the answer
-///    back, while a lower reading (220,000 + ~4,000 + 12,800 < 256,000) hands the answer back without compacting.
+/// Mixdog compaction follows the configured effective context trigger (256,000) without an extra reserve buffer:
+/// 1. Quiet live usage below 256,000 (245,000) does not compact early; the next tool round runs normally.
+/// 2. Turn ending below 256,000 (245,000) does not compact mid-turn or pre-turn on the next turn, while a turn
+///    starting at 256,000 compacts cleanly pre-turn before the next user prompt.
+/// 3. Predictive `next_request_due`: an in-flight tool whose result pushes `used + handing >= 256,000`
+///    (252,000 + ~5,334 >= 256,000) finishes and commits its row, then rolls over before handing the answer back,
+///    while a lower reading (245,000 + ~5,334 < 256,000) hands the answer back without compacting.
 #[tokio::test]
 async fn proactive_mixdog_rollover_precedes_external_checkpoint() {
-    // 1. Quiet reading in proactive zone followed by a new tool call rolls over immediately at the quiet point.
+    // 1. Quiet reading below configured 256,000 trigger (245,000) must NOT compact early.
     {
         let (world, tools) = handing_in(World::official(&[]));
         let surface = Surface::default();
+        surface.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true })));
         let mid_compacts = Arc::new(AtomicUsize::new(0));
         let turns = Turns {
-            summary: Some(Ok("PROACTIVE_QUIET_SUMMARY")),
+            summary: Some(Ok("SHOULD_NOT_COMPACT_BELOW_TRIGGER")),
             calls: Some(tools.calls(&surface)),
             auto_compact: true,
             mid_turn_compacts: Some(mid_compacts.clone()),
@@ -12545,14 +12543,14 @@ async fn proactive_mixdog_rollover_precedes_external_checkpoint() {
         };
         let end = world.ask(&surface, "proactivequiet 245000 1048576", turns).await;
         let text = completed_text(&end);
-        assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "proactive quiet crossing must compact once via Mixdog");
-        assert!(text.contains("resumed=false") && text.contains("PROACTIVE_QUIET_SUMMARY"), "fresh session continued: {text}");
-        assert_eq!(world.logged("start acp"), 2, "rollover opened fresh session: {:?}", world.log());
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), 0, "below-trigger 245k must not compact early");
+        assert!(!text.contains("SHOULD_NOT_COMPACT_BELOW_TRIGGER"), "no rollover expected: {text}");
+        assert_eq!(world.logged("start acp"), 1, "stayed on the same session: {:?}", world.log());
         let ran_tools: Vec<String> = tools.ran.lock().unwrap().iter().map(|(_, name, _)| name.clone()).collect();
-        assert_eq!(ran_tools, vec!["read".to_owned()], "round-2 shell was refused at quiet point before running");
+        assert_eq!(ran_tools, vec!["read".to_owned(), "shell".to_owned()], "round-2 shell runs normally below trigger");
     }
 
-    // 2. Turn ending in proactive zone does not cancel mid-turn; next turn compacts pre-turn via Mixdog.
+    // 2. Turn ending at 245k compacts neither mid-turn nor pre-turn; a turn starting at 256k compacts pre-turn.
     {
         let world = World::official(&[]);
         let mid_compacts = Arc::new(AtomicUsize::new(0));
@@ -12563,16 +12561,40 @@ async fn proactive_mixdog_rollover_precedes_external_checkpoint() {
         assert!(matches!(end1, TurnEnd::Completed { .. }), "{end1:?}");
         assert_eq!(mid_compacts.load(Ordering::SeqCst), 0, "turn ending at 245k must not cancel mid-turn");
 
-        let surface2 = Surface::default();
-        let turns2 = Turns {
-            summary: Some(Ok("PROACTIVE_PRE_TURN_SUMMARY")),
+        let surface_below = Surface::default();
+        let turns_below = Turns {
+            summary: Some(Ok("SHOULD_NOT_PRE_TURN_AT_245K")),
             auto_compact: true,
             last_context_tokens: Some(245_000),
             context_window: Some(1_048_576),
             ..Turns::default()
         };
+        let end_below = within(
+            "below-trigger pre-turn skips compaction",
+            world.serve_with(
+                &surface_below,
+                json!({ "role": "user", "content": "whoami" }),
+                Some(held("sess-1")),
+                Some("RULES"),
+                "default",
+                CancellationToken::new(),
+                turns_below,
+            ),
+        )
+        .await;
+        let text_below = completed_text(&end_below);
+        assert!(!text_below.contains("SHOULD_NOT_PRE_TURN_AT_245K"), "245k pre-turn must not compact early: {text_below}");
+
+        let surface2 = Surface::default();
+        let turns2 = Turns {
+            summary: Some(Ok("EXACT_PRE_TURN_SUMMARY")),
+            auto_compact: true,
+            last_context_tokens: Some(256_000),
+            context_window: Some(1_048_576),
+            ..Turns::default()
+        };
         let end2 = within(
-            "proactive pre-turn compaction",
+            "exact-trigger pre-turn compaction",
             world.serve_with(
                 &surface2,
                 json!({ "role": "user", "content": "whoami" }),
@@ -12585,11 +12607,11 @@ async fn proactive_mixdog_rollover_precedes_external_checkpoint() {
         )
         .await;
         let text2 = completed_text(&end2);
-        assert!(text2.contains("resumed=false") && text2.contains("PROACTIVE_PRE_TURN_SUMMARY"), "pre-turn compacted: {text2}");
+        assert!(text2.contains("resumed=false") && text2.contains("EXACT_PRE_TURN_SUMMARY"), "pre-turn compacted at 256k: {text2}");
     }
 
-    // 3. Predictive next_request_due with batch-budget reserve: 240k + ~4k tool answer rolls over; 220k + ~4k does not.
-    for (used, compacts) in [(240_000_u64, 1), (220_000_u64, 0)] {
+    // 3. Predictive next_request_due without buffer: 252k + ~5.3k tool answer rolls over; 245k + ~5.3k does not.
+    for (used, compacts) in [(252_000_u64, 1), (245_000_u64, 0)] {
         let (world, tools) = handing_in(World::official(&[]));
         let surface = Surface::default();
         let mid_compacts = Arc::new(AtomicUsize::new(0));
@@ -12655,10 +12677,10 @@ async fn context_overflow_rolls_over_once_and_fails_on_repeat() {
             ..Turns::default()
         };
         let release = async {
-            surface.until_context(240_000).await;
+            surface.until_context(252_000).await;
             tools.release.add_permits(1);
         };
-        let (end, ()) = tokio::join!(world.ask(&surface, "inflightcompact 240000 1048576 slow 16000", turns), release);
+        let (end, ()) = tokio::join!(world.ask(&surface, "inflightcompact 252000 1048576 slow 16000", turns), release);
         assert!(matches!(end, TurnEnd::ContextOverflow { .. }), "an overflow on the handoff preserves ContextOverflow: {end:?}");
         assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "no second summary with no work between: {:?}", world.log());
         assert_eq!(world.logged("session/new"), 2, "{:?}", world.log());
