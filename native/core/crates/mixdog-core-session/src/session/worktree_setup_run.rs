@@ -15,6 +15,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use mixdog_core_api::domain::command::spawn_form;
 use mixdog_core_api::domain::common::AbsPath;
 use mixdog_core_api::domain::process::CommandSpec;
 use mixdog_core_api::domain::process::EnvSpec;
@@ -233,18 +234,6 @@ pub struct SetupRunner {
     prefix: String,
 }
 
-/// A Windows `.cmd` / `.bat` shim cannot be spawned without a shell.
-fn needs_shell(file: &str) -> bool {
-    if file.is_empty() {
-        return true;
-    }
-    if !cfg!(windows) {
-        return false;
-    }
-    let lower = file.to_lowercase();
-    lower.ends_with(".cmd") || lower.ends_with(".bat")
-}
-
 /// Whichever stop came first names the end, as the exit code only says how it died: the process
 /// manager keeps the first kill reason, so a cancel after the time limit fired still reads as
 /// timed out.
@@ -395,10 +384,11 @@ impl SetupRunner {
             output.append(format!("the folder {} is not an absolute path\n", entry.cwd.display()).as_bytes());
             return step(&output, SetupStatus::Failed, None);
         };
-        let command = if needs_shell(&entry.file) {
+        let command = if entry.file.is_empty() {
             CommandSpec::Shell { script: entry.command.clone(), shell: None }
         } else {
-            CommandSpec::Argv { program: entry.file.clone(), args: entry.args.clone() }
+            let (program, args) = spawn_form(&entry.file, &entry.args);
+            CommandSpec::Argv { program, args }
         };
         let handle = ProcessHandle(format!("{}-{}", self.prefix, self.next.fetch_add(1, Ordering::Relaxed)));
         let request = SpawnRequest {

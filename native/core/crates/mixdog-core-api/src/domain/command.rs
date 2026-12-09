@@ -14,11 +14,12 @@ fn is_windows_script(program: &str) -> bool {
 }
 
 /// The program and arguments to hand to the process manager: a Windows script becomes
-/// `ComSpec /d /s /c <script> <args>`, anything else is unchanged.
+/// `ComSpec /d /s /c call <script> <args>`, anything else is unchanged.
 pub fn spawn_form(program: &str, args: &[String]) -> (String, Vec<String>) {
     if is_windows_script(program) {
         let shell = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into());
-        let argv = ["/d", "/s", "/c", program].iter().map(|s| (*s).to_owned()).chain(args.iter().cloned()).collect();
+        // `call` keeps the first token after `/c` unquoted so `cmd /s /c` does not strip quotes around a spaced script path.
+        let argv = ["/d", "/s", "/c", "call", program].iter().map(|s| (*s).to_owned()).chain(args.iter().cloned()).collect();
         (shell, argv)
     } else {
         (program.to_owned(), args.to_vec())
@@ -30,13 +31,22 @@ fn path_dirs(env: Option<&HashMap<String, String>>) -> Vec<PathBuf> {
     std::env::split_paths(&value).filter(|p| !p.as_os_str().is_empty()).collect()
 }
 
-fn executable_candidates(name: &str) -> Vec<String> {
+fn pathext_value(env: Option<&HashMap<String, String>>) -> String {
+    env.and_then(|e| e.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATHEXT")).map(|(_, v)| v.clone()))
+        .or_else(|| std::env::var("PATHEXT").ok())
+        .filter(|v| !mixdog_js::js_trim(v).is_empty())
+        .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into())
+}
+
+fn executable_candidates(name: &str, env: Option<&HashMap<String, String>>) -> Vec<String> {
     if !cfg!(windows) || Path::new(name).extension().is_some() {
         return vec![name.to_owned()];
     }
-    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-    std::iter::once(name.to_owned())
-        .chain(pathext.split(';').map(mixdog_js::js_trim).filter(|e| !e.is_empty()).map(|e| format!("{name}{}", e.to_lowercase())))
+    pathext_value(env)
+        .split(';')
+        .map(mixdog_js::js_trim)
+        .filter(|e| !e.is_empty())
+        .map(|e| if e.starts_with('.') { format!("{name}{}", e.to_lowercase()) } else { format!("{name}.{}", e.to_lowercase()) })
         .collect()
 }
 
@@ -86,12 +96,13 @@ pub fn which(name: &str, env: Option<&HashMap<String, String>>, index: Option<&P
             &owned
         }
     };
+    let candidates = executable_candidates(bin, env);
     for dir in dirs {
-        for candidate in executable_candidates(bin) {
-            if index.is_some_and(|i| !i.has(dir, &candidate)) {
+        for candidate in &candidates {
+            if index.is_some_and(|i| !i.has(dir, candidate)) {
                 continue;
             }
-            let full = dir.join(&candidate);
+            let full = dir.join(candidate);
             if std::fs::metadata(&full).is_ok_and(|m| m.is_file()) {
                 return Some(full);
             }
@@ -111,9 +122,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let name = if cfg!(windows) { "tool.exe" } else { "tool" };
         std::fs::write(dir.join(name), b"x").unwrap();
+        if cfg!(windows) {
+            std::fs::write(dir.join("tool"), b"#!/bin/sh\n").unwrap();
+            std::fs::write(dir.join("posix-only"), b"#!/bin/sh\n").unwrap();
+        }
         let env = HashMap::from([("PATH".to_owned(), dir.to_string_lossy().into_owned())]);
         let index = PathIndex::new(Some(&env));
         assert_eq!(which("tool", Some(&env), Some(&index)), Some(dir.join(name)));
+        if cfg!(windows) {
+            assert!(which("posix-only", Some(&env), Some(&index)).is_none());
+            assert!(which("posix-only", Some(&env), None).is_none());
+        }
         assert!(which("nothing-here", Some(&env), Some(&index)).is_none());
         assert!(which("", Some(&env), None).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -124,8 +143,8 @@ mod tests {
         let args = vec!["--version".to_owned()];
         let (program, argv) = spawn_form("C:/x/yarn.cmd", &args);
         if cfg!(windows) {
-            assert_eq!(&argv[..4], ["/d", "/s", "/c", "C:/x/yarn.cmd"]);
-            assert_eq!(argv[4], "--version");
+            assert_eq!(&argv[..5], ["/d", "/s", "/c", "call", "C:/x/yarn.cmd"]);
+            assert_eq!(argv[5], "--version");
             assert!(!program.is_empty());
         } else {
             assert_eq!((program.as_str(), &argv), ("C:/x/yarn.cmd", &args));

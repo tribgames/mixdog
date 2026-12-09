@@ -596,6 +596,63 @@ mod tests {
         assert!(plan.commands[0].args.contains(&"--immutable".to_owned()), "{:?}", plan.commands);
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_setup_skips_extensionless_shims_and_runs_cmd_in_spaced_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let bin = dir.path().join("Program Files").join("nodejs");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("npm"), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::write(bin.join("npm.cmd"), "@echo off\r\necho ran %* > npm-ran.txt\r\n").unwrap();
+        std::fs::write(bin.join("npm.ps1"), "exit 1\r\n").unwrap();
+        std::fs::write(bin.join("yarn"), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::write(bin.join("yarn.cmd"), "@echo 3.6.0\r\n").unwrap();
+        std::fs::write(bin.join("pnpm"), "#!/bin/sh\nexit 1\n").unwrap();
+
+        crate::golden_tests::copy_tree(&crate::golden_tests::empty_repo_template().join("repo"), &repo);
+        for (path, text) in [
+            ("package.json", "{\"workspaces\":[\"packages/*\"]}"),
+            ("package-lock.json", "{}"),
+            ("packages/y/package.json", "{}"),
+            ("packages/y/yarn.lock", ""),
+            ("packages/p/package.json", "{}"),
+            ("packages/p/pnpm-lock.yaml", ""),
+        ] {
+            let file = repo.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success());
+        };
+        git(&["add", "-f", "."]);
+
+        let scm = Scm::new(crate::testing::TestProcesses::shared(), mixdog_rt::testing::tokens().maintenance_io, dir.path().join("scratch"));
+        let cancel = CancellationToken::new();
+        let plan = plan_dependency_setup(
+            &scm,
+            &cancel,
+            PlanInput { worktree_dir: repo.clone(), main_dir: None, shared: Vec::new(), path_var: Some(bin.to_string_lossy().into_owned()) },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(plan.commands.len(), 2, "commands={:?} notes={:?}", plan.commands, plan.notes);
+        assert!(plan.commands[0].file.to_ascii_lowercase().ends_with("npm.cmd"), "{:?}", plan.commands[0]);
+        assert!(plan.commands[1].file.to_ascii_lowercase().ends_with("yarn.cmd"), "{:?}", plan.commands[1]);
+        assert!(plan.commands[1].args.contains(&"--immutable".to_owned()), "{:?}", plan.commands[1]);
+        assert!(plan.notes.iter().any(|n| n.starts_with("pnpm is not on PATH; packages/p was not prepared")), "{:?}", plan.notes);
+
+        let (program, args) = spawn_form(&plan.commands[0].file, &plan.commands[0].args);
+        let mut spec = ExecSpec::new(&program, &plan.commands[0].cwd);
+        spec.args = args;
+        let out = scm.git.exec().run(spec, &cancel).await.unwrap();
+        assert!(out.success(), "stdout={} stderr={}", out.stdout_text(), out.stderr_text());
+        assert_eq!(std::fs::read_to_string(repo.join("npm-ran.txt")).unwrap().trim(), "ran ci");
+    }
+
     #[tokio::test]
     async fn folders_come_from_committed_files_and_workspaces_and_links_block_installs() {
         let dir = tempfile::tempdir().unwrap();

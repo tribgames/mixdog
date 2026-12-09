@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use mixdog_core_api::domain::command::spawn_form;
 use mixdog_core_api::domain::common::AbsPath;
 use mixdog_core_api::domain::process::CommandSpec;
 use mixdog_core_api::domain::process::EnvSpec;
@@ -507,15 +508,11 @@ impl IsolatedWorkers {
                 format!("dependency setup \"{}\" has non-absolute working directory: {}", cmd.label, cmd.cwd.display()),
             ));
         };
-        let needs_shell = cmd.file.is_empty()
-            || (cfg!(windows) && {
-                let lower = cmd.file.to_lowercase();
-                lower.ends_with(".cmd") || lower.ends_with(".bat")
-            });
-        let command = if needs_shell {
+        let command = if cmd.file.is_empty() {
             CommandSpec::Shell { script: cmd.command.clone(), shell: None }
         } else {
-            CommandSpec::Argv { program: cmd.file.clone(), args: cmd.args.clone() }
+            let (program, args) = spawn_form(&cmd.file, &cmd.args);
+            CommandSpec::Argv { program, args }
         };
         // Pin package-manager caches to `build_dir`: on Windows with an isolated profile
         // `SHGetFolderPathW` fails and platformdirs falls back to `./pip/Cache` inside the copy.
