@@ -100,6 +100,8 @@ interface ScheduleDraft {
   minute: string;
   clock: string;
   weekday: string;
+  /** The saved cron when the frequency control has no shape for it ('' otherwise): the fields then show Daily 09:00. */
+  customCron: string;
   at: string;
   /** The saved one-shot instant, whole (the `at` field shows it to the minute). */
   whenAt: string;
@@ -202,6 +204,7 @@ function scheduleDraft(schedule: RecordValue | undefined, defaultAgent: string):
     minute: parsed.minute,
     clock: parsed.clock,
     weekday: parsed.weekday,
+    customCron: cron && !parsed.matched ? cron : '',
     at: parsedAt ? datetimeLocalValue(parsedAt) : '',
     whenAt: parsedAt ? parsedAt.toISOString() : '',
     cwd: String(source.cwd || ''),
@@ -230,13 +233,16 @@ function scheduleEntryFromForm(
   // so the save does not read as a new time (which re-arms a
   // finished one-shot).
   const at = text('schedule-at');
+  // A cron the frequency control cannot show stays as saved until its fields are changed.
+  const keepsCustomCron =
+    draft.customCron !== '' && frequency === draft.frequency && text('schedule-clock') === draft.clock;
   return {
     name: editing ? draft.name : text('schedule-name'),
     ...(editing && text('schedule-name') !== draft.name ? { newName: text('schedule-name') } : {}),
     description: draft.description,
     ...(frequency === 'once'
       ? { at: draft.whenAt && at === draft.at ? draft.whenAt : at }
-      : { time: scheduleCron(frequency, text, weekday) }),
+      : { time: keepsCustomCron ? draft.customCron : scheduleCron(frequency, text, weekday) }),
     ...automationRunFields(agent),
     ...executorRunFields(executor),
     ...(cwd ? { cwd } : {}),

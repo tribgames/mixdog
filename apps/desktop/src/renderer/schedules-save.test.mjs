@@ -168,6 +168,31 @@ test('a refused Enabled switch in the editor flips back, so Save keeps the store
   );
 });
 
+test('a cron the frequency control cannot show is saved as it was until its time is changed', async (t) => {
+  const stored = { name: 'half-hourly', whenCron: '*/30 * * * *', instructions: 'Report', owner: 'lead' };
+  const saves = [];
+  const { document, window, instructions, submit } = await mountSchedules(t, ({ capability, args }) => {
+    if (capability === 'getChannelSetup') return { value: { schedules: [stored] } };
+    if (capability === 'saveSchedule') {
+      saves.push(args[0]);
+      return { value: { ...stored, instructions: args[0].instructions } };
+    }
+    return { value: null };
+  });
+  await act(async () => document.querySelector('.routines-open').click());
+  instructions().value = 'Report twice an hour';
+  await act(async () => submit());
+  await act(async () => document.querySelector('.routines-open').click());
+  const clock = document.querySelector('input[name="schedule-clock"]');
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+  setValue.call(clock, '10:30');
+  await act(async () => submit());
+  assert.deepEqual(
+    saves.map((entry) => entry.time),
+    ['*/30 * * * *', '30 10 * * *']
+  );
+});
+
 test('a delayed create receipt cannot resurrect a schedule after a published deletion', async (t) => {
   const empty = { schedules: [] };
   const saved = { name: 'daily-report', whenCron: '0 9 * * *', instructions: 'Summarize the report', owner: 'lead' };
