@@ -226,6 +226,7 @@ filter = '''
   | (package(mixdog-store) & test(/^store_tests::/))
   | (package(mixdog-tools) & test(/^code_graph::/))
   | (package(mixdog-remote) & test(/^webrtc::turn_tests::/))
+  | (package(mixdog-rt-feature-off) & test(/^elastic::/))
   | package(mixdog-core-review)
   | package(mixdog-scm)
 '''

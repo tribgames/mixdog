@@ -2736,7 +2736,7 @@ jobs:
         run: node scripts/ci/forget-kept-programs.mjs --manifest-path native/core/Cargo.toml
       - name: Cap parallel compile jobs on self-hosted runners
         if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
-        run: printf 'CARGO_BUILD_JOBS=4\nMIXDOG_RUSTC_THREADS=3\n' >> "$GITHUB_ENV"
+        run: printf 'CARGO_BUILD_JOBS=6\nMIXDOG_RUSTC_THREADS=6\n' >> "$GITHUB_ENV"
       # The parallel front end for the workspace crates: these programs only drive tests, none is shipped.
       - uses: ./.github/actions/rustc-threads
         if: steps.store.outputs.cache-hit != 'true'
@@ -3104,10 +3104,11 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: node scripts/ci/forget-kept-programs.mjs --manifest-path native/core/Cargo.toml
       # Critical-path Windows job on DESKTOP-IBLP835 (20 cores shared with mixdog-pc2, mixdog-pc-linux, mixdog-pc-linux2):
-      # cap compile jobs so concurrent runners do not thrash, without throttling nextest test concurrency on quiet runs.
+      # match local cargo-gate's two-build share (10 jobs, 8 front-end threads) so the single-crate tail
+      # (mixdog-core-session -> mixdog-core -> test) saturates more cores while rustc-slot caps global concurrency.
       - name: Cap parallel compile jobs on self-hosted runners
         if: runner.environment == 'self-hosted'
-        run: printf 'CARGO_BUILD_JOBS=8\nMIXDOG_RUSTC_THREADS=4\n' >> "$GITHUB_ENV"
+        run: printf 'CARGO_BUILD_JOBS=10\nMIXDOG_RUSTC_THREADS=8\n' >> "$GITHUB_ENV"
       - uses: ./.github/actions/rustc-threads
       # The one build of this job: every later nextest command is given the two files written here and compiles nothing.
       - name: Build the test binaries once

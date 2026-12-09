@@ -349,7 +349,12 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
     const runner = buildOwn ? buildRunner : system.runner;
     build[system.os] = on ? [{ os: system.os, runner }] : [];
     // An own test runner runs every test of its system in one leg: it is one runner, so more legs would only queue.
-    const testOwn = Boolean(testRunner) && ownMachines.includes(testRunner);
+    // On full gates where Windows builds on `mixdog-pc` (the same PC that hosts `mixdog-pc-linux` in WSL), keep Linux
+    // tests on hosted `ubuntu-22.04` legs: run in WSL they take up to 19 GB of the PC's memory during Windows' peak
+    // compile wave and stall its big compiles.
+    const linuxSharesPcWithWindows =
+      system.os === 'linux' && systems.includes('windows') && ownMachines.includes('mixdog-pc');
+    const testOwn = Boolean(testRunner) && ownMachines.includes(testRunner) && !linuxSharesPcWithWindows;
     let legs = 0;
     if (on && maxLegs) legs = testOwn ? 1 : Math.min(maxLegs, Math.max(1, Math.ceil(tests / testsPerLeg)));
     test[system.os] = Array.from({ length: legs }, (_, index) => ({

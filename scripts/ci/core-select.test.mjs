@@ -355,6 +355,27 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     [...new Set(JSON.parse(onOwn.test_matrix_linux).include.map((leg) => leg.runner))],
     ['ubuntu-22.04']
   );
+  // Full gate with both mixdog-pc and mixdog-pc-linux online keeps Linux tests on hosted ubuntu-22.04 so WSL goes
+  // idle after core-build-linux instead of competing with Windows builds for RAM/CPU; Linux-only runs and runs
+  // without mixdog-pc still run Linux tests on mixdog-pc-linux.
+  const pcAndLinuxFull = select([], { all: true, ownMachines: ['mixdog-pc', 'mixdog-pc-linux'] });
+  assert.deepEqual(JSON.parse(pcAndLinuxFull.build_matrix_linux).include, [{ os: 'linux', runner: 'mixdog-pc-linux' }]);
+  assert.deepEqual(
+    [...new Set(JSON.parse(pcAndLinuxFull.test_matrix_linux).include.map((leg) => leg.runner))],
+    ['ubuntu-22.04']
+  );
+  const pcAndLinuxPr = select(['native/core/crates/delta/src/lib.rs'], {
+    ownMachines: ['mixdog-pc', 'mixdog-pc-linux'],
+  });
+  assert.deepEqual(
+    JSON.parse(pcAndLinuxPr.test_matrix_linux).include.map((leg) => [leg.runner, leg.part, leg.of]),
+    [['mixdog-pc-linux', 1, 1]]
+  );
+  const linuxOnlyOwnFull = select([], { all: true, ownMachines: ['mixdog-pc-linux'] });
+  assert.deepEqual(
+    JSON.parse(linuxOnlyOwnFull.test_matrix_linux).include.map((leg) => [leg.runner, leg.part, leg.of]),
+    [['mixdog-pc-linux', 1, 1]]
+  );
   assert.deepEqual(
     JSON.parse(result.core_real_matrix).include.map((entry) => `${entry.os}:${entry.target}`),
     ['linux:x86_64-unknown-linux-gnu', 'macos:aarch64-apple-darwin', 'windows:x86_64-pc-windows-msvc']
