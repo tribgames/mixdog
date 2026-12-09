@@ -22,7 +22,7 @@ This release adds Goal revision in chat, steadies transcript scrolling, and fixe
 - Adjusted the space under your message so its Copy and Undo icons no longer touch the reply below.
 - Changed the agent to answer a message you send mid-task before it goes back to waiting on background work.
 - Changed compaction to keep an index of the files and searches the agent recently explored, so it keeps its bearings after compacting.
-- Changed automatic compaction to stop for the rest of a turn, with a notice, when it repeats three times with no edit and no reply in between.
+- Changed automatic compaction to stop for the rest of a turn with a notice, telling the agent to wrap up and reply with what it has, when it repeats three times with no edit and no reply in between.
 
 ### Bug fixes
 
@@ -50,6 +50,7 @@ This release adds Goal revision in chat, steadies transcript scrolling, and fixe
 - Fixed an ACP session being replaced and its conversation summarized after a settings or skill change that followed a manual compaction (#527).
 - Fixed Reconnect for Dreamina not signing in again when the saved sign-in had expired.
 - Fixed the composer, side dock and session panel shifting while a pane switches to another session.
+- Fixed automatic updates of the local model runtime getting stuck at 99% instead of switching to the new runtime if they finished while a local model request was ending, blocking manual updates, installs, and reverts.
 
 ## v1.5.4 - 2026-12-07
 

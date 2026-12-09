@@ -21,7 +21,7 @@ Diese Version fügt die Goal-Überarbeitung im Chat hinzu, stabilisiert das Scro
 - Den Abstand unter Ihrer Nachricht so angepasst, dass die Symbole „Kopieren“ und „Rückgängig“ die darunterliegende Antwort nicht mehr berühren.
 - Den Agenten so geändert, dass er eine mitten in einer Aufgabe gesendete Nachricht beantwortet, bevor er wieder auf Hintergrundarbeit wartet.
 - Die Komprimierung so geändert, dass ein Index der Dateien und Suchanfragen erhalten bleibt, die der Agent kürzlich durchsucht hat, damit er nach dem Komprimieren die Orientierung behält.
-- Die automatische Komprimierung so geändert, dass sie für den Rest eines Durchgangs mit einem Hinweis stoppt, wenn sie sich dreimal ohne Bearbeitung und ohne Antwort dazwischen wiederholt.
+- Die automatische Komprimierung so geändert, dass sie für den Rest eines Durchgangs mit einem Hinweis stoppt und den Agenten auffordert, abzuschließen und mit dem bisherigen Stand zu antworten, wenn sie sich dreimal ohne Bearbeitung und ohne Antwort dazwischen wiederholt.
 
 ### Fehlerbehebungen
 
@@ -49,6 +49,7 @@ Diese Version fügt die Goal-Überarbeitung im Chat hinzu, stabilisiert das Scro
 - Behoben, dass eine ACP-Sitzung nach einer Einstellungs- oder Skill-Änderung im Anschluss an eine manuelle Komprimierung ersetzt und ihre Unterhaltung zusammengefasst wurde (#527).
 - Behoben, dass „Neu verbinden“ für Dreamina nicht erneut anmeldete, wenn die gespeicherte Anmeldung abgelaufen war.
 - Behoben, dass sich Eingabefeld, Seiten-Dock und Sitzungsbereich verschoben, während ein Bereich zu einer anderen Sitzung wechselte.
+- Behoben, dass automatische Updates der lokalen Modell-Laufzeitumgebung bei 99 % hängen blieben, statt auf die neue Laufzeitumgebung umzuschalten, wenn sie abgeschlossen wurden, während eine lokale Modellanfrage endete, wodurch manuelle Updates, Installationen und Zurücksetzungen blockiert waren.
 
 ## v1.5.4 - 2026-12-07
 

@@ -21,7 +21,7 @@ Bản phát hành này bổ sung tính năng chỉnh sửa Goal ngay trong cuộ
 - Điều chỉnh khoảng trống bên dưới tin nhắn của bạn để hai biểu tượng Sao chép và Hoàn tác không còn chạm vào phản hồi ở dưới.
 - Thay đổi agent để trả lời tin nhắn bạn gửi giữa chừng khi đang làm việc trước khi quay lại chờ tác vụ nền.
 - Thay đổi cơ chế nén để giữ lại mục lục các tệp và tìm kiếm mà agent vừa duyệt gần đây, giúp agent không mất phương hướng sau khi nén.
-- Thay đổi cơ chế nén tự động để dừng trong phần còn lại của lượt, kèm thông báo, khi quá trình nén lặp lại ba lần mà không có chỉnh sửa hay phản hồi nào ở giữa.
+- Thay đổi cơ chế nén tự động để dừng trong phần còn lại của lượt kèm thông báo và yêu cầu agent kết thúc rồi trả lời bằng những gì đang có khi quá trình nén lặp lại ba lần mà không có chỉnh sửa hay phản hồi nào ở giữa.
 
 ### Sửa lỗi
 
@@ -49,6 +49,7 @@ Bản phát hành này bổ sung tính năng chỉnh sửa Goal ngay trong cuộ
 - Sửa lỗi phiên ACP bị thay thế và tóm tắt cuộc trò chuyện sau khi thay đổi cài đặt hoặc kỹ năng ngay sau một lần nén thủ công (#527).
 - Sửa lỗi nút Kết nối lại của Dreamina không đăng nhập lại khi phiên đăng nhập đã lưu hết hạn.
 - Sửa lỗi ô nhập, dock bên và bảng phiên bị xê dịch trong khi một khung chuyển sang phiên khác.
+- Sửa lỗi bản cập nhật tự động của runtime mô hình cục bộ có thể bị kẹt ở mức 99% thay vì chuyển sang runtime mới nếu hoàn tất đúng lúc một yêu cầu mô hình cục bộ đang kết thúc, khiến việc cập nhật thủ công, cài đặt và hoàn nguyên bị chặn.
 
 ## v1.5.4 - 2026-12-07
 
