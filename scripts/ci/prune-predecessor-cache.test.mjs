@@ -23,6 +23,15 @@ test('familyOfKey groups successive versions per family without collapsing disti
   const h1 = 'a'.repeat(64);
   const h2 = 'b'.repeat(64);
   assert.equal(familyOfKey(`${PREFIX}${h1}`), familyOfKey(`${PREFIX}${h2}`));
+  assert.equal(familyOfKey(`mixdogd-dev-linux-X64-nonshipping-${h1}`), 'mixdogd-dev-linux-x64-nonshipping-');
+  assert.equal(
+    familyOfKey(`mixdogd-dev-linux-X64-nonshipping-${h1}`),
+    familyOfKey(`mixdogd-dev-linux-X64-nonshipping-${h2}`)
+  );
+  assert.notEqual(
+    familyOfKey(`${PREFIX}${h1}`),
+    familyOfKey(`mixdogd-dev-linux-X64-nonshipping-${h1}`)
+  );
   assert.notEqual(
     familyOfKey(`core-release-linux-X64-shipping-${h1}`),
     familyOfKey(`core-release-linux-X64-nolto-${h1}`)

@@ -12,6 +12,19 @@ runs:
         set -euo pipefail
         exe=""
         if [[ "$RUNNER_OS" == Windows ]]; then exe=.exe; fi
-        wrapper="$RUNNER_TEMP/rustc-threads$exe"
-        rustc --edition 2021 -O "$GITHUB_WORKSPACE/scripts/ci/rustc-threads.rs" -o "$wrapper"
+        src="$GITHUB_WORKSPACE/scripts/ci/rustc-threads.rs"
+        if [[ "$RUNNER_OS" == Windows && -n "${MIXDOG_BUILD_ROOT:-}" ]]; then
+          runner_id=$(printf '%s' "${RUNNER_NAME:-runner}" | tr -cs 'A-Za-z0-9._-' '-')
+          wrapper_dir="$(cygpath -m "$MIXDOG_BUILD_ROOT/rustc-threads/$runner_id")"
+          mkdir -p "$wrapper_dir"
+          wrapper="$wrapper_dir/rustc-threads$exe"
+          stamp="$(rustc --version)|$(sha256sum "$src" | awk '{print $1}')"
+          if [[ ! -x "$wrapper" || "$(cat "$wrapper_dir/.stamp" 2>/dev/null)" != "$stamp" ]]; then
+            rustc --edition 2021 -O "$src" -o "$wrapper"
+            printf '%s' "$stamp" > "$wrapper_dir/.stamp"
+          fi
+        else
+          wrapper="$RUNNER_TEMP/rustc-threads$exe"
+          rustc --edition 2021 -O "$src" -o "$wrapper"
+        fi
         printf 'RUSTC_WORKSPACE_WRAPPER=%s\n' "$wrapper" >> "$GITHUB_ENV"

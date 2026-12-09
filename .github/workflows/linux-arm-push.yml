@@ -42,6 +42,7 @@ jobs:
       GIT_COMMITTER_NAME: mixdog-test
       GIT_COMMITTER_EMAIL: mixdog-test@example.invalid
       MIXDOG_SKIP_USER_DATA_BACKUP: "1"
+      MIXDOG_TEST_ELIDE_SYNCS: "1"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -79,9 +80,16 @@ jobs:
           test -f node_modules/@napi-rs/canvas/package.json
       - name: Build the tests
         working-directory: native/core
-        run: cargo nextest run --workspace --locked --no-run
+        run: |
+          mkdir -p "$CARGO_TARGET_DIR/nextest"
+          cargo metadata --locked --format-version 1 --all-features --filter-platform "$(rustc -vV | sed -n 's/^host: //p')" > "$CARGO_TARGET_DIR/nextest/cargo-metadata.json"
+          cargo nextest list --manifest-path Cargo.toml --locked --workspace --list-type binaries-only --message-format json > "$CARGO_TARGET_DIR/nextest/binaries-metadata.json"
       - name: Run the tests
         working-directory: native/core
         env:
           MIXDOG_TEST_OTHER_VOLUME: ${{ runner.temp }}
-        run: cargo nextest run --workspace --locked --config-file .config/nextest.toml --profile ci --no-fail-fast --no-tests=fail
+        run: >-
+          cargo nextest run
+          --binaries-metadata "$CARGO_TARGET_DIR/nextest/binaries-metadata.json"
+          --cargo-metadata "$CARGO_TARGET_DIR/nextest/cargo-metadata.json"
+          --config-file .config/nextest.toml --profile ci --no-fail-fast --no-tests=fail

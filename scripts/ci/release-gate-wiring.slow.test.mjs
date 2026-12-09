@@ -249,7 +249,7 @@ test('release-gate.yml: the Rust core is built once per system and its tests run
   );
   assert.match(
     builds[0].run,
-    /cargo nextest list .*--list-type binaries-only --message-format json > target\/nextest\/binaries-metadata\.json/
+    /cargo nextest list .*--list-type binaries-only --message-format json > "\$target_dir\/nextest\/binaries-metadata\.json"/
   );
   assert.ok(
     nextest.indexOf(builds[0]) === 0 && nextest.length === 4,
@@ -276,7 +276,7 @@ test('release-gate.yml: only a push to main writes the Rust dependency cache', (
     'core-real',
   ]) {
     const save = stepsOf(gate.jobs[name]).filter(
-      (step) => step.uses?.startsWith('actions/cache/save@') && !/steps\.store\./.test(step.with.key)
+      (step) => step.uses?.startsWith('actions/cache/save@') && !/steps\.(?:dev-)?store\./.test(step.with.key)
     );
     assert.equal(save.length, 1, `${name} saves the cache once`);
     assert.match(save[0].if, /refs\/heads\/main/);
@@ -1534,7 +1534,7 @@ test('release-gate.yml: every system lists its archive unfiltered for the reconc
   const macExtracted =
     /--binaries-metadata "\$RUNNER_TEMP\/core-extract\/target\/nextest\/binaries-metadata\.json"[\s\S]*--cargo-metadata "\$RUNNER_TEMP\/core-extract\/target\/nextest\/cargo-metadata\.json"[\s\S]*--target-dir-remap "\$RUNNER_TEMP\/core-extract\/target" --workspace-remap native\/core/;
   const builtHere =
-    /--binaries-metadata native\/core\/target\/nextest\/binaries-metadata\.json --cargo-metadata native\/core\/target\/nextest\/cargo-metadata\.json/;
+    /--binaries-metadata "\$target_dir\/nextest\/binaries-metadata\.json" --cargo-metadata "\$target_dir\/nextest\/cargo-metadata\.json"/;
   for (const [os, job, leg, source] of [
     ['linux', 'core-entry', 'linux/core-entry/1of1', archived],
     ['macos', 'core-pg-macos', 'macos/core-pg/1of1', macExtracted],
@@ -1800,8 +1800,8 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
   const toolchain = steps.findIndex((step) => step.uses?.startsWith('dtolnay/rust-toolchain@'));
   const compile = steps.findIndex((step) => /cargo nextest archive/.test(step.run ?? ''));
   assert.ok(toolchain < wrapper && wrapper < compile && steps[wrapper].if === undefined);
-  // the test archive and the development daemons (test-only builds) alone: no program a release ships goes through it, in this
-  // gate or any other workflow
+  // the test archive, development daemons, and core-real's non-shipping dev build alone: no program a release ships goes
+  // through it, in this gate or any other workflow
   for (const name of ['mixdogd-linux', 'mixdogd-windows']) {
     const daemon = stepsOf(gate.jobs[name]);
     const at = daemon.findIndex((step) => step.uses === './.github/actions/rustc-threads');
@@ -1812,10 +1812,30 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
       name
     );
   }
+  const coreRealSteps = stepsOf(gate.jobs['core-real']);
+  const coreRealWrapper = coreRealSteps.findIndex((step) => step.uses === './.github/actions/rustc-threads');
+  const coreRealShip = coreRealSteps.findIndex((step) => step.name === 'Build mixdogd as it ships');
+  const coreRealDev = coreRealSteps.findIndex((step) => step.name === 'Build mixdogd (dev, non-shipping)');
+  const coreRealDevStore = coreRealSteps.findIndex((step) => step.id === 'dev-store');
+  const coreRealDevSave = coreRealSteps.findIndex(
+    (step) =>
+      step.uses?.startsWith('actions/cache/save@') && step.with.key === '${{ steps.dev-store.outputs.cache-primary-key }}'
+  );
+  assert.ok(
+    coreRealDevStore >= 0 && coreRealShip < coreRealWrapper && coreRealWrapper < coreRealDev && coreRealDev < coreRealDevSave,
+    'core-real rustc-threads and dev-store only surround the non-shipping dev build, strictly after the shipping build'
+  );
+  assert.match(coreRealSteps[coreRealDevStore].with.key, /^mixdogd-dev-\$\{\{ matrix\.os \}\}-\$\{\{ runner\.arch \}\}-nonshipping-\$\{\{ needs\.changes\.outputs\.store_key_mixdogd \}\}$/);
+  for (const idx of [coreRealWrapper, coreRealDev, coreRealDevSave]) {
+    assert.match(coreRealSteps[idx].if, /env\.SHIPPING != 'true'/);
+    assert.match(coreRealSteps[idx].if, /env\.SHIPPED_BUILD != 'true'/);
+    assert.match(coreRealSteps[idx].if, /steps\.dev-store\.outputs\.cache-hit != 'true'/);
+  }
+  assert.match(coreRealSteps[coreRealDev].run, /printf 'RUSTC_WORKSPACE_WRAPPER=\\n' >> "\$GITHUB_ENV"/);
   for (const [name, job] of Object.entries(gate.jobs)) {
-    if (!/^(core-build-|core-tests-windows$|mixdogd-(linux|windows))/.test(name))
+    if (!/^(core-build-|core-tests-windows$|mixdogd-(linux|windows)|core-real$)/.test(name))
       assert.doesNotMatch(JSON.stringify(job), /rustc-threads|RUSTC_BOOTSTRAP|-Zthreads/, name);
-    if (!/^(core-build-|core-tests-windows$|mixdogd-(linux|windows)|core-lint$)/.test(name))
+    if (!/^(core-build-|core-tests-windows$|mixdogd-(linux|windows)|core-lint$|core-real$)/.test(name))
       assert.doesNotMatch(JSON.stringify(job), /RUSTC_WORKSPACE_WRAPPER/, name);
   }
   for (const file of readdirSync(new URL('.github/workflows/', ROOT)).filter((name) => name !== 'release-gate.yml'))
@@ -1899,6 +1919,104 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
     const ok = runLintGuard({});
     assert.equal(ok.status, 0, 'valid clippy-driver and graph proceed to cargo check');
     assert.equal(ok.cargoCalled, true);
+
+    // Incremental lint stamp: clean runs when .lint-passed is absent or mismatched, skips clean when stamp matches,
+    // and never writes .lint-passed when warnings are present or cargo fails.
+    const cleanStep = stepsOf(lint).find((step) => step.name === "Keep only the third-party dependencies in the kept build folder (the project's own machine)");
+    assert.ok(cleanStep, 'core-lint has the conditional workspace clean step');
+    const cleanScriptPath = join(lintDir, 'clean.sh');
+    writeFileSync(cleanScriptPath, cleanStep.run);
+    const targetDir = join(lintDir, 'kept-target');
+    const cleanLog = join(lintDir, 'clean.called');
+    const ghEnv = join(lintDir, 'github.env');
+    mkdirSync(targetDir, { recursive: true });
+    writeFileSync(join(lintDir, 'native/core/clippy.toml'), 'msrv = "1.80"\n');
+    writeFileSync(join(lintDir, 'native/core/Cargo.toml'), '[workspace]\n');
+    writeFileSync(join(lintDir, 'scripts/ci/clippy-dispatch.rs'), 'fn main() {}\n');
+    stub(
+      'cargo',
+      `if [ "$1" = metadata ]; then echo '{"packages":[{"name":"crate-a"}]}'; exit 0; fi
+if [ "$1" = clean ]; then echo clean >> "${slash(cleanLog)}"; exit 0; fi
+if [ "$FAKE_CARGO_FAIL" = 1 ]; then exit 1; fi
+if [ "$FAKE_CLIPPY_WARN" = 1 ]; then echo "crate-a (crate_a)" >> "$MIXDOG_CLIPPY_WARNINGS_FILE"; fi
+echo called >> "${slash(cargoLog)}"
+exit 0`
+    );
+    stub('rustc', 'if [ "$1" = --version ]; then echo "rustc 1.99.0"; exit 0; fi\nfor a in "$@"; do if [ "$prev" = -o ]; then printf "#!/bin/sh\\nexit 0\\n" > "$a"; chmod +x "$a"; fi; prev="$a"; done\nexit 0');
+    stub('clippy-driver', 'echo "clippy 0.1.99"');
+    stub('rustup', `printf "%s\\n" "${slash(join(binDir, 'clippy-driver'))}"`);
+    const realNode = process.execPath;
+    stub(
+      'node',
+      `if [ "$1" = scripts/ci/clippy-graph.mjs ]; then printf "%s\\n" "crate-a,crate-b"; exit 0; fi\nexec "${slash(realNode)}" "$@"`
+    );
+    const runCleanStep = () => {
+      rmSync(cleanLog, { force: true });
+      writeFileSync(ghEnv, '');
+      const res = spawnSync(bashPath(), [slash(cleanScriptPath)], {
+        cwd: lintDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${binDir}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`,
+          GITHUB_ENV: slash(ghEnv),
+          CARGO_TARGET_DIR: slash(targetDir),
+          CORE_DAEMON: 'true',
+        },
+      });
+      assert.equal(res.status, 0, `clean step failed: ${res.stderr}`);
+      const envLine = readFileSync(ghEnv, 'utf8')
+        .split(/\r?\n/)
+        .find((l) => l.startsWith('MIXDOG_LINT_STAMP='));
+      assert.ok(envLine, 'clean step exports MIXDOG_LINT_STAMP');
+      return { cleaned: existsSync(cleanLog), stamp: envLine.slice('MIXDOG_LINT_STAMP='.length) };
+    };
+    const runPlainWithStamp = (stamp, extra = {}) =>
+      spawnSync(bashPath(), [slash(scriptPath)], {
+        cwd: lintDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${binDir}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`,
+          GITHUB_WORKSPACE: slash(lintDir),
+          RUNNER_TEMP: slash(lintDir),
+          RUNNER_OS: 'Linux',
+          CARGO_TARGET_DIR: slash(targetDir),
+          MIXDOG_LINT_STAMP: stamp,
+          ARCHIVE_ARGS: '--workspace',
+          FEATURES: '',
+          CORE_DAEMON: 'true',
+          ...extra,
+        },
+      });
+    // 1. Cold target (no .lint-passed): must clean.
+    const first = runCleanStep();
+    assert.equal(first.cleaned, true, 'missing .lint-passed must trigger cargo clean');
+    // 2. Warning failure and cargo failure both fail and leave no .lint-passed.
+    assert.notEqual(runPlainWithStamp(first.stamp, { FAKE_CLIPPY_WARN: '1' }).status, 0);
+    assert.equal(existsSync(join(targetDir, '.lint-passed')), false, 'warning must not write .lint-passed');
+    assert.notEqual(runPlainWithStamp(first.stamp, { FAKE_CARGO_FAIL: '1' }).status, 0);
+    assert.equal(existsSync(join(targetDir, '.lint-passed')), false, 'cargo failure must not write .lint-passed');
+    // 3. After a warning failure, next run must clean again.
+    const afterWarn = runCleanStep();
+    assert.equal(afterWarn.cleaned, true, 'after warning failure, next run must clean');
+    // 4. Clean zero-warning pass writes .lint-passed.
+    assert.equal(runPlainWithStamp(afterWarn.stamp).status, 0);
+    assert.equal(readFileSync(join(targetDir, '.lint-passed'), 'utf8'), afterWarn.stamp);
+    // 5. Next run with unchanged inputs skips cargo clean (and removes .lint-passed before cargo check).
+    const second = runCleanStep();
+    assert.equal(second.cleaned, false, 'matching .lint-passed must skip cargo clean');
+    assert.equal(existsSync(join(targetDir, '.lint-passed')), false, '.lint-passed is removed before cargo check');
+    // 6. Changing root clippy.toml or adding a per-crate clippy.toml invalidates the stamp and forces clean.
+    assert.equal(runPlainWithStamp(second.stamp).status, 0);
+    writeFileSync(join(lintDir, 'native/core/clippy.toml'), 'msrv = "1.81"\n');
+    const afterConfigChange = runCleanStep();
+    assert.equal(afterConfigChange.cleaned, true, 'root clippy.toml change must invalidate stamp and trigger clean');
+    assert.equal(runPlainWithStamp(afterConfigChange.stamp).status, 0);
+    mkdirSync(join(lintDir, 'native/core/crates/crate-a'), { recursive: true });
+    writeFileSync(join(lintDir, 'native/core/crates/crate-a/clippy.toml'), 'disallowed-methods = []\n');
+    const afterCrateConfig = runCleanStep();
+    assert.equal(afterCrateConfig.cleaned, true, 'new per-crate clippy.toml must invalidate stamp and trigger clean');
   } finally {
     rmSync(lintDir, { recursive: true, force: true });
   }
@@ -2081,7 +2199,33 @@ test('release-gate.yml: the format check runs in changes before downstream fan-o
     }
     writeFileSync(
       join(bin, 'cargo'),
-      `#!/bin/sh\necho "cargo $*" >> "${slash(callsLog)}"\nif [ "$FAIL_CARGO" = 1 ]; then exit 1; fi\n`,
+      `#!/bin/sh
+if [ "$1" = "metadata" ]; then
+  manifest=""
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "--manifest-path" ]; then manifest="$arg"; fi
+    prev="$arg"
+  done
+  case "$manifest" in
+    native/core/Cargo.toml)
+      printf '{"workspace_members":["a#0.1.0","b#0.1.0","c#0.1.0"],"packages":[{"id":"a#0.1.0","name":"crate-a","manifest_path":"${slash(dir)}/native/core/crates/crate-a/Cargo.toml","dependencies":[{"name":"regress","path":"${slash(dir)}/native/core/vendor/regress"}]},{"id":"b#0.1.0","name":"crate-b","manifest_path":"${slash(dir)}/native/core/crates/crate-b/Cargo.toml","dependencies":[]},{"id":"c#0.1.0","name":"crate-c","manifest_path":"${slash(dir)}/native/core/crates/crate-c/Cargo.toml","dependencies":[]}]}\\n'
+      ;;
+    native/mixdog-spawn/Cargo.toml)
+      printf '{"workspace_members":["s#0.1.0"],"packages":[{"id":"s#0.1.0","name":"mixdog-spawn"}]}\\n'
+      ;;
+    scripts/rust-core/tree-helper/Cargo.toml)
+      printf '{"workspace_members":["t#0.1.0"],"packages":[{"id":"t#0.1.0","name":"tree-helper"}]}\\n'
+      ;;
+    *)
+      exit 1
+      ;;
+  esac
+  exit 0
+fi
+echo "cargo $*" >> "${slash(callsLog)}"
+if [ "$FAIL_CARGO" = 1 ]; then exit 1; fi
+`,
       { mode: 0o755 }
     );
     writeFileSync(
@@ -2110,9 +2254,26 @@ test('release-gate.yml: the format check runs in changes before downstream fan-o
 
     const ok = runFmt();
     assert.equal(ok.status, 0, 'clean workspace passes rustfmt step');
-    assert.ok(ok.calls.includes('cargo fmt --all --manifest-path native/core/Cargo.toml -- --check'));
-    assert.ok(ok.calls.includes('cargo fmt --all --manifest-path native/mixdog-spawn/Cargo.toml -- --check'));
-    assert.ok(ok.calls.includes('cargo fmt --all --manifest-path scripts/rust-core/tree-helper/Cargo.toml -- --check'));
+    const coreFmtCalls = ok.calls.filter((line) => line.startsWith('cargo fmt --manifest-path native/core/Cargo.toml '));
+    assert.ok(coreFmtCalls.length >= 1, 'native/core workspace members are formatted');
+    for (const member of ['crate-a', 'crate-b', 'crate-c']) {
+      assert.ok(
+        coreFmtCalls.some((line) => line.includes(`-p ${member}`) && line.endsWith('-- --check')),
+        `native/core member ${member} is checked`
+      );
+    }
+    assert.ok(
+      ok.calls.some(
+        (line) =>
+          line.startsWith('cargo fmt --manifest-path ') &&
+          line.replaceAll('\\', '/').includes('/native/core/vendor/regress/Cargo.toml -- --check')
+      ),
+      'non-member local path dependencies are also formatted'
+    );
+    assert.ok(ok.calls.includes('cargo fmt --manifest-path native/mixdog-spawn/Cargo.toml -p mixdog-spawn -- --check'));
+    assert.ok(
+      ok.calls.includes('cargo fmt --manifest-path scripts/rust-core/tree-helper/Cargo.toml -p tree-helper -- --check')
+    );
     assert.ok(ok.calls.includes('rustfmt --check --edition 2021 native/mixdog-browser-import/src/main.rs'));
 
     assert.notEqual(runFmt({ FAIL_CARGO: '1' }).status, 0, 'cargo fmt mismatch fails changes');
@@ -2219,6 +2380,10 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   assert.ok(lintTargetStep, 'core-lint keeps its target folder outside the checkout on self-hosted runners');
   assert.equal(lintTargetStep.if, "runner.environment == 'self-hosted'");
   assert.match(lintTargetStep.run, /\$\{MIXDOG_BUILD_ROOT:-\$HOME\}\/mixdog-lint-build\/target-/);
+  const winTestTargetStep = stepsOf(gate.jobs['core-tests-windows']).find((s) => /CARGO_TARGET_DIR=/.test(s.run ?? ''));
+  assert.ok(winTestTargetStep, 'core-tests-windows keeps its target folder under MIXDOG_BUILD_ROOT on self-hosted runners');
+  assert.equal(winTestTargetStep.if, "runner.environment == 'self-hosted'");
+  assert.match(winTestTargetStep.run, /\$MIXDOG_BUILD_ROOT\/mixdog-core-tests-build\/target-/);
   const linuxContainerStep = stepsOf(mixdogdBuild.jobs.build).find((s) =>
     /linux-build-core-old-glibc\.sh/.test(s.run ?? '')
   );

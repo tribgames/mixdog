@@ -37,6 +37,7 @@ export const CACHE_FAMILIES = [
   /^(window-cargo-(?:Linux|macOS|Windows)-)/i,
   /^(core-deps-(?:linux|macos|windows)-(?:X64|ARM64)-)/i,
   /^(mixdogd-dev-(?:linux|macos|windows)-(?:X64|ARM64)-dev-controls-)/i,
+  /^(mixdogd-dev-(?:linux|macos|windows)-(?:X64|ARM64)-nonshipping-)/i,
   /^(mixdogd-deps-(?:linux|macos|windows)-(?:X64|ARM64)-)/i,
   /^(core-clippy-(?:linux|macos|windows)-(?:X64|ARM64)-)/i,
   /^(mixdogd-release-(?:linux|macos|windows)-(?:X64|ARM64)-shipping-)/i,

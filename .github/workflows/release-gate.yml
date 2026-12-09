@@ -330,13 +330,87 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Partition workspace members via --no-deps metadata (avoiding cold crates.io downloads that `cargo fmt --all` triggers)
+          # and run batches across every runner core in parallel.
+          workers=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+          pids=()
+          run_bg() { "$@" & pids+=("$!"); }
+          fmt_manifest() {
+            local manifest="$1"
+            local members=()
+            local dep_manifests=()
+            while IFS=$'\t' read -r kind value; do
+              value="${value%$'\r'}"
+              if [[ "$kind" == M && -n "$value" ]]; then
+                members+=("$value")
+              elif [[ "$kind" == D && -n "$value" ]]; then
+                dep_manifests+=("$value")
+              fi
+            done < <(cargo metadata --no-deps --offline --format-version 1 --manifest-path "$manifest" \
+              | node -e '
+                const path = require("node:path");
+                let s = "";
+                process.stdin.on("data", (d) => (s += d)).on("end", () => {
+                  const m = JSON.parse(s);
+                  const ids = new Set(m.workspace_members ?? []);
+                  const memberDirs = new Set();
+                  for (const p of m.packages ?? []) {
+                    if (ids.has(p.id)) {
+                      console.log("M\t" + p.name);
+                      if (p.manifest_path) memberDirs.add(path.resolve(path.dirname(p.manifest_path)));
+                    }
+                  }
+                  const extra = new Set();
+                  for (const p of m.packages ?? []) {
+                    if (!ids.has(p.id)) continue;
+                    for (const d of p.dependencies ?? []) {
+                      if (d.path && !memberDirs.has(path.resolve(d.path))) {
+                        extra.add(path.join(d.path, "Cargo.toml"));
+                      }
+                    }
+                  }
+                  for (const dep of [...extra].sort()) console.log("D\t" + dep);
+                });
+              ')
+            if (( ${#members[@]} == 0 )); then
+              echo "::error::no workspace members reported for $manifest" >&2
+              return 1
+            fi
+            if (( ${#members[@]} > 1 && workers > 1 )); then
+              local w i
+              for ((w = 0; w < workers; w++)); do
+                local batch=()
+                for ((i = w; i < ${#members[@]}; i += workers)); do
+                  batch+=(-p "${members[i]}")
+                done
+                if (( ${#batch[@]} > 0 )); then
+                  run_bg cargo fmt --manifest-path "$manifest" "${batch[@]}" -- --check
+                fi
+              done
+            else
+              local batch=() m
+              for m in "${members[@]}"; do
+                batch+=(-p "$m")
+              done
+              run_bg cargo fmt --manifest-path "$manifest" "${batch[@]}" -- --check
+            fi
+            local dep
+            for dep in "${dep_manifests[@]}"; do
+              run_bg cargo fmt --manifest-path "$dep" -- --check
+            done
+          }
           for lock in native/*/Cargo.lock; do
-            cargo fmt --all --manifest-path "$(dirname "$lock")/Cargo.toml" -- --check
+            fmt_manifest "$(dirname "$lock")/Cargo.toml"
           done
           # No Cargo.lock and path dependencies outside the repository: cargo cannot load it, rustfmt reads the sources alone.
-          rustfmt --check --edition 2021 native/mixdog-browser-import/src/main.rs
+          run_bg rustfmt --check --edition 2021 native/mixdog-browser-import/src/main.rs
           # Its own workspace under scripts/, below no rustfmt.toml: the default layout.
-          cargo fmt --all --manifest-path scripts/rust-core/tree-helper/Cargo.toml -- --check
+          fmt_manifest scripts/rust-core/tree-helper/Cargo.toml
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          exit "$status"
       - name: Select the Rust core's builds and tests
         id: core
         if: steps.paths.outputs.release_commit != 'true'
@@ -2333,8 +2407,18 @@ jobs:
         run: node scripts/ci/forget-kept-programs.mjs --manifest-path native/core/Cargo.toml
       # The parallel front end for the workspace crates, whose chain (mixdog-core-session, mixdog-core, its test build) is the
       # floor of the build while the other cores wait (scripts/ci/rustc-threads.rs). The test archive only: nothing a release
-      # ships, nor core-real's or the dev daemon's mixdogd, is built through it, and core-lint compiles the same selection on
+      # ships, nor core-real's shipping mixdogd, is built through it, and core-lint compiles the same selection on
       # plain stable on each system the archive is for.
+      # Cap parallel cargo jobs on shared self-hosted hosts (DESKTOP-IBLP835 20c runs 4 runners; M4 10c runs 3 runners) so
+      # concurrent jobs do not oversubscribe CPU/RAM and stall critical-path builds or trigger test timeouts.
+      - name: Cap parallel compile jobs on self-hosted runners
+        if: runner.environment == 'self-hosted'
+        run: |
+          if [[ "${{ matrix.os }}" == macos ]]; then
+            printf 'CARGO_BUILD_JOBS=6\nMIXDOG_RUSTC_THREADS=3\n' >> "$GITHUB_ENV"
+          else
+            printf 'CARGO_BUILD_JOBS=6\nMIXDOG_RUSTC_THREADS=4\n' >> "$GITHUB_ENV"
+          fi
       - uses: ./.github/actions/rustc-threads
       - name: Build the test binaries once (nextest archive)
         env:
@@ -2505,6 +2589,9 @@ jobs:
       - name: Remove the workspace's programs an earlier build left in the kept build folder (the project's own machine)
         if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
         run: node scripts/ci/forget-kept-programs.mjs --manifest-path native/core/Cargo.toml
+      - name: Cap parallel compile jobs on self-hosted runners
+        if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
+        run: printf 'CARGO_BUILD_JOBS=6\nMIXDOG_RUSTC_THREADS=4\n' >> "$GITHUB_ENV"
       # The parallel front end for the workspace crates: these programs only drive tests, none is shipped.
       - uses: ./.github/actions/rustc-threads
         if: steps.store.outputs.cache-hit != 'true'
@@ -2646,6 +2733,9 @@ jobs:
       - name: Remove the workspace's programs an earlier build left in the kept build folder (the project's own machine)
         if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
         run: node scripts/ci/forget-kept-programs.mjs --manifest-path native/core/Cargo.toml
+      - name: Cap parallel compile jobs on self-hosted runners
+        if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
+        run: printf 'CARGO_BUILD_JOBS=4\nMIXDOG_RUSTC_THREADS=3\n' >> "$GITHUB_ENV"
       # The parallel front end for the workspace crates: these programs only drive tests, none is shipped.
       - uses: ./.github/actions/rustc-threads
         if: steps.store.outputs.cache-hit != 'true'
@@ -2906,9 +2996,29 @@ jobs:
       - name: Check that the build is a clean checkout
         run: node scripts/ci/check-clean-checkout.mjs --build
       # A set of test programs is 24 GB, and this build writes one before the last one's is removed (sweep-kept-tests.mjs).
+      # Check free space on the destination volume before migrating an existing in-tree target folder.
       - name: Require the space the build writes (the project's own machine)
         if: runner.environment == 'self-hosted'
-        run: node scripts/ci/require-free-space.mjs 30 native/core/target
+        run: |
+          dest="native/core/target"
+          if [[ -n "${MIXDOG_BUILD_ROOT:-}" ]]; then
+            dest=$(cygpath -m "$MIXDOG_BUILD_ROOT/mixdog-core-tests-build/target-${{ matrix.os }}")
+          fi
+          node scripts/ci/require-free-space.mjs 30 "$dest"
+      # Keep the target folder under MIXDOG_BUILD_ROOT on the project's own PC (like core-lint, mixdogd-windows, core-real),
+      # inside the Defender-excluded build root rather than D:\a\mixdog\mixdog\native\core\target. Migrates an existing in-tree
+      # target folder on first run so warm artifacts are kept.
+      - name: Keep the build folder outside the checkout (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        run: |
+          if [[ -n "${MIXDOG_BUILD_ROOT:-}" ]]; then
+            kept=$(cygpath -m "$MIXDOG_BUILD_ROOT/mixdog-core-tests-build/target-${{ matrix.os }}")
+            if [[ ! -d "$kept" && -d native/core/target ]]; then
+              mkdir -p "$(dirname "$kept")"
+              mv native/core/target "$kept"
+            fi
+            echo "CARGO_TARGET_DIR=$kept" >> "$GITHUB_ENV"
+          fi
       # Hosted Windows: the checkout, and with it the target folder, is on D:, the runner's local disk; the Rust homes (the
       # registry the build reads, the toolchain) move there from C:, the slower system disk. Never used on the self-hosted PC.
       - &rust-homes-on-d
@@ -2918,12 +3028,26 @@ jobs:
         run: |
           printf 'CARGO_HOME=D:\\.cargo\nRUSTUP_HOME=D:\\.rustup\n' >> "$GITHUB_ENV"
           printf 'D:\\.cargo\\bin\n' >> "$GITHUB_PATH"
-      # The tests make their folders in the temporary folder, which is beside the checkout (hosted: on D:, the runner's local
-      # disk). The workflow retire replays need a folder on another volume than it where there is one: on C: (MIXDOG_TEST_OTHER_VOLUME).
+      # The tests make their folders in the temporary folder (under MIXDOG_BUILD_ROOT on the project's own PC so temp files stay
+      # inside the build root, else beside the checkout). The workflow retire replays need a folder on another volume than it where
+      # there is one: on C: (MIXDOG_TEST_OTHER_VOLUME).
       - name: Put the temporary folder beside the checkout
+        env:
+          RUNNER_ENV: ${{ runner.environment }}
         run: |
-          mkdir -p "$RUNNER_TEMP/tmp" /c/mixdog-other-volume
-          tmp=$(cygpath -w "$RUNNER_TEMP/tmp")
+          if [[ "$RUNNER_ENV" == "self-hosted" && -n "${MIXDOG_BUILD_ROOT:-}" ]]; then
+            tmp_base="$MIXDOG_BUILD_ROOT/mixdog-core-tests-build/tmp"
+            mkdir -p "$tmp_base"
+            for old in "$tmp_base"/*; do
+              [[ -e "$old" ]] && rm -rf "$old" 2>/dev/null || true
+            done
+            tmp_dir="$(mktemp -d "$tmp_base/run-${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-1}-XXXXXX")"
+          else
+            tmp_dir="$RUNNER_TEMP/tmp"
+            mkdir -p "$tmp_dir"
+          fi
+          mkdir -p /c/mixdog-other-volume
+          tmp=$(cygpath -w "$tmp_dir")
           printf 'TMP=%s\nTEMP=%s\n' "$tmp" "$tmp" >> "$GITHUB_ENV"
       # The tracked tests that run `node` need it on the search path, and mixdog-office tests/pptx_script.rs reads the
       # checkout's node_modules (the packages installed below).
@@ -2964,15 +3088,25 @@ jobs:
       - name: Empty the kept build folder when the compiler changed (the project's own machine)
         if: runner.environment == 'self-hosted'
         run: |
+          if [[ -n "${MIXDOG_BUILD_ROOT:-}" ]]; then
+            target_dir=$(cygpath -m "$MIXDOG_BUILD_ROOT/mixdog-core-tests-build/target-${{ matrix.os }}")
+          else
+            target_dir="native/core/target"
+          fi
           stamp="$(rustc --version)"
-          if [[ -d native/core/target && "$(cat native/core/target/.build-stamp 2>/dev/null)" != "$stamp" ]]; then rm -rf native/core/target; fi
-          mkdir -p native/core/target
-          printf '%s' "$stamp" > native/core/target/.build-stamp
+          if [[ -d "$target_dir" && "$(cat "$target_dir/.build-stamp" 2>/dev/null)" != "$stamp" ]]; then rm -rf "$target_dir"; fi
+          mkdir -p "$target_dir"
+          printf '%s' "$stamp" > "$target_dir/.build-stamp"
       # Kept across versions, the folder holds one file per Windows program whatever build wrote it, and a build whose fingerprint
       # survived takes the other build's file as its own (run 46204864593: mixdog 1.5.1 beside mixdogd 1.5.0).
       - name: Remove the workspace's programs an earlier build left in the kept build folder (the project's own machine)
         if: runner.environment == 'self-hosted'
         run: node scripts/ci/forget-kept-programs.mjs --manifest-path native/core/Cargo.toml
+      # Critical-path Windows job on DESKTOP-IBLP835 (20 cores shared with mixdog-pc2, mixdog-pc-linux, mixdog-pc-linux2):
+      # cap compile jobs so concurrent runners do not thrash, without throttling nextest test concurrency on quiet runs.
+      - name: Cap parallel compile jobs on self-hosted runners
+        if: runner.environment == 'self-hosted'
+        run: printf 'CARGO_BUILD_JOBS=8\nMIXDOG_RUSTC_THREADS=4\n' >> "$GITHUB_ENV"
       - uses: ./.github/actions/rustc-threads
       # The one build of this job: every later nextest command is given the two files written here and compiles nothing.
       - name: Build the test binaries once
@@ -2985,26 +3119,27 @@ jobs:
           features=()
           if [[ -n "$FEATURES" ]]; then features=(--features "$FEATURES"); fi
           cd native/core
-          mkdir -p target/nextest
+          target_dir="${CARGO_TARGET_DIR:-target}"
+          mkdir -p "$target_dir/nextest"
           # With the dependency graph of this system, as the metadata of an archive has it (a filter may name `deps()`).
-          cargo metadata --locked --format-version 1 --all-features --filter-platform "$(rustc -vV | sed -n 's/^host: //p')" > target/nextest/cargo-metadata.json
+          cargo metadata --locked --format-version 1 --all-features --filter-platform "$(rustc -vV | sed -n 's/^host: //p')" > "$target_dir/nextest/cargo-metadata.json"
           # shellcheck disable=SC2086
-          cargo nextest list --manifest-path Cargo.toml --locked --timings $ARCHIVE_ARGS "${features[@]}" --list-type binaries-only --message-format json > target/nextest/binaries-metadata.json
+          cargo nextest list --manifest-path Cargo.toml --locked --timings $ARCHIVE_ARGS "${features[@]}" --list-type binaries-only --message-format json > "$target_dir/nextest/binaries-metadata.json"
       # cargo leaves the test programs of every earlier build in the kept folder, 24 GB a set: two sets filled the PC's disk.
       - name: Remove the test programs earlier builds left in the kept build folder (the project's own machine)
         if: runner.environment == 'self-hosted'
-        run: node scripts/ci/sweep-kept-tests.mjs native/core/target/nextest/binaries-metadata.json
+        run: node scripts/ci/sweep-kept-tests.mjs "${CARGO_TARGET_DIR:-native/core/target}/nextest/binaries-metadata.json"
       - name: Upload the build timings
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: core-timings-${{ env.GATE_KEY }}-${{ matrix.os }}
           overwrite: true
-          path: native/core/target/cargo-timings/cargo-timing.html
+          path: ${{ env.CARGO_TARGET_DIR || 'native/core/target' }}/cargo-timings/cargo-timing.html
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 14 }}
           if-no-files-found: error
       # The build writes a report per run beside the latest; none belongs in the dependency cache saved below.
       - name: Remove the timing reports from the build folder
-        run: rm -rf native/core/target/cargo-timings
+        run: rm -rf "${CARGO_TARGET_DIR:-native/core/target}/cargo-timings"
       # Without the install scripts: the tests read no postinstall output and no addon build. The check after the install is
       # not a formality: pptx_script.rs returns early, as a pass, when node_modules/pptxgenjs is missing.
       - name: Install the packages the tests read (pptxgenjs, jszip and @napi-rs/canvas, without scripts)
@@ -3028,8 +3163,17 @@ jobs:
       - name: Give the tests a profile of their own (the project's own PC)
         if: runner.environment == 'self-hosted'
         run: |
-          root="$RUNNER_TEMP/test-profile"
-          rm -rf "$root"
+          if [[ -n "${MIXDOG_BUILD_ROOT:-}" ]]; then
+            profile_base="$MIXDOG_BUILD_ROOT/mixdog-core-tests-build/test-profile"
+            mkdir -p "$profile_base"
+            for old in "$profile_base"/*; do
+              [[ -e "$old" ]] && rm -rf "$old" 2>/dev/null || true
+            done
+            root="$(mktemp -d "$profile_base/run-${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-1}-XXXXXX")"
+          else
+            root="$RUNNER_TEMP/test-profile"
+            rm -rf "$root"
+          fi
           {
             printf 'CARGO_HOME=%s\nRUSTUP_HOME=%s\n' "${CARGO_HOME:-$(cygpath -w "$USERPROFILE/.cargo")}" "${RUSTUP_HOME:-$(cygpath -w "$USERPROFILE/.rustup")}"
             for name in APPDATA LOCALAPPDATA HOME USERPROFILE MIXDOG_DESKTOP_USER_DATA MIXDOG_DATA_DIR MIXDOG_HOME MIXDOG_CONFIG_DIR MIXDOG_RUNTIME_ROOT; do
@@ -3038,6 +3182,14 @@ jobs:
               printf '%s=%s\n' "$name" "$(cygpath -w "$dir")"
             done
           } >> "$GITHUB_ENV"
+      - name: Verify Windows build and temp paths against Defender exclusions (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        run: |
+          node scripts/ci/check-windows-build-paths.mjs \
+            "CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-native/core/target}" \
+            "TMP=$TMP" \
+            "TEST_PROFILE=$HOME" \
+            "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
       # The build variant's inventory fragments (see core-list-linux): every test the build compiled, and the tests the
       # `handoff` profile schedules. Windows has no Postgres leg, so it has no other profile list.
       - name: List the build (unfiltered, and the hand-off scenarios)
@@ -3046,7 +3198,8 @@ jobs:
           mkdir -p rust-lists
           # which invocation made the listing: this job, at this commit (cli.mjs reconcile checks it against the plan's list leg)
           printf '{"leg":"%s","sha":"%s"}\n' "windows/core-list/1of1" "$(git rev-parse HEAD)" > rust-lists/binding.json
-          built=(--binaries-metadata native/core/target/nextest/binaries-metadata.json --cargo-metadata native/core/target/nextest/cargo-metadata.json)
+          target_dir="${CARGO_TARGET_DIR:-native/core/target}"
+          built=(--binaries-metadata "$target_dir/nextest/binaries-metadata.json" --cargo-metadata "$target_dir/nextest/cargo-metadata.json")
           cargo nextest list "${built[@]}" --config-file native/core/.config/nextest.toml --message-format json > rust-lists/all.json
           cargo nextest list "${built[@]}" --config-file native/core/.config/nextest.toml \
             --run-ignored only -E 'package(mixdog-entry) & (binary(handoff) | (binary(node_free) & test(/^exec_/)))' --message-format json > rust-lists/handoff.json
@@ -3067,11 +3220,15 @@ jobs:
           MIXDOG_TEST_OTHER_VOLUME: 'C:\mixdog-other-volume'
           MIXDOG_SLOT: ci
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/ci.json
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_TERMINAL_PROMPT: "0"
           # The parallel front end was the build's alone: a test that starts cargo starts the plain compiler.
           RUSTC_WORKSPACE_WRAPPER: ""
         run: |
+          target_dir="${CARGO_TARGET_DIR:-native/core/target}"
+          # Nextest writes JUnit under workspace_root/target/nextest/<profile>/junit.xml regardless of CARGO_TARGET_DIR.
           node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/ci/junit.xml -- \
-            --binaries-metadata native/core/target/nextest/binaries-metadata.json --cargo-metadata native/core/target/nextest/cargo-metadata.json \
+            --binaries-metadata "$target_dir/nextest/binaries-metadata.json" --cargo-metadata "$target_dir/nextest/cargo-metadata.json" \
             --config-file native/core/.config/nextest.toml --profile ci -E "$FILTER" \
             -- --no-tests=fail
       # The hand-off (the job that ends mixdogd with mixdog among it, and the execs against the stand-in provider) against the
@@ -3083,10 +3240,13 @@ jobs:
         env:
           MIXDOG_SLOT: handoff
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/handoff.json
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_TERMINAL_PROMPT: "0"
           RUSTC_WORKSPACE_WRAPPER: ""
         run: |
+          target_dir="${CARGO_TARGET_DIR:-native/core/target}"
           node scripts/ci/run-nextest.mjs --junit native/core/target/nextest/ci-ignored/junit.xml -- \
-            --binaries-metadata native/core/target/nextest/binaries-metadata.json --cargo-metadata native/core/target/nextest/cargo-metadata.json \
+            --binaries-metadata "$target_dir/nextest/binaries-metadata.json" --cargo-metadata "$target_dir/nextest/cargo-metadata.json" \
             --config-file native/core/.config/nextest.toml --profile ci-ignored \
             -E 'package(mixdog-entry) & (binary(handoff) | (binary(node_free) & test(/^exec_/)))' -- --run-ignored only --no-tests=fail
       - name: Upload the evidence of this leg
@@ -3585,17 +3745,88 @@ jobs:
           if [[ -d "$CARGO_TARGET_DIR" && "$(cat "$CARGO_TARGET_DIR/.build-stamp" 2>/dev/null)" != "$stamp" ]]; then rm -rf "$CARGO_TARGET_DIR"; fi
           mkdir -p "$CARGO_TARGET_DIR"
           printf '%s' "$stamp" > "$CARGO_TARGET_DIR/.build-stamp"
-      # A crate cargo finds fresh is not handed to the wrapper again, so a warning it had would not be reported: the kept
-      # folder holds the third-party dependencies only, as the hosted runner's entry does.
+      # A crate cargo finds fresh is not handed to the wrapper again, so a warning it had would not be reported. Keep fresh
+      # workspace crates only when the previous run passed with zero warnings under the exact same compiler, clippy,
+      # dispatch script, lint config and daemon graph (`.lint-passed` is removed before `cargo check` and restored only on a
+      # clean zero-warning exit); otherwise clean workspace crates while keeping third-party dependencies.
       - name: Keep only the third-party dependencies in the kept build folder (the project's own machine)
         if: runner.environment == 'self-hosted'
-        working-directory: native/core
+        env:
+          CORE_DAEMON: ${{ needs.changes.outputs.core_daemon }}
         run: |
           set -euo pipefail
+          clippy_ver=""
+          clippy_lib_targets=""
+          if [[ "$CORE_DAEMON" == true ]]; then
+            clippy_driver="$(rustup which clippy-driver | tr -d '\r')"
+            if [[ -z "$clippy_driver" ]]; then
+              echo "::error::rustup which clippy-driver returned an empty path" >&2
+              exit 1
+            fi
+            clippy_ver="$("$clippy_driver" --version | tr -d '\r')"
+            clippy_lib_targets="$(node scripts/ci/clippy-graph.mjs --manifest-path native/core/Cargo.toml --package mixdog-app-server-daemon | tr -d '\r')"
+            if [[ -z "$clippy_lib_targets" ]]; then
+              echo "::error::clippy-graph.mjs returned an empty lib-target list" >&2
+              exit 1
+            fi
+          fi
+          lint_stamp=$(
+            RUSTC_VER="$(rustc --version | tr -d '\r')" \
+            CLIPPY_VER="$clippy_ver" \
+            CORE_DAEMON="$CORE_DAEMON" \
+            CLIPPY_ALL_TARGETS="mixdog-app-server-daemon" \
+            CLIPPY_LIB_TARGETS="$clippy_lib_targets" \
+            node -e '
+              const { createHash } = require("node:crypto");
+              const { existsSync, readdirSync, readFileSync } = require("node:fs");
+              const { join, relative } = require("node:path");
+              const h = createHash("sha256");
+              for (const k of ["RUSTC_VER", "CLIPPY_VER", "CORE_DAEMON", "CLIPPY_ALL_TARGETS", "CLIPPY_LIB_TARGETS"]) {
+                h.update(k + "=" + (process.env[k] ?? "") + "\n");
+              }
+              const clippyConfigs = [];
+              const walk = (dir) => {
+                if (!existsSync(dir)) return;
+                for (const entry of readdirSync(dir, { withFileTypes: true })) {
+                  if (entry.name === "target" || entry.name === ".git") continue;
+                  const full = join(dir, entry.name);
+                  if (entry.isDirectory()) walk(full);
+                  else if (entry.name === "clippy.toml" || entry.name === ".clippy.toml") {
+                    clippyConfigs.push(relative(".", full).replaceAll("\\", "/"));
+                  }
+                }
+              };
+              walk("native/core");
+              clippyConfigs.sort();
+              for (const f of [...clippyConfigs, "scripts/ci/clippy-dispatch.rs", "native/core/Cargo.toml"]) {
+                h.update(f + ":");
+                h.update(existsSync(f) ? readFileSync(f) : "<missing>");
+                h.update("\n");
+              }
+              console.log(h.digest("hex"));
+            '
+          )
+          prev_stamp="$(cat "$CARGO_TARGET_DIR/.lint-passed" 2>/dev/null || true)"
+          rm -f "$CARGO_TARGET_DIR/.lint-passed"
+          printf 'MIXDOG_LINT_STAMP=%s\n' "$lint_stamp" >> "$GITHUB_ENV"
+          if [[ "$prev_stamp" == "$lint_stamp" ]]; then
+            echo "Lint stamp matches last clean pass ($lint_stamp); keeping fresh workspace crates for incremental check."
+            exit 0
+          fi
+          echo "Lint stamp changed or previous run did not pass cleanly; cleaning workspace crates."
+          cd native/core
           packages=$(cargo metadata --locked --no-deps --format-version 1 \
             | node -e 'let text = ""; process.stdin.on("data", (part) => (text += part)).on("end", () => console.log(JSON.parse(text).packages.map((pkg) => `-p ${pkg.name}`).join(" ")))')
           # shellcheck disable=SC2086
           cargo clean --locked $packages
+      - name: Cap parallel compile jobs on self-hosted runners
+        if: runner.environment == 'self-hosted'
+        run: |
+          if [[ "${{ matrix.os }}" == macos ]]; then
+            echo "CARGO_BUILD_JOBS=3" >> "$GITHUB_ENV"
+          else
+            echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+          fi
       # A hosted runner's entry only: the project's own machine keeps its build folder.
       - name: Resolve the version-neutral Cargo cache key
         id: cargo-key
@@ -3644,8 +3875,16 @@ jobs:
           if [[ "$CORE_DAEMON" == true ]]; then
             exe=""
             if [[ "$RUNNER_OS" == Windows ]]; then exe=.exe; fi
-            wrapper="$RUNNER_TEMP/clippy-dispatch$exe"
-            rustc --edition 2021 -O "$GITHUB_WORKSPACE/scripts/ci/clippy-dispatch.rs" -o "$wrapper"
+            if [[ -n "${CARGO_TARGET_DIR:-}" && -n "${MIXDOG_LINT_STAMP:-}" ]]; then
+              wrapper="$CARGO_TARGET_DIR/.clippy-dispatch$exe"
+              if [[ ! -x "$wrapper" || "$(cat "$CARGO_TARGET_DIR/.clippy-dispatch.stamp" 2>/dev/null || true)" != "$MIXDOG_LINT_STAMP" ]]; then
+                rustc --edition 2021 -O "$GITHUB_WORKSPACE/scripts/ci/clippy-dispatch.rs" -o "$wrapper"
+                printf '%s' "$MIXDOG_LINT_STAMP" > "$CARGO_TARGET_DIR/.clippy-dispatch.stamp"
+              fi
+            else
+              wrapper="$RUNNER_TEMP/clippy-dispatch$exe"
+              rustc --edition 2021 -O "$GITHUB_WORKSPACE/scripts/ci/clippy-dispatch.rs" -o "$wrapper"
+            fi
             clippy_driver="$(rustup which clippy-driver | tr -d '\r')"
             if [[ -z "$clippy_driver" ]]; then
               echo "::error::rustup which clippy-driver returned an empty path" >&2
@@ -3670,6 +3909,9 @@ jobs:
             echo "::error::clippy reported warnings in:"
             sort -u "$MIXDOG_CLIPPY_WARNINGS_FILE" >&2
             exit 1
+          fi
+          if [[ -n "${CARGO_TARGET_DIR:-}" && -n "${MIXDOG_LINT_STAMP:-}" ]]; then
+            printf '%s' "$MIXDOG_LINT_STAMP" > "$CARGO_TARGET_DIR/.lint-passed"
           fi
       # Also after a finding: the compile that found it is what the entry saves, so a failing clippy does not leave every
       # later run to compile the dependencies again (cargo writes CACHEDIR.TAG when it creates the target folder).
@@ -3760,11 +4002,21 @@ jobs:
         run: >-
           node scripts/ci/forget-kept-programs.mjs
           --manifest-path native/core/Cargo.toml --manifest-path scripts/rust-core/tree-helper/Cargo.toml
+      - name: Cap parallel compile jobs on self-hosted runners
+        if: runner.environment == 'self-hosted'
+        run: |
+          if [[ "${{ matrix.os }}" == macos ]]; then
+            echo "CARGO_BUILD_JOBS=3" >> "$GITHUB_ENV"
+            if [[ "${{ env.SHIPPING }}" != true ]]; then echo "MIXDOG_RUSTC_THREADS=2" >> "$GITHUB_ENV"; fi
+          else
+            echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+            if [[ "${{ env.SHIPPING }}" != true ]]; then echo "MIXDOG_RUSTC_THREADS=3" >> "$GITHUB_ENV"; fi
+          fi
       # The release mixdogd of one set of inputs and one profile is the same program: kept in a store keyed by those inputs
       # (core-select.mjs store_key_mixdogd), built only when the store has no entry for the key.
       # Only a shipping-profile run (`workflow_call` / explicit `full_gate` dispatch) builds and stores a release mixdogd here;
-      # regular pushes and ordinary manual runs compile a fast non-shipping dev `mixdogd` below (no store entry) while `core-real-dev`
-      # separately smokes the `dev-controls` build from `mixdogd-linux`.
+      # regular pushes and ordinary manual runs use their own non-shipping dev store (`dev-store`) and compile with `rustc-threads`
+      # on a miss, while `core-real-dev` separately smokes the `dev-controls` build from `mixdogd-linux`.
       - name: Take the release mixdogd of these inputs from the store
         id: store
         if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING == 'true' && env.SHIPPED_BUILD != 'true'
@@ -3775,12 +4027,22 @@ jobs:
       - name: Place the stored mixdogd
         if: steps.store.outputs.cache-hit == 'true'
         run: mkdir -p native/core/target/release && cp mixdogd-store/mixdogd native/core/target/release/mixdogd
+      - name: Take the non-shipping dev mixdogd of these inputs from the store
+        id: dev-store
+        if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING != 'true' && env.SHIPPED_BUILD != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mixdogd-dev-nonshipping-store
+          key: mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-nonshipping-${{ needs.changes.outputs.store_key_mixdogd }}
+      - name: Place the stored non-shipping dev mixdogd
+        if: steps.dev-store.outputs.cache-hit == 'true'
+        run: mkdir -p native/core/target/release && cp mixdogd-dev-nonshipping-store/mixdogd native/core/target/release/mixdogd
       # Two entries, each under a segment of its own so that neither is a prefix of the other: the shipping profile's
       # (`core-release-<os>-<arch>-shipping-...`, which relay-rust also reads) and the non-shipping run's
       # (`core-release-<os>-<arch>-nolto-...`: dev `mixdogd` and `tree-helper` dependencies). The release's call restores neither: it builds nothing here.
       - name: Resolve the version-neutral Cargo cache key
         id: cargo-key
-        if: runner.environment == 'github-hosted' && github.event_name != 'pull_request' && steps.store.outputs.cache-hit != 'true' && env.SHIPPED_BUILD != 'true'
+        if: runner.environment == 'github-hosted' && github.event_name != 'pull_request' && steps.store.outputs.cache-hit != 'true' && steps.dev-store.outputs.cache-hit != 'true' && env.SHIPPED_BUILD != 'true'
         shell: bash
         run: |
           key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
@@ -3788,7 +4050,7 @@ jobs:
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled release dependencies
         id: deps
-        if: runner.environment == 'github-hosted' && github.event_name != 'pull_request' && steps.store.outputs.cache-hit != 'true' && env.SHIPPED_BUILD != 'true'
+        if: runner.environment == 'github-hosted' && github.event_name != 'pull_request' && steps.store.outputs.cache-hit != 'true' && steps.dev-store.outputs.cache-hit != 'true' && env.SHIPPED_BUILD != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -3819,16 +4081,28 @@ jobs:
         with:
           path: mixdogd-store
           key: ${{ steps.store.outputs.cache-primary-key }}
+      # The parallel front end for non-shipping dev builds only: never runs for shipping/release builds.
+      - uses: ./.github/actions/rustc-threads
+        if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING != 'true' && env.SHIPPED_BUILD != 'true' && steps.dev-store.outputs.cache-hit != 'true'
       # On regular pushes and ordinary manual runs (`SHIPPING != 'true'`), skip the slow shipping `--release` build and
       # compile a fast non-shipping dev `mixdogd` instead so Boot + core-session still verify the daemon on Linux and macOS
       # and emit the `core-session` receipts required by full-gate reconciliation and gate-proof.mjs.
       - name: Build mixdogd (dev, non-shipping)
-        if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING != 'true' && env.SHIPPED_BUILD != 'true'
+        if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING != 'true' && env.SHIPPED_BUILD != 'true' && steps.dev-store.outputs.cache-hit != 'true'
         run: |
           cd native/core && cargo build --locked --manifest-path Cargo.toml -p mixdog-cli --bin mixdogd
           target_dir="${CARGO_TARGET_DIR:-target}"
-          mkdir -p target/release
+          rm -rf ../../mixdogd-dev-nonshipping-store && mkdir -p ../../mixdogd-dev-nonshipping-store target/release
+          cp "$target_dir/debug/mixdogd" ../../mixdogd-dev-nonshipping-store/mixdogd
           cp "$target_dir/debug/mixdogd" target/release/mixdogd
+          # Clear the parallel front-end wrapper so subsequent builds (process-tree helper, tests) use plain rustc.
+          printf 'RUSTC_WORKSPACE_WRAPPER=\n' >> "$GITHUB_ENV"
+      - name: Keep the non-shipping dev mixdogd in the store
+        if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING != 'true' && env.SHIPPED_BUILD != 'true' && steps.dev-store.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mixdogd-dev-nonshipping-store
+          key: ${{ steps.dev-store.outputs.cache-primary-key }}
       - name: Wait for the shipped mixdogd of this release (release.yml mixdogd)
         if: matrix.unix && env.SHIPPED_BUILD == 'true'
         timeout-minutes: 105
@@ -3971,13 +4245,13 @@ jobs:
           if [[ "$UNIX" == true && "$EVENT" != pull_request ]]; then receipts+=("$RECEIPTS/core-session.json"); fi
           node scripts/ci/check-skips.mjs receipts "${receipts[@]}"
       - name: Keep only the third-party dependencies in the cache
-        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true' && matrix.unix && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true' && matrix.unix && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true' && steps.dev-store.outputs.cache-hit != 'true'
         run: |
           if [[ "${{ env.SHIPPING }}" != true ]]; then rm -rf native/core/target/release; fi
           node scripts/ci/prune-core-target.mjs --target native/core/target --profile "${{ env.SHIPPING == 'true' && 'release' || 'debug' }}" --manifest-path native/core/Cargo.toml
       # The release's call built no mixdogd, nor a run that took it from the store: the folder holds a program, not dependencies.
       - name: Save the compiled release dependencies
-        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true' && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.deps.outputs.cache-hit != 'true' && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true' && steps.dev-store.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
