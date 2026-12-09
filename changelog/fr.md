@@ -5,6 +5,8 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+## v1.5.5 - 2026-12-09
+
 Cette version ajoute la révision de Goal dans la discussion, stabilise le défilement de la transcription, et corrige les cartes de question en attente ainsi que la suppression des worktrees partagés.
 
 ### Nouvelles fonctionnalités

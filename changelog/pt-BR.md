@@ -4,6 +4,8 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+## v1.5.5 - 2026-12-09
+
 Esta versão adiciona a revisão de Goal no chat, estabiliza a rolagem da transcrição e corrige cartões de pergunta em espera e a remoção de worktrees compartilhados.
 
 ### Novos recursos

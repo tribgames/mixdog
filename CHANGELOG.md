@@ -5,6 +5,8 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+## v1.5.5 - 2026-12-09
+
 This release adds Goal revision in chat, steadies transcript scrolling, and fixes waiting question cards and shared worktree removal.
 
 ### New features
