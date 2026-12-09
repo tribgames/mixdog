@@ -167,3 +167,105 @@ test('readCapabilities error code MEDIA_PRICE_TIMEOUT is preserved and localized
     host.remove();
   }
 });
+
+test('default price timeout stays above the core 50s sequential resolve+quote total and still ends a stalled spinner', async () => {
+  const realSetTimeout = window.setTimeout;
+  const realClearTimeout = window.clearTimeout;
+  let now = 0;
+  let nextId = 1;
+  const timers = new Map();
+  window.setTimeout = (fn, delay = 0) => {
+    const id = nextId++;
+    timers.set(id, { at: now + Math.max(0, Number(delay) || 0), fn });
+    return id;
+  };
+  window.clearTimeout = (id) => {
+    timers.delete(id);
+  };
+  const advance = async (ms) => {
+    const target = now + ms;
+    while (true) {
+      let earliestId = null;
+      let earliest = null;
+      for (const [id, entry] of timers) {
+        if (entry.at <= target && (earliest === null || entry.at < earliest.at)) {
+          earliestId = id;
+          earliest = entry;
+        }
+      }
+      if (earliestId === null) break;
+      timers.delete(earliestId);
+      now = earliest.at;
+      await act(async () => {
+        earliest.fn();
+      });
+    }
+    now = target;
+  };
+
+  const pending = [];
+  const api = {
+    invokeCapability: ({ capability }) => {
+      assert.equal(capability, 'getMediaPrice');
+      return new Promise((resolve) => {
+        pending.push((credits) => resolve({ value: { credits }, snapshot: null }));
+      });
+    },
+  };
+  let shown = null;
+  function Credits({ model }) {
+    shown = useStudioPrice({
+      api,
+      lane,
+      kind: 'image',
+      model,
+      options: { aspectRatio: '16:9', resolution: '2K' },
+      prompt: 'A lighthouse',
+      references: [],
+      clips: [],
+    });
+    return null;
+  }
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    // 1. A slow core answer arriving at 45s (between old 30s and core's 50s sequential total)
+    //    must still commit and be cached instead of timing out and discarding the answer.
+    await act(async () => root.render(React.createElement(Credits, { model: 'slow-core-price-model' })));
+    assert.equal(shown.pending, true);
+    await advance(250);
+    assert.equal(pending.length, 1);
+    await advance(45_000);
+    assert.equal(shown.pending, true, 'renderer must not expire before the core 50s resolve+quote budget');
+    assert.equal(shown.error, '');
+
+    const answer = pending.shift();
+    await act(async () => answer(14));
+    assert.equal(shown.credits, 14);
+    assert.equal(shown.pending, false);
+    assert.equal(shown.error, '');
+
+    // Remounting the same selection shows the saved 14 immediately, proving the 45s reply was cached.
+    await act(async () => root.render(null));
+    await act(async () => root.render(React.createElement(Credits, { model: 'slow-core-price-model' })));
+    assert.equal(shown.credits, 14);
+    assert.equal(shown.pending, false);
+
+    // 2. A genuinely stalled IPC call stays pending through 50s and still ends the spinner at 55s.
+    await act(async () => root.render(React.createElement(Credits, { model: 'stalled-ipc-price-model' })));
+    await advance(250);
+    assert.equal(pending.length, 1);
+    await advance(50_000);
+    assert.equal(shown.pending, true, 'renderer safety net must not fire at or before 50s');
+    await advance(5_000);
+    assert.equal(shown.pending, false, 'spinner must still end after the 55s safety net');
+    assert.equal(shown.error, 'The request timed out. Try again.');
+    assert.equal(typeof shown.recheck, 'function');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    window.setTimeout = realSetTimeout;
+    window.clearTimeout = realClearTimeout;
+  }
+});

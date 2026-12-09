@@ -27,9 +27,13 @@ const NO_PRICE: StudioPrice = { credits: null, pending: false, error: '' };
 // A model switch snaps its options a render later, and dropped files arrive one by one: only the
 // settled request is priced, never the passing combination in between.
 const PRICE_SETTLE_MS = 250;
-// Slightly above the core's preview-price deadline so host errors arrive first, while a stalled IPC
-// or relay never leaves the credit spinner running forever.
-const PRICE_TIMEOUT_MS = 30_000;
+// Core `MediaJobs::price` bounds `resolve` (25s) and `Dreamina::price` (25s) in sequence (50s total).
+// Keep the renderer safety net above that sum plus IPC margin so valid core replies and coded host
+// errors arrive first, while a stalled IPC or relay still always ends the credit spinner.
+const CORE_PRICE_RESOLVE_TIMEOUT_MS = 25_000;
+const CORE_PRICE_QUOTE_TIMEOUT_MS = 25_000;
+const PRICE_IPC_MARGIN_MS = 5_000;
+export const PRICE_TIMEOUT_MS = CORE_PRICE_RESOLVE_TIMEOUT_MS + CORE_PRICE_QUOTE_TIMEOUT_MS + PRICE_IPC_MARGIN_MS;
 
 const NAMED_PRICES_KEY = 'mixdog.studio-prices.v1';
 

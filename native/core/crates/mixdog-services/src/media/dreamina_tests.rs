@@ -10,13 +10,14 @@ use tokio_util::sync::CancellationToken;
 
 use super::dreamina::{
     CliReply, Counts, DREAMINA_LANE, Dreamina, DreaminaCli, DreaminaRequest, EDIT_CUTOUT, EDIT_DEPTH, EDIT_INTERPOLATE, EDIT_PROMOTE, EDIT_UPSCALE,
-    JOB_ID_OPTION, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED, MEDIA_PRICE_DEFERRED, MEDIA_PRICE_TIMEOUT, SubmissionHook, UPDATE_COMMANDS, format_install_error,
-    mode_for, operation_progress, option_flags, project, read_result_bounded, read_submissions, register_submitted_hook,
+    EXIT_LOGIN_REQUIRED, JOB_ID_OPTION, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED, MEDIA_PRICE_DEFERRED, MEDIA_PRICE_TIMEOUT, SubmissionHook, UPDATE_COMMANDS,
+    format_install_error, mode_for, operation_progress, option_flags, project, read_result_bounded, read_submissions, register_submitted_hook,
 };
 use super::edits::{RECOVERY_AREA_UNBLENDED_WARNING, RECOVERY_EXPAND_UNBLENDED_WARNING};
 use super::jobs::{GeneratedMedia, GenerationRequest, JobEvent, MediaClip, MediaFailure, MediaGenerator, MediaJobs, PriceRequest, ResolvedMedia};
 use super::references::{ImageReference, Reference, References, Target};
 use super::store::MediaStore;
+use crate::tidy::process::DEFAULT_PROCESS_TIMEOUT;
 
 fn ok(data: Value) -> CliReply {
     CliReply { exit: 0, timed_out: false, body: json!({ "schemaVersion": "2", "ok": true, "data": data }), output: String::new() }
@@ -141,6 +142,9 @@ struct FakeCli {
     installed: Mutex<Vec<(String, String)>>,
     /// The CLI's own sign-in: cleared by `auth logout`, made again by `auth wait`.
     signed_in: AtomicBool,
+    /// Models a stale credential store: `auth status` still reports `loggedIn: true`, while
+    /// server-validated calls (`auth account`, `model list`, `voice list`) exit 11 (`EXIT_LOGIN_REQUIRED`).
+    session_expired: AtomicBool,
     /// Every cutout is refused, as for a picture without a subject.
     refuse_cutout: AtomicBool,
     /// Every node save is refused, as for a reference the canvas no longer holds.
@@ -166,6 +170,7 @@ impl FakeCli {
             distribution: Mutex::new(json!("global")),
             installed: Mutex::default(),
             signed_in: AtomicBool::new(true),
+            session_expired: AtomicBool::new(false),
             refuse_cutout: AtomicBool::new(false),
             refuse_saves: AtomicBool::new(false),
             deletions: watch::channel(true).0,
@@ -219,6 +224,19 @@ impl DreaminaCli for FakeCli {
 }
 
 impl FakeCli {
+    fn session_rejected(&self) -> bool {
+        !self.signed_in.load(Ordering::SeqCst) || self.session_expired.load(Ordering::SeqCst)
+    }
+
+    fn login_required() -> CliReply {
+        CliReply {
+            exit: EXIT_LOGIN_REQUIRED,
+            timed_out: false,
+            body: json!({ "ok": false, "error": { "code": EXIT_LOGIN_REQUIRED, "message": "Login required." } }),
+            output: String::new(),
+        }
+    }
+
     fn answer(&self, args: &[String]) -> CliReply {
         self.calls.lock().unwrap().push(args.to_vec());
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -226,20 +244,26 @@ impl FakeCli {
             ["auth", "status", ..] => ok(json!({ "loggedIn": self.signed_in.load(Ordering::SeqCst) })),
             ["auth", "logout", ..] => {
                 self.signed_in.store(false, Ordering::SeqCst);
+                self.session_expired.store(false, Ordering::SeqCst);
                 ok(json!({ "loggedOut": true }))
             }
+            ["auth", "login", ..] if self.signed_in.load(Ordering::SeqCst) => ok(json!({ "status": "reused" })),
             ["auth", "login", ..] => ok(json!({ "status": "authorization_required", "challenge": {
                 "deviceCode": "device-1", "userCode": "ABCD-1234", "verificationUri": "https://dreamina.example/device", "expiresAt": "2030-01-01T00:00:00Z"
             } })),
             ["auth", "wait", ..] => {
                 self.signed_in.store(true, Ordering::SeqCst);
+                self.session_expired.store(false, Ordering::SeqCst);
                 ok(json!({ "status": "logged_in" }))
             }
             ["version", ..] => ok(json!({ "version": "1.4.0", "distribution": self.distribution.lock().unwrap().clone() })),
+            ["auth", "account", ..] if self.session_rejected() => Self::login_required(),
             ["auth", "account", ..] => ok(json!({ "displayName": "jaeyoung", "availableCredits": "59026", "isVip": self.vip })),
+            ["model", "list", ..] if self.session_rejected() => Self::login_required(),
             ["model", "list", "--type", "image"] => ok(json!({ "items": [image_row()] })),
             ["model", "list", "--type", "video"] => ok(json!({ "items": [video_row(), draft_row()] })),
             ["model", "list", "--type", "audio"] => ok(json!({ "items": [speech_row(), plain_speech_row()] })),
+            ["voice", "list", ..] if self.session_rejected() => Self::login_required(),
             ["voice", "list", ..] => ok(voice_page(value_of(args, "--model"), value_of(args, "--offset"))),
             ["model", "seedance_2.5_draft"] => ok(json!({ "matches": [{ "kind": "generation", "generation": {
                 "model": "seedance_2.5_draft", "generationKind": "sample",
@@ -3180,6 +3204,7 @@ async fn models_survives_non_auth_voice_list_failure_and_rejects_login_required(
     let dir = tempfile::tempdir().unwrap();
     let cli = Arc::new(VoiceFailCli { inner: FakeCli::new(6), voice_exit: std::sync::atomic::AtomicI32::new(1) });
     let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina.set_catalog_retry_cooldown(Duration::from_millis(20));
     dreamina.set(&json!({ "connected": true })).await.unwrap();
 
     // First-load non-auth voice list failure keeps image, video, and reference-capable audio rows, omits unselectable
@@ -3615,4 +3640,187 @@ async fn stale_canvas_creation_does_not_overwrite_switched_account_canvas() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     let saved_after: Value = serde_json::from_slice(&std::fs::read(&saved_path).unwrap()).unwrap();
     assert_eq!(saved_after["projectId"], "proj_account_b", "stale canvas create from Account A must not clobber Account B");
+}
+
+#[tokio::test]
+async fn reconnect_with_expired_cli_session_clears_stale_credentials_and_starts_sign_in() {
+    struct GatedAuthWaitCli {
+        inner: Arc<FakeCli>,
+        wait_started: Arc<tokio::sync::Notify>,
+        release_wait: Arc<tokio::sync::Notify>,
+    }
+    #[async_trait]
+    impl DreaminaCli for GatedAuthWaitCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            if args.starts_with(&["auth".to_owned(), "wait".to_owned()]) {
+                self.wait_started.notify_one();
+                self.release_wait.notified().await;
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let inner = FakeCli::new(6);
+    let wait_started = Arc::new(tokio::sync::Notify::new());
+    let release_wait = Arc::new(tokio::sync::Notify::new());
+    let cli = Arc::new(GatedAuthWaitCli { inner: inner.clone(), wait_started: wait_started.clone(), release_wait: release_wait.clone() });
+    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    assert!(!dreamina.models().await.unwrap().is_empty());
+
+    // Simulate a stale credential store: `auth status` still reports `loggedIn: true`, while
+    // `auth account` and `model list` exit 11 (`EXIT_LOGIN_REQUIRED`).
+    inner.session_expired.store(true, Ordering::SeqCst);
+    let stale_status = dreamina.status().await;
+    assert_eq!(
+        (stale_status["connected"].as_bool(), stale_status["signedIn"].as_bool(), stale_status["needsReconnect"].as_bool()),
+        (Some(false), Some(false), Some(true)),
+        "{stale_status}"
+    );
+    let catalog_err = dreamina.refresh_models().await.unwrap_err();
+    assert_eq!(catalog_err.code.as_deref(), Some("MEDIA_AUTH_REJECTED"));
+
+    // Clicking Reconnect (`{ connected: true }`) must verify the session, clear the stale credentials
+    // with `auth logout`, and start a real device sign-in instead of reusing the dead session.
+    let before = inner.calls().len();
+    let reconnecting = dreamina.set(&json!({ "connected": true })).await.unwrap();
+    assert_eq!(reconnecting["connected"], false, "expired session must not be marked connected before sign-in completes: {reconnecting}");
+    assert_eq!(reconnecting["signIn"]["code"], "ABCD-1234", "Reconnect must surface the device sign-in challenge: {reconnecting}");
+    tokio::time::timeout(Duration::from_secs(5), wait_started.notified()).await.expect("auth wait started");
+
+    let reconnect_steps: Vec<String> = inner.calls()[before..].iter().map(|c| c.iter().take(2).cloned().collect::<Vec<_>>().join(" ")).collect();
+    let logout_pos = reconnect_steps.iter().position(|s| s == "auth logout").expect("auth logout must clear stale CLI session");
+    let login_pos = reconnect_steps.iter().position(|s| s == "auth login").expect("auth login must start real sign-in");
+    assert!(logout_pos < login_pos, "auth logout must precede auth login: {reconnect_steps:?}");
+
+    // Completing OAuth finishes sign-in, restores live status and catalog, and persists across restart.
+    release_wait.notify_one();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let s = dreamina.status().await;
+        if s["connected"] == true && s["signedIn"] == true && s["needsReconnect"] == false {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "connector did not become live after sign-in: {s}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let models = dreamina.models().await.expect("catalog must load after real sign-in");
+    assert!(models.iter().any(|row| row["type"] == "image"));
+
+    let restarted = Dreamina::new(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let after_restart = restarted.status().await;
+    assert_eq!(
+        (after_restart["connected"].as_bool(), after_restart["signedIn"].as_bool(), after_restart["needsReconnect"].as_bool()),
+        (Some(true), Some(true), Some(false)),
+        "{after_restart}"
+    );
+    assert!(restarted.models().await.expect("catalog must stay valid after restart").iter().any(|row| row["type"] == "image"));
+}
+
+#[tokio::test]
+async fn slow_cli_reads_keep_default_process_timeout_and_partial_warning_backs_off_rereads() {
+    struct SlowCli {
+        inner: Arc<FakeCli>,
+        min_required_timeout: Duration,
+        recorded: Mutex<Vec<(String, Duration)>>,
+        fail_audio: AtomicBool,
+    }
+    #[async_trait]
+    impl DreaminaCli for SlowCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            let step = args.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
+            self.recorded.lock().unwrap().push((step, timeout));
+            // Simulate a slow-but-working CLI whose calls take 30s (> old 20s READ_TIMEOUT, < 90s DEFAULT_PROCESS_TIMEOUT).
+            if timeout < self.min_required_timeout {
+                return CliReply { exit: -1, timed_out: true, body: Value::Null, output: "timed out".to_owned() };
+            }
+            if self.fail_audio.load(Ordering::SeqCst) && args == ["model", "list", "--type", "audio"] {
+                self.inner.calls.lock().unwrap().push(args);
+                return CliReply {
+                    exit: 1,
+                    timed_out: false,
+                    body: json!({ "ok": false, "error": { "message": "audio list temporarily unavailable" } }),
+                    output: String::new(),
+                };
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let inner = FakeCli::new(6);
+    let cli = Arc::new(SlowCli {
+        inner: inner.clone(),
+        min_required_timeout: Duration::from_secs(30),
+        recorded: Mutex::default(),
+        fail_audio: AtomicBool::new(false),
+    });
+    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+
+    // 1. A slow CLI (30s per call) must succeed on connect(), status(), and models() with DEFAULT_PROCESS_TIMEOUT (90s).
+    let status = dreamina.set(&json!({ "connected": true })).await.expect("slow auth status/account must not fail connect");
+    assert_eq!(status["connected"], true);
+    let (rows, warning) = dreamina.models_with_warning().await.expect("slow model/voice list must yield a catalog");
+    assert!(warning.is_none());
+    assert!(rows.iter().any(|row| row["type"] == "image"));
+    assert!(rows.iter().any(|row| row["type"] == "video"));
+    assert!(rows.iter().any(|row| row["type"] == "audio"));
+
+    let recorded = cli.recorded.lock().unwrap().clone();
+    for step in ["auth status", "auth account", "model list", "voice list"] {
+        let matching: Vec<Duration> = recorded.iter().filter(|(seen, _)| seen == step).map(|(_, d)| *d).collect();
+        assert!(!matching.is_empty(), "expected `{step}` to be called");
+        assert!(
+            matching.iter().all(|timeout| *timeout == DEFAULT_PROCESS_TIMEOUT),
+            "all `{step}` calls must use DEFAULT_PROCESS_TIMEOUT ({DEFAULT_PROCESS_TIMEOUT:?}), got {matching:?}"
+        );
+    }
+
+    // 2. A partial catalog warning must NOT trigger an unbounded stream of background re-reads on every models() call.
+    let dir2 = tempfile::tempdir().unwrap();
+    let inner2 = FakeCli::new(6);
+    let cli2 = Arc::new(SlowCli {
+        inner: inner2.clone(),
+        min_required_timeout: Duration::from_secs(30),
+        recorded: Mutex::default(),
+        fail_audio: AtomicBool::new(true),
+    });
+    let dreamina2 = Dreamina::new(cli2.clone(), dir2.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina2.set(&json!({ "connected": true })).await.unwrap();
+
+    let (partial, warning) = dreamina2.models_with_warning().await.expect("partial catalog should still return surviving kinds");
+    assert!(warning.is_some());
+    assert!(partial.iter().any(|row| row["type"] == "image"));
+    let model_list_count = || inner2.steps().iter().filter(|step| *step == "model list").count();
+    let after_first_load = model_list_count();
+    assert_eq!(after_first_load, 3, "initial load reads image, video, audio once");
+
+    // Repeated models()/models_with_warning() calls inside the 60s cooldown must not spawn more reads.
+    for _ in 0..5 {
+        let (cached, warn) = dreamina2.models_with_warning().await.unwrap();
+        assert!(warn.is_some());
+        assert_eq!(cached.len(), partial.len());
+        let _ = dreamina2.models().await.unwrap();
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(model_list_count(), after_first_load, "partial warning must back off instead of spawning a re-read on every models() call");
+
+    // Explicit refresh_models() still works immediately when the user reloads models.
+    cli2.fail_audio.store(false, Ordering::SeqCst);
+    let recovered = dreamina2.refresh_models().await.expect("explicit refresh must recover immediately");
+    assert!(recovered.iter().any(|row| row["type"] == "audio"));
+    assert!(dreamina2.models_with_warning().await.unwrap().1.is_none());
 }

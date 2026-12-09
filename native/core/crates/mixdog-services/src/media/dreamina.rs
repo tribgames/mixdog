@@ -73,16 +73,17 @@ fn update_command(version: &CliReply) -> Option<(&'static str, &'static str)> {
 
 /// The CLI's exits for a missing sign-in, for an operation whose outcome is not known yet, and for
 /// the refusals that ran nothing (an invalid request, a missing approval, a policy block).
-const EXIT_LOGIN_REQUIRED: i32 = 11;
+pub(super) const EXIT_LOGIN_REQUIRED: i32 = 11;
 const EXIT_INCOMPLETE: i32 = 20;
 const EXITS_NOT_RUN: [i32; 3] = [2, 10, 13];
 /// The service's code for a canvas deleted on the Dreamina site.
 const CANVAS_GONE: i64 = 20009;
 
-/// Metadata and status CLI calls (`version`, `auth status`, `auth account`, `model list`, `voice list`, `model <name>`).
-const READ_TIMEOUT: Duration = Duration::from_secs(20);
+/// Cooldown before `models_with_warning()` starts another background re-read of a partial catalog,
+/// matching `media/loader.rs`'s 60s retry window (`RETRY_MS`).
+const PARTIAL_CATALOG_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
 /// Overall deadline and per-step process budget for preview pricing (`Dreamina::price`).
-const PRICE_BUDGET: Duration = Duration::from_secs(25);
+pub(super) const PRICE_BUDGET: Duration = Duration::from_secs(25);
 const PRICE_STEP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Uploads and downloads carry whole videos.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -712,6 +713,8 @@ struct Catalog {
     rows: Option<Vec<Value>>,
     warning: Option<String>,
     reading: Option<CatalogFlight>,
+    /// Earliest instant `models_with_warning()` may start another background re-read of a partial catalog.
+    retry_after: Option<Instant>,
 }
 
 type UploadCache = HashMap<(String, String), Arc<OnceCell<String>>>;
@@ -759,6 +762,8 @@ pub struct Dreamina {
     session_gen: AtomicU64,
     /// Overall preview-price deadline in milliseconds; defaults to `PRICE_BUDGET`.
     price_budget_ms: AtomicU64,
+    /// Cooldown in milliseconds before `models_with_warning()` retries a partial catalog; defaults to `PARTIAL_CATALOG_RETRY_COOLDOWN`.
+    catalog_retry_cooldown_ms: AtomicU64,
     /// Per video model, the resolutions a draft it makes can be promoted to (`None`: it makes no drafts).
     drafts: Mutex<HashMap<String, Option<Vec<String>>>>,
     /// The resource each reference became on a canvas, by canvas, type and content: a picture or clip used
@@ -1565,6 +1570,7 @@ impl Dreamina {
             flight_seq: AtomicU64::new(1),
             session_gen: AtomicU64::new(1),
             price_budget_ms: AtomicU64::new(PRICE_BUDGET.as_millis() as u64),
+            catalog_retry_cooldown_ms: AtomicU64::new(PARTIAL_CATALOG_RETRY_COOLDOWN.as_millis() as u64),
             drafts: Mutex::default(),
             uploads: Mutex::default(),
             swept: OnceCell::new(),
@@ -1651,12 +1657,17 @@ impl Dreamina {
         self.price_budget_ms.store(budget.as_millis().max(1) as u64, Ordering::Relaxed);
     }
 
-    async fn call(&self, args: &[&str]) -> CliReply {
-        self.cli.run(args.iter().map(|text| (*text).to_owned()).collect(), DEFAULT_PROCESS_TIMEOUT, None).await
+    fn catalog_retry_cooldown(&self) -> Duration {
+        Duration::from_millis(self.catalog_retry_cooldown_ms.load(Ordering::Relaxed))
     }
 
-    async fn read_call(&self, args: &[&str]) -> CliReply {
-        self.cli.run(args.iter().map(|text| (*text).to_owned()).collect(), READ_TIMEOUT, None).await
+    #[cfg(test)]
+    pub(super) fn set_catalog_retry_cooldown(&self, cooldown: Duration) {
+        self.catalog_retry_cooldown_ms.store(cooldown.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    async fn call(&self, args: &[&str]) -> CliReply {
+        self.cli.run(args.iter().map(|text| (*text).to_owned()).collect(), DEFAULT_PROCESS_TIMEOUT, None).await
     }
 
     async fn saved(&self) -> Saved {
@@ -1783,7 +1794,7 @@ impl Dreamina {
             return view;
         }
         view["installed"] = json!(true);
-        let (version, auth) = futures::join!(self.read_call(&["version"]), self.read_call(&["auth", "status"]));
+        let (version, auth) = futures::join!(self.call(&["version"]), self.call(&["auth", "status"]));
         if version.ok() {
             view["version"] = version.data()["version"].clone();
         }
@@ -1817,7 +1828,7 @@ impl Dreamina {
             }
             return view;
         }
-        let account = self.read_call(&["auth", "account"]).await;
+        let account = self.call(&["auth", "account"]).await;
         if account.ok() {
             let data = account.data();
             self.sync_account(data).await;
@@ -1877,16 +1888,31 @@ impl Dreamina {
                 return Err(NOT_INSTALLED.to_owned());
             }
         }
-        let auth = self.read_call(&["auth", "status"]).await;
+        let auth = self.call(&["auth", "status"]).await;
         if !auth.ok() {
             return Err(auth.error_text());
         }
+        let mut stale_session = false;
         if auth.data()["loggedIn"] == true {
-            return self.mark_connected().await;
+            let account = self.call(&["auth", "account"]).await;
+            if account.ok() {
+                return self.mark_connected_with_account(account_key_of(account.data())).await;
+            }
+            if account.exit != EXIT_LOGIN_REQUIRED {
+                return self.mark_connected_with_account(String::new()).await;
+            }
+            stale_session = true;
         }
         if held(&self.sign_in).as_ref().is_some_and(|sign_in| sign_in.failure.is_none()) {
             return Ok(());
         }
+        // Clear a locally stored session that the server rejected so `auth login` does not reuse it.
+        let logout_error = if stale_session {
+            let logout = self.call(&["auth", "logout"]).await;
+            (!logout.ok()).then(|| logout.error_text())
+        } else {
+            None
+        };
         // The CLI opens its authorization page itself; the connector shows the same link and code.
         let login = self.call(&["auth", "login"]).await;
         if !login.ok() {
@@ -1894,6 +1920,7 @@ impl Dreamina {
         }
         let data = login.data();
         match data["status"].as_str() {
+            Some("reused") if stale_session => Err(logout_error.unwrap_or_else(|| SIGN_IN_AGAIN.to_owned())),
             Some("reused" | "logged_in") => self.mark_connected().await,
             Some("authorization_required") => {
                 self.await_sign_in(&data["challenge"]);
@@ -1934,9 +1961,13 @@ impl Dreamina {
 
     async fn mark_connected(&self) -> Result<(), String> {
         let account_key = {
-            let reply = self.read_call(&["auth", "account"]).await;
+            let reply = self.call(&["auth", "account"]).await;
             if reply.ok() { account_key_of(reply.data()) } else { String::new() }
         };
+        self.mark_connected_with_account(account_key).await
+    }
+
+    async fn mark_connected_with_account(&self, account_key: String) -> Result<(), String> {
         self.clear_session_caches();
         self.update(|saved| {
             saved.connected = true;
@@ -1994,10 +2025,14 @@ impl Dreamina {
             let mut catalog = held(&self.catalog);
             if let Some(rows) = &catalog.rows {
                 let result = (rows.clone(), catalog.warning.clone());
-                if catalog.warning.is_some() && catalog.reading.is_none() {
+                if catalog.warning.is_some()
+                    && catalog.reading.is_none()
+                    && catalog.retry_after.is_none_or(|at| Instant::now() >= at)
+                {
+                    let flight = self.reading(&mut catalog);
                     let this = self.clone();
                     tokio::spawn(async move {
-                        let _ = this.refresh_models().await;
+                        let _ = this.settle_with_warning(flight).await;
                     });
                 }
                 return Ok(result);
@@ -2082,9 +2117,16 @@ impl Dreamina {
         });
         if catalog.reading.as_ref().is_some_and(|current| current.ptr_eq(&flight)) {
             catalog.reading = None;
-            if let Ok((rows, warning)) = &merged {
-                catalog.rows = Some(rows.clone());
-                catalog.warning.clone_from(warning);
+            match &merged {
+                Ok((rows, warning)) => {
+                    catalog.rows = Some(rows.clone());
+                    catalog.warning.clone_from(warning);
+                    catalog.retry_after = warning.is_some().then(|| Instant::now() + self.catalog_retry_cooldown());
+                }
+                Err(_) if catalog.warning.is_some() => {
+                    catalog.retry_after = Some(Instant::now() + self.catalog_retry_cooldown());
+                }
+                Err(_) => {}
             }
         }
         merged
@@ -2094,10 +2136,10 @@ impl Dreamina {
     /// renders when the account has none; every speech model's row carries the voices it can read in.
     async fn read_models(&self) -> Result<CatalogRead, CatalogFailure> {
         let (image, video, audio, account) = futures::join!(
-            self.read_call(&["model", "list", "--type", "image"]),
-            self.read_call(&["model", "list", "--type", "video"]),
-            self.read_call(&["model", "list", "--type", "audio"]),
-            self.read_call(&["auth", "account"])
+            self.call(&["model", "list", "--type", "image"]),
+            self.call(&["model", "list", "--type", "video"]),
+            self.call(&["model", "list", "--type", "audio"]),
+            self.call(&["auth", "account"])
         );
         let failure = |reply: &CliReply| {
             let signed_out = reply.exit == EXIT_LOGIN_REQUIRED;
@@ -2145,6 +2187,9 @@ impl Dreamina {
                 Err(_) => failed_voice_models.push(model),
             }
         }
+        if account.exit == EXIT_LOGIN_REQUIRED {
+            return Err(failure(&account));
+        }
         let non_vip = account.ok() && account.data()["isVip"] != true;
         if account.ok() {
             self.sync_account(account.data()).await;
@@ -2162,7 +2207,7 @@ impl Dreamina {
         let mut offset = 0;
         loop {
             let (count, at) = (format!("--count={VOICE_PAGE}"), format!("--offset={offset}"));
-            let reply = self.read_call(&["voice", "list", &format!("--model={model}"), &count, &at]).await;
+            let reply = self.call(&["voice", "list", &format!("--model={model}"), &count, &at]).await;
             if !reply.ok() {
                 return Err(reply);
             }
