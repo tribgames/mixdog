@@ -95,6 +95,12 @@ fn process_failure(error: ProcessError) -> CoreError {
         ProcessError::StdinClosed => domain_error("process", "STDIN_CLOSED"),
         ProcessError::AlreadyExited => domain_error("process", "ALREADY_EXITED"),
         ProcessError::ReplayUnavailable { .. } => domain_error("process", "REPLAY_UNAVAILABLE"),
+        ProcessError::InvalidArgument { reason } => CoreError::DomainError {
+            domain: "process".into(),
+            code: Some("INVALID_ARGUMENT".into()),
+            message: Some(reason.into()),
+            detail: None,
+        },
         ProcessError::Io { .. } => domain_error("process", "IO"),
     }
 }

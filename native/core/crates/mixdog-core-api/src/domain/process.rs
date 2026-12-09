@@ -193,6 +193,11 @@ pub enum ProcessError {
     ProgramNotFound {
         program: String,
     },
+    /// A command or argument cannot be passed safely to the target launcher (for example a newline
+    /// or NUL in a Windows batch script invocation).
+    InvalidArgument {
+        reason: String,
+    },
     /// The OS refused to start `program` (as the request named it); `os_code` is its error.
     PermissionDenied {
         program: String,
@@ -249,6 +254,7 @@ impl std::fmt::Display for ProcessError {
             Self::UnknownHandle => f.write_str("process handle not found"),
             Self::HandleInUse => f.write_str("process handle is already in use"),
             Self::ProgramNotFound { program } => write!(f, "program \"{program}\" not found"),
+            Self::InvalidArgument { reason } => write!(f, "invalid command argument: {reason}"),
             Self::PermissionDenied { program, os_code } => write!(f, "cannot start \"{program}\": {}", refusal_reason(*os_code)),
             Self::StartUnended { program, pid, error, ending } => f.write_str(&unended_start(program, *pid, error, ending)),
             Self::LimitReached { limit } => write!(f, "process limit reached ({limit})"),

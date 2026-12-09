@@ -217,7 +217,7 @@ mod windows {
             let observe = |_: winspawn::Stage| {};
             let process = winspawn::spawn_observed_until(
                 containment.job(),
-                winspawn::Join::BeforeRun,
+                winspawn::Join::AtCreationOrBeforeRun,
                 &winspawn::Spawn {
                     program: launch.program(),
                     command_line: &launch.command_line(),

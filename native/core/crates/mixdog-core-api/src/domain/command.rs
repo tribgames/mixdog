@@ -1,7 +1,7 @@
-//! Finding a program on `PATH` and the form a program is spawned in. This is the one
-//! resolution every caller of [`super::process::ProcessManager`] uses: a bare name resolves
-//! through `PATH`/`PATHEXT`, and on Windows a `.cmd`/`.bat` shim (yarn, npm) cannot be spawned
-//! itself, so it runs under the command interpreter.
+//! Finding a program on `PATH` and encoding Windows batch scripts (`.cmd`/`.bat`) for `cmd.exe`.
+//! A bare name resolves through `PATH`/`PATHEXT`, and on Windows the process launcher runs
+//! `.cmd`/`.bat` targets through `cmd.exe` with batch-safe command-line quoting rather than
+//! MSVCRT argv quoting.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -9,26 +9,126 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-fn is_windows_script(program: &str) -> bool {
-    cfg!(windows) && Path::new(program).extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+/// `cmd.exe` switches for running a `.cmd`/`.bat` file: command extensions on (required for
+/// `%cd:~,%` percent neutralization), delayed expansion off (keeps `!` literal), no AutoRun,
+/// and deterministic outer-quote stripping (`/S /C`).
+pub const WINDOWS_BATCH_SWITCHES: [&str; 5] = ["/E:ON", "/V:OFF", "/D", "/S", "/C"];
+
+/// Maximum command-line length `cmd.exe` accepts (UTF-16 code units, excluding trailing NUL).
+pub const WINDOWS_BATCH_MAX_COMMAND_LINE_UTF16: usize = 8191;
+
+/// Whether `program` resolves to a Windows batch script (`.cmd`/`.bat`), including trailing
+/// ASCII spaces or dots that Windows strips before dispatch.
+pub fn is_windows_batch_script(program: &str) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let trimmed = program.trim_end_matches([' ', '.']);
+    Path::new(trimmed).extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
 }
 
-/// The program and arguments to hand to the process manager: a Windows script becomes
-/// `ComSpec /d /s /c call <script> <args>`, anything else is unchanged.
-pub fn spawn_form(program: &str, args: &[String]) -> (String, Vec<String>) {
-    if is_windows_script(program) {
-        let shell = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".into());
-        // `call` keeps the first token after `/c` unquoted so `cmd /s /c` does not strip quotes around a spaced script path.
-        let argv = ["/d", "/s", "/c", "call", program].iter().map(|s| (*s).to_owned()).chain(args.iter().cloned()).collect();
-        (shell, argv)
+fn contains_forbidden_batch_char(value: &str) -> bool {
+    value.contains(['\0', '\r', '\n'])
+}
+
+fn push_percent_neutralized(out: &mut String, ch: char) {
+    if ch == '%' {
+        // `%cd:~,%` expands to empty under `/E:ON`, preventing `%VAR%` expansion even inside quotes.
+        out.push_str("%%cd:~,%");
     } else {
-        (program.to_owned(), args.to_vec())
+        out.push(ch);
     }
 }
 
+fn needs_batch_quotes(arg: &str) -> bool {
+    const SAFE_ASCII: &[u8] = b"#$*+-./:?@\\_";
+    arg.is_empty()
+        || arg.ends_with('\\')
+        || arg.chars().any(|c| {
+            if c.is_ascii() {
+                !(c.is_ascii_alphanumeric() || SAFE_ASCII.contains(&(c as u8)))
+            } else {
+                c.is_whitespace() || c.is_control()
+            }
+        })
+}
+
+/// Encodes the command tail passed after `cmd.exe /E:ON /V:OFF /D /S /C` for a `.cmd`/`.bat`
+/// script and its argument vector. Refuses values containing NUL, CR, LF, or an unquotable
+/// script path (`""`, containing `"`, or ending with `\`).
+pub fn encode_windows_batch_command(script: &str, args: &[String]) -> Result<String, String> {
+    if script.is_empty() {
+        return Err("Windows batch script path is empty".to_owned());
+    }
+    if contains_forbidden_batch_char(script) {
+        return Err("Windows batch script path cannot contain NUL or newline characters".to_owned());
+    }
+    if script.contains('"') || script.ends_with(['\\', '/']) {
+        return Err("Windows batch script path cannot contain quotes or end with a path separator".to_owned());
+    }
+    let mut tail = String::from("\"\"");
+    for ch in script.chars() {
+        push_percent_neutralized(&mut tail, ch);
+    }
+    tail.push('"');
+    for arg in args {
+        if contains_forbidden_batch_char(arg) {
+            return Err("Windows batch argument cannot contain NUL or newline characters".to_owned());
+        }
+        tail.push(' ');
+        let quote = needs_batch_quotes(arg);
+        if quote {
+            tail.push('"');
+        }
+        let mut backslashes = 0usize;
+        for ch in arg.chars() {
+            match ch {
+                '\\' => {
+                    backslashes += 1;
+                    tail.push('\\');
+                }
+                '"' => {
+                    // Double preceding backslashes for MSVCRT and double the quote so `cmd.exe`
+                    // closes and immediately reopens quoting without exposing following chars.
+                    tail.extend(std::iter::repeat_n('\\', backslashes));
+                    tail.push_str("\"\"");
+                    backslashes = 0;
+                }
+                other => {
+                    backslashes = 0;
+                    push_percent_neutralized(&mut tail, other);
+                }
+            }
+        }
+        if quote {
+            tail.extend(std::iter::repeat_n('\\', backslashes));
+            tail.push('"');
+        }
+    }
+    tail.push('"');
+    if tail.encode_utf16().count() > WINDOWS_BATCH_MAX_COMMAND_LINE_UTF16 {
+        return Err(format!("Windows batch command line exceeds cmd.exe's {WINDOWS_BATCH_MAX_COMMAND_LINE_UTF16}-character limit"));
+    }
+    Ok(tail)
+}
+
+/// The program and arguments to hand to the process manager. On Windows, `.cmd`/`.bat` targets
+/// stay unwrapped so the process launcher builds a batch-safe `cmd.exe` command line.
+pub fn spawn_form(program: &str, args: &[String]) -> (String, Vec<String>) {
+    (program.to_owned(), args.to_vec())
+}
+
 fn path_dirs(env: Option<&HashMap<String, String>>) -> Vec<PathBuf> {
-    let value = env.and_then(|e| e.get("PATH").or_else(|| e.get("Path")).cloned()).or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
-    std::env::split_paths(&value).filter(|p| !p.as_os_str().is_empty()).collect()
+    let value = env
+        .and_then(|e| {
+            e.iter()
+                .find(|(k, _)| if cfg!(windows) { k.eq_ignore_ascii_case("PATH") } else { k.as_str() == "PATH" })
+                .map(|(_, v)| v.clone())
+        })
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    // Ignore empty and relative PATH entries so bare tool lookups never resolve inside a repo CWD.
+    std::env::split_paths(&value).filter(|p| p.is_absolute()).collect()
 }
 
 fn pathext_value(env: Option<&HashMap<String, String>>) -> String {
@@ -85,7 +185,7 @@ pub fn which(name: &str, env: Option<&HashMap<String, String>>, index: Option<&P
     if bin.is_empty() {
         return None;
     }
-    if Path::new(bin).is_absolute() || bin.contains('/') || bin.contains('\\') {
+    if Path::new(bin).is_absolute() || bin.contains('/') || bin.contains('\\') || (cfg!(windows) && bin.contains(':')) {
         return Path::new(bin).exists().then(|| PathBuf::from(bin));
     }
     let owned;
@@ -135,20 +235,39 @@ mod tests {
         }
         assert!(which("nothing-here", Some(&env), Some(&index)).is_none());
         assert!(which("", Some(&env), None).is_none());
+
+        // Relative PATH entries must not resolve files from the current working directory.
+        let cwd = std::env::current_dir().unwrap();
+        let cwd_file = std::fs::read_dir(&cwd)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .find(|e| e.metadata().is_ok_and(|m| m.is_file()))
+            .expect("current directory has at least one regular file")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        let abs_cwd_env = HashMap::from([("PATH".to_owned(), cwd.to_string_lossy().into_owned())]);
+        assert_eq!(which(&cwd_file, Some(&abs_cwd_env), None), Some(cwd.join(&cwd_file)));
+        let rel_env = HashMap::from([("PATH".to_owned(), format!(".{}", if cfg!(windows) { ";relative\\bin" } else { ":relative/bin" }))]);
+        let rel_index = PathIndex::new(Some(&rel_env));
+        assert_eq!(which(&cwd_file, Some(&rel_env), None), None);
+        assert_eq!(which(&cwd_file, Some(&rel_env), Some(&rel_index)), None);
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn a_script_runs_under_the_interpreter_on_windows_only() {
-        let args = vec!["--version".to_owned()];
-        let (program, argv) = spawn_form("C:/x/yarn.cmd", &args);
-        if cfg!(windows) {
-            assert_eq!(&argv[..5], ["/d", "/s", "/c", "call", "C:/x/yarn.cmd"]);
-            assert_eq!(argv[5], "--version");
-            assert!(!program.is_empty());
-        } else {
-            assert_eq!((program.as_str(), &argv), ("C:/x/yarn.cmd", &args));
-        }
-        assert_eq!(spawn_form("git", &args), ("git".to_owned(), args.clone()));
+    fn batch_command_encoding_refuses_unpassable_values_and_overlong_lines() {
+        let args = vec!["--version".to_owned(), "a&calc".to_owned(), "%COMSPEC%".to_owned(), "\"&whoami".to_owned(), "".to_owned()];
+        assert!(encode_windows_batch_command("C:\\Program Files\\nodejs\\npm.cmd", &args).is_ok());
+        assert!(encode_windows_batch_command("", &[]).is_err());
+        assert!(encode_windows_batch_command("C:\\x\\a.cmd", &["a\nb".to_owned()]).is_err());
+        assert!(encode_windows_batch_command("C:\\x\\a.cmd", &["a\rb".to_owned()]).is_err());
+        assert!(encode_windows_batch_command("C:\\x\\a.cmd", &["a\0b".to_owned()]).is_err());
+        assert!(encode_windows_batch_command("C:\\x\\bad\".cmd", &[]).is_err());
+        assert!(encode_windows_batch_command("C:\\x\\dir\\", &[]).is_err());
+        assert!(encode_windows_batch_command("C:/x/dir/", &[]).is_err());
+        assert!(encode_windows_batch_command("C:\\x\\a.cmd", &["x".repeat(WINDOWS_BATCH_MAX_COMMAND_LINE_UTF16)]).is_err());
+        assert_eq!(spawn_form("C:/x/yarn.cmd", &args), ("C:/x/yarn.cmd".to_owned(), args));
     }
 }

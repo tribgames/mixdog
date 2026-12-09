@@ -3,17 +3,15 @@
 //!
 //! A child is in its job object before it runs, so it starts nothing outside the job, and it
 //! inherits exactly the handles meant for it (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), never the pipe
-//! ends of another child this process runs. It joins the job in one of two ways ([`Join`]):
+//! ends of another child this process runs. It joins the job in one of three ways ([`Join`]):
 //! - Mixdog's own workers are created in it (`PROC_THREAD_ATTRIBUTE_JOB_LIST`): there is no instant
 //!   at which they exist outside it, whenever this process dies.
-//! - Any other program is created suspended, assigned to the job, then let run. Created with its
-//!   job in the attribute list, a program of an MSIX package was refused (`ERROR_ACCESS_DENIED`)
-//!   while another process of its package ran (App Installer's aliases, Windows 11 build 26300);
-//!   assigned after its creation, it started. This process ending between the creation and the
-//!   assignment leaves the child suspended outside the job, holding its image and its copies of the
-//!   pipe ends. Only a job this process runs in, kills on close and did not let the child leave ends
-//!   it then: the `mixdog` launcher's does (`mixdog-entry` `handoff.rs`); the desktop app's lets the
-//!   core's children leave it silently, and nothing does.
+//! - Other programs (`Join::AtCreationOrBeforeRun`) try `PROC_THREAD_ATTRIBUTE_JOB_LIST` first so
+//!   every ordinary binary (such as `git` or `pwsh`) is born inside its `KILL_ON_JOB_CLOSE` job
+//!   with no creation-to-assignment window. Only when `CreateProcessW` refuses with
+//!   `ERROR_ACCESS_DENIED` — observed for MSIX Store package aliases on Windows 11 build 26300
+//!   while another process of the same package is running — do they fall back to `Join::BeforeRun`
+//!   (created suspended, assigned via `AssignProcessToJobObject`, then resumed).
 #![allow(dead_code)]
 
 use std::ffi::OsString;
@@ -32,6 +30,7 @@ use std::process::ExitStatus;
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS;
 use windows_sys::Win32::Foundation::DuplicateHandle;
+use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
@@ -325,6 +324,9 @@ impl Drop for AttributeList {
 pub(crate) enum Join {
     /// Created in it. For Mixdog's own programs only: a program of an MSIX package can be refused so.
     AtCreation,
+    /// Created in the job (`PROC_THREAD_ATTRIBUTE_JOB_LIST`) when permitted, falling back to
+    /// [`Join::BeforeRun`] only on `ERROR_ACCESS_DENIED` (MSIX package aliases).
+    AtCreationOrBeforeRun,
     /// Created suspended, then assigned to it and resumed.
     BeforeRun,
 }
@@ -332,14 +334,18 @@ pub(crate) enum Join {
 /// A point of a start that [`spawn_observed`] reports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Stage {
-    /// The system has created the child: already in its job with [`Join::AtCreation`], not yet with [`Join::BeforeRun`].
+    /// The system has created the child: already in its job with [`Join::AtCreation`] (or
+    /// [`Join::AtCreationOrBeforeRun`] when creation-time assignment succeeded), not yet with
+    /// [`Join::BeforeRun`] (or [`Join::AtCreationOrBeforeRun`] after its fallback).
     Created,
-    /// The child is in its job: the same instant with [`Join::AtCreation`], before it runs with [`Join::BeforeRun`].
+    /// The child is in its job: the same instant as [`Stage::Created`] when joined at creation,
+    /// or after assignment and before resuming when joined via [`Join::BeforeRun`] / fallback.
     Joined,
 }
 
-/// A start that failed once the system had created its child, which could not then be ended: it may still exist, suspended.
-/// [`spawn`] returns it inside an [`io::Error`] of the start's error's kind.
+/// A start that failed once the system had created its child, which could not then be ended: it
+/// may still exist (possibly suspended under [`Join::BeforeRun`] or fallback). [`spawn`] returns
+/// it inside an [`io::Error`] of the start's error's kind.
 #[derive(Debug)]
 pub(crate) struct Unended {
     pub(crate) pid: u32,
@@ -362,7 +368,7 @@ impl Unended {
 
 impl std::fmt::Display for Unended {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}; the suspended child {} could not be ended: {}", self.error, self.pid, self.ending)
+        write!(f, "{}; the child {} could not be ended: {}", self.error, self.pid, self.ending)
     }
 }
 
@@ -378,8 +384,76 @@ pub(crate) fn spawn_observed(job: HANDLE, join: Join, spec: &Spawn<'_>, observe:
     spawn_observed_until(job, join, spec, observe, || false)
 }
 
-/// [`spawn_observed`], terminating the suspended child without resuming it when `abandoned` is true
-/// before `ResumeThread` (for [`Join::BeforeRun`]).
+fn is_msix_job_list_access_denied(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_process(
+    application: &[u16],
+    command_line_str: &str,
+    environment: Option<&[u16]>,
+    directory: Option<&[u16]>,
+    stdio: &Stdio<'_>,
+    duplicates: Option<&[Inheritable; 3]>,
+    flags: u32,
+    inherit: i32,
+    job: HANDLE,
+    at_creation: bool,
+) -> io::Result<PROCESS_INFORMATION> {
+    let mut list = AttributeList::new(1 + u32::from(at_creation))?;
+    let job_list = [job];
+    if at_creation {
+        list.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, job_list.as_ptr().cast(), std::mem::size_of::<HANDLE>())?;
+    }
+    let handle_list = duplicates.map(|d| [d[0].0, d[1].0, d[2].0]);
+    match (stdio, &handle_list) {
+        (Stdio::Handles { .. }, Some(handles)) => {
+            list.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.as_ptr().cast(), std::mem::size_of_val(handles))?;
+        }
+        (Stdio::Console(console), _) => {
+            list.set(PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, (*console as *const std::ffi::c_void).cast(), std::mem::size_of::<isize>())?;
+        }
+        (Stdio::Handles { .. }, None) => unreachable!("handles carry a handle list"),
+    }
+
+    let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    startup.lpAttributeList = list.raw();
+    // Without STARTF_USESTDHANDLES a child whose parent has redirected standard handles (a
+    // service, a test harness) would write to them instead of its console. Null handles with a
+    // pseudo-console: the child then opens the pseudo-console's own.
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    if let Some(d) = duplicates {
+        startup.StartupInfo.hStdInput = d[0].0;
+        startup.StartupInfo.hStdOutput = d[1].0;
+        startup.StartupInfo.hStdError = d[2].0;
+    }
+
+    let mut command_line = wide(command_line_str);
+    let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let suspended = if at_creation { 0 } else { CREATE_SUSPENDED };
+    let created = unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            command_line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            inherit,
+            flags | suspended | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+            environment.map_or(std::ptr::null(), |e| e.as_ptr().cast()),
+            directory.map_or(std::ptr::null(), |d| d.as_ptr()),
+            &startup.StartupInfo,
+            &mut info,
+        )
+    };
+    if created == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info)
+}
+
+/// [`spawn_observed`], terminating the child when `abandoned` is true before returning it.
 pub(crate) fn spawn_observed_until(
     job: HANDLE,
     join: Join,
@@ -404,63 +478,79 @@ pub(crate) fn spawn_observed_until(
         Stdio::Console(_) => (0, 0, None),
     };
 
-    let at_creation = join == Join::AtCreation;
-    let mut list = AttributeList::new(1 + u32::from(at_creation))?;
-    let job_list = [job];
-    if at_creation {
-        list.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, job_list.as_ptr().cast(), std::mem::size_of::<HANDLE>())?;
-    }
-    let handle_list = duplicates.as_ref().map(|d| [d[0].0, d[1].0, d[2].0]);
-    match (&spec.stdio, &handle_list) {
-        (Stdio::Handles { .. }, Some(handles)) => {
-            list.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.as_ptr().cast(), std::mem::size_of_val(handles))?;
-        }
-        (Stdio::Console(console), _) => {
-            list.set(PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, (*console as *const std::ffi::c_void).cast(), std::mem::size_of::<isize>())?;
-        }
-        (Stdio::Handles { .. }, None) => unreachable!("handles carry a handle list"),
-    }
-
-    let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
-    startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-    startup.lpAttributeList = list.raw();
-    // Without STARTF_USESTDHANDLES a child whose parent has redirected standard handles (a
-    // service, a test harness) would write to them instead of its console. Null handles with a
-    // pseudo-console: the child then opens the pseudo-console's own.
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    if let Some(d) = &duplicates {
-        startup.StartupInfo.hStdInput = d[0].0;
-        startup.StartupInfo.hStdOutput = d[1].0;
-        startup.StartupInfo.hStdError = d[2].0;
-    }
-
-    let mut command_line = wide(spec.command_line);
     let environment = spec.env.map(environment_block);
     let directory = spec.cwd.map(wide);
-    let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    let suspended = if at_creation { 0 } else { CREATE_SUSPENDED };
-    let created = unsafe {
-        CreateProcessW(
-            application.as_ptr(),
-            command_line.as_mut_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
+    let (info, joined_at_creation) = match join {
+        Join::AtCreation => (
+            create_process(
+                &application,
+                spec.command_line,
+                environment.as_deref(),
+                directory.as_deref(),
+                &spec.stdio,
+                duplicates.as_ref(),
+                flags,
+                inherit,
+                job,
+                true,
+            )?,
+            true,
+        ),
+        Join::BeforeRun => (
+            create_process(
+                &application,
+                spec.command_line,
+                environment.as_deref(),
+                directory.as_deref(),
+                &spec.stdio,
+                duplicates.as_ref(),
+                flags,
+                inherit,
+                job,
+                false,
+            )?,
+            false,
+        ),
+        Join::AtCreationOrBeforeRun => match create_process(
+            &application,
+            spec.command_line,
+            environment.as_deref(),
+            directory.as_deref(),
+            &spec.stdio,
+            duplicates.as_ref(),
+            flags,
             inherit,
-            flags | suspended | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-            environment.as_ref().map_or(std::ptr::null(), |e| e.as_ptr().cast()),
-            directory.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
-            &startup.StartupInfo,
-            &mut info,
-        )
+            job,
+            true,
+        ) {
+            Ok(info) => (info, true),
+            Err(error) if is_msix_job_list_access_denied(&error) => (
+                create_process(
+                    &application,
+                    spec.command_line,
+                    environment.as_deref(),
+                    directory.as_deref(),
+                    &spec.stdio,
+                    duplicates.as_ref(),
+                    flags,
+                    inherit,
+                    job,
+                    false,
+                )?,
+                false,
+            ),
+            Err(error) => return Err(error),
+        },
     };
-    if created == 0 {
-        return Err(io::Error::last_os_error());
-    }
     let process = WinProcess { pid: info.dwProcessId, handle: info.hProcess };
     observe(Stage::Created);
-    let started = if at_creation {
+    let started = if joined_at_creation {
         observe(Stage::Joined);
-        Ok(())
+        if abandoned() {
+            Err(io::Error::new(io::ErrorKind::Interrupted, "spawn abandoned"))
+        } else {
+            Ok(())
+        }
     } else if unsafe { AssignProcessToJobObject(job, info.hProcess) } == 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -475,7 +565,7 @@ pub(crate) fn spawn_observed_until(
     };
     unsafe { CloseHandle(info.hThread) };
     if let Err(error) = started {
-        // Ended and waited for before the error is answered: the suspended child then holds nothing of this process's.
+        // Ended and waited for before the error is answered: the child then holds nothing of this process's.
         if let Err(ending) = process.terminate(1).and_then(|()| process.wait()) {
             return Err(Unended { pid: process.pid, error, ending }.into_error());
         }
@@ -584,5 +674,12 @@ mod tests {
             let path = PathBuf::from(OsString::from_wide(&resolved[..resolved.len() - 1]));
             assert!(path.is_absolute(), "{program} resolved to {path:?}");
         }
+    }
+
+    #[test]
+    fn only_access_denied_triggers_before_run_fallback() {
+        assert!(is_msix_job_list_access_denied(&io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32)));
+        assert!(!is_msix_job_list_access_denied(&io::Error::new(io::ErrorKind::NotFound, "missing")));
+        assert!(!is_msix_job_list_access_denied(&io::Error::from_raw_os_error(2)));
     }
 }

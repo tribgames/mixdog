@@ -1072,3 +1072,334 @@ async fn tree_alive_wait_tree_gone_and_kill_tree_reap_descendant_outliving_root(
     let expected = if cfg!(windows) { ShutdownOutcome::Clean } else { ShutdownOutcome::Unverified };
     assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), expected);
 }
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn windows_batch_script_preserves_every_argument_character_and_exit_code() {
+    use mixdog_core_api::domain::command::spawn_form;
+
+    let dir = std::env::temp_dir().join(format!("mixdog-bat-args-{} & (dir)", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+
+    let script_path = dir.join("echo-args.cmd");
+    std::fs::write(&script_path, "@echo off\r\nnode -e \"process.stdout.write(JSON.stringify(process.argv.slice(1)))\" -- %*\r\nexit /b 7\r\n").unwrap();
+    let script = script_path.to_string_lossy().into_owned();
+
+    let expected: Vec<String> = [
+        "plain",
+        "hello world",
+        "a&b",
+        "a|b",
+        "a<b",
+        "a>b",
+        "a^b",
+        "a ^b",
+        "a b^c.md",
+        "a%b",
+        "%COMSPEC%",
+        "a!b",
+        "!COMSPEC!",
+        "(foo)",
+        "a,b",
+        "a;b",
+        "a=b",
+        r#"say "hi""#,
+        r"trail\",
+        r"two\\",
+        r#"quote\"end\"#,
+        "",
+        "한글 파일명 & café 日本語",
+        "/?",
+        "x&cmd",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+
+    let m = manager();
+
+    let h = handle("bat-args-all");
+    let (program, args) = spawn_form(&script, &expected);
+    m.spawn(request(&h, CommandSpec::Argv { program, args })).await.unwrap();
+    let (bytes, exit) = tokio::time::timeout(WAIT, collect(&m, &h)).await.unwrap();
+    assert_eq!(exit.status, ExitStatus::Code(7), "exit code must come through: {:?}", text(&bytes));
+    let got: Vec<String> = serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("invalid JSON {e}: {:?}", text(&bytes)));
+    assert_eq!(got, expected);
+
+    // Bare `/?` as the sole argument must reach the script rather than printing `call` help.
+    let h_help = handle("bat-args-help");
+    let solo_help = vec!["/?".to_owned()];
+    let (program, args) = spawn_form(&script, &solo_help);
+    m.spawn(request(&h_help, CommandSpec::Argv { program, args })).await.unwrap();
+    let (bytes, exit) = tokio::time::timeout(WAIT, collect(&m, &h_help)).await.unwrap();
+    assert_eq!(exit.status, ExitStatus::Code(7), "bare /? exit code: {:?}", text(&bytes));
+    let got_help: Vec<String> = serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("invalid JSON {e}: {:?}", text(&bytes)));
+    assert_eq!(got_help, solo_help);
+
+    assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), ShutdownOutcome::Clean);
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn windows_batch_script_treats_injection_attempts_literally_and_refuses_unsafe_values() {
+    use mixdog_core_api::domain::command::spawn_form;
+
+    let dir = std::env::temp_dir().join(format!("mixdog-bat-inject-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+
+    let marker = dir.join("injected.txt");
+    let script_path = dir.join("echo-args.cmd");
+    std::fs::write(&script_path, "@echo off\r\nnode -e \"process.stdout.write(JSON.stringify(process.argv.slice(1)))\" -- %*\r\n").unwrap();
+    let script = script_path.to_string_lossy().into_owned();
+
+    let attacks: Vec<String> = vec![
+        "a&calc".to_owned(),
+        "%COMSPEC%".to_owned(),
+        r#""&whoami"#.to_owned(),
+        "x&cmd".to_owned(),
+        format!("a&echo pwned>\"{}\"", marker.display()),
+        format!("\"&echo pwned>\"{}\"", marker.display()),
+    ];
+
+    let m = manager();
+
+    let h = handle("bat-inject-literal");
+    let (program, args) = spawn_form(&script, &attacks);
+    m.spawn(request(&h, CommandSpec::Argv { program, args })).await.unwrap();
+    let (bytes, exit) = tokio::time::timeout(WAIT, collect(&m, &h)).await.unwrap();
+    assert_eq!(exit.status, ExitStatus::Code(0), "output: {:?}", text(&bytes));
+    assert!(!marker.exists(), "injection attempt executed a second command");
+    let got: Vec<String> = serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("invalid JSON {e}: {:?}", text(&bytes)));
+    assert_eq!(got, attacks);
+
+    for (tag, bad_program, bad_args) in [
+        ("lf", script.as_str(), vec![format!("ok\necho pwned>\"{}\"", marker.display())]),
+        ("cr", script.as_str(), vec![format!("ok\recho pwned>\"{}\"", marker.display())]),
+        ("nul", script.as_str(), vec!["ok\0tail".to_owned()]),
+        ("quote-path", "C:\\bad\".cmd", vec!["ok".to_owned()]),
+        ("overlong", script.as_str(), vec!["x".repeat(8200)]),
+    ] {
+        let h_bad = handle(&format!("bat-refuse-{tag}"));
+        let (program, args) = spawn_form(bad_program, &bad_args);
+        let err = m.spawn(request(&h_bad, CommandSpec::Argv { program, args })).await.unwrap_err();
+        assert!(matches!(err, ProcessError::InvalidArgument { .. }), "{tag}: expected InvalidArgument, got {err:?}");
+    }
+    assert!(!marker.exists(), "refused injection must never run");
+
+    // A poisoned ComSpec in the child environment must not redirect batch execution away from System32\cmd.exe.
+    let h_comspec = handle("bat-poisoned-comspec");
+    let expected_comspec = vec!["a&b".to_owned(), "%COMSPEC%".to_owned()];
+    let (program, args) = spawn_form(&script, &expected_comspec);
+    let mut req = request(&h_comspec, CommandSpec::Argv { program, args });
+    req.env.set.push(("ComSpec".to_owned(), "C:\\nonexistent\\poisoned-comspec.exe".to_owned()));
+    m.spawn(req).await.unwrap();
+    let (bytes, exit) = tokio::time::timeout(WAIT, collect(&m, &h_comspec)).await.unwrap();
+    assert_eq!(exit.status, ExitStatus::Code(0), "output: {:?}", text(&bytes));
+    let got_comspec: Vec<String> = serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("invalid JSON {e}: {:?}", text(&bytes)));
+    assert_eq!(got_comspec, expected_comspec);
+
+    assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), ShutdownOutcome::Clean);
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn windows_batch_script_resolves_from_path_never_cwd_or_relative_path() {
+    use mixdog_core_api::domain::common::AbsPath;
+
+    let base = std::env::temp_dir().join(format!("mixdog-bat-resolve-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let cwd_dir = base.join("untrusted-repo");
+    let path_dir = base.join("trusted-tools");
+    std::fs::create_dir_all(&cwd_dir).unwrap();
+    std::fs::create_dir_all(&path_dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(base.clone());
+
+    let marker = base.join("cwd-script-ran.txt");
+    let lint_stem = format!("mixdog_p2_lint_{}", std::process::id());
+    let lint_cmd = format!("{lint_stem}.cmd");
+    let cwd_only_cmd = format!("mixdog_p2_cwd_only_{}.cmd", std::process::id());
+
+    let hostile_body = format!("@echo off\r\necho hostile>\"{}\"\r\necho from-cwd\r\n", marker.display());
+    std::fs::write(cwd_dir.join(&lint_cmd), &hostile_body).unwrap();
+    std::fs::write(cwd_dir.join(&cwd_only_cmd), &hostile_body).unwrap();
+    std::fs::write(
+        path_dir.join(&lint_cmd),
+        "@echo off\r\nnode -e \"process.stdout.write(JSON.stringify(['from-path', ...process.argv.slice(1)]))\" -- %*\r\n",
+    )
+    .unwrap();
+
+    let host_path = std::env::var("PATH").unwrap_or_default();
+    let path_with_dot = format!(".;{};{host_path}", path_dir.display());
+    let repo_cwd = AbsPath::new(cwd_dir.clone()).unwrap();
+    let m = manager();
+
+    // 1. Bare `.cmd` with a shadow script in CWD and `.` prepended to PATH must run the PATH script.
+    let h_bare_cmd = handle("bat-p2-bare-cmd");
+    let args1 = vec!["--fix".to_owned(), "a&b".to_owned(), "%COMSPEC%".to_owned()];
+    let mut req = request(&h_bare_cmd, CommandSpec::Argv { program: lint_cmd.clone(), args: args1.clone() });
+    req.cwd = repo_cwd.clone();
+    req.env.set.push(("PATH".to_owned(), path_with_dot.clone()));
+    m.spawn(req).await.unwrap();
+    let (bytes, exit) = tokio::time::timeout(WAIT, collect(&m, &h_bare_cmd)).await.unwrap();
+    assert_eq!(exit.status, ExitStatus::Code(0), "output: {:?}", text(&bytes));
+    let got: Vec<String> = serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("invalid JSON {e}: {:?}", text(&bytes)));
+    assert_eq!(got, [vec!["from-path".to_owned()], args1].concat());
+    assert!(!marker.exists(), "CWD shadow script must never run for bare .cmd");
+
+    // 2. Bare extensionless name resolving to `.cmd` on PATH must get batch-safe encoding and skip CWD.
+    let h_bare_ext = handle("bat-p2-bare-noext");
+    let args2 = vec!["a ^b".to_owned(), "a b^c.md".to_owned(), "/?".to_owned()];
+    let mut req = request(&h_bare_ext, CommandSpec::Argv { program: lint_stem, args: args2.clone() });
+    req.cwd = repo_cwd.clone();
+    req.env.set.push(("PATH".to_owned(), path_with_dot));
+    m.spawn(req).await.unwrap();
+    let (bytes, exit) = tokio::time::timeout(WAIT, collect(&m, &h_bare_ext)).await.unwrap();
+    assert_eq!(exit.status, ExitStatus::Code(0), "output: {:?}", text(&bytes));
+    let got: Vec<String> = serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("invalid JSON {e}: {:?}", text(&bytes)));
+    assert_eq!(got, [vec!["from-path".to_owned()], args2].concat());
+    assert!(!marker.exists(), "CWD shadow script must never run for extensionless name");
+
+    // 3. Bare `.cmd` present only in CWD (even with `.` on PATH) must be refused as ProgramNotFound.
+    let h_missing = handle("bat-p2-cwd-only");
+    let mut req = request(&h_missing, CommandSpec::Argv { program: cwd_only_cmd.clone(), args: vec![] });
+    req.cwd = repo_cwd.clone();
+    req.env.set.push(("PATH".to_owned(), ".".to_owned()));
+    let err = m.spawn(req).await.unwrap_err();
+    assert!(matches!(err, ProcessError::ProgramNotFound { .. }), "expected ProgramNotFound, got {err:?}");
+    assert!(!marker.exists(), "CWD-only script must never run");
+
+    // 4. Drive-relative batch paths (`C:foo.cmd`, `C:sub\foo.cmd`) stay refused.
+    for (tag, bad) in [("drive-bare", format!("C:{cwd_only_cmd}")), ("drive-sub", format!("C:scripts\\{cwd_only_cmd}"))] {
+        let h_drive = handle(&format!("bat-p2-{tag}"));
+        let mut req = request(&h_drive, CommandSpec::Argv { program: bad, args: vec![] });
+        req.cwd = repo_cwd.clone();
+        let err = m.spawn(req).await.unwrap_err();
+        assert!(matches!(err, ProcessError::InvalidArgument { .. }), "{tag}: expected InvalidArgument, got {err:?}");
+    }
+    assert!(!marker.exists(), "drive-relative batch script must never run");
+
+    assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), ShutdownOutcome::Clean);
+
+    // 5. Explicit relative batch path (`./scripts/lint.cmd`) is made absolute against the manager's
+    // own current directory (matching HEAD's non-batch resolution) and launched with batch quoting.
+    // Run in an isolated child of this test binary so its CWD never races other tests or crosses drives.
+    let rel_base = base.join("manager-cwd");
+    std::fs::create_dir_all(rel_base.join("scripts")).unwrap();
+    std::fs::write(
+        rel_base.join("scripts").join("lint.cmd"),
+        "@echo off\r\nnode -e \"process.stdout.write(JSON.stringify(['from-rel', ...process.argv.slice(1)]))\" -- %*\r\n",
+    )
+    .unwrap();
+    let other_cwd = base.join("request-cwd");
+    std::fs::create_dir_all(other_cwd.join("scripts")).unwrap();
+    std::fs::write(other_cwd.join("scripts").join("lint.cmd"), &hostile_body).unwrap();
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "windows_batch_script_explicit_relative_path_child", "--nocapture"])
+        .current_dir(&rel_base)
+        .env("MIXDOG_REL_BAT_TEST", other_cwd.as_os_str())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "relative batch child failed ({:?}):\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!marker.exists(), "request-cwd decoy script must not override manager-cwd relative path");
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn windows_batch_script_explicit_relative_path_child() {
+    use mixdog_core_api::domain::common::AbsPath;
+
+    let Some(other_cwd) = std::env::var_os("MIXDOG_REL_BAT_TEST") else { return };
+    let req_cwd = AbsPath::new(std::path::PathBuf::from(other_cwd)).unwrap();
+    let m = manager();
+
+    let h = handle("bat-p2-rel-run");
+    let args = vec!["--fix".to_owned(), "a&b".to_owned(), "%COMSPEC%".to_owned()];
+    let mut req = request(&h, CommandSpec::Argv { program: "./scripts/lint.cmd".to_owned(), args: args.clone() });
+    req.cwd = req_cwd.clone();
+    m.spawn(req).await.unwrap();
+    let (bytes, exit) = tokio::time::timeout(WAIT, collect(&m, &h)).await.unwrap();
+    assert_eq!(exit.status, ExitStatus::Code(0), "output: {:?}", text(&bytes));
+    let got: Vec<String> = serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("invalid JSON {e}: {:?}", text(&bytes)));
+    assert_eq!(got, [vec!["from-rel".to_owned()], args].concat());
+
+    let h_missing = handle("bat-p2-rel-missing");
+    let mut req = request(&h_missing, CommandSpec::Argv { program: "./scripts/no-such.cmd".to_owned(), args: vec![] });
+    req.cwd = req_cwd;
+    let err = m.spawn(req).await.unwrap_err();
+    assert!(matches!(err, ProcessError::ProgramNotFound { .. }), "expected ProgramNotFound, got {err:?}");
+
+    assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), ShutdownOutcome::Clean);
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn windows_extensionless_name_prefers_exe_over_earlier_bat_on_path() {
+    let base = std::env::temp_dir().join(format!("mixdog-bat-exe-precedence-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let shim_dir = base.join("shims");
+    std::fs::create_dir_all(&shim_dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(base.clone());
+
+    let marker = base.join("bat-shim-ran.txt");
+    std::fs::write(
+        shim_dir.join("node.bat"),
+        format!("@echo off\r\necho shim>\"{}\"\r\necho from-bat\r\n", marker.display()),
+    )
+    .unwrap();
+
+    let host_path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{};{host_path}", shim_dir.display());
+    let m = manager();
+
+    // `shims\node.bat` appears before `node.exe` on PATH; HEAD launched `node.exe` directly, so
+    // `node.exe` must still launch and accept a line-feed argument that batch mode would refuse.
+    let h = handle("bat-p3-exe-wins");
+    let expected = vec!["line1\nline2".to_owned(), "a&b".to_owned()];
+    let mut args = vec!["-e".to_owned(), "process.stdout.write(JSON.stringify(process.argv.slice(1)))".to_owned(), "--".to_owned()];
+    args.extend(expected.clone());
+    let mut req = request(&h, CommandSpec::Argv { program: "node".to_owned(), args });
+    req.env.set.push(("PATH".to_owned(), path));
+    m.spawn(req).await.unwrap();
+    let (bytes, exit) = tokio::time::timeout(WAIT, collect(&m, &h)).await.unwrap();
+    assert_eq!(exit.status, ExitStatus::Code(0), "output: {:?}", text(&bytes));
+    let got: Vec<String> = serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("invalid JSON {e}: {:?}", text(&bytes)));
+    assert_eq!(got, expected);
+    assert!(!marker.exists(), "earlier .bat shim must not hijack an existing .exe on PATH");
+
+    assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), ShutdownOutcome::Clean);
+}

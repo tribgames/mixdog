@@ -111,9 +111,33 @@ async fn helper_role_creates_a_worker_and_waits_to_be_killed() {
     std::thread::park();
 }
 
+/// Not a test of its own: the helper process of
+/// `a_piped_child_is_already_in_its_job_at_creation`. It parks right at `Stage::Created` (before
+/// `Stage::Joined`), so killing the helper here would leave the child alive unless it was created
+/// atomically inside its `KILL_ON_JOB_CLOSE` job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn helper_role_creates_a_piped_child_at_created_window() {
+    let Ok(program) = std::env::var(PROGRAM_VAR) else {
+        return;
+    };
+    let m = std::sync::Arc::new(manager());
+    let h = handle("atomic-piped-created");
+    mixdog_spawn::testing::arm_created_window();
+    let request = request(&h, long_running(program));
+    let _spawn = tokio::spawn(async move { m.spawn(request).await });
+    tokio::task::spawn_blocking(mixdog_spawn::testing::wait_created_window_entered).await.unwrap();
+    println!("{PARKED}");
+    std::thread::park();
+}
+
 #[test]
 fn a_child_does_not_outlive_a_helper_killed_right_after_creating_it() {
     killed_helper_leaves_no_child("helper_role_creates_a_child_and_waits_to_be_killed", "atomic");
+}
+
+#[test]
+fn a_piped_child_is_already_in_its_job_at_creation() {
+    killed_helper_leaves_no_child("helper_role_creates_a_piped_child_at_created_window", "atomic-piped");
 }
 
 #[test]

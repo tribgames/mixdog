@@ -943,7 +943,7 @@ fn start_piped(
     let observe = |_: crate::winspawn::Stage| {};
     let process = crate::winspawn::spawn_observed_until(
         containment.job(),
-        crate::winspawn::Join::BeforeRun,
+        crate::winspawn::Join::AtCreationOrBeforeRun,
         &crate::winspawn::Spawn {
             program: launch.program(),
             command_line: &launch.command_line(),
@@ -1244,8 +1244,8 @@ fn launch_process(
     gone: &CancellationToken,
     abandoned: &(dyn Fn() -> bool + Sync),
 ) -> Result<(SpawnedProcess, Arc<Proc>, Arc<Feed>, Option<crate::feed::Subscription>), ProcessError> {
-    let launch = Launch::of(&request.command, &inner.config.default_shell);
     let env = environment(&request.env);
+    let launch = Launch::of(&request.command, &inner.config.default_shell, &env)?;
     if !request.cwd.as_path().is_dir() {
         return Err(ProcessError::Io { os_code: Some(if cfg!(windows) { 3 } else { 2 }) });
     }

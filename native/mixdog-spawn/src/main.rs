@@ -150,7 +150,7 @@ fn start_child(req: &SpawnRequest, capture_files: Option<(File, File)>, control:
     let cwd = req.cwd.as_deref().filter(|cwd| !cwd.is_empty()).map(std::path::Path::new);
     let process = winspawn::spawn(
         control.handle,
-        winspawn::Join::BeforeRun,
+        winspawn::Join::AtCreationOrBeforeRun,
         &winspawn::Spawn {
             program: &req.program,
             command_line: &command_line,
