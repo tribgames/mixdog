@@ -11,13 +11,9 @@ export interface TakeoverStateDeps {
   login: { sync(sessionId: string, login: unknown): void };
   loginOf(snapshot: unknown): unknown;
   /** The in-app browser host, once it exists. */
-  browser():
-    | {
-        endTakeoverPage(sessionId: string, current: string): void;
-        openForTakeover(sessionId: string, id: string): void;
-      }
-    | null
-    | undefined;
+  browser(): { endTakeoverPage(sessionId: string, current: string): void } | null | undefined;
+  /** Opens the browser panel on the handed-over page, starting the in-app browser host when it is not up. */
+  openForTakeover(sessionId: string, id: string): void;
   /** Fixes the handed-over page as the takeover starts; false when the tab cannot be handed over (the takeover is declined). */
   capture(sessionId: string, id: string, tab: string): boolean;
 }
@@ -46,7 +42,7 @@ export function createTakeoverStateHandler(deps: TakeoverStateDeps): (update: Ta
     if (!deps.capture(sessionId, id, tab)) return;
     if (login) return;
     void deps.gate.ready(sessionId, id).then((ready) => {
-      if (ready) deps.browser()?.openForTakeover(sessionId, id);
+      if (ready) deps.openForTakeover(sessionId, id);
     });
   };
 }

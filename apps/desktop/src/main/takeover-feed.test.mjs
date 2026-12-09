@@ -14,7 +14,6 @@ function rig() {
   const calls = [];
   const browser = {
     endTakeoverPage: (sessionId, current) => calls.push(['end', sessionId, current]),
-    openForTakeover: (sessionId, id) => calls.push(['open', sessionId, id]),
   };
   const handle = createTakeoverStateHandler({
     gate,
@@ -26,6 +25,7 @@ function rig() {
         : null;
     },
     browser: () => browser,
+    openForTakeover: (sessionId, id) => calls.push(['open', sessionId, id]),
     capture: (sessionId, id, tab) => {
       calls.push(['capture', sessionId, id, tab]);
       return true;

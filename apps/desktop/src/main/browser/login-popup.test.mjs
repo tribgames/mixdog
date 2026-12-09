@@ -397,6 +397,7 @@ test("a core login takeover on a named background page opens by its card's id an
       login: popup,
       loginOf: loginTakeoverOf,
       browser: () => null,
+      openForTakeover: () => {},
       capture: () => true,
     })
   );

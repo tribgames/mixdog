@@ -39,6 +39,8 @@ import { captureTakeoverOrDecline } from './takeover-capture';
 import { createTakeoverFeed } from './takeover-feed';
 import { observeCoreForMain } from './core-observers';
 import { createTakeoverStateHandler } from './takeover-state';
+import { createComputerStart, createLoginPopupStart } from './lazy-start';
+import { electronWindowForNativeId } from './computer/observation/window-handles';
 import {
   ConnectionPool,
   LOCAL_CONNECTION_ID,
@@ -708,9 +710,7 @@ let browserAutoSignIn = true;
 let browserHidDevices = false;
 // Site permission defaults and exceptions of the built-in browser, read per request.
 let browserPermissionPolicy = defaultBrowserPermissionPolicy();
-let computerHost: ComputerHost | null = null;
 let computerUseOverlay: ComputerUseOverlay | null = null;
-let computerControlEnabled = false;
 // What every core connection's automation scopes follow: off revokes them at once (host/computer-scope.ts).
 const computerSwitch = createComputerSwitch(false);
 // The first application is the stored state at launch, not a user's toggle.
@@ -746,7 +746,6 @@ type BrowserSubsystem = typeof import('./browser-subsystem');
 type ComputerSubsystem = typeof import('./computer-subsystem');
 type VisualizeSubsystem = typeof import('./visualize-subsystem');
 
-let firstWindowShown = false;
 let desktopDisposing = false;
 let loadedBrowserSubsystem: BrowserSubsystem | null = null;
 let browserSubsystemPromise: Promise<BrowserSubsystem> | null = null;
@@ -828,6 +827,8 @@ let visualize: DesktopVisualize | null = null;
 let visualizeBridge: VisualizeBridgeServer<object> | null = null;
 let visualizeInitPromise: Promise<DesktopVisualize> | null = null;
 let latestVisualizeShownSessions: string[] = [];
+// Sessions whose turn changed before visualize loaded (a session new since the last roster included).
+const turnEdgesBeforeVisualize = new Set<string>();
 
 const hasPersistedVisualizeVersions = (): boolean => existsSync(join(app.getPath('userData'), 'visualize-versions'));
 
@@ -896,9 +897,16 @@ function ensureVisualize(): Promise<DesktopVisualize> {
     if (latestVisualizeShownSessions.length > 0) {
       await created.setShownSessions(latestVisualizeShownSessions);
     }
-    if (latestSessions.length > 0) {
-      void created.observeTurns(latestSessions);
+    // Turn edges before this point went nowhere, and the roster runs up to 2 s behind them: each session's live row
+    // says whether a turn runs now, so a first call made in one is held like later ones.
+    const caughtUp = new Map<string, DesktopSessionSummary>();
+    for (const sessionId of [...latestSessions.map((row) => row.id), ...turnEdgesBeforeVisualize]) {
+      const row =
+        localConnection.currentSession?.(sessionId) ?? latestSessions.find((summary) => summary.id === sessionId);
+      if (row) caughtUp.set(sessionId, row);
     }
+    turnEdgesBeforeVisualize.clear();
+    if (caughtUp.size > 0) void created.observeTurns([...caughtUp.values()]);
     return created;
   })().catch((error) => {
     visualizeInitPromise = null;
@@ -1039,141 +1047,82 @@ const applyDesktopSettings = (settings: DesktopSettings): void => {
   applyComputerObserveOnlySetting(settings.computerObserveOnly === true);
   browserControlEnabled = settings.browserControl === true;
   browserFeatureInstalled = settings.browserInstalled !== false;
-  if (browserHost) {
-    browserHost.setBridgeEnabled(browserControlEnabled);
-  } else if (
-    browserControlEnabled &&
-    firstWindowShown &&
-    localWindowTarget &&
-    !localWindowTarget.window.isDestroyed()
-  ) {
-    void ensureBrowserHostForWindow(localWindowTarget.window).catch((error: unknown) =>
-      console.error('Failed to start Browser Use host:', error)
-    );
-  }
+  browserHost?.setBridgeEnabled(browserControlEnabled);
   browserAutoSignIn = settings.browserAutoSignIn !== false;
   browserHidDevices = settings.browserHidDevices === true;
   browserPermissionPolicy = settings.browserPermissions;
 };
-// Computer use is opt-in and high risk, so the bridge (and thus the agent
-// `computer` tool) exists only while the setting is on. Toggling it starts or
-// tears down the host live.
-let computerBridge: ReturnType<ComputerSubsystem['createComputerBridge']> | null = null;
-let computerHostInitPromise: Promise<ComputerHost | null> | null = null;
-
-function ensureComputerHost(): Promise<ComputerHost | null> {
-  if (desktopDisposing || quitApproved || quitAfterDispose) return Promise.resolve(null);
-  if (computerHost) return Promise.resolve(computerHost);
-  computerHostInitPromise ??= (async () => {
-    const mod = await loadComputerSubsystem();
-    if (desktopDisposing || quitApproved || quitAfterDispose) return null;
-    if (!computerHost) {
-      computerHost = mod.createComputerHost({
-        bridgeEnabled: false,
-        observeOnly: computerObserveOnly,
-        onDiagnostic: (event, data) => diagnostics?.write(event, data),
-        // Saved logins in the user's browser follow Browser Use's Auto login.
-        savedLoginEnabled: () => browserAutoSignIn,
-      });
-    }
-    computerHost.setObserveOnly(computerObserveOnly);
-    computerHost.setBridgeEnabled(computerControlEnabled);
-    if (mainWindow && !mainWindow.isDestroyed() && !computerUseOverlay) {
-      computerUseOverlay = createLocalComputerUseOverlay(mod, computerHost);
-    }
-    return computerHost;
-  })().finally(() => {
-    computerHostInitPromise = null;
-  });
-  return computerHostInitPromise;
-}
-
-async function ensureComputerBridge(): Promise<void> {
-  if (quitApproved || quitAfterDispose) return;
-  const mod = await loadComputerSubsystem();
-  if (quitApproved || quitAfterDispose) return;
-  if (!computerBridge) {
-    // The loopback computer bridge (other tools on this PC reach Computer Use through it): every command goes to the core's
-    // computer/bridge/run, a dropped caller or a stop to computer/bridge/abort, so the bridge and the agent tool share the
-    // core's helper pool, foreground lane and user-control hold. It listens only while Computer Use is on.
-    computerBridge = mod.createComputerBridge({
+// Computer use is opt-in and high risk, so the bridge exists only while the
+// setting is on. The host and its bridge start on first use; toggling the
+// setting enables or tears down whatever already runs.
+const computerStart = createComputerStart({
+  load: loadComputerSubsystem,
+  closing: () => desktopDisposing || quitApproved || quitAfterDispose,
+  createHost: (mod) =>
+    mod.createComputerHost({
+      bridgeEnabled: false,
+      observeOnly: computerObserveOnly,
+      onDiagnostic: (event, data) => diagnostics?.write(event, data),
+      // Saved logins in the user's browser follow Browser Use's Auto login.
+      savedLoginEnabled: () => browserAutoSignIn,
+    }),
+  // The loopback computer bridge (other tools on this PC reach Computer Use through it): every command goes to the core's
+  // computer/bridge/run, a dropped caller or a stop to computer/bridge/abort, so the bridge and the agent tool share the
+  // core's helper pool, foreground lane and user-control hold.
+  createBridge: (mod): ReturnType<ComputerSubsystem['createComputerBridge']> =>
+    mod.createComputerBridge({
       dataDirectory: bridgeDiscoveryDirectory,
-      isBridgeWanted: () => computerControlEnabled,
+      isBridgeWanted: () => computerStart.enabled(),
       isDisposed: () => quitApproved || quitAfterDispose,
       diagnose: (event, data) => diagnostics?.write(event, data),
       callCore: (method, params) => localProtocol.call(method, params),
       attachOwner: async (ownerId, pid) => {
-        if (!computerControlEnabled) return null;
-        const host = await ensureComputerHost();
-        return host && computerControlEnabled ? mod.bindSavedLoginOwner(host.readProcessFate, ownerId, pid) : null;
+        const host = await computerStart.forCommand();
+        return host ? mod.bindSavedLoginOwner(host.readProcessFate, ownerId, pid) : null;
       },
-    });
-  }
-  applyComputerBridge();
-}
-
-async function ensureComputerStarted(): Promise<void> {
-  if (quitApproved || quitAfterDispose) return;
-  await Promise.all([ensureComputerHost(), ensureComputerBridge()]);
-}
+    }),
+  onHost: (mod, host) => {
+    if (mainWindow && !mainWindow.isDestroyed() && !computerUseOverlay) {
+      computerUseOverlay = createLocalComputerUseOverlay(mod, host);
+    }
+  },
+  onBridgeStopFailed: (error) => diagnostics?.write('computer-bridge-stop-failed', { error: String(error) }),
+});
+const ensureComputerHost = (): Promise<ComputerHost | null> => computerStart.ensureHost();
 
 function applyComputerControlSetting(enabled: boolean): void {
   // macOS withholds input and the accessibility tree until Accessibility is granted, and other windows' pixels until Screen
   // Recording is; ask only when Computer Use is turned on, not on every settings re-apply.
-  if (enabled && !computerControlEnabled && computerControlApplied) {
+  if (enabled && !computerStart.enabled() && computerControlApplied) {
     void loadComputerSubsystem()
       .then((mod) => mod.requestComputerPermissions())
       .catch((error: unknown) => console.error('Failed to request Computer Use permissions:', error));
   }
   computerControlApplied = true;
-  computerControlEnabled = enabled;
   // First, so that no host/computer/* effect commits once the setting went off, whatever the bridge's stop is still doing.
   computerSwitch.set(enabled);
-  if (enabled) {
-    if (firstWindowShown) {
-      void ensureComputerStarted().catch((error: unknown) =>
-        console.error('Failed to start Computer Use subsystem:', error)
-      );
-    } else {
-      applyComputerBridge();
-      computerHost?.setBridgeEnabled(true);
-    }
-  } else {
-    applyComputerBridge();
-    // GNOME window control comes from Mixdog's own shell extension: the core keeps it in place and enabled exactly while
-    // Computer Use is on (s3-15).
-    computerHost?.setBridgeEnabled(false);
-  }
-}
-function applyComputerBridge(): void {
-  if (!computerBridge) return;
-  if (computerControlEnabled) computerBridge.startBridge();
-  else
-    void computerBridge
-      .stopBridge()
-      .catch((error: unknown) => diagnostics?.write('computer-bridge-stop-failed', { error: String(error) }));
+  // GNOME window control comes from Mixdog's own shell extension: the core keeps it in place and enabled exactly while
+  // Computer Use is on (s3-15).
+  computerStart.setEnabled(enabled);
 }
 // Observation only: the bridge keeps serving reads while every input action is
 // refused by the host, so a running agent turn is narrowed the moment it flips.
 function applyComputerObserveOnlySetting(enabled: boolean): void {
   computerObserveOnly = enabled;
-  computerHost?.setObserveOnly(computerObserveOnly);
+  computerStart.host()?.setObserveOnly(computerObserveOnly);
 }
-let browserLogin: BrowserLoginPopup | null = null;
-let browserLoginInitPromise: Promise<BrowserLoginPopup> | null = null;
 let browserLoginQueue: Promise<void> = Promise.resolve();
-
-function ensureBrowserLogin(): Promise<BrowserLoginPopup> {
-  if (desktopDisposing || quitApproved || quitAfterDispose) {
-    return Promise.reject(new Error('Browser login is unavailable while the app is closing.'));
-  }
-  if (browserLogin) return Promise.resolve(browserLogin);
-  browserLoginInitPromise ??= loadBrowserSubsystem()
-    .then((mod) => {
+const browserLoginStart = createLoginPopupStart<BrowserLoginPopup>({
+  // Without the host the sign-in would miss last run's cookies and its own would go unsaved, then be overwritten by
+  // the host's restore when it starts.
+  startHost: ensureBrowserHost,
+  onHostFailed: (error) => console.error('Browser sign-in continues without the Browser Use host:', error),
+  createPopup: () =>
+    loadBrowserSubsystem().then((mod) => {
       if (desktopDisposing || quitApproved || quitAfterDispose) {
         throw new Error('Browser login is unavailable while the app is closing.');
       }
-      browserLogin ??= mod.createBrowserLoginPopup({
+      return mod.createBrowserLoginPopup({
         parent: () => mainWindow,
         session: () => browserHost?.ensurePartitionSession() ?? session.fromPartition(mod.BROWSER_PARTITION),
         urlPolicy: mod.browserUrlPolicyFromEnvironment({ remote: false }),
@@ -1182,18 +1131,19 @@ function ensureBrowserLogin(): Promise<BrowserLoginPopup> {
           localService.resolveToolApprovalForSession(sessionId, id, { approved: true, response: 'done' }),
         afterSignIn: (sessionId, id) => browserHost?.reloadAfterSignIn(sessionId, id),
       });
-      return browserLogin;
-    })
-    .catch((error) => {
-      browserLoginInitPromise = null;
-      throw error;
-    });
-  return browserLoginInitPromise;
+    }),
+});
+
+function ensureBrowserLogin(): Promise<BrowserLoginPopup> {
+  if (desktopDisposing || quitApproved || quitAfterDispose) {
+    return Promise.reject(new Error('Browser login is unavailable while the app is closing.'));
+  }
+  return browserLoginStart.ensure();
 }
 
 const browserLoginProxy: BrowserLoginIpcHost & { sync(sessionId: string, login: unknown): void } = {
   sync(sessionId, login) {
-    if (!browserLogin && !browserLoginInitPromise && !login) return;
+    if (!browserLoginStart.started() && !login) return;
     browserLoginQueue = browserLoginQueue
       .then(async () => {
         const popup = await ensureBrowserLogin();
@@ -1203,8 +1153,9 @@ const browserLoginProxy: BrowserLoginIpcHost & { sync(sessionId: string, login: 
   },
   async status(sessionId, id) {
     await browserLoginQueue;
-    if (!browserLogin) return { state: 'unavailable' };
-    return browserLogin.status(sessionId, id);
+    const popup = browserLoginStart.current();
+    if (!popup) return { state: 'unavailable' };
+    return popup.status(sessionId, id);
   },
   async open(sessionId, id) {
     await browserLoginQueue;
@@ -1232,6 +1183,10 @@ const onTakeoverState = createTakeoverStateHandler({
   login: browserLoginProxy,
   loginOf: loginTakeoverOf,
   browser: () => browserHost,
+  openForTakeover: (sessionId, id) =>
+    void ensureBrowserHost()
+      .then((host) => host.openForTakeover(sessionId, id))
+      .catch((error: unknown) => console.error('Failed to open the browser for a takeover:', error)),
   capture: (sessionId, id, tab) => captureTakeoverOrDecline(takeoverCapture, sessionId, id, tab),
 });
 unsubscribeTakeovers = localService.subscribeSessionStates(onTakeoverState);
@@ -1329,10 +1284,9 @@ const hostRole = createLocalHostRole({
       onError: (error) => console.warn('[mixdog-computer] environment takeover report failed:', error),
     },
     desktopHostScreen: async () => {
-      if (!computerControlEnabled) return null;
+      const host = await computerStart.forCommand();
+      if (!host) return null;
       const mod = await loadComputerSubsystem();
-      const host = await ensureComputerHost();
-      if (!computerControlEnabled || !host) return null;
       return {
         assertPublic: mod.assertPublicComputerRequest,
         answer: (command, signal) => host.answerBridgeCommand(command as ComputerCommand, signal),
@@ -1340,20 +1294,15 @@ const hostRole = createLocalHostRole({
       };
     },
     desktopHostCommand: async () => {
-      if (!computerControlEnabled) return null;
+      const host = await computerStart.forCommand();
+      if (!host) return null;
       const mod = await loadComputerSubsystem();
-      const host = await ensureComputerHost();
-      if (!computerControlEnabled || !host) return null;
       return {
         assertPublic: mod.assertPublicComputerRequest,
         answerBridgeCommand: (command, signal) => host.answerBridgeCommand(command as ComputerCommand, signal),
       };
     },
-    desktopHostProcessFate: async () => {
-      if (!computerControlEnabled) return null;
-      const host = await ensureComputerHost();
-      return computerControlEnabled ? host : null;
-    },
+    desktopHostProcessFate: () => computerStart.forCommand(),
     computerSwitch,
   },
   notifications: {
@@ -1516,7 +1465,7 @@ localProtocol.onEvent((event) => {
   if (event.type !== 'notification') return;
   const { method, params } = (event as { notification: { method: string; params?: unknown } }).notification;
   if (method !== 'thread/started' && method !== 'thread/summary/updated') return;
-  void visualize?.observeTurnEdge(
+  const thread =
     (
       params as
         | {
@@ -1528,8 +1477,9 @@ localProtocol.onEvent((event) => {
             };
           }
         | undefined
-    )?.thread ?? {}
-  );
+    )?.thread ?? {};
+  if (visualize) void visualize.observeTurnEdge(thread);
+  else if (typeof thread.id === 'string' && thread.id) turnEdgesBeforeVisualize.add(thread.id);
 });
 // The core owns a takeover card as a server request: it starts the takeover here, and its resolution - an answer, or the
 // card's own 15-minute expiry - ends it and the page it handed over.
@@ -1825,9 +1775,6 @@ function startPostFirstPaintServices(): void {
     postFirstPaintFallbackTimer = null;
   }
   startCrashHandlerWatch();
-  void ensureVisualize().catch((error: unknown) =>
-    console.error('Failed to start deferred visualize subsystem:', error)
-  );
 }
 
 function schedulePostFirstPaintServices(): void {
@@ -1905,7 +1852,7 @@ function disposeDesktopResources(): Promise<void> {
   unsubscribeTakeovers?.();
   unsubscribeTakeovers = null;
   resolveLocalWindowReady?.();
-  browserLogin?.dispose();
+  browserLoginStart.current()?.dispose();
   takeoverGate.dispose();
   unsubscribeUpdaterRelay?.();
   unsubscribeUpdaterRelay = null;
@@ -1932,9 +1879,12 @@ function disposeDesktopResources(): Promise<void> {
         );
       }
       await browserHostDisposal;
-      await computerBridge?.stopBridge().catch(() => undefined);
-      const pendingComputer = computerHostInitPromise;
-      await computerHost?.dispose();
+      await computerStart
+        .bridge()
+        ?.stopBridge()
+        .catch(() => undefined);
+      const pendingComputer = computerStart.pending();
+      await computerStart.host()?.dispose();
       if (pendingComputer) {
         await pendingComputer.then(
           (host) => host?.dispose(),
@@ -2826,8 +2776,7 @@ function createBrowserIpcProxy(window: BrowserWindow): BrowserIpcHost {
 
 /** This PC's window carries the machine's single instances: Computer Use and
  *  its overlay, the Browser Use pane host, taskbar attention, idle reclaim and
- *  the close-to-background behavior. Heavy subsystems load lazily on first use
- *  or after the first window is shown. */
+ *  the close-to-background behavior. Heavy subsystems load lazily on first use. */
 function installLocalWindowFeatures(
   window: BrowserWindow,
   onGuest: (guest: Electron.WebContents) => void
@@ -2866,11 +2815,12 @@ function installLocalWindowFeatures(
   syncVisualizeShown();
   desktopPet ??= createDesktopPetController();
   desktopPet.attachAppWindow(window);
+  const computerHost = computerStart.host();
   if (computerHost && !computerUseOverlay && loadedComputerSubsystem) {
     computerUseOverlay = createLocalComputerUseOverlay(loadedComputerSubsystem, computerHost);
   }
   computerHost?.setObserveOnly(computerObserveOnly);
-  computerHost?.setBridgeEnabled(computerControlEnabled);
+  computerHost?.setBridgeEnabled(computerStart.enabled());
   attachLocalWindowLifecycle(window, target, stopScreenSessions);
   return createBrowserIpcProxy(window);
 }
@@ -2924,7 +2874,7 @@ function createLocalBrowserHost(
     // The core runs a Computer Use saved-login fill; its worker steps go through the computer host.
     savedLoginWorker: {
       run: async (command) => {
-        const host = computerControlEnabled ? await ensureComputerHost() : computerHost;
+        const host = (await computerStart.forCommand()) ?? computerStart.host();
         if (!host) throw new Error('saved_login_unavailable: Computer Use is not running; no input was sent');
         return host.executeSerialized(command as unknown as Parameters<ComputerHost['executeSerialized']>[0]);
       },
@@ -3020,7 +2970,7 @@ function attachLocalWindowLifecycle(
     const windowBrowserHost = target.host;
     if (windowBrowserHost && browserHost === windowBrowserHost) browserHost = null;
     // The partition's guards go with the host: a sign-in popup on that partition must not outlive them.
-    browserLogin?.closeWindows();
+    browserLoginStart.current()?.closeWindows();
     const disposeWindowHost = windowBrowserHost
       ? windowBrowserHost.dispose()
       : target.creating
@@ -3152,10 +3102,7 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
   });
   // Not while Computer Use is executing a command against this window (its
   // Browser Use pages, which live inside it, follow the same rule).
-  const computerUseOnWindow = () =>
-    loadedComputerSubsystem
-      ? computerUseOperates(hostRole.computerPill, loadedComputerSubsystem.electronWindowForNativeId, window)
-      : false;
+  const computerUseOnWindow = () => computerUseOperates(hostRole.computerPill, electronWindowForNativeId, window);
   inputReporter.watch(window.webContents, computerUseOnWindow);
   userInputReporters.add(inputReporter);
   window.once('closed', () => {
@@ -3264,21 +3211,10 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
       : () => {},
     local
       ? () => {
-          firstWindowShown = true;
           schedulePostFirstPaintServices();
           setImmediate(() => {
             if (quitApproved || quitAfterDispose) return;
             desktopPet?.start();
-            if (computerControlEnabled) {
-              void ensureComputerStarted().catch((error: unknown) =>
-                console.error('Failed to start deferred Computer Use subsystem:', error)
-              );
-            }
-            if (browserControlEnabled && localWindowTarget?.window === window && !window.isDestroyed()) {
-              void ensureBrowserHostForWindow(window).catch((error: unknown) =>
-                console.error('Failed to start deferred Browser Use subsystem:', error)
-              );
-            }
           });
         }
       : undefined,
