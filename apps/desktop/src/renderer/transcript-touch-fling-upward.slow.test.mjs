@@ -24,16 +24,12 @@ const HARNESS = `
   };
   const grows = (index) => index % 3 === 0;
   const grown = new Set();
-  // Mounted rows whose markdown landed after the list measured them short.
-  const reflowed = new Set();
-  window.reflowed = reflowed;
   function Row({ index }) {
     const [settled, setSettled] = useState(() => !grows(index) || grown.has(index));
-    useEffect(() => () => { reflowed.delete(index); }, []);
     useEffect(() => {
       if (settled) return undefined;
       let frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(() => { grown.add(index); reflowed.add(index); setSettled(true); });
+        frame = requestAnimationFrame(() => { grown.add(index); setSettled(true); });
       });
       return () => cancelAnimationFrame(frame);
     }, [settled]);
@@ -122,17 +118,16 @@ const PROBES = `
     viewport.scrollTo = (...args) => { const before = read(); scrollTo(...args); note(before); };
     const rowsOnScreen = () => {
       const box = viewport.getBoundingClientRect();
-      const mounted = [...viewport.querySelectorAll('.transcript-virtual-row')].map((row) => [row, row.getBoundingClientRect()]);
-      const rows = {}, absorbed = {}, growing = [];
-      mounted.forEach(([row, rect], at) => {
-        if (rect.bottom <= box.top || rect.top >= box.bottom) return;
+      const rows = {}, mounted = {};
+      for (const row of viewport.querySelectorAll('.transcript-virtual-row')) {
+        const rect = row.getBoundingClientRect();
+        // Up to a view above it: no frame moves the rows farther, so these hold every row the next frame can show.
+        if (rect.bottom <= box.top - box.height || rect.top >= box.bottom) continue;
         const key = row.dataset.timelineKey;
-        const [next, nextRect] = mounted[at + 1] ?? [];
-        rows[key] = rect.top - box.top;
-        absorbed[key] = !next || Number(next.dataset.index) !== Number(row.dataset.index) + 1 || Math.abs(nextRect.top - rect.bottom) < 1;
-        if (!absorbed[key] && window.reflowed.has(Number(row.dataset.index))) growing.push(key);
-      });
-      return { rows, absorbed, growing };
+        mounted[key] = [rect.top - box.top, rect.height];
+        if (rect.bottom > box.top && rect.top < box.bottom) rows[key] = rect.top - box.top;
+      }
+      return { rows, mounted };
     };
     const frame = () => {
       probe.frames.push({ t: performance.now(), top: read(), written: probe.written, ...rowsOnScreen() });
@@ -164,12 +159,24 @@ function frameMotion(frames) {
     const after = frames[index];
     const onScreen = Object.keys(before.rows);
     const lowest = onScreen.filter((key) => key in after.rows).pop();
-    if (lowest === undefined || before.growing.length > 0) continue;
+    if (lowest === undefined) continue;
     if (Math.min(...Object.values(before.rows)) > 0) continue;
-    if (!onScreen.slice(onScreen.indexOf(lowest)).every((key) => before.absorbed[key])) continue;
-    const content = after.rows[lowest] - before.rows[lowest];
+    // A row whose own height changes in view moves the rows under it: the list keeps the first row starting in view
+    // where it is (TranscriptList's reading anchor) and writes only for rows above that one. A row that crossed the
+    // top of the view in this frame may have changed on either side of it.
+    let reflow = 0;
+    let crossed = false;
+    for (const [key, [top, height]] of Object.entries(after.mounted)) {
+      if (key === lowest) break;
+      const was = before.mounted[key];
+      if (!was || Math.abs(height - was[1]) < 0.5) continue;
+      if (was[0] >= -0.5 && top >= -0.5) reflow += height - was[1];
+      else if (was[0] >= -0.5 || top >= -0.5) crossed = true;
+    }
+    if (crossed) continue;
+    const content = after.rows[lowest] - before.rows[lowest] - reflow;
     const fling = after.top - before.top - (after.written - before.written);
-    motion.push({ from: before.t, t: after.t, row: lowest, content, fling, shift: content + fling });
+    motion.push({ from: before.t, t: after.t, row: lowest, content, reflow, fling, shift: content + fling });
   }
   return motion;
 }
