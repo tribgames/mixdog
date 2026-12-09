@@ -380,6 +380,87 @@ test('card layout: simple measures like standard without the readout, and return
   await bar.unmount();
 });
 
+// Like Composer, the model controls stand in the line or, as the card, in its row: a picker made anew in the card's
+// row while it loads (its loading stand-in, not its label) reads narrower there than it did in the line.
+test('card layout: controls that read narrower in the card row than in the line settle in the card instead of switching back and forth', async (t) => {
+  const IN_LINE = 150;
+  const IN_CARD = 60;
+  const sized = (box) => (element) => {
+    if (element) element.getBoundingClientRect = () => ({ width: box });
+  };
+  function MovingBar({ width }) {
+    const form = React.useRef(null);
+    const card = useOneLineOverflow(form, true, 'moving');
+    const controls = (box) =>
+      React.createElement(
+        'span',
+        { className: 'composer-model-line-controls' },
+        React.createElement('div', { className: 'route-controls', ref: sized(box) })
+      );
+    return React.createElement(
+      React.Fragment,
+      null,
+      React.createElement(
+        'form',
+        {
+          ref: (element) => {
+            form.current = element;
+            if (element) Object.defineProperty(element, 'clientWidth', { configurable: true, get: () => width + 16 });
+          },
+          'data-overflow': String(card),
+        },
+        React.createElement('div', { className: 'composer-footer' }, card && controls(IN_CARD))
+      ),
+      React.createElement(
+        'div',
+        {
+          className: 'composer-model-line',
+          style: { padding: '0px' },
+          ref: (element) => {
+            if (element) Object.defineProperty(element, 'clientWidth', { configurable: true, get: () => width });
+          },
+        },
+        React.createElement('button', {
+          type: 'button',
+          className: 'composer-usage-readout',
+          'data-full-width': '200',
+        }),
+        !card && controls(IN_LINE)
+      )
+    );
+  }
+  const errors = [];
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host, { onUncaughtError: (error) => errors.push(error.message) });
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  // A re-render stands in for the window's resize, which the observers then report.
+  const show = async (width) => {
+    await act(async () => root.render(React.createElement(MovingBar, { width })));
+    await act(async () => {
+      for (const observer of resizeCallbacks) {
+        if ([...observer.targets].some((target) => host.contains(target))) observer.callback();
+      }
+    });
+  };
+  const card = () => host.querySelector('form')?.dataset.overflow === 'true';
+  const inLine = 200 + IN_LINE;
+  await show(inLine);
+  assert.equal(card(), false, 'the items fit the line');
+  // The line is too narrow for them, while the card row's reading alone would give the line back.
+  await show(inLine - 20);
+  assert.deepEqual(errors, [], 'the layout settles');
+  assert.equal(card(), true, 'the card, as the line itself measured');
+  await show(inLine - 10);
+  assert.equal(card(), true, 'still short of what the line needs');
+  await show(inLine + CARD_RETURN_ROOM);
+  assert.equal(card(), false, 'room for the line again gives it back');
+  assert.deepEqual(errors, []);
+});
+
 test('card layout: switching Standard to Simple inside the card removes the line, and widening still returns to one line', async () => {
   // In the card the model controls already sit in the footer, so removing the
   // line changes nothing the mutation observer would notice.
