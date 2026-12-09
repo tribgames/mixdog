@@ -38,7 +38,7 @@ import {
 } from './pane-layout';
 import type { usePaneWorkspace } from './pane-workspace-state';
 import { defaultSessionLaneStore } from './session-lane-store';
-import { browserTabTitle } from './text-format';
+import { browserTabTitle, navigationKey } from './text-format';
 import type { DropPreview } from './pane-drop-intent';
 
 export { resolvePaneDropIntent } from './pane-drop-intent';
@@ -255,8 +255,11 @@ export function PaneWorkspace({
    * gallery, terminal buffer, and PTY identity survive tab switches. */
   renderUtilityTabs?: (leaf: PaneLeaf, focused: boolean, focusPane: () => void) => React.ReactNode;
   /** Per-pane right dock: ONE side-tab unit (header + source control /
-   *  browser / diff children) attached to the pane's right edge. */
-  renderSideDock?: (leaf: PaneLeaf, focused: boolean) => React.ReactNode;
+   *  browser / diff children) attached to the pane's right edge. While a
+   *  conversation hands over, `presentedLeaf` names the outgoing tab still on
+   *  screen so the dock's width/height and rail coverage switch atomically on
+   *  handover commit instead of shifting the outgoing composer. */
+  renderSideDock?: (leaf: PaneLeaf, focused: boolean, presentedLeaf?: PaneLeaf) => React.ReactNode;
   /** Problems: the file editor's own bottom sub-panel — docked under the pane
    *  surface stack while the pane's active tab is a file. */
   renderProblems?: (leaf: PaneLeaf, focused: boolean) => React.ReactNode;
@@ -310,22 +313,8 @@ export function PaneWorkspace({
     presentations.current.set(owner, next);
     return next;
   };
-  // The hosts' presentation states land with the commit that decides them, so a handover is one frame's change: the
-  // conversation switched to is laid out unseen until then, and the one still shown takes no input.
   useLayoutEffect(() => {
-    const owners = new Set<string>();
-    for (const entry of conversationLeaves) {
-      owners.add(entry.owner);
-      const host = document
-        .getElementById(paneConversationSlotId(entry.leaf.id))
-        ?.querySelector<HTMLElement>(`:scope > .persistent-pane-surface[data-owner="${entry.owner}"]`);
-      if (!host) continue;
-      const preparing = entry.preparing === true;
-      host.toggleAttribute('data-preparing', preparing);
-      host.inert = entry.retained || entry.outgoing === true || preparing;
-      if (entry.retained || preparing) host.setAttribute('aria-hidden', 'true');
-      else host.removeAttribute('aria-hidden');
-    }
+    const owners = new Set(conversationLeaves.map((entry) => entry.owner));
     for (const owner of [...presentations.current.keys()]) if (!owners.has(owner)) presentations.current.delete(owner);
   });
   // On screen: every pane of a split, only the focused one of a carousel.
@@ -365,6 +354,8 @@ export function PaneWorkspace({
           owner={owner}
           className={`conversation-persistent-surface${handoff ? ' is-handoff' : ''}`}
           retained={retained}
+          preparing={entry.preparing === true}
+          outgoing={entry.outgoing === true}
         >
           {/* Only an on-screen conversation owns anything live: a retained or
               parked one is inert, but inert stops no window listener, mic or
@@ -445,6 +436,17 @@ export function PaneWorkspace({
       </div>
     );
   };
+  const outgoingConversationByLeaf = new Map(
+    conversationLeaves.filter((entry) => entry.outgoing).map((entry) => [entry.leaf.id, entry])
+  );
+  const presentedLeafForDock = (leaf: PaneLeaf): PaneLeaf | undefined => {
+    const outgoingConversation = outgoingConversationByLeaf.get(leaf.id);
+    if (!outgoingConversation) return undefined;
+    const hasTab = leaf.tabs.some((tab) => navigationKey(tab) === outgoingConversation.selectionKey);
+    return hasTab
+      ? { ...leaf, activeKey: outgoingConversation.selectionKey }
+      : { ...leaf, tabs: [...leaf.tabs, outgoingConversation.active], activeKey: outgoingConversation.selectionKey };
+  };
   const downloadSessionOf = usePaneDownloadSession(workspace.leaves);
   const paneCellBody = (leaf: PaneLeaf, focused: boolean) => (
     <DownloadSessionContext.Provider value={downloadSessionOf(leaf)}>
@@ -453,7 +455,7 @@ export function PaneWorkspace({
       {renderProblems?.(leaf, focused)}
       {/* Main-tab file footer (EditorPane portals into it): the sheet's last row. */}
       <div className="pane-footer-slot" />
-      {renderSideDock?.(leaf, focused)}
+      {renderSideDock?.(leaf, focused, presentedLeafForDock(leaf))}
     </DownloadSessionContext.Provider>
   );
   if (workspace.layout.type === 'leaf') {

@@ -1216,7 +1216,12 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   }, [pendingLoadCount, surfaceActive, identityScope, send, attachmentErrorCount]);
   const phone = useMobileRemoteSurface() && !roomMembers;
   const layoutKey = `${surfaceActive ? 1 : 0}:${bare ? 1 : 0}:${usageReadout ? 1 : 0}:${contextBar ? 1 : 0}:${identityScope}`;
-  const oneLineOverflows = useOneLineOverflow(paletteAnchor, surfaceActive && !phone && !roomMembers && !bare, layoutKey);
+  const oneLineOverflows = useOneLineOverflow(
+    paletteAnchor,
+    !phone && !roomMembers && !bare,
+    layoutKey,
+    surfaceActive
+  );
   const card = !roomMembers && (phone || oneLineOverflows);
   const dockChromeKey = `${attachments.length}:${heldItems?.length ?? 0}:${btw.card ? 1 : 0}:${card ? 1 : 0}:${dictation.dictationState !== 'idle' ? 1 : 0}:${feedbackPending ? 1 : 0}`;
   const lastDockChromeKey = useRef(dockChromeKey);

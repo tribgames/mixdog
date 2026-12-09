@@ -1053,7 +1053,7 @@ export const ComposerIsland = memo(function ComposerIsland({
   const carriedHeightRef = useRef(carriedHeight);
   const routeSessionIdRef = useRef(routeSessionId);
   routeSessionIdRef.current = routeSessionId;
-  useIslandSlotPresence(slotRef, islandRef, heldHeightRef, routeSessionIdRef, carriedHeightRef);
+  useIslandSlotPresence(slotRef, islandRef, heldHeightRef, routeSessionIdRef, carriedHeightRef, routeSessionId);
   // Finished background work announces nothing: a flash per job would make
   // the island pop in and out.
   const visibleFlash = useIslandFlash(flash ?? null);

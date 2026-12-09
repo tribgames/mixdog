@@ -29,7 +29,9 @@ after(restore);
 
 const { createRoot } = await import('react-dom/client');
 const { ComposerRouteLabel, useRouteLabelParts } = await import('./composer-route-label.tsx');
-const { CARD_RETURN_ROOM, useOneLineOverflow, wantsCard } = await import('./composer-card-layout.ts');
+const { CARD_RETURN_ROOM, syncComposerCardLayouts, useOneLineOverflow, wantsCard } = await import(
+  './composer-card-layout.ts'
+);
 const { ComposerModelLine } = await import('./ComposerFooter.tsx');
 const { useMenuDismiss } = await import('./menu-dismiss.ts');
 const { getComposerStyle, setComposerStyle } = await import('./composer-style-preference.ts');
@@ -530,5 +532,53 @@ test('card layout: re-evaluates synchronously when a hidden panel reveals at a n
   // Hidden again, then revealed at a wide 640px width: returns to one-line synchronously without ResizeObserver.
   await act(async () => root.render(React.createElement(Bar, { width: 640, hidden: true, layoutKey: 'shown:0' })));
   await act(async () => root.render(React.createElement(Bar, { width: 640, hidden: false, layoutKey: 'shown:1' })));
+  assert.equal(host.querySelector('form').dataset.overflow, 'false');
+});
+
+test('card layout: syncComposerCardLayouts re-measures active bars synchronously without waiting for ResizeObserver', async (t) => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  let currentWidth = 640;
+  function ResizableBar() {
+    const form = React.useRef(null);
+    const overflow = useOneLineOverflow(form, true, 'steady');
+    const bindWidth = (element) => {
+      if (!element) return;
+      Object.defineProperty(element, 'clientWidth', { configurable: true, get: () => currentWidth });
+    };
+    const sized = (box) => (element) => {
+      if (element) element.getBoundingClientRect = () => ({ width: box });
+    };
+    return React.createElement(
+      React.Fragment,
+      null,
+      React.createElement('form', { ref: (el) => { form.current = el; bindWidth(el); }, 'data-overflow': String(overflow) }),
+      React.createElement(
+        'div',
+        { ref: bindWidth, className: 'composer-model-line', style: { paddingLeft: '0px', paddingRight: '0px' } },
+        React.createElement('button', { type: 'button', className: 'composer-usage-readout', 'data-full-width': '200' }),
+        React.createElement('span', { className: 'composer-route-label', ref: sized(120) }),
+        React.createElement(
+          'span',
+          { className: 'composer-model-line-controls' },
+          React.createElement('button', { type: 'button', ref: sized(180) })
+        )
+      )
+    );
+  }
+  await act(async () => root.render(React.createElement(ResizableBar)));
+  assert.equal(host.querySelector('form').dataset.overflow, 'false');
+  // Dock opens on handover commit and narrows the pane without triggering ResizeObserver yet.
+  currentWidth = 360;
+  await act(async () => syncComposerCardLayouts());
+  assert.equal(host.querySelector('form').dataset.overflow, 'true');
+  // Dock closes and widens the pane back beyond the hysteresis band.
+  currentWidth = 640;
+  await act(async () => syncComposerCardLayouts());
   assert.equal(host.querySelector('form').dataset.overflow, 'false');
 });

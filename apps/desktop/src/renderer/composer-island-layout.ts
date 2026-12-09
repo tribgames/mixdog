@@ -1,4 +1,4 @@
-import { useLayoutEffect, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type RefObject } from 'react';
 import {
   type IslandReservedSegment,
   type IslandSegmentReserves,
@@ -557,8 +557,11 @@ export function useIslandSlotPresence(
   islandRef: RefObject<HTMLDivElement | null>,
   heldHeightRef: RefObject<number>,
   sessionIdRef: RefObject<string>,
-  carriedHeightRef: RefObject<number>
+  carriedHeightRef: RefObject<number>,
+  routeSessionId?: string
 ) {
+  const syncRef = useRef<((mutated?: boolean) => void) | null>(null);
+  const mountedRouteRef = useRef(routeSessionId);
   useLayoutEffect(() => {
     const slot = slotRef.current;
     const island = islandRef.current;
@@ -769,6 +772,8 @@ export function useIslandSlotPresence(
         resize(0, share(), () => presence('closed'));
       }, ISLAND_COLLAPSE_GRACE_MS);
     };
+    syncRef.current = sync;
+    mountedRouteRef.current = sessionIdRef.current;
     sync();
     // A held mount starts its grace after the first frame.
     const frame = window.requestAnimationFrame(() => {
@@ -779,6 +784,7 @@ export function useIslandSlotPresence(
     mutation.observe(island, { subtree: true, childList: true, characterData: true, attributes: true });
     const stopObserving = observeIslandSizes(slot, island, pane, sync);
     return () => {
+      syncRef.current = null;
       window.cancelAnimationFrame(frame);
       cancelGrace();
       stopMotion();
@@ -786,4 +792,11 @@ export function useIslandSlotPresence(
       stopObserving();
     };
   }, [slotRef, islandRef, heldHeightRef, sessionIdRef, carriedHeightRef]);
+  // Synchronously settle the slot when island ownership flips (`routeSessionId`
+  // switches between '' and the session id) before parent dock-inset effects measure.
+  useLayoutEffect(() => {
+    if (mountedRouteRef.current === routeSessionId) return;
+    mountedRouteRef.current = routeSessionId;
+    syncRef.current?.(true);
+  }, [routeSessionId]);
 }

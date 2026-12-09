@@ -339,3 +339,78 @@ test('unrelated composer resize (data-card toggle) before ResizeObserver does no
     'approval entrance starts from painted slot + hidden composer height so total dock height holds'
   );
 });
+
+test('useIslandSlotPresence synchronously collapses the slot when routeSessionId clears before parent layout effects measure', async (t) => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const observations = [];
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  function IslandChild({ routeSessionId, hasPill, slotRef }) {
+    const islandRef = useRef(null);
+    const heldHeightRef = useRef(0);
+    const sessionIdRef = useRef(routeSessionId);
+    sessionIdRef.current = routeSessionId;
+    const carriedHeightRef = useRef(0);
+    useIslandSlotPresence(slotRef, islandRef, heldHeightRef, sessionIdRef, carriedHeightRef, routeSessionId);
+    return React.createElement(
+      'div',
+      {
+        className: 'composer-island-slot',
+        ref: (node) => {
+          slotRef.current = node;
+          if (node) {
+            node.getBoundingClientRect = () => ({ height: hasPill ? 46 : 0, width: 500, top: 0, left: 0, right: 500, bottom: hasPill ? 46 : 0 });
+          }
+        },
+      },
+      React.createElement(
+        'div',
+        {
+          className: 'composer-island-stage',
+          ref: (node) => {
+            if (node) Object.defineProperty(node, 'offsetHeight', { configurable: true, get: () => (hasPill ? 46 : 0) });
+          },
+        },
+        React.createElement(
+          'div',
+          { className: 'composer-island', 'data-mode': hasPill ? 'pill' : 'empty', ref: islandRef },
+          hasPill
+            ? React.createElement(
+                'div',
+                { className: 'composer-island-pill' },
+                React.createElement('button', { type: 'button', className: 'composer-island-seg' }, 'Git')
+              )
+            : null
+        )
+      )
+    );
+  }
+
+  function Parent({ routeSessionId, hasPill }) {
+    const slotRef = useRef(null);
+    React.useLayoutEffect(() => {
+      const slot = slotRef.current;
+      observations.push({
+        routeSessionId,
+        presence: slot?.getAttribute('data-presence'),
+        height: slot?.style.getPropertyValue('--island-slot-height'),
+      });
+    }, [routeSessionId]);
+    return React.createElement(IslandChild, { routeSessionId, hasPill, slotRef });
+  }
+
+  await act(async () => root.render(React.createElement(Parent, { routeSessionId: 's1', hasPill: true })));
+  assert.deepEqual(observations.at(-1), { routeSessionId: 's1', presence: 'open', height: '46px' });
+
+  await act(async () => root.render(React.createElement(Parent, { routeSessionId: '', hasPill: false })));
+  assert.deepEqual(
+    observations.at(-1),
+    { routeSessionId: '', presence: 'closed', height: '0px' },
+    'parent layout effect must observe the collapsed slot in the same commit that hides the island'
+  );
+});

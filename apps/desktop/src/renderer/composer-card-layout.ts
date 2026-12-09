@@ -44,10 +44,24 @@ function oneLineItemsWidth(form: HTMLElement, line: HTMLElement): number {
 // style, which has no line under it to measure: the form is as wide as it would be.
 const LINE_PADDING = 16;
 
+const composerCardSyncs = new Set<() => void>();
+
+/** Re-measures every active desktop composer's one-line/card fit synchronously
+ *  in the caller's layout effect (e.g. when a pane dock opens or closes in the
+ *  same commit a conversation reveals). */
+export function syncComposerCardLayouts(): void {
+  for (const sync of [...composerCardSyncs]) sync();
+}
+
 /** Whether a PC composer's one-line layout cannot show every item in full, so
  *  the card (Composer.tsx) is the layout. Measured from the items' natural
  *  widths in either layout, so the answer does not depend on the layout shown. */
-export function useOneLineOverflow(form: RefObject<HTMLElement | null>, active: boolean, layoutKey?: unknown): boolean {
+export function useOneLineOverflow(
+  form: RefObject<HTMLElement | null>,
+  active: boolean,
+  layoutKey?: unknown,
+  observe = active
+): boolean {
   const [overflow, setOverflow] = useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: overflow and layoutKey re-bind observers and re-measure synchronously on handoff/reveal
   useLayoutEffect(() => {
@@ -55,6 +69,7 @@ export function useOneLineOverflow(form: RefObject<HTMLElement | null>, active: 
       setOverflow(false);
       return undefined;
     }
+    if (!observe) return undefined;
     const element = form.current;
     if (!element) return undefined;
     const lineOf = () => {
@@ -104,6 +119,7 @@ export function useOneLineOverflow(form: RefObject<HTMLElement | null>, active: 
     };
     bindLine();
     measure();
+    composerCardSyncs.add(measure);
     const parent = element.parentElement;
     const siblings = parent
       ? new MutationObserver(() => {
@@ -114,11 +130,12 @@ export function useOneLineOverflow(form: RefObject<HTMLElement | null>, active: 
     if (siblings && parent) siblings.observe(parent, { childList: true });
     document.fonts?.addEventListener('loadingdone', measure);
     return () => {
+      composerCardSyncs.delete(measure);
       resize.disconnect();
       mutation.disconnect();
       siblings?.disconnect();
       document.fonts?.removeEventListener('loadingdone', measure);
     };
-  }, [form, active, overflow, layoutKey]);
+  }, [form, active, observe, overflow, layoutKey]);
   return active && overflow;
 }

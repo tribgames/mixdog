@@ -538,6 +538,39 @@ function movePersistentPaneHost(host: HTMLElement, target: HTMLElement, scrollOf
   }
 }
 
+function applyPersistentHostState(
+  host: HTMLElement,
+  retained: boolean,
+  preparing: boolean,
+  outgoing: boolean
+): void {
+  host.toggleAttribute('data-retained', retained);
+  host.toggleAttribute('data-preparing', preparing);
+  host.inert = retained || outgoing || preparing;
+  if (retained || preparing) host.setAttribute('aria-hidden', 'true');
+  else host.removeAttribute('aria-hidden');
+}
+
+/** First portal child so host presentation attributes (`data-retained`,
+ *  `data-preparing`, `inert`, `aria-hidden`) land before any child layout
+ *  effect measures the surface. */
+function PersistentHostAttributes({
+  host,
+  retained,
+  preparing,
+  outgoing,
+}: {
+  host: HTMLElement;
+  retained: boolean;
+  preparing: boolean;
+  outgoing: boolean;
+}) {
+  useLayoutEffect(() => {
+    applyPersistentHostState(host, retained, preparing, outgoing);
+  }, [host, retained, preparing, outgoing]);
+  return null;
+}
+
 /**
  * A fixed DOM host whose React subtree survives moving between pane slots.
  * Moving the host node keeps the terminal portal live and avoids remounting
@@ -547,6 +580,8 @@ export function PersistentPanePortal({
   targetId,
   className = '',
   retained = false,
+  preparing = false,
+  outgoing = false,
   onPointerDownCapture,
   owner = '',
   children,
@@ -561,6 +596,10 @@ export function PersistentPanePortal({
   /** Kept mounted but neither painted nor interactive (`data-retained`):
    *  its layout, scroll offsets and rows survive for an instant return. */
   retained?: boolean;
+  /** Laid out unseen (`data-preparing`) until the surface signals ready. */
+  preparing?: boolean;
+  /** Shown while the incoming surface prepares; takes no input. */
+  outgoing?: boolean;
   onPointerDownCapture?: (event: PointerEvent) => void;
   children: ReactNode;
 }) {
@@ -570,11 +609,8 @@ export function PersistentPanePortal({
     return element;
   });
   useLayoutEffect(() => {
-    host.toggleAttribute('data-retained', retained);
-    host.inert = retained;
-    if (retained) host.setAttribute('aria-hidden', 'true');
-    else host.removeAttribute('aria-hidden');
-  }, [host, retained]);
+    applyPersistentHostState(host, retained, preparing, outgoing);
+  }, [host, retained, preparing, outgoing]);
   const [attached, setAttached] = useState(false);
   const [scrollOffsets] = useState(() => new PersistentScrollOffsets());
   const settleScrollOffsets = useRef<() => void>(() => {});
@@ -660,5 +696,13 @@ export function PersistentPanePortal({
     return () => host.removeEventListener('pointerdown', onPointerDownCapture, true);
   }, [host, onPointerDownCapture]);
   useLayoutEffect(() => () => host.remove(), [host]);
-  return attached ? createPortal(children, host) : null;
+  return attached
+    ? createPortal(
+        <>
+          <PersistentHostAttributes host={host} retained={retained} preparing={preparing} outgoing={outgoing} />
+          {children}
+        </>,
+        host
+      )
+    : null;
 }

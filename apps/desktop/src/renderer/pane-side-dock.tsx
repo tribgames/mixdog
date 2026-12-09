@@ -78,12 +78,13 @@ import {
   type WorkbenchSideViewPlacement,
 } from './workbench-side-view-layout';
 import { t } from './i18n';
+import { syncComposerCardLayouts } from './composer-card-layout';
 import { syncTranscriptWidths } from './transcript-list-resize-patch';
 import { sideFileKey, type PaneSideDockFile } from './side-file-tabs';
 import { SessionRailCard } from './SessionRailCard';
 import { useSessionDiffStripHasTabs } from './use-session-diff-tabs';
 import { paneDockRailLayout } from './pane-side-dock-layout';
-import { useSessionRailWidth } from './session-rail-layout';
+import { sessionRailFit, useSessionRailWidth } from './session-rail-layout';
 
 export {
   PANE_SIDE_DOCK_DEFAULT_WIDTH,
@@ -307,6 +308,10 @@ type PaneSideDockProps = {
   sessionId?: string;
   /** The New Task draft this pane shows instead: its session panel shows as a session's does. */
   draftId?: string;
+  /** True while the pane is handing over and this dock stays frozen on the outgoing tab. */
+  handingOver?: boolean;
+  /** Incoming conversation's dock open state during hand-over so its hidden composer lays out for its future rail. */
+  incomingRail?: { sessionId: string; draftId: string; dockOpen: boolean };
   /** Hidden-mount only the focused pane's panel shell after boot. */
   prewarm?: boolean;
   onSelect(id: WorkbenchSideViewId): void;
@@ -758,6 +763,8 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
     focused,
     sessionId = '',
     draftId = '',
+    handingOver = false,
+    incomingRail,
     terminalSessionId = '',
     prewarm = false,
     onClose,
@@ -853,7 +860,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   // going to zero on close would cost as much as the unmount did.
   const shownDiffWidth = useRef(0);
   useDockCloseRequest(
-    browserShowing || terminalShowing || sessionDiffPanelShowing,
+    !handingOver && (browserShowing || terminalShowing || sessionDiffPanelShowing),
     sessionDiffPanelShowing ? (entry.view ?? '') : entry.surface,
     focused,
     onClose,
@@ -873,6 +880,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
       pendingTranscriptSync.current = true;
       return;
     }
+    syncComposerCardLayouts();
     syncTranscriptWidths({ dockInset: true });
   });
   useEffect(
@@ -880,6 +888,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
       onActiveResizeEnd(() => {
         if (!pendingTranscriptSync.current) return;
         pendingTranscriptSync.current = false;
+        syncComposerCardLayouts();
         syncTranscriptWidths({ dockInset: true });
       }),
     []
@@ -994,6 +1003,14 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
     showing: bodyShowing,
     diffView,
   });
+  const incomingRailFits = cellWidth <= 0 || sessionRailFit({ cellWidth, railPref }).width > 0;
+  const incomingRailSlot = incomingRail
+    ? {
+        sessionId: incomingRail.sessionId,
+        draftId: incomingRail.draftId,
+        covered: (incomingRail.dockOpen && !bottom) || !incomingRailFits,
+      }
+    : undefined;
   // The spacer holds the dock's row (below) or column (beside) while expanded.
   const spacerStyle = bottom ? { height: restHeight.current } : { width: restWidth.current };
   return (
@@ -1011,8 +1028,9 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
           data-overlay={overlay ? 'true' : 'false'}
           data-expanded={dockExpanded ? 'true' : 'false'}
           data-closing={closing ? 'true' : undefined}
-          // The sliding-out sheet is already closed: nothing on it is reachable.
-          inert={closing || undefined}
+          // The sliding-out sheet is already closed, and a handing-over dock is
+          // a freeze-frame of the outgoing tab: nothing on it is reachable.
+          inert={closing || handingOver || undefined}
           aria-hidden={closing || undefined}
           style={
             expandedHostStyle(dockExpanded, expandedRect) ?? (bottom && openNow ? { height: dockHeight } : undefined)
@@ -1063,6 +1081,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
           width={railWidth}
           reserve={railReserve}
           covered={railCovered}
+          incoming={incomingRailSlot}
           onFocusPane={focused ? undefined : onFocusPane}
         />
       )}

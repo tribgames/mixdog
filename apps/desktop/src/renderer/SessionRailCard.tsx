@@ -7,6 +7,7 @@ import {
   SESSION_RAIL_GAP,
   SESSION_RAIL_MAX_WIDTH,
   SESSION_RAIL_MIN_WIDTH,
+  type SessionRailIncoming,
   sessionRailFit,
   setSessionRailWidth,
   useSessionRailSlot,
@@ -55,6 +56,7 @@ export function SessionRailCard({
   width,
   reserve,
   covered = false,
+  incoming,
   onFocusPane,
 }: {
   leafId: string;
@@ -67,14 +69,28 @@ export function SessionRailCard({
   reserve: number;
   /** A dock open at the pane's side covers the panel, or the pane has no room for it (paneDockRailLayout). */
   covered?: boolean;
+  /** During a pane hand-over, the incoming conversation's future panel state. */
+  incoming?: SessionRailIncoming;
   /** Present while the pane is not the focused one: a press in the panel selects it, as a press in the dock does. */
   onFocusPane?: () => void;
 }) {
   const root = useRef<HTMLElement | null>(null);
   const [body, setBody] = useState<HTMLDivElement | null>(null);
+  const hasIncoming = Boolean(incoming);
+  const incomingSessionId = incoming?.sessionId ?? '';
+  const incomingDraftId = incoming?.draftId ?? '';
+  const incomingCovered = incoming?.covered ?? false;
   useLayoutEffect(() => {
-    publishSessionRailSlot(leafId, { element: body, sessionId, draftId, covered });
-  }, [leafId, body, sessionId, draftId, covered]);
+    publishSessionRailSlot(leafId, {
+      element: body,
+      sessionId,
+      draftId,
+      covered,
+      incoming: hasIncoming
+        ? { sessionId: incomingSessionId, draftId: incomingDraftId, covered: incomingCovered }
+        : undefined,
+    });
+  }, [leafId, body, sessionId, draftId, covered, hasIncoming, incomingSessionId, incomingDraftId, incomingCovered]);
   useLayoutEffect(() => () => publishSessionRailSlot(leafId, null), [leafId]);
   // Shown again in the commit its conversation shows its rows again (it reads the same slot): a panel laid out before
   // its rows are would clamp its scroll to the empty column.

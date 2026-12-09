@@ -87,11 +87,22 @@ export function useSessionRailWidth(): number {
 
 // ── The slot each pane's panel offers its conversation ───────────────────
 
+export type SessionRailIncoming = { sessionId: string; draftId: string; covered: boolean };
+
 /** `sessionId`: the session the pane shows, the only one the panel draws;
  *  `draftId`: the New Task draft it shows instead ('' with a session);
  *  `covered`: a dock open at the pane's side covers the panel, which keeps
- *  what is drawn in it, scrolled where it was, for when the dock closes. */
-export type SessionRailSlot = { element: HTMLElement | null; sessionId: string; draftId: string; covered?: boolean };
+ *  what is drawn in it, scrolled where it was, for when the dock closes;
+ *  `incoming`: while a pane hands over, the incoming conversation's future
+ *  panel state so it lays out its composer controls before reveal while the
+ *  pane's dock and panel stay frozen on the outgoing conversation. */
+export type SessionRailSlot = {
+  element: HTMLElement | null;
+  sessionId: string;
+  draftId: string;
+  covered?: boolean;
+  incoming?: SessionRailIncoming;
+};
 
 const CLOSED_SLOT: SessionRailSlot = { element: null, sessionId: '', draftId: '' };
 const slots = new Map<string, SessionRailSlot>();
@@ -101,11 +112,18 @@ const listeners = new Set<() => void>();
 export function publishSessionRailSlot(leafId: string, slot: SessionRailSlot | null): void {
   const current = slots.get(leafId) ?? CLOSED_SLOT;
   const next = slot ?? CLOSED_SLOT;
+  const sameIncoming =
+    (!current.incoming && !next.incoming) ||
+    (Boolean(current.incoming && next.incoming) &&
+      current.incoming?.sessionId === next.incoming?.sessionId &&
+      current.incoming?.draftId === next.incoming?.draftId &&
+      current.incoming?.covered === next.incoming?.covered);
   if (
     current.element === next.element &&
     current.sessionId === next.sessionId &&
     current.draftId === next.draftId &&
-    Boolean(current.covered) === Boolean(next.covered)
+    Boolean(current.covered) === Boolean(next.covered) &&
+    sameIncoming
   ) {
     return;
   }
@@ -159,6 +177,16 @@ export function sessionRailPlace(
   if (conversation.handOver === 'outgoing') {
     const host = conversation.onScreen ? slot.element : null;
     return { host, taken: Boolean(host) && !slot.covered };
+  }
+  if (slot.incoming) {
+    const { sessionId, draftId = '', onScreen } = conversation;
+    const matches = sessionId
+      ? sessionId === slot.incoming.sessionId
+      : Boolean(draftId) && draftId === slot.incoming.draftId;
+    if (matches) {
+      const host = conversation.handOver === 'incoming' ? null : onScreen ? slot.element : null;
+      return { host, taken: Boolean(onScreen && slot.element) && !slot.incoming.covered };
+    }
   }
   const own = sessionRailHost(slot, conversation);
   return { host: conversation.handOver === 'incoming' ? null : own, taken: Boolean(own) && !slot.covered };

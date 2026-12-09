@@ -205,22 +205,43 @@ test('the first panel: the composer keeps its controls until the panel draws its
   const observer = new MutationObserver(() => check('in a commit'));
   observer.observe(view.document.body, { childList: true, subtree: true, attributes: true });
   t.after(() => observer.disconnect());
-  act(() =>
-    view.root.render(
-      React.createElement(
-        React.Fragment,
-        null,
-        ...panes.map(({ leafId, selection }) =>
+  const { PaneHandOverContext } = await import('./session-rail-layout.ts');
+  const coldOutgoing = { leafId: 'cold-outgoing', selection: { kind: 'session', id: 's-cold-out' } };
+  const renderCold = (outgoingHandOver) =>
+    act(() =>
+      view.root.render(
+        React.createElement(
+          React.Fragment,
+          null,
+          ...panes.map(({ leafId, selection }) =>
+            React.createElement(
+              'div',
+              { key: leafId, 'data-leaf': leafId },
+              view.card(leafId, selection),
+              React.createElement('div', { 'data-conversation': '' }, view.conversation(selection, leafId))
+            )
+          ),
           React.createElement(
             'div',
-            { key: leafId, 'data-leaf': leafId },
-            view.card(leafId, selection),
-            React.createElement('div', { 'data-conversation': '' }, view.conversation(selection, leafId))
+            { key: coldOutgoing.leafId, 'data-leaf': coldOutgoing.leafId },
+            view.card(coldOutgoing.leafId, coldOutgoing.selection),
+            React.createElement(
+              PaneHandOverContext.Provider,
+              { value: outgoingHandOver },
+              React.createElement(
+                'div',
+                { 'data-conversation': '' },
+                view.conversation(coldOutgoing.selection, coldOutgoing.leafId)
+              )
+            )
           )
         )
       )
-    )
-  );
+    );
+  renderCold(null);
+  // Enter outgoing handover while SessionRail is still unloading/cold so the committed
+  // composer state has `shown: false` even though `taken` is true.
+  renderCold('outgoing');
   // The panel's module has not arrived: the panel is empty and each composer keeps what it would take.
   assert.equal(panelProject(body('cold-draft')), '');
   assert.deepEqual(
@@ -229,6 +250,7 @@ test('the first panel: the composer keeps its controls until the panel draws its
     "the draft's pickers and pill"
   );
   assert.equal(controls(composer('cold-session')).modelControls, true, "the session's model pill");
+  assert.equal(controls(composer('cold-outgoing')).modelControls, true, 'cold outgoing composer keeps controls');
   check('before the panel loads');
   await import('./SessionRail.tsx');
   await view.settle();
@@ -240,6 +262,16 @@ test('the first panel: the composer keeps its controls until the panel draws its
     'then the composer is bare'
   );
   assert.deepEqual(controls(composer('cold-session')), { contextBar: false, modelControls: false });
+  assert.equal(
+    controls(composer('cold-outgoing')).modelControls,
+    true,
+    'resolving the cold rail module mid-handover must not strip controls from the visible outgoing composer'
+  );
+  assert.equal(
+    body('cold-outgoing').inert,
+    true,
+    'outgoing session rail host is inert while handover holds'
+  );
   check('after the panel loads');
   assert.deepEqual(lapses, [], 'no frame without the controls in either the composer or the panel');
   await act(async () => view.root.render(null));
@@ -564,6 +596,293 @@ test('rail session handover aligns sessionId and reviewSessionId when sessionAdd
     requestedContextSessions,
     ['s-next'],
     'ContextSection queries only the aligned incoming session and never the lagged outgoing session'
+  );
+  await act(async () => view.root.render(null));
+});
+
+test('outgoing handover freezes composer controls when the incoming tab uncovers or covers the session rail', async (t) => {
+  const view = await setup(t);
+  await import('./SessionRail.tsx');
+  const { PaneHandOverContext } = await import('./session-rail-layout.ts');
+  const { SessionRailCard } = await import('./SessionRailCard.tsx');
+  const sOut = { kind: 'session', id: 's-out' };
+  const sIn = { kind: 'session', id: 's-in' };
+  const render = async ({ covered, handOver }) => {
+    await act(async () =>
+      view.root.render(
+        React.createElement(
+          'div',
+          { 'data-leaf': 'freeze' },
+          React.createElement(SessionRailCard, {
+            leafId: 'freeze',
+            sessionId: handOver === 'outgoing' ? sIn.id : sOut.id,
+            draftId: '',
+            width: 400,
+            reserve: 0,
+            covered,
+          }),
+          React.createElement(
+            PaneHandOverContext.Provider,
+            { value: handOver },
+            React.createElement('div', { 'data-conversation': 'out' }, view.conversation(sOut, 'freeze'))
+          )
+        )
+      )
+    );
+    await view.settle();
+  };
+  await render({ covered: true, handOver: null });
+  const composer = () => view.document.querySelector('[data-conversation="out"]');
+  assert.equal(
+    controls(composer()).modelControls,
+    true,
+    'covered panel leaves the composer with its own model controls'
+  );
+  // Incoming tab has its side dock closed (covered flips false): outgoing freeze-frame keeps its own controls
+  // while the newly uncovered panel still shows its rows instead of going blank.
+  await render({ covered: false, handOver: 'outgoing' });
+  assert.equal(
+    controls(composer()).modelControls,
+    true,
+    'outgoing composer must stay frozen instead of stripping model controls mid-handover'
+  );
+  const body = () => view.document.querySelector('[data-leaf="freeze"] .session-rail-body');
+  assert.equal(
+    panelProject(body()),
+    'session s-out',
+    'uncovered session panel stays populated during outgoing handover'
+  );
+  assert.equal(body().inert, true, 'outgoing session panel host is inert so old rows cannot fire actions');
+  // Reverse direction: settled with uncovered rail (composer bare), then incoming tab opens dock (covered=true).
+  await render({ covered: false, handOver: null });
+  assert.equal(controls(composer()).modelControls, false, 'uncovered panel takes the composer controls');
+  assert.equal(body().inert, false, 'settled session panel host is interactive again');
+  await render({ covered: true, handOver: 'outgoing' });
+  assert.equal(
+    controls(composer()).modelControls,
+    false,
+    'outgoing composer stays bare instead of expanding controls mid-handover when incoming tab covers the panel'
+  );
+  await act(async () => view.root.render(null));
+});
+
+test('PaneWorkspace keeps right and bottom side docks frozen on the outgoing session during handover', async (t) => {
+  const view = await setup(t);
+  const [
+    { PaneWorkspace },
+    { createPaneLeaf },
+    { usePanePresentation },
+    { useSurfaceActive },
+    { PaneHandOverContext, sessionRailPlace, useSessionRailSlot },
+    { renderPaneSideDockView },
+    { setSidePanelPosition },
+  ] = await Promise.all([
+    import('./PaneWorkspace.tsx'),
+    import('./pane-layout.ts'),
+    import('./pane-presentation.ts'),
+    import('./surface-activity.ts'),
+    import('./session-rail-layout.ts'),
+    import('./app-shell-side-dock.tsx'),
+    import('./side-panel-preferences.ts'),
+  ]);
+  t.after(() => setSidePanelPosition('right'));
+
+  const sClosed = { kind: 'session', id: 's-closed', title: 'Closed' };
+  const sOpen = { kind: 'session', id: 's-open', title: 'Open' };
+  const Icon = () => React.createElement('span');
+  const context = {
+    paneWorkspace: { focusLeaf() {} },
+    paneSideDocks: { entryFor: () => ({ open: false, view: null, surface: '', diff: null }) },
+    sessionSurfaces: {
+      sessionSideSurfaces: new Map(),
+      sessionDiffs: new Map(),
+      sessionPanelViews: new Map([['s-open', 'source-control']]),
+      sessionSurfaceSources: new Map(),
+      panelViewFronts: new Set(['s-open']),
+      browserSurfaces: { registerSlot() {}, unregisterSlot() {}, refresh() {} },
+      terminalSurfaces: { prewarm() {}, registerSlot() {}, unregisterSlot() {}, refresh() {} },
+    },
+    workbenchSideLayout: { layout: { left: [], right: [['source-control']] } },
+    sideViewDescriptors: new Map([['source-control', { id: 'source-control', label: 'Source Control', icon: Icon }]]),
+    dockBodyWarm: false,
+    closePaneRightRegion() {},
+    selectWorkbenchSideView() {},
+    moveWorkbenchSideGroup() {},
+    moveWorkbenchSideView() {},
+    openFileTab() {},
+    sideFileGuard: { closeSideFile() {}, closeSideFileTab() {}, openFileInSideDock() {} },
+    renderFileProblems: () => null,
+    handleFileDirty() {},
+    registerEditorSaveHandle() {},
+    paneProjectPathFor: () => '',
+    renderRightView: () => null,
+  };
+
+  for (const placement of ['right', 'bottom']) {
+    setSidePanelPosition(placement);
+    const presentations = new Map();
+    const places = new Map();
+    const renderLog = [];
+    function Conversation({ id, leafId }) {
+      presentations.set(id, usePanePresentation());
+      const handOver = React.useContext(PaneHandOverContext);
+      const place = sessionRailPlace(useSessionRailSlot(leafId), {
+        sessionId: id,
+        onScreen: useSurfaceActive(),
+        handOver,
+      });
+      places.set(id, place);
+      renderLog.push(`${id}:${handOver}:${place.taken}`);
+      return React.createElement('div', { 'data-session': id, 'data-taken': String(place.taken) });
+    }
+    const noop = () => {};
+    const renderActiveTab = async (active) => {
+      const leaf = { ...createPaneLeaf(active, 'p-dock'), tabs: [sClosed, sOpen] };
+      await act(async () =>
+        view.root.render(
+          React.createElement(PaneWorkspace, {
+            workspace: {
+              layout: leaf,
+              leaves: [leaf],
+              restoredFromStorage: true,
+              focusedLeaf: leaf,
+              focusedLeafId: leaf.id,
+              focusLeaf: noop,
+              activateTab: noop,
+              setRatio: noop,
+            },
+            renderActive: () => null,
+            renderSideDock: (shown, focused, presented) => renderPaneSideDockView(shown, focused, context, presented),
+            renderConversation: (selection, _focused, _focusPane, leafId) =>
+              React.createElement(Conversation, { id: selection.id, leafId }),
+            onFocusSelection: noop,
+          })
+        )
+      );
+    };
+    const dock = () => view.document.querySelector('.pane-side-dock');
+
+    // Start settled on sClosed (dock closed).
+    await renderActiveTab(sClosed);
+    await act(async () => presentations.get('s-closed').ready());
+    assert.equal(dock().dataset.open, 'false', `${placement}: settled on s-closed keeps dock closed`);
+    assert.equal(dock().dataset.placement, placement);
+    assert.equal(dock().hasAttribute('inert'), false);
+
+    // Switch to sOpen: while sOpen is preparing, dock stays closed and inert on sClosed.
+    await renderActiveTab(sOpen);
+    assert.equal(
+      dock().dataset.open,
+      'false',
+      `${placement}: dock stays closed on outgoing s-closed while s-open prepares`
+    );
+    assert.equal(dock().hasAttribute('inert'), true, `${placement}: dock is inert during handover`);
+    if (placement === 'right') {
+      assert.equal(
+        places.get('s-open').taken,
+        false,
+        'right placement: preparing s-open lays out with rail covered (taken=false)'
+      );
+    } else {
+      assert.equal(
+        places.get('s-open').taken,
+        true,
+        'bottom placement: preparing s-open lays out with rail uncovered (taken=true)'
+      );
+    }
+
+    // Complete handover: dock opens atomically with sOpen, and bottom mode never flips taken=false mid-commit.
+    renderLog.length = 0;
+    await act(async () => presentations.get('s-open').ready());
+    assert.equal(dock().dataset.open, 'true', `${placement}: dock opens on handover commit`);
+    assert.equal(dock().hasAttribute('inert'), false, `${placement}: dock is interactive again after handover`);
+    if (placement === 'bottom') {
+      assert.equal(
+        renderLog.includes('s-open:null:false'),
+        false,
+        'bottom placement: presenting s-open must not emit a transient taken=false render pass'
+      );
+    }
+
+    // Reverse: sOpen (dock open) -> sClosed (dock closed) keeps dock open while sClosed prepares.
+    await renderActiveTab(sClosed);
+    assert.equal(
+      dock().dataset.open,
+      'true',
+      `${placement}: dock stays open on outgoing s-open while s-closed prepares`
+    );
+    assert.equal(dock().hasAttribute('inert'), true, `${placement}: dock is inert during reverse handover`);
+    assert.equal(
+      places.get('s-closed').taken,
+      true,
+      `${placement}: preparing s-closed lays out with rail uncovered (taken=true)`
+    );
+
+    renderLog.length = 0;
+    await act(async () => presentations.get('s-closed').ready());
+    assert.equal(dock().dataset.open, 'false', `${placement}: dock closes on reverse handover commit`);
+    assert.equal(dock().hasAttribute('inert'), false);
+    assert.equal(
+      renderLog.includes('s-closed:null:false'),
+      false,
+      `${placement}: presenting s-closed must not emit a transient taken=false render pass`
+    );
+
+    await act(async () => view.root.render(null));
+  }
+
+  // File -> session handover must not freeze the dock on the file tab (which lacks a SessionRailCard),
+  // so the incoming session lays out with taken=true while preparing and on presentation.
+  setSidePanelPosition('bottom');
+  const fileTab = { kind: 'file', project: '/p', rel: 'a.ts', title: 'a.ts' };
+  const filePresentations = new Map();
+  const filePlaces = new Map();
+  function FileSwitchConversation({ id, leafId }) {
+    filePresentations.set(id, usePanePresentation());
+    const place = sessionRailPlace(useSessionRailSlot(leafId), {
+      sessionId: id,
+      onScreen: useSurfaceActive(),
+      handOver: React.useContext(PaneHandOverContext),
+    });
+    filePlaces.set(id, place);
+    return React.createElement('div', { 'data-session': id, 'data-taken': String(place.taken) });
+  }
+  const renderFilePane = async (active) => {
+    const leaf = { ...createPaneLeaf(active, 'p-file'), tabs: [fileTab, sClosed] };
+    await act(async () =>
+      view.root.render(
+        React.createElement(PaneWorkspace, {
+          workspace: {
+            layout: leaf,
+            leaves: [leaf],
+            restoredFromStorage: true,
+            focusedLeaf: leaf,
+            focusedLeafId: leaf.id,
+            focusLeaf() {},
+            activateTab() {},
+            setRatio() {},
+          },
+          renderActive: () => React.createElement('div', { className: 'file-view' }),
+          renderSideDock: (shown, focused, presented) => renderPaneSideDockView(shown, focused, context, presented),
+          renderConversation: (selection, _focused, _focusPane, leafId) =>
+            React.createElement(FileSwitchConversation, { id: selection.id, leafId }),
+          onFocusSelection() {},
+        })
+      )
+    );
+  };
+  await renderFilePane(fileTab);
+  await renderFilePane(sClosed);
+  assert.equal(
+    filePlaces.get('s-closed').taken,
+    true,
+    'file -> session handover lays out incoming session with taken=true while preparing'
+  );
+  await act(async () => filePresentations.get('s-closed').ready());
+  assert.equal(
+    filePlaces.get('s-closed').taken,
+    true,
+    'file -> session handover keeps taken=true immediately on presentation'
   );
   await act(async () => view.root.render(null));
 });

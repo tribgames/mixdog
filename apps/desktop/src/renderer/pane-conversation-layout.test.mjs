@@ -290,3 +290,65 @@ test('a newly opened Studio mounts its gallery and composer in the tab-switch co
     restore();
   }
 });
+
+test('PersistentPanePortal applies data-retained, data-preparing, and inert before child layout effects measure', async () => {
+  const { restore } = installTestDom(null, {
+    html: '<!doctype html><html><body><div id="pane-target"></div><div id="root"></div></body></html>',
+    expose: ['navigator', 'Element', 'HTMLElement'],
+  });
+  const { PersistentPanePortal } = await import('./PaneSurfaceGate.tsx');
+  const observed = [];
+  function ChildProbe({ phase }) {
+    const ref = React.useRef(null);
+    useLayoutEffect(() => {
+      const host = ref.current?.closest('.persistent-pane-surface');
+      observed.push({
+        phase,
+        retained: host?.hasAttribute('data-retained'),
+        preparing: host?.hasAttribute('data-preparing'),
+        inert: host?.inert,
+        ariaHidden: host?.getAttribute('aria-hidden'),
+      });
+    }, [phase]);
+    return React.createElement('div', { ref }, phase);
+  }
+
+  const root = createRoot(document.getElementById('root'));
+  try {
+    await act(async () =>
+      root.render(
+        React.createElement(
+          PersistentPanePortal,
+          { targetId: 'pane-target', owner: 'o1', retained: true, preparing: false, outgoing: false },
+          React.createElement(ChildProbe, { phase: 'retained' })
+        )
+      )
+    );
+    await act(async () =>
+      root.render(
+        React.createElement(
+          PersistentPanePortal,
+          { targetId: 'pane-target', owner: 'o1', retained: false, preparing: true, outgoing: false },
+          React.createElement(ChildProbe, { phase: 'preparing' })
+        )
+      )
+    );
+    await act(async () =>
+      root.render(
+        React.createElement(
+          PersistentPanePortal,
+          { targetId: 'pane-target', owner: 'o1', retained: false, preparing: false, outgoing: true },
+          React.createElement(ChildProbe, { phase: 'outgoing' })
+        )
+      )
+    );
+    assert.deepEqual(observed, [
+      { phase: 'retained', retained: true, preparing: false, inert: true, ariaHidden: 'true' },
+      { phase: 'preparing', retained: false, preparing: true, inert: true, ariaHidden: 'true' },
+      { phase: 'outgoing', retained: false, preparing: false, inert: true, ariaHidden: null },
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+    restore();
+  }
+});

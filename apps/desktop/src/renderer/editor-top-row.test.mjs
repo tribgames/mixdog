@@ -83,7 +83,7 @@ test('the main footer is the shared status row, fed by the same chrome, last row
   assert.match(editor, /createPortal\(footer, footerSlot\)/);
   const workspace = await readSource('./PaneWorkspace.tsx');
   assert.ok(workspace.indexOf('renderProblems?.(leaf, focused)') < workspace.indexOf('pane-footer-slot'));
-  assert.ok(workspace.indexOf('pane-footer-slot') < workspace.indexOf('renderSideDock?.(leaf, focused)'));
+  assert.ok(workspace.indexOf('pane-footer-slot') < workspace.indexOf('renderSideDock?.(leaf, focused,'));
   const { SideFileStatusRow, sideFileHasFooter } = await import('./side-file-status-row.tsx');
   const chrome = {
     editable: true,

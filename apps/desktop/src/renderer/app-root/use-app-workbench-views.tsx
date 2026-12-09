@@ -558,7 +558,7 @@ export function useAppWorkbenchViews({
   usePrefetchActiveBotProfile(focusedPaneForDockPrewarm);
   const dockSessionIds = agentPanelSessionIds(paneWorkspace.leaves, sessionPaneSurfaces);
 
-  const renderPaneSideDock = (leaf: PaneLeaf, focused: boolean) =>
+  const renderPaneSideDock = (leaf: PaneLeaf, focused: boolean, presentedLeaf?: PaneLeaf) =>
     renderPaneSideDockView(leaf, focused, {
       paneWorkspace,
       paneSideDocks,
@@ -592,7 +592,7 @@ export function useAppWorkbenchViews({
         sessions.find((session) => session?.id === sessionId)?.workspace?.cwd || null,
       renderRightView: (id, active, titleDragProps, pane) =>
         renderWorkbenchSideView('right', id, active, titleDragProps, pane),
-    });
+    }, presentedLeaf);
 
   const renderPaneProblems = (leaf: PaneLeaf) =>
     renderPaneProblemsView(leaf, {

@@ -129,11 +129,18 @@ function paneRailDraftId(active: ReturnType<typeof paneActiveSelection>): string
   return undefined;
 }
 
-export function renderPaneSideDockView(leaf: PaneLeaf, focused: boolean, context: PaneDockContext): React.ReactNode {
-  const active = paneActiveSelection(leaf);
+export function renderPaneSideDockView(
+  leaf: PaneLeaf,
+  focused: boolean,
+  context: PaneDockContext,
+  presentedLeaf?: PaneLeaf
+): React.ReactNode {
+  const handingOver = Boolean(presentedLeaf && presentedLeaf !== leaf);
+  const dockLeaf = handingOver && presentedLeaf ? presentedLeaf : leaf;
+  const active = paneActiveSelection(dockLeaf);
   const sessionId = active?.kind === 'session' ? active.id : '';
   const groups = paneRightGroupsFor(context.workbenchSideLayout.layout.right, sessionId);
-  const entry = sessionDockEntry(leaf, sessionId, context.paneSideDocks, context.sessionSurfaces, groups);
+  const entry = sessionDockEntry(dockLeaf, sessionId, context.paneSideDocks, context.sessionSurfaces, groups);
   // What this tab's own session opened, never the pane entry another tab of the pane may have written.
   const changesView =
     sessionPanelViewIn(groups, context.sessionSurfaces.sessionPanelViews.get(sessionId)) === 'session-diff';
@@ -143,10 +150,26 @@ export function renderPaneSideDockView(leaf: PaneLeaf, focused: boolean, context
   // page shows in this session's own browser as a borrowed tab.
   const surfaceSession = (surface: 'terminal') =>
     sessionSurfaceSessionFor(context.sessionSurfaces.sessionSurfaceSources, sessionId, surface);
-  const projectPath = context.paneProjectPathFor(leaf);
+  const projectPath = context.paneProjectPathFor(dockLeaf);
   // The Files tree reopens on the folder it last revealed in this
   // Project, else on the Project root.
   const filesRel = entry.folder?.project === projectPath ? entry.folder.rel : '';
+  const incomingActive = handingOver ? paneActiveSelection(leaf) : null;
+  const incomingSessionId = incomingActive?.kind === 'session' ? incomingActive.id : '';
+  const incomingDraftId = paneRailDraftId(incomingActive) ?? '';
+  const incomingGroups = incomingActive
+    ? paneRightGroupsFor(context.workbenchSideLayout.layout.right, incomingSessionId)
+    : [];
+  const incomingDockOpen =
+    Boolean(incomingActive) &&
+    incomingGroups.length > 0 &&
+    paneDockOpenNow(
+      sessionDockEntry(leaf, incomingSessionId, context.paneSideDocks, context.sessionSurfaces, incomingGroups)
+    );
+  const incomingRail =
+    incomingSessionId || incomingDraftId
+      ? { sessionId: incomingSessionId, draftId: incomingDraftId, dockOpen: incomingDockOpen }
+      : undefined;
 
   return (
     <SessionToggleDescriptors
@@ -161,6 +184,8 @@ export function renderPaneSideDockView(leaf: PaneLeaf, focused: boolean, context
           entry={entry}
           sessionId={sessionId}
           draftId={paneRailDraftId(active)}
+          handingOver={handingOver}
+          incomingRail={incomingRail}
           terminalSessionId={surfaceSession('terminal')}
           sessionBound={Boolean(sessionId)}
           changesTab={changesView}
