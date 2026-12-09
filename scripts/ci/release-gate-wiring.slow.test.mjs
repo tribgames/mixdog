@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 
 import { parse } from 'yaml'; // throws on duplicate mapping keys
 import { PROTOCOL_CLIENT_TEST_PATH } from './node-shards.mjs';
@@ -961,6 +961,10 @@ test('release-gate.yml: the Postgres-backed tests run from the core-build archiv
     nextest,
     /\[\[profile\.default\.overrides\]\]\nfilter = '''package\(mixdog-app-server-daemon\)[\s\S]*\^ssh_origin_tests::[\s\S]*terminate-after = 6/
   );
+  // priority-50 ordering override starts isolated_workers early without adding it to a serial test-group
+  const priority50 = nextest.match(/\[\[profile\.default\.overrides\]\]\nfilter = '''([\s\S]*?)'''\npriority = 50/);
+  assert.ok(priority50, 'nextest.toml has the priority = 50 override');
+  assert.match(priority50[1], /package\(mixdog-core-session\) & test\(\/\^session::isolated_workers::tests::\/\)/);
 });
 
 test('release-gate.yml: complete fails any job its own `if` selected that did not succeed, for every job of the graph', () => {
@@ -2038,6 +2042,131 @@ exit 0`
   assert.match(source, /if code == 101 \{/);
 });
 
+test('.github/actions/rustc-threads shares one wrapper path across self-hosted Windows runners, publishes atomically, and preserves hosted/Unix paths', async () => {
+  const action = parse(read('.github/actions/rustc-threads/action.yml'));
+  const dir = mkdtempSync(join(tmpdir(), 'rustc-threads-action-'));
+  const slash = (p) => p.replaceAll('\\', '/');
+  try {
+    const bin = join(dir, 'bin');
+    const workspace = join(dir, 'ws');
+    const buildRoot = join(dir, 'build-root');
+    const runnerTemp = join(dir, 'runner-temp');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(workspace, 'scripts/ci'), { recursive: true });
+    mkdirSync(buildRoot, { recursive: true });
+    mkdirSync(runnerTemp, { recursive: true });
+    writeFileSync(join(workspace, 'scripts/ci/rustc-threads.rs'), 'fn main() {}\n');
+    const compileLog = join(dir, 'compiles.log');
+    writeFileSync(
+      join(bin, 'rustc'),
+      [
+        '#!/bin/sh',
+        'set -eu',
+        'if [ "${1:-}" = "--version" ]; then',
+        '  printf "%s\\n" "$FAKE_RUSTC_VERSION"',
+        '  exit 0',
+        'fi',
+        'out=""',
+        'while [ $# -gt 0 ]; do',
+        '  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi',
+        '  shift',
+        'done',
+        'printf "compile:%s\\n" "$RUNNER_NAME" >> "$COMPILE_LOG"',
+        'printf "#!/bin/sh\\necho wrapped-%s\\n" "$FAKE_RUSTC_VERSION" > "$out"',
+        'chmod +x "$out"',
+      ].join('\n'),
+      { mode: 0o755 }
+    );
+    if (process.platform !== 'win32') {
+      writeFileSync(join(bin, 'cygpath'), '#!/bin/sh\nshift\nprintf "%s\\n" "$1"\n', { mode: 0o755 });
+    }
+    const scriptPath = join(dir, 'action.sh');
+    writeFileSync(scriptPath, action.runs.steps[0].run);
+
+    const runAction = (extraEnv) =>
+      new Promise((resolve, reject) => {
+        const envFile = join(dir, `env-${Math.random().toString(36).slice(2)}`);
+        writeFileSync(envFile, '');
+        const child = spawn(bashPath(), [slash(scriptPath)], {
+          cwd: dir,
+          env: {
+            ...process.env,
+            PATH: `${bin}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`,
+            GITHUB_WORKSPACE: slash(workspace),
+            GITHUB_ENV: slash(envFile),
+            RUNNER_TEMP: slash(runnerTemp),
+            COMPILE_LOG: slash(compileLog),
+            FAKE_RUSTC_VERSION: 'rustc 1.99.1 (abc)',
+            ...extraEnv,
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stderr = '';
+        child.stderr.on('data', (chunk) => {
+          stderr += chunk;
+        });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          if (code !== 0) return reject(new Error(`action exited ${code}: ${stderr}`));
+          const lines = readFileSync(envFile, 'utf8').trim().split(/\r?\n/);
+          const match = lines.find((line) => line.startsWith('RUSTC_WORKSPACE_WRAPPER='));
+          resolve(match ? match.slice('RUSTC_WORKSPACE_WRAPPER='.length) : '');
+        });
+      });
+
+    // Two self-hosted Windows runners starting together get the identical wrapper path and publish safely
+    const [pc1, pc2] = await Promise.all([
+      runAction({ RUNNER_OS: 'Windows', RUNNER_NAME: 'mixdog-pc', MIXDOG_BUILD_ROOT: slash(buildRoot) }),
+      runAction({ RUNNER_OS: 'Windows', RUNNER_NAME: 'mixdog-pc2', MIXDOG_BUILD_ROOT: slash(buildRoot) }),
+    ]);
+    assert.equal(pc1, pc2, 'both Windows self-hosted runners export the exact same RUSTC_WORKSPACE_WRAPPER path');
+    assert.doesNotMatch(pc1, /mixdog-pc/, 'wrapper path is not keyed by RUNNER_NAME');
+    assert.match(pc1, /\/rustc-threads\/[0-9a-f]{16}\/rustc-threads\.exe$/);
+    assert.equal(readFileSync(pc1, 'utf8'), '#!/bin/sh\necho wrapped-rustc 1.99.1 (abc)\n');
+    const wrapperDir = dirname(pc1);
+    assert.deepEqual(readdirSync(wrapperDir), ['rustc-threads.exe'], 'no leftover temp directory after publish');
+
+    // A subsequent run on the same toolchain+source reuses the published wrapper without recompiling
+    const compilesBeforeReuse = readFileSync(compileLog, 'utf8').trim().split(/\r?\n/).length;
+    const pc2Again = await runAction({
+      RUNNER_OS: 'Windows',
+      RUNNER_NAME: 'mixdog-pc2',
+      MIXDOG_BUILD_ROOT: slash(buildRoot),
+    });
+    assert.equal(pc2Again, pc1);
+    assert.equal(readFileSync(compileLog, 'utf8').trim().split(/\r?\n/).length, compilesBeforeReuse);
+
+    // A toolchain change gets a distinct key directory without touching the previous wrapper
+    const nextToolchain = await runAction({
+      RUNNER_OS: 'Windows',
+      RUNNER_NAME: 'mixdog-pc',
+      MIXDOG_BUILD_ROOT: slash(buildRoot),
+      FAKE_RUSTC_VERSION: 'rustc 1.99.2 (def)',
+    });
+    assert.notEqual(nextToolchain, pc1);
+    assert.equal(readFileSync(pc1, 'utf8'), '#!/bin/sh\necho wrapped-rustc 1.99.1 (abc)\n');
+    assert.equal(readFileSync(nextToolchain, 'utf8'), '#!/bin/sh\necho wrapped-rustc 1.99.2 (def)\n');
+
+    // Hosted Windows (no MIXDOG_BUILD_ROOT) and Linux/macOS keep using RUNNER_TEMP
+    const hostedWin = await runAction({ RUNNER_OS: 'Windows', RUNNER_NAME: 'GitHub Actions 1', MIXDOG_BUILD_ROOT: '' });
+    assert.equal(hostedWin, `${slash(runnerTemp)}/rustc-threads.exe`);
+    const linux = await runAction({
+      RUNNER_OS: 'Linux',
+      RUNNER_NAME: 'mixdog-pc-linux',
+      MIXDOG_BUILD_ROOT: slash(buildRoot),
+    });
+    assert.equal(linux, `${slash(runnerTemp)}/rustc-threads`);
+    const macos = await runAction({
+      RUNNER_OS: 'macOS',
+      RUNNER_NAME: 'mixdog-m4-build',
+      MIXDOG_BUILD_ROOT: slash(buildRoot),
+    });
+    assert.equal(macos, `${slash(runnerTemp)}/rustc-threads`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('release-gate.yml: a push is a full run, and a pull request selects a rename by both of its paths', () => {
   const paths = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths');
   assert.deepEqual(gate.jobs.changes.permissions, { contents: 'read', actions: 'read' });
@@ -2366,6 +2495,10 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
       'release-gate.yml#mixdogd-windows',
       stepsOf(gate.jobs['mixdogd-windows']).find((s) => /\.build-stamp/.test(s.run ?? '')),
     ],
+    [
+      'release-gate.yml#core-tests-windows',
+      stepsOf(gate.jobs['core-tests-windows']).find((s) => /\.build-stamp/.test(s.run ?? '')),
+    ],
     ['release-gate.yml#core-lint', stepsOf(gate.jobs['core-lint']).find((s) => /\.build-stamp/.test(s.run ?? ''))],
   ]) {
     assert.ok(step, `${label} has a .build-stamp step`);
@@ -2376,6 +2509,20 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
     );
     assert.match(step.run, /rustc\b.*--version/, `${label} stamp tracks compiler version`);
   }
+  // Both Windows self-hosted kept target dirs share the same stamp epoch so their third-party rlibs align once
+  for (const jobName of ['mixdogd-windows', 'core-tests-windows']) {
+    const step = stepsOf(gate.jobs[jobName]).find((s) => /\.build-stamp/.test(s.run ?? ''));
+    assert.match(step.run, /stamp="\$\(rustc --version\)\|shared-wrapper-v1"/, `${jobName} uses shared-wrapper-v1 stamp`);
+  }
+  const lintCapStep = stepsOf(gate.jobs['core-lint']).find(
+    (s) => s.name === 'Cap parallel compile jobs on self-hosted runners'
+  );
+  assert.ok(lintCapStep, 'core-lint caps self-hosted compile jobs');
+  assert.equal(lintCapStep.if, "runner.environment == 'self-hosted'");
+  assert.match(
+    lintCapStep.run,
+    /if \[\[ "\$\{\{ matrix\.os \}\}" == macos \]\]; then\s+echo "CARGO_BUILD_JOBS=3" >> "\$GITHUB_ENV"\s+else\s+echo "CARGO_BUILD_JOBS=8" >> "\$GITHUB_ENV"\s+fi/
+  );
   const lintTargetStep = stepsOf(gate.jobs['core-lint']).find((s) => /CARGO_TARGET_DIR=/.test(s.run ?? ''));
   assert.ok(lintTargetStep, 'core-lint keeps its target folder outside the checkout on self-hosted runners');
   assert.equal(lintTargetStep.if, "runner.environment == 'self-hosted'");

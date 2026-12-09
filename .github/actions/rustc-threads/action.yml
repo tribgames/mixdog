@@ -14,14 +14,21 @@ runs:
         if [[ "$RUNNER_OS" == Windows ]]; then exe=.exe; fi
         src="$GITHUB_WORKSPACE/scripts/ci/rustc-threads.rs"
         if [[ "$RUNNER_OS" == Windows && -n "${MIXDOG_BUILD_ROOT:-}" ]]; then
-          runner_id=$(printf '%s' "${RUNNER_NAME:-runner}" | tr -cs 'A-Za-z0-9._-' '-')
-          wrapper_dir="$(cygpath -m "$MIXDOG_BUILD_ROOT/rustc-threads/$runner_id")"
+          # Cargo hashes RUSTC_WORKSPACE_WRAPPER into every workspace member's -C metadata/-C extra-filename, so every
+          # self-hosted Windows runner must share the exact same wrapper path. Key by toolchain + source hash and publish
+          # via a private temp file + atomic hardlink so concurrent jobs never tear or race on a running .exe.
+          src_hash="$(sha256sum < "$src" | awk '{print $1}')"
+          key="$(printf '%s|%s' "$(rustc --version)" "$src_hash" | sha256sum | awk '{print $1}' | cut -c1-16)"
+          wrapper_dir="$(cygpath -m "$MIXDOG_BUILD_ROOT/rustc-threads/$key")"
           mkdir -p "$wrapper_dir"
           wrapper="$wrapper_dir/rustc-threads$exe"
-          stamp="$(rustc --version)|$(sha256sum "$src" | awk '{print $1}')"
-          if [[ ! -x "$wrapper" || "$(cat "$wrapper_dir/.stamp" 2>/dev/null)" != "$stamp" ]]; then
-            rustc --edition 2021 -O "$src" -o "$wrapper"
-            printf '%s' "$stamp" > "$wrapper_dir/.stamp"
+          if [[ ! -x "$wrapper" ]]; then
+            tmp_dir="$(mktemp -d "$wrapper_dir/.tmp.XXXXXXXX")"
+            trap 'rm -rf "$tmp_dir"' EXIT
+            rustc --edition 2021 -O "$src" -o "$tmp_dir/rustc-threads$exe"
+            ln "$tmp_dir/rustc-threads$exe" "$wrapper" || test -x "$wrapper"
+            rm -rf "$tmp_dir"
+            trap - EXIT
           fi
         else
           wrapper="$RUNNER_TEMP/rustc-threads$exe"

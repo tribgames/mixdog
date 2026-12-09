@@ -222,6 +222,7 @@ filter = '''
     (package(mixdog-xlsx-formula) & binary(=features))
   | (package(mixdog-exthost-worker) & binary(=it) & test(/^office_run::/))
   | (package(mixdog-core-session) & test(/^session::agent_registry::tests::a_status_signal_/))
+  | (package(mixdog-core-session) & test(/^session::isolated_workers::tests::/))
   | (package(mixdog-store) & test(/^store_tests::/))
   | (package(mixdog-tools) & test(/^code_graph::/))
   | (package(mixdog-remote) & test(/^webrtc::turn_tests::/))

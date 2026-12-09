@@ -2720,11 +2720,12 @@ jobs:
           kept="${MIXDOG_BUILD_ROOT:-$HOME}/mixdog-dev-daemon-build/target-${{ matrix.os }}"
           if [ "$RUNNER_OS" = Windows ]; then kept=$(cygpath -m "$kept"); fi
           echo "CARGO_TARGET_DIR=$kept" >> "$GITHUB_ENV"
-      # Same stamp as core-build-steps, emptying a kept build folder only when the compiler changes.
+      # Same stamp as core-tests-windows, emptying a kept build folder only when the compiler or shared-wrapper epoch changes
+      # so both Windows runners hold identical third-party rlibs for the wrapper cache.
       - name: Empty the kept build folder when the compiler changed (the project's own machine)
         if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
         run: |
-          stamp="$(rustc --version)"
+          stamp="$(rustc --version)|shared-wrapper-v1"
           if [[ -d "$CARGO_TARGET_DIR" && "$(cat "$CARGO_TARGET_DIR/.build-stamp" 2>/dev/null)" != "$stamp" ]]; then rm -rf "$CARGO_TARGET_DIR"; fi
           mkdir -p "$CARGO_TARGET_DIR"
           printf '%s' "$stamp" > "$CARGO_TARGET_DIR/.build-stamp"
@@ -3084,7 +3085,7 @@ jobs:
             core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
             mixdogd-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       - uses: ./.github/actions/install-nextest
-      # Empty the kept build folder only when the compiler changed: cargo already rebuilds whatever Cargo.lock changed.
+      # Empty the kept build folder only when the compiler or shared-wrapper epoch changed: cargo already rebuilds whatever Cargo.lock changed.
       - name: Empty the kept build folder when the compiler changed (the project's own machine)
         if: runner.environment == 'self-hosted'
         run: |
@@ -3093,7 +3094,7 @@ jobs:
           else
             target_dir="native/core/target"
           fi
-          stamp="$(rustc --version)"
+          stamp="$(rustc --version)|shared-wrapper-v1"
           if [[ -d "$target_dir" && "$(cat "$target_dir/.build-stamp" 2>/dev/null)" != "$stamp" ]]; then rm -rf "$target_dir"; fi
           mkdir -p "$target_dir"
           printf '%s' "$stamp" > "$target_dir/.build-stamp"
@@ -3833,7 +3834,7 @@ jobs:
           if [[ "${{ matrix.os }}" == macos ]]; then
             echo "CARGO_BUILD_JOBS=3" >> "$GITHUB_ENV"
           else
-            echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+            echo "CARGO_BUILD_JOBS=8" >> "$GITHUB_ENV"
           fi
       # A hosted runner's entry only: the project's own machine keeps its build folder.
       - name: Resolve the version-neutral Cargo cache key
