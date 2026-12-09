@@ -7,6 +7,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -351,6 +352,11 @@ pub trait MediaGenerator: Send + Sync {
     }
     /// The lane catalog (providers, models, controls) as the provider layer describes it.
     async fn lanes(&self) -> Value;
+    /// [`lanes`](Self::lanes) bounded by an optional per-lane catalog wait budget.
+    async fn lanes_with_budget(&self, budget: Option<Duration>) -> Value {
+        let _ = budget;
+        self.lanes().await
+    }
 }
 
 /// Whom a generation is for: the pinned account and the conversation it belongs to.
@@ -671,7 +677,10 @@ impl MediaJobs {
     /// `{ credits }`, null when the lane names no price before it runs.
     pub async fn price(&self, input: &Value) -> Result<Value, MediaFailure> {
         let text = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
-        let resolved = self.generator.resolve(text("lane"), text("kind"), text("model")).await?;
+        let resolved = match mixdog_rt::time::timeout(Duration::from_secs(25), self.generator.resolve(text("lane"), text("kind"), text("model"))).await {
+            Ok(resolved) => resolved?,
+            Err(_) => return Err(MediaFailure::new("The provider took too long to check the price.", dreamina::MEDIA_PRICE_TIMEOUT)),
+        };
         let mut references = references_of(input.get("references"), resolved.max_references)?;
         validate_references(&mut references).await?;
         let mut options = input.get("options").filter(|o| o.is_object()).cloned().unwrap_or_else(|| json!({}));
@@ -1411,7 +1420,11 @@ impl MediaJobs {
     }
 
     pub async fn lanes(&self) -> Value {
-        self.generator.lanes().await
+        self.lanes_with_budget(None).await
+    }
+
+    pub async fn lanes_with_budget(&self, budget: Option<Duration>) -> Value {
+        self.generator.lanes_with_budget(budget).await
     }
 
     pub fn get(&self, id: &str) -> Option<Value> {

@@ -355,7 +355,8 @@ impl AccountProbe for AccountedProbe {
             let Some(dreamina) = self.0.parts.dreamina.as_ref() else {
                 return Err(CatalogFailure { code: Some("MEDIA_AUTH_REJECTED".to_owned()), timed_out: false, message: None });
             };
-            return Ok(CatalogRows { rows: dreamina.models().await?, warning: None });
+            let (rows, warning) = dreamina.models_with_warning().await?;
+            return Ok(CatalogRows { rows, warning });
         }
         if lane_id == ACP_ANTIGRAVITY_LANE {
             let Some(backend) = self.0.parts.acp_image.as_ref() else {

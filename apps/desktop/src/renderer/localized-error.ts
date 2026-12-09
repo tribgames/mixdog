@@ -163,6 +163,7 @@ function localizeMediaCatalogCode(error: unknown): string {
   const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
   switch (code) {
     case 'MEDIA_CATALOG_TIMEOUT':
+    case 'MEDIA_PRICE_TIMEOUT':
       return t('The request timed out. Try again.');
     case 'MEDIA_CATALOG_UNAVAILABLE':
       return t("Couldn't load the model list. Try again.");

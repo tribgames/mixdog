@@ -10,8 +10,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::dreamina::{
     CliReply, Counts, DREAMINA_LANE, Dreamina, DreaminaCli, DreaminaRequest, EDIT_CUTOUT, EDIT_DEPTH, EDIT_INTERPOLATE, EDIT_PROMOTE, EDIT_UPSCALE,
-    JOB_ID_OPTION, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED, MEDIA_PRICE_DEFERRED, SubmissionHook, UPDATE_COMMANDS, format_install_error, mode_for,
-    operation_progress, option_flags, project, read_result_bounded, read_submissions, register_submitted_hook,
+    JOB_ID_OPTION, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED, MEDIA_PRICE_DEFERRED, MEDIA_PRICE_TIMEOUT, SubmissionHook, UPDATE_COMMANDS, format_install_error,
+    mode_for, operation_progress, option_flags, project, read_result_bounded, read_submissions, register_submitted_hook,
 };
 use super::edits::{RECOVERY_AREA_UNBLENDED_WARNING, RECOVERY_EXPAND_UNBLENDED_WARNING};
 use super::jobs::{GeneratedMedia, GenerationRequest, JobEvent, MediaClip, MediaFailure, MediaGenerator, MediaJobs, PriceRequest, ResolvedMedia};
@@ -3145,4 +3145,474 @@ fn append_submission_location_preserves_canvas_location_even_on_500_char_diagnos
     let media_dir = dir.path().join("media");
     std::fs::create_dir_all(super::dreamina::submissions_path(&media_dir)).unwrap();
     assert!(super::dreamina::read_submissions_checked(&media_dir).is_err(), "journal I/O error must surface Err instead of empty");
+}
+
+#[tokio::test]
+async fn models_survives_non_auth_voice_list_failure_and_rejects_login_required() {
+    struct VoiceFailCli {
+        inner: Arc<FakeCli>,
+        voice_exit: std::sync::atomic::AtomicI32,
+    }
+    #[async_trait]
+    impl DreaminaCli for VoiceFailCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            if args.starts_with(&["voice".to_owned(), "list".to_owned()]) {
+                let exit = self.voice_exit.load(Ordering::SeqCst);
+                if exit != 0 {
+                    return CliReply {
+                        exit,
+                        timed_out: exit != 11,
+                        body: json!({ "ok": false, "error": { "message": "voice service failed" } }),
+                        output: String::new(),
+                    };
+                }
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cli = Arc::new(VoiceFailCli { inner: FakeCli::new(6), voice_exit: std::sync::atomic::AtomicI32::new(1) });
+    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+
+    // First-load non-auth voice list failure keeps image, video, and reference-capable audio rows, omits unselectable
+    // voice-only speech (`legacy_tts`), and surfaces a partial-catalog warning.
+    let (rows, warning) = dreamina.models_with_warning().await.expect("catalog should survive non-auth voice list failure");
+    assert!(rows.iter().any(|row| row["type"] == "image"), "image rows kept");
+    assert!(rows.iter().any(|row| row["type"] == "video"), "video rows kept");
+    assert!(rows.iter().any(|row| row["type"] == "audio" && row["model"] == "seed_audio_v1"), "reference-capable speech kept");
+    assert!(!rows.iter().any(|row| row["model"] == "legacy_tts"), "voice-only speech omitted until its voices load");
+    assert!(warning.is_some(), "incomplete voice load reports a catalog warning");
+
+    // Once voices become available, an open Studio reading `models_with_warning()` triggers background recovery
+    // and restores `legacy_tts` with its voices and clears the warning.
+    cli.voice_exit.store(0, Ordering::SeqCst);
+    let _ = dreamina.models_with_warning().await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let loaded = loop {
+        let (rows, warning) = dreamina.models_with_warning().await.unwrap();
+        if warning.is_none() && rows.iter().any(|row| row["model"] == "legacy_tts") {
+            break rows;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "catalog did not recover missing voices automatically");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let loaded_legacy = loaded.iter().find(|row| row["model"] == "legacy_tts").unwrap();
+    let expected_voices = loaded_legacy["voices"].clone();
+    assert!(expected_voices.as_array().is_some_and(|list| !list.is_empty()));
+    let projected = project(&loaded).audio;
+    assert_eq!(projected.iter().find(|m| m.id == "legacy_tts").unwrap().controls["voiceRequired"], json!(true));
+
+    // A later transient voice-list failure preserves the previously known voices with no warning.
+    cli.voice_exit.store(1, Ordering::SeqCst);
+    let refreshed = dreamina.refresh_models().await.expect("transient voice failure should keep known voices");
+    let preserved_legacy = refreshed.iter().find(|row| row["model"] == "legacy_tts").unwrap();
+    assert_eq!(preserved_legacy["voices"], expected_voices, "transient voice failure must not strip known voices");
+    assert!(dreamina.models_with_warning().await.unwrap().1.is_none(), "preserved voices leave no warning");
+
+    // Login-required voice list failure still fails the catalog with MEDIA_AUTH_REJECTED.
+    cli.voice_exit.store(11, Ordering::SeqCst);
+    let failure = dreamina.refresh_models().await.unwrap_err();
+    assert_eq!(failure.code.as_deref(), Some("MEDIA_AUTH_REJECTED"));
+}
+
+#[tokio::test]
+async fn models_keeps_surviving_kinds_on_partial_failure_and_fails_when_all_or_auth_fail() {
+    struct PartialModelListCli {
+        inner: Arc<FakeCli>,
+        // Map of kind -> exit code (0 means delegate to inner).
+        kind_exits: Mutex<std::collections::HashMap<String, i32>>,
+    }
+    #[async_trait]
+    impl DreaminaCli for PartialModelListCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            if args.starts_with(&["model".to_owned(), "list".to_owned()])
+                && let Some(kind) = args.iter().skip_while(|a| *a != "--type").nth(1)
+            {
+                let exit = self.kind_exits.lock().unwrap().get(kind).copied().unwrap_or(0);
+                if exit != 0 {
+                    return CliReply {
+                        exit,
+                        timed_out: false,
+                        body: json!({ "ok": false, "error": { "message": format!("{kind} list failed") } }),
+                        output: String::new(),
+                    };
+                }
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cli = Arc::new(PartialModelListCli { inner: FakeCli::new(6), kind_exits: Mutex::new([("audio".to_owned(), 1)].into_iter().collect()) });
+    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+
+    // First load with one kind failing transiently: surviving image and video rows still load.
+    let rows = dreamina.models().await.expect("surviving kinds should load");
+    assert!(rows.iter().any(|row| row["type"] == "image"));
+    assert!(rows.iter().any(|row| row["type"] == "video"));
+    assert!(!rows.iter().any(|row| row["type"] == "audio"));
+
+    // After a full load succeeds, a later partial refresh failure preserves the previously known kind instead of dropping it.
+    cli.kind_exits.lock().unwrap().clear();
+    let full = dreamina.refresh_models().await.expect("all kinds should load");
+    assert!(full.iter().any(|row| row["type"] == "audio"));
+
+    *cli.kind_exits.lock().unwrap() = [("audio".to_owned(), 1)].into_iter().collect();
+    let preserved = dreamina.refresh_models().await.expect("partial refresh should preserve prior audio rows");
+    assert!(preserved.iter().any(|row| row["type"] == "image"));
+    assert!(preserved.iter().any(|row| row["type"] == "video"));
+    assert!(preserved.iter().any(|row| row["type"] == "audio"), "known audio rows must not disappear on transient refresh failure");
+
+    // All kinds fail: catalog returns Err.
+    *cli.kind_exits.lock().unwrap() = [("image".to_owned(), 1), ("video".to_owned(), 1), ("audio".to_owned(), 1)].into_iter().collect();
+    let failure = dreamina.refresh_models().await.unwrap_err();
+    assert_eq!(failure.code, None);
+    assert!(failure.message.as_deref().is_some_and(|m| m.contains("list failed")), "{failure:?}");
+
+    // Any kind failing with EXIT_LOGIN_REQUIRED fails the whole catalog with MEDIA_AUTH_REJECTED.
+    *cli.kind_exits.lock().unwrap() = [("audio".to_owned(), 11)].into_iter().collect();
+    let failure = dreamina.refresh_models().await.unwrap_err();
+    assert_eq!(failure.code.as_deref(), Some("MEDIA_AUTH_REJECTED"));
+}
+
+#[tokio::test]
+async fn price_deduplicates_concurrent_identical_quotes() {
+    struct HeldQuoteCli {
+        inner: Arc<FakeCli>,
+        reached_quote: Arc<tokio::sync::Notify>,
+        release_quote: Arc<tokio::sync::Notify>,
+    }
+    #[async_trait]
+    impl DreaminaCli for HeldQuoteCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            if args.starts_with(&["node".to_owned(), "quote".to_owned()]) {
+                self.reached_quote.notify_one();
+                self.release_quote.notified().await;
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let inner = FakeCli::new(6);
+    let reached_quote = Arc::new(tokio::sync::Notify::new());
+    let release_quote = Arc::new(tokio::sync::Notify::new());
+    let cli = Arc::new(HeldQuoteCli { inner: inner.clone(), reached_quote: reached_quote.clone(), release_quote: release_quote.clone() });
+    let dreamina = Dreamina::new(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    dreamina.models().await.unwrap();
+
+    let options = json!({ "aspectRatio": "16:9", "resolution": "2K" });
+    let first = {
+        let dreamina = dreamina.clone();
+        let options = options.clone();
+        tokio::spawn(async move { dreamina.price(("image", "seedream_4.5", ""), &options, Vec::new(), &[]).await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached_quote.notified()).await.expect("first quote started");
+    let second = dreamina.price(("image", "seedream_4.5", ""), &options, Vec::new(), &[]);
+    futures::pin_mut!(second);
+    assert!(futures::poll!(&mut second).is_pending(), "second caller should join the in-flight quote");
+    release_quote.notify_one();
+
+    let (first_res, second_res) = tokio::join!(first, second);
+    assert_eq!(first_res.unwrap().unwrap(), 6);
+    assert_eq!(second_res.unwrap(), 6);
+    assert_eq!(inner.steps().iter().filter(|step| *step == "node create").count(), 1, "only one node create for identical concurrent prices");
+    assert_eq!(inner.steps().iter().filter(|step| *step == "node quote").count(), 1, "only one node quote for identical concurrent prices");
+}
+
+#[tokio::test]
+async fn price_times_out_promptly_and_cancels_in_flight_cli_call() {
+    struct HangingQuoteCli {
+        inner: Arc<FakeCli>,
+        seen_cancel: Mutex<Option<CancellationToken>>,
+    }
+    #[async_trait]
+    impl DreaminaCli for HangingQuoteCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            if args.starts_with(&["node".to_owned(), "quote".to_owned()]) {
+                *self.seen_cancel.lock().unwrap() = cancel.clone();
+                if let Some(token) = cancel {
+                    token.cancelled().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+                return CliReply { exit: -1, timed_out: true, body: Value::Null, output: "canceled".to_owned() };
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let inner = FakeCli::new(6);
+    // Block node deletion to also verify preview price never blocks on synchronous discard().
+    inner.deletions.send_replace(false);
+    let cli = Arc::new(HangingQuoteCli { inner: inner.clone(), seen_cancel: Mutex::default() });
+    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    dreamina.models().await.unwrap();
+    dreamina.set_price_budget(Duration::from_millis(50));
+
+    let options = json!({ "aspectRatio": "16:9", "resolution": "2K" });
+    let failure = tokio::time::timeout(Duration::from_secs(5), dreamina.price(("image", "seedream_4.5", ""), &options, Vec::new(), &[]))
+        .await
+        .expect("price should time out promptly without blocking on discard")
+        .unwrap_err();
+    assert_eq!(failure.code.as_deref(), Some(MEDIA_PRICE_TIMEOUT));
+
+    let token = cli.seen_cancel.lock().unwrap().clone().expect("node quote should receive a CancellationToken");
+    assert!(token.is_cancelled(), "in-flight CLI call token must be cancelled on deadline expiry");
+
+    // Also verify a failed node create during preview pricing does not block on synchronous discard().
+    inner.refuse_saves.store(true, Ordering::SeqCst);
+    dreamina.set_price_budget(Duration::from_secs(5));
+    let save_failure = tokio::time::timeout(
+        Duration::from_secs(2),
+        dreamina.price(("image", "seedream_4.5", ""), &json!({ "aspectRatio": "1:1", "resolution": "2K" }), Vec::new(), &[]),
+    )
+    .await
+    .expect("preview price must not block on discard when node create fails")
+    .unwrap_err();
+    assert_eq!(save_failure.code.as_deref(), Some("MEDIA_UPSTREAM_FAILED"));
+}
+
+#[tokio::test]
+async fn price_timeout_does_not_cancel_shared_canvas_creation_for_generation() {
+    struct HeldCanvasCli {
+        inner: Arc<FakeCli>,
+        reached_canvas: Arc<tokio::sync::Notify>,
+        release_canvas: Arc<tokio::sync::Notify>,
+        canvas_cancel: Mutex<Option<CancellationToken>>,
+    }
+    #[async_trait]
+    impl DreaminaCli for HeldCanvasCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            if args.starts_with(&["canvas".to_owned(), "create".to_owned()]) {
+                *self.canvas_cancel.lock().unwrap() = cancel.clone();
+                self.reached_canvas.notify_one();
+                self.release_canvas.notified().await;
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let inner = FakeCli::new(6);
+    let reached_canvas = Arc::new(tokio::sync::Notify::new());
+    let release_canvas = Arc::new(tokio::sync::Notify::new());
+    let cli = Arc::new(HeldCanvasCli {
+        inner: inner.clone(),
+        reached_canvas: reached_canvas.clone(),
+        release_canvas: release_canvas.clone(),
+        canvas_cancel: Mutex::default(),
+    });
+    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    dreamina.models().await.unwrap();
+    dreamina.set_price_budget(Duration::from_millis(60));
+
+    let options = json!({ "aspectRatio": "16:9", "resolution": "2K" });
+    let price_task = {
+        let dreamina = dreamina.clone();
+        let options = options.clone();
+        tokio::spawn(async move { dreamina.price(("image", "seedream_4.5", ""), &options, Vec::new(), &[]).await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached_canvas.notified()).await.expect("price started canvas create");
+
+    // A real generation joins the same in-flight canvas creation.
+    let gen_task = {
+        let dreamina = dreamina.clone();
+        tokio::spawn(async move { generate(&dreamina, ("image", "seedream_4.5"), options, Vec::new(), &[]).await })
+    };
+
+    // Preview price times out promptly without cancelling the shared canvas creation.
+    let price_err = tokio::time::timeout(Duration::from_secs(5), price_task).await.expect("price timed out").unwrap().unwrap_err();
+    assert_eq!(price_err.code.as_deref(), Some(MEDIA_PRICE_TIMEOUT));
+    assert!(cli.canvas_cancel.lock().unwrap().is_none(), "shared canvas create must not bind a preview cancel token");
+
+    // Once canvas creation finishes, the real generation succeeds cleanly.
+    release_canvas.notify_one();
+    let media = tokio::time::timeout(Duration::from_secs(5), gen_task).await.expect("generation finished").unwrap().unwrap();
+    assert_eq!(media.credits, Some(6));
+    assert_eq!(inner.steps().iter().filter(|step| *step == "canvas create").count(), 1);
+}
+
+#[tokio::test]
+async fn price_timeout_during_node_create_cancels_cli_and_schedules_background_discard() {
+    struct HangingCreateCli {
+        inner: Arc<FakeCli>,
+        seen_cancel: Mutex<Option<CancellationToken>>,
+        seen_node: Mutex<Option<String>>,
+    }
+    #[async_trait]
+    impl DreaminaCli for HangingCreateCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            if args.starts_with(&["node".to_owned(), "create".to_owned()]) {
+                *self.seen_cancel.lock().unwrap() = cancel.clone();
+                *self.seen_node.lock().unwrap() = Some(value_of(&args, "--node-id").to_owned());
+                if let Some(token) = cancel {
+                    token.cancelled().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+                return CliReply { exit: -1, timed_out: true, body: Value::Null, output: "canceled".to_owned() };
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let inner = FakeCli::new(6);
+    let cli = Arc::new(HangingCreateCli { inner: inner.clone(), seen_cancel: Mutex::default(), seen_node: Mutex::default() });
+    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    dreamina.models().await.unwrap();
+    dreamina.set_price_budget(Duration::from_millis(50));
+
+    let failure = tokio::time::timeout(
+        Duration::from_secs(5),
+        dreamina.price(("image", "seedream_4.5", ""), &json!({ "aspectRatio": "16:9", "resolution": "2K" }), Vec::new(), &[]),
+    )
+    .await
+    .expect("price timed out during node create")
+    .unwrap_err();
+    assert_eq!(failure.code.as_deref(), Some(MEDIA_PRICE_TIMEOUT));
+
+    let token = cli.seen_cancel.lock().unwrap().clone().expect("node create should receive a CancellationToken");
+    assert!(token.is_cancelled(), "node create CLI token must be cancelled on price timeout");
+    let node_id = cli.seen_node.lock().unwrap().clone().expect("node create should have a node id");
+
+    let mut deleted = inner.deleted.subscribe();
+    tokio::time::timeout(Duration::from_secs(5), deleted.wait_for(|nodes| nodes.contains(&node_id)))
+        .await
+        .expect("background discard must delete a preview node that timed out during node create")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn stale_canvas_creation_does_not_overwrite_switched_account_canvas() {
+    struct SwitchingCanvasCli {
+        inner: Arc<FakeCli>,
+        account: Mutex<String>,
+        creates: std::sync::atomic::AtomicUsize,
+        reached_first_create: Arc<tokio::sync::Notify>,
+        release_first_create: Arc<tokio::sync::Notify>,
+    }
+    #[async_trait]
+    impl DreaminaCli for SwitchingCanvasCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            if args.starts_with(&["auth".to_owned(), "account".to_owned()]) {
+                let name = self.account.lock().unwrap().clone();
+                return CliReply {
+                    exit: 0,
+                    timed_out: false,
+                    body: json!({ "ok": true, "data": { "displayName": name, "availableCredits": 100, "isVip": true } }),
+                    output: String::new(),
+                };
+            }
+            if args.starts_with(&["canvas".to_owned(), "create".to_owned()]) {
+                let n = self.creates.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    self.reached_first_create.notify_one();
+                    self.release_first_create.notified().await;
+                    return CliReply {
+                        exit: 0,
+                        timed_out: false,
+                        body: json!({ "ok": true, "data": { "project": { "projectId": "proj_account_a", "webUrl": "https://example.test/a" } } }),
+                        output: String::new(),
+                    };
+                }
+                return CliReply {
+                    exit: 0,
+                    timed_out: false,
+                    body: json!({ "ok": true, "data": { "project": { "projectId": "proj_account_b", "webUrl": "https://example.test/b" } } }),
+                    output: String::new(),
+                };
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let inner = FakeCli::new(6);
+    let reached_first = Arc::new(tokio::sync::Notify::new());
+    let release_first = Arc::new(tokio::sync::Notify::new());
+    let cli = Arc::new(SwitchingCanvasCli {
+        inner,
+        account: Mutex::new("user-a".to_owned()),
+        creates: std::sync::atomic::AtomicUsize::new(0),
+        reached_first_create: reached_first.clone(),
+        release_first_create: release_first.clone(),
+    });
+    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    dreamina.models().await.unwrap();
+    dreamina.set_price_budget(Duration::from_millis(50));
+
+    // Account A starts a preview price whose canvas create hangs and outlives the preview timeout.
+    let options = json!({ "aspectRatio": "16:9", "resolution": "2K" });
+    let err = dreamina.price(("image", "seedream_4.5", ""), &options, Vec::new(), &[]).await.unwrap_err();
+    assert_eq!(err.code.as_deref(), Some(MEDIA_PRICE_TIMEOUT));
+    // Wait until Account A's canvas create is actually in flight (already notified before timeout or right after).
+    let _ = tokio::time::timeout(Duration::from_secs(2), reached_first.notified()).await;
+
+    // Switch to Account B and create B's canvas via a normal price check.
+    *cli.account.lock().unwrap() = "user-b".to_owned();
+    dreamina.status().await;
+    dreamina.set_price_budget(Duration::from_secs(5));
+    assert_eq!(dreamina.price(("image", "seedream_4.5", ""), &options, Vec::new(), &[]).await.unwrap(), 6);
+    let saved_path = dir.path().join("media").join("dreamina.json");
+    let saved_before: Value = serde_json::from_slice(&std::fs::read(&saved_path).unwrap()).unwrap();
+    assert_eq!(saved_before["projectId"], "proj_account_b");
+
+    // Release Account A's stale canvas create; it must NOT overwrite Account B's saved canvas.
+    release_first.notify_one();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let saved_after: Value = serde_json::from_slice(&std::fs::read(&saved_path).unwrap()).unwrap();
+    assert_eq!(saved_after["projectId"], "proj_account_b", "stale canvas create from Account A must not clobber Account B");
 }

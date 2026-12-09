@@ -54,9 +54,13 @@ export function useStudioPaneNotices({
   const spend =
     lane?.authType === 'connector' ? studioSpendNotice(priceCredits, creditLimit, balance, openDreaminaSettings) : null;
   const noProvider = studioNoProviderText(kind);
+  const anyCatalogPending = lanes.some(
+    (entry) => entry.authenticated && entry.catalogPending && entry.supportedKinds?.includes(kind)
+  );
+  const catalogReady = catalogSettled && !anyCatalogPending;
   let block: StudioNotice | null = null;
   if (!lane) {
-    block = catalogSettled
+    block = catalogReady
       ? {
           tone: 'warning',
           text: noProvider,
@@ -97,7 +101,7 @@ export function useStudioPaneNotices({
           setDismissedWarnings((current) => new Set(current).add(`${warned.id}:${warned.catalogWarning}`)),
       }
     : null;
-  const modelEmptyText = catalogSettled ? noProvider : t('Loading models…');
+  const modelEmptyText = catalogReady ? noProvider : t('Loading models…');
   const selectingNotice = errorNotice ?? warningNotice;
 
   return { block, errorNotice, modelEmptyText, selectingNotice, spend, warningNotice };

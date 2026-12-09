@@ -2,7 +2,10 @@
 // asked again whenever the model, its options or the number of references change. A price named before
 // for the same request shows at once while it is asked again.
 import { useCallback, useEffect, useState } from 'react';
+import { CONNECTORS_CHANGED_EVENT } from './connector-connect';
 import { errorMessage } from './editor-pane-session-errors';
+import { t } from './i18n';
+import { localizeCodedError } from './localized-error';
 import { contentLocalStorage } from './remote-conversation-privacy';
 import type { StudioReference } from './studio-media-types';
 import { mediaReferencesOf } from './studio-request-options';
@@ -24,6 +27,9 @@ const NO_PRICE: StudioPrice = { credits: null, pending: false, error: '' };
 // A model switch snaps its options a render later, and dropped files arrive one by one: only the
 // settled request is priced, never the passing combination in between.
 const PRICE_SETTLE_MS = 250;
+// Slightly above the core's preview-price deadline so host errors arrive first, while a stalled IPC
+// or relay never leaves the credit spinner running forever.
+const PRICE_TIMEOUT_MS = 30_000;
 
 const NAMED_PRICES_KEY = 'mixdog.studio-prices.v1';
 
@@ -55,6 +61,15 @@ function keepNamed(key: string, credits: number): void {
   }
 }
 
+function clearNamedPrices(): void {
+  named().clear();
+  try {
+    contentLocalStorage().removeItem(NAMED_PRICES_KEY);
+  } catch {
+    // Clearing cached prices is best-effort.
+  }
+}
+
 export function useStudioPrice({
   api,
   lane,
@@ -64,6 +79,7 @@ export function useStudioPrice({
   prompt,
   references,
   clips,
+  timeoutMs = PRICE_TIMEOUT_MS,
 }: {
   api: StudioApi | undefined;
   lane: MediaLane | null;
@@ -74,10 +90,19 @@ export function useStudioPrice({
   prompt: string;
   references: StudioReference[];
   clips: StudioClip[];
+  timeoutMs?: number;
 }): StudioPrice {
   const [price, setPrice] = useState<StudioPrice>(NO_PRICE);
   const [attempt, setAttempt] = useState(0);
   const recheck = useCallback(() => setAttempt((count) => count + 1), []);
+  useEffect(() => {
+    const onConnectorsChanged = () => {
+      clearNamedPrices();
+      setAttempt((count) => count + 1);
+    };
+    window.addEventListener(CONNECTORS_CHANGED_EVENT, onConnectorsChanged);
+    return () => window.removeEventListener(CONNECTORS_CHANGED_EVENT, onConnectorsChanged);
+  }, []);
   const laneId = lane?.authType === 'connector' ? lane.id : '';
   const optionsKey = JSON.stringify(options);
   const count = references.length;
@@ -98,6 +123,7 @@ export function useStudioPrice({
       return undefined;
     }
     let current = true;
+    let timeoutTimer: number | undefined;
     const known = namedKey ? named().get(namedKey) : undefined;
     setPrice(
       known === undefined ? { credits: null, pending: true, error: '' } : { credits: known, pending: false, error: '' }
@@ -112,22 +138,33 @@ export function useStudioPrice({
         references: references.map((ref) => ({ base64: ref.base64, mime: ref.mime })),
         ...(clips.length ? { mediaReferences: mediaReferencesOf(clips) } : {}),
       };
+      if (timeoutMs > 0) {
+        timeoutTimer = window.setTimeout(() => {
+          if (!current) return;
+          current = false;
+          setPrice({ credits: null, pending: false, error: t('The request timed out. Try again.') });
+        }, timeoutMs);
+      }
       callCapability(api, 'getMediaPrice', [input])
         .then((reply) => {
+          window.clearTimeout(timeoutTimer);
+          if (!current) return;
           const answered = (reply as { credits?: unknown } | undefined)?.credits;
           const credits = typeof answered === 'number' ? answered : null;
           if (credits !== null && namedKey) keepNamed(namedKey, credits);
-          if (current) setPrice({ credits, pending: false, error: '' });
+          setPrice({ credits, pending: false, error: '' });
         })
         .catch((reason) => {
-          if (current) setPrice({ credits: null, pending: false, error: errorMessage(reason) });
+          window.clearTimeout(timeoutTimer);
+          if (current) setPrice({ credits: null, pending: false, error: localizeCodedError(reason) || errorMessage(reason) });
         });
     }, PRICE_SETTLE_MS);
     return () => {
       current = false;
       window.clearTimeout(timer);
+      window.clearTimeout(timeoutTimer);
     };
-  }, [api, laneId, kind, model, optionsKey, count, clipKey, words, namedKey, attempt]);
+  }, [api, laneId, kind, model, optionsKey, count, clipKey, words, namedKey, attempt, timeoutMs]);
   const shown = price.error ? { ...price, recheck } : price;
   return laneId && kind === 'image' && options.background === 'transparent' ? { ...shown, cutout: true } : shown;
 }

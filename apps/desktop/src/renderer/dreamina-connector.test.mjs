@@ -277,8 +277,155 @@ test('DreaminaConnectorRow and DreaminaConnectorDetail show numeric 0 balance, b
     if (installCalls.length !== 2 || installCalls.some((input) => input.connected !== true)) {
       throw new Error(`Expected Install to call update({ connected: true }), got: ${JSON.stringify(installCalls)}`);
     }
+
+    // Transient auth status timeout (connected: true, signedIn: false, needsReconnect: false) offers Retry, not Reconnect.
+    let retryClicks = 0;
+    await act(async () =>
+      root.render(
+        React.createElement(DreaminaConnectorRow, {
+          state: {
+            status: {
+              ...baseStatus,
+              signedIn: false,
+              connected: true,
+              needsReconnect: false,
+              error: 'Dreamina timed out.',
+            },
+            busy: false,
+            error: '',
+            refresh: async () => {
+              retryClicks += 1;
+            },
+            update: noop,
+          },
+          locked: false,
+          onOpen: () => {},
+        })
+      )
+    );
+    if (host.textContent.includes('Reconnect')) {
+      throw new Error(`Expected Retry state without Reconnect when needsReconnect is false, got: ${host.textContent}`);
+    }
+    const retryButton = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Retry');
+    if (!retryButton) {
+      throw new Error(`Expected Retry button on transient status timeout, got: ${host.textContent}`);
+    }
+    await act(async () => {
+      retryButton.click();
+    });
+    assert.equal(retryClicks, 1);
   } finally {
     await act(async () => root.unmount());
     host.remove();
+  }
+});
+
+test('concurrent Dreamina status refreshes share one host call and self-announced transitions do not refetch', async () => {
+  let reads = 0;
+  let release = () => {};
+  let announced = 0;
+  let nextValue = { connected: false, creditLimit: 100, signIn: { url: 'https://example.test', code: 'ABCD', expiresAt: '' } };
+  const onAnnounce = () => {
+    announced += 1;
+  };
+  window.addEventListener(CONNECTORS_CHANGED_EVENT, onAnnounce);
+  window.mixdogDesktop = {
+    invokeCapability: async ({ capability }) => {
+      assert.equal(capability, 'getDreaminaConnector');
+      reads += 1;
+      await new Promise((resolve) => {
+        release = resolve;
+      });
+      return { value: nextValue };
+    },
+  };
+  let studio = null;
+  let settings = null;
+  function Both() {
+    studio = useDreaminaConnector(true);
+    settings = useDreaminaConnector(true);
+    return null;
+  }
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(React.createElement(Both)));
+    await waitFor(() => reads === 1);
+    // An extra refresh while the first is in flight joins it instead of spawning another CLI call.
+    const extra = studio.refresh();
+    assert.equal(reads, 1);
+    release();
+    await act(async () => {
+      await extra;
+    });
+    await waitFor(() => studio.status?.connected === false && settings.status?.connected === false);
+    assert.equal(reads, 1);
+    assert.equal(announced, 0);
+
+    // When sign-in finishes and connected flips to true, CONNECTORS_CHANGED_EVENT fires once for other views
+    // without triggering a redundant getDreaminaConnector call.
+    nextValue = { connected: true, creditLimit: 100, signIn: null };
+    let finish = null;
+    await act(async () => {
+      finish = settings.refresh();
+    });
+    await waitFor(() => reads === 2);
+    release();
+    await act(async () => {
+      await finish;
+    });
+    await waitFor(() => studio.status?.connected === true && settings.status?.connected === true);
+    assert.equal(announced, 1);
+    assert.equal(reads, 2);
+  } finally {
+    window.removeEventListener(CONNECTORS_CHANGED_EVENT, onAnnounce);
+    await act(async () => root.unmount());
+    host.remove();
+    delete window.mixdogDesktop;
+  }
+});
+
+test('an external CONNECTORS_CHANGED_EVENT starts a fresh Dreamina read instead of reusing a stale in-flight read', async () => {
+  const pending = [];
+  window.mixdogDesktop = {
+    invokeCapability: ({ capability }) => {
+      assert.equal(capability, 'getDreaminaConnector');
+      return new Promise((resolve) => {
+        pending.push((value) => resolve({ value }));
+      });
+    },
+  };
+  let state = null;
+  function Probe() {
+    state = useDreaminaConnector(true);
+    return null;
+  }
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(React.createElement(Probe)));
+    await waitFor(() => pending.length === 1);
+    const staleAnswer = pending.shift();
+
+    // Another view announces a connector change while the first read is still pending.
+    await act(async () => {
+      window.dispatchEvent(new Event(CONNECTORS_CHANGED_EVENT));
+    });
+    await waitFor(() => pending.length === 1);
+    const freshAnswer = pending.shift();
+
+    await act(async () => freshAnswer({ connected: true, creditLimit: 200, signIn: null }));
+    await waitFor(() => state.status?.connected === true && state.status?.creditLimit === 200);
+
+    // The stale pre-event read settling later must not overwrite the fresh status.
+    await act(async () => staleAnswer({ connected: false, creditLimit: 100, signIn: null }));
+    assert.equal(state.status?.connected, true);
+    assert.equal(state.status?.creditLimit, 200);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    delete window.mixdogDesktop;
   }
 });

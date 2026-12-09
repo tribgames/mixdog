@@ -46,6 +46,7 @@ function isLiveConnected(status: DreaminaConnector | null): boolean {
 
 function needsReconnect(status: DreaminaConnector | null): boolean {
   if (!status) return false;
+  if (status.needsReconnect === false) return false;
   if (status.needsReconnect) return true;
   return Boolean(status.connected && (!status.installed || !status.signedIn));
 }
@@ -103,6 +104,13 @@ export function DreaminaConnectorRow({
   } else if (failure) {
     tag = { label: t('Failed'), tone: 'danger' };
     line = failure;
+    if (status?.connected) {
+      action = (
+        <ExtensionAction disabled={busy || locked} onClick={() => void state.refresh()}>
+          {t('Retry')}
+        </ExtensionAction>
+      );
+    }
   }
   return (
     <ConnectorRow

@@ -179,11 +179,15 @@ impl MediaGenerator for StudioGenerator {
     }
 
     async fn lanes(&self) -> Value {
+        self.lanes_with_budget(None).await
+    }
+
+    async fn lanes_with_budget(&self, budget: Option<Duration>) -> Value {
         if let Some(dreamina) = self.parts.dreamina.clone() {
             // Runs on past the listing, which shows the rows already known or joins this read when there are none.
             tokio::spawn(async move { dreamina.refresh_models().await });
         }
-        Value::Array(self.lanes_in(AccountScope::under_host(self.parts.host.clone())).list(None).await)
+        Value::Array(self.lanes_in(AccountScope::under_host(self.parts.host.clone())).list(budget).await)
     }
 
     async fn generate(&self, request: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {

@@ -24,7 +24,11 @@ export async function readGlobalCapabilities(
       return chunk.map((_, index) => {
         const result = results[index];
         if (!result) throw new Error('Capability read did not return a result.');
-        if (!result.ok) throw new Error(result.error);
+        if (!result.ok) {
+          const err = new Error(result.error) as Error & { code?: string };
+          if (result.code) err.code = result.code;
+          throw err;
+        }
         return result.value;
       });
     })

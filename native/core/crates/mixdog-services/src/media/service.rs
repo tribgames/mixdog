@@ -196,6 +196,58 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn list_media_lanes_forwards_budget_ms_to_generator() {
+        struct RecordingLanes {
+            budgets: std::sync::Mutex<Vec<Option<std::time::Duration>>>,
+        }
+
+        #[async_trait]
+        impl super::super::jobs::MediaGenerator for RecordingLanes {
+            async fn resolve(&self, lane: &str, _: &str, _: &str) -> Result<super::super::jobs::ResolvedMedia, super::super::jobs::MediaFailure> {
+                Err(super::super::jobs::MediaFailure::new(format!("unknown media lane \"{lane}\""), "MEDIA_LANE_UNKNOWN"))
+            }
+            async fn generate(&self, _: super::super::jobs::GenerationRequest) -> Result<super::super::jobs::GeneratedMedia, super::super::jobs::MediaFailure> {
+                unreachable!("no lane resolves")
+            }
+            async fn lanes(&self) -> Value {
+                self.lanes_with_budget(None).await
+            }
+            async fn lanes_with_budget(&self, budget: Option<std::time::Duration>) -> Value {
+                self.budgets.lock().unwrap().push(budget);
+                json!([])
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let recording = Arc::new(RecordingLanes { budgets: std::sync::Mutex::default() });
+        let jobs = MediaJobs::new(store.clone(), recording.clone(), None);
+        let host = super::super::renditions::tests::scripted(super::super::renditions::tests::webp("AQID"), std::time::Duration::ZERO);
+        let renditions =
+            StillRenditions::new(Arc::new(mixdog_exthost::ExtImageCodec::new(host)), mixdog_rt::testing::tokens().durability_io, store.renditions_dir());
+        let service = MediaService::new(store, jobs, Processes::for_tests(), renditions, None);
+
+        assert_eq!(value(call(&service, "media/listMediaLanes", json!({ "options": { "budgetMs": 6000 } })).await), json!([]));
+        assert_eq!(value(call(&service, "media/listMediaLanes", json!({ "budgetMs": 4500 })).await), json!([]));
+        assert_eq!(value(call(&service, "media/listMediaLanes", json!({ "options": { "budgetMs": 999_999 } })).await), json!([]));
+        assert_eq!(value(call(&service, "media/listMediaLanes", json!({ "options": { "budgetMs": 0 } })).await), json!([]));
+        assert_eq!(value(call(&service, "media/listMediaLanes", json!({ "options": { "budgetMs": -50 } })).await), json!([]));
+        assert_eq!(value(call(&service, "media/listMediaLanes", json!({})).await), json!([]));
+
+        assert_eq!(
+            *recording.budgets.lock().unwrap(),
+            vec![
+                Some(std::time::Duration::from_millis(6000)),
+                Some(std::time::Duration::from_millis(4500)),
+                Some(std::time::Duration::from_millis(MAX_LANES_BUDGET_MS)),
+                None,
+                None,
+                None,
+            ]
+        );
+    }
+
     const METHOD_TABLE: mixdog_testkit::Fixture = mixdog_testkit::fixture_const!("../mixdog-app-protocol/schema/method_table.json");
     const CLIENT_REQUEST: mixdog_testkit::Fixture = mixdog_testkit::fixture_const!("../mixdog-app-protocol/schema/client_request.json");
     /// The property names the protocol schema gives `method`'s params.
@@ -264,6 +316,17 @@ mod tests {
 }
 
 const OPENER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const MAX_LANES_BUDGET_MS: u64 = 120_000;
+
+fn lanes_budget(params: &Value) -> Option<std::time::Duration> {
+    let raw = params.get("options").and_then(|options| options.get("budgetMs")).filter(|v| !v.is_null()).or_else(|| params.get("budgetMs"))?;
+    let ms = raw.as_f64()?;
+    if !ms.is_finite() || ms <= 0.0 {
+        return None;
+    }
+    let clamped = (ms.trunc() as u64).clamp(1, MAX_LANES_BUDGET_MS);
+    Some(std::time::Duration::from_millis(clamped))
+}
 /// Hands the path to the OS opener under the shared process manager; whether it could be
 /// started is the answer, not how it exits (`explorer.exe` exits 1 after opening).
 async fn open_with_os(processes: &Processes, path: &Path, reveal: bool) -> bool {
@@ -322,7 +385,7 @@ impl MediaService {
             "media/setMediaDefault" => Ok(store.run(move |s| s.set_default(&owned)).await??),
             "media/setMediaPin" => Ok(store.run(move |s| s.set_pin(&owned)).await??),
             "media/getMediaJob" => Ok(self.jobs.get(id).unwrap_or(Value::Null)),
-            "media/listMediaLanes" => Ok(self.jobs.lanes().await),
+            "media/listMediaLanes" => Ok(self.jobs.lanes_with_budget(lanes_budget(&params)).await),
             "media/startMediaJob" => self.jobs.start(&args).await.map_err(|f| coded("media", f.code.as_deref().unwrap_or("MEDIA_FAILED"), f.message)),
             "media/getMediaPrice" => self.jobs.price(&args).await.map_err(|f| coded("media", f.code.as_deref().unwrap_or("MEDIA_FAILED"), f.message)),
             "media/cancelMediaJob" => Ok(self.jobs.cancel(id)),

@@ -590,7 +590,11 @@ export function createCapabilityLane({ protocol }: { protocol: CapabilityProtoco
           try {
             return { ok: true, value: await send(item.capability, item.args ?? []) };
           } catch (error) {
-            return { ok: false, error: failureMessage(error) };
+            const code =
+              error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+                ? (error as { code: string }).code
+                : undefined;
+            return code ? { ok: false, error: failureMessage(error), code } : { ok: false, error: failureMessage(error) };
           }
         })
       ),

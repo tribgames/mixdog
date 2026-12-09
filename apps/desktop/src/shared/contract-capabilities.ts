@@ -404,7 +404,7 @@ export interface DesktopCapabilityReadRequest {
   sessionId?: string;
 }
 
-export type DesktopCapabilityReadResult = { ok: true; value: unknown } | { ok: false; error: string };
+export type DesktopCapabilityReadResult = { ok: true; value: unknown } | { ok: false; error: string; code?: string };
 
 /** One row of an agent's "권한" table (human-gate/store.mjs): an action kind
  *  and whether the agent asks, may (`allow`, "다시 묻지 않기") or is blocked.

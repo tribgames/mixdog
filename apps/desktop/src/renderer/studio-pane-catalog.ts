@@ -1,7 +1,7 @@
 // The Studio pane's (StudioView.tsx) provider lanes: the lane catalog, the
 // pane's load (gallery and catalog, each committing on arrival), and which
 // kind, lane and model the composer runs on.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CONNECTORS_CHANGED_EVENT } from './connector-connect';
 import { reportStudioLoadStage } from './renderer-load-metrics';
 import {
@@ -15,7 +15,7 @@ import {
   resolveStudioModel,
   type StudioApi,
 } from './studio-support';
-import { rawNotice, type ScreenNotice } from './ErrorNotice';
+import { rawNotice, type ScreenNotice, screenNoticeText } from './ErrorNotice';
 
 /** The lanes' catalog failures as one pane error ('' when none failed). */
 function catalogErrorsText(lanes: readonly MediaLane[]): string {
@@ -26,14 +26,39 @@ function catalogErrorsText(lanes: readonly MediaLane[]): string {
 }
 
 /** A slow gateway catalog (NanoGPT) answers `catalogPending`; it is asked again until it lands or fails. */
-export function useStudioLaneCatalog(api: StudioApi, active: boolean, setError: (error: ScreenNotice) => void) {
+export function useStudioLaneCatalog(
+  api: StudioApi,
+  active: boolean,
+  setError: Dispatch<SetStateAction<ScreenNotice>>
+) {
   const [lanes, setLanes] = useState<MediaLane[]>([]);
+  const loadSeqRef = useRef(0);
+  const lastCatalogErrorRef = useRef('');
   const loadLanes = useCallback(async () => {
-    const next = await listMediaLanes(api);
+    const seq = ++loadSeqRef.current;
+    let next: MediaLane[];
+    try {
+      next = await listMediaLanes(api);
+    } catch (reason) {
+      if (seq !== loadSeqRef.current) {
+        if (lastCatalogErrorRef.current) throw new Error(lastCatalogErrorRef.current);
+        return;
+      }
+      throw reason;
+    }
+    if (seq !== loadSeqRef.current) {
+      if (lastCatalogErrorRef.current) throw new Error(lastCatalogErrorRef.current);
+      return;
+    }
     setLanes(next);
     const errors = catalogErrorsText(next);
+    const previousError = lastCatalogErrorRef.current;
+    lastCatalogErrorRef.current = errors;
     if (errors) throw new Error(errors);
-  }, [api]);
+    if (previousError) {
+      setError((current) => (screenNoticeText(current) === previousError ? '' : current));
+    }
+  }, [api, setError]);
   const catalogPending = lanes.some((entry) => entry.catalogPending);
   // biome-ignore lint/correctness/useExhaustiveDependencies: every new lane list re-arms the poll while a catalog is still pending
   useEffect(() => {
@@ -88,15 +113,27 @@ export function useStudioLoad({
           })
           .finally(() => setGallerySettled(true));
       };
-      const gallery = parts.includes('gallery') ? loadGallery() : Promise.resolve();
-      const catalog = parts.includes('models') ? loadLanes().finally(() => setCatalogSettled(true)) : Promise.resolve();
-      const settled = await Promise.allSettled([gallery, catalog]);
-      const failedParts = STUDIO_LOAD_PARTS.filter((_, index) => settled[index].status === 'rejected');
-      const failed = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-      const notice = failed ? rawNotice(failed.reason) : '';
-      setFailure(failedParts.length ? { notice, parts: failedParts } : null);
-      setError(notice);
-      setLoading(false);
+      let catalogSuperseded = false;
+      const onConnectorChange = () => {
+        catalogSuperseded = true;
+      };
+      window.addEventListener(CONNECTORS_CHANGED_EVENT, onConnectorChange);
+      try {
+        const gallery = parts.includes('gallery') ? loadGallery() : Promise.resolve();
+        const catalog = parts.includes('models') ? loadLanes().finally(() => setCatalogSettled(true)) : Promise.resolve();
+        const settled = await Promise.allSettled([gallery, catalog]);
+        const effective = settled.map((result, index) =>
+          index === 1 && catalogSuperseded ? ({ status: 'fulfilled', value: undefined } as const) : result
+        );
+        const failedParts = STUDIO_LOAD_PARTS.filter((_, index) => effective[index].status === 'rejected');
+        const failed = effective.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+        const notice = failed ? rawNotice(failed.reason) : '';
+        setFailure(failedParts.length ? { notice, parts: failedParts } : null);
+        if (!catalogSuperseded || failedParts.length > 0) setError(notice);
+        setLoading(false);
+      } finally {
+        window.removeEventListener(CONNECTORS_CHANGED_EVENT, onConnectorChange);
+      }
     },
     [loadLanes, refreshAssetKind, resetThumbnails, setError]
   );

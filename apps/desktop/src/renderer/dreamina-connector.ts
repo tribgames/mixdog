@@ -44,31 +44,65 @@ export interface DreaminaConnectorState {
 const SIGN_IN_POLL_MS = 2_000;
 
 // Shared across mounted hook instances so a saved limit or status update in Settings reaches an open Studio at once.
-const statusListeners = new Set<(next: DreaminaConnector) => void>();
-// Counts the saved statuses: a read that started before one answers with what that save replaced.
+const statusListeners = new Set<(next: DreaminaConnector) => boolean>();
+// Counts the saved statuses and external invalidations: a read started before one answers with stale state.
 let statusSaves = 0;
+// Single-flight read so concurrent mounts and 2s sign-in polls do not pile up duplicate CLI calls.
+let inFlightRefresh: { saves: number; promise: Promise<DreaminaConnector> } | null = null;
+let announcingOwnChange = false;
+let lastExternalEvent: Event | null = null;
+
+function announceDreaminaChanged(): void {
+  announcingOwnChange = true;
+  try {
+    announceConnectorsChanged();
+  } finally {
+    announcingOwnChange = false;
+  }
+}
+
+function publishStatus(next: DreaminaConnector): void {
+  let changed = false;
+  for (const listener of statusListeners) {
+    if (listener(next)) changed = true;
+  }
+  if (changed) announceDreaminaChanged();
+}
 
 export function useDreaminaConnector(active: boolean): DreaminaConnectorState {
   const [status, setStatus] = useState<DreaminaConnector | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const known = useRef<boolean | null>(null);
-  const refresh = useCallback(async () => {
+  const fetchStatus = useCallback(async (forceFresh: boolean) => {
+    if (forceFresh) statusSaves += 1;
     const saves = statusSaves;
+    let request = !forceFresh && inFlightRefresh && inFlightRefresh.saves === saves ? inFlightRefresh.promise : null;
+    if (!request) {
+      const started = invoke<DreaminaConnector>('getDreaminaConnector');
+      inFlightRefresh = { saves, promise: started };
+      const clear = () => {
+        if (inFlightRefresh?.promise === started) inFlightRefresh = null;
+      };
+      void started.then(clear, clear);
+      request = started;
+    }
     try {
-      const next = await invoke<DreaminaConnector>('getDreaminaConnector');
+      const next = await request;
       if (saves !== statusSaves) return;
-      setStatus(next);
-      setError('');
+      publishStatus(next);
     } catch (reason) {
       if (saves === statusSaves) setError(errorMessage(reason));
     }
   }, []);
+  const refresh = useCallback(() => fetchStatus(false), [fetchStatus]);
   useEffect(() => {
     const onStatus = (next: DreaminaConnector) => {
+      const changed = known.current !== null && known.current !== next.connected;
       known.current = next.connected;
       setStatus(next);
       setError('');
+      return changed;
     };
     statusListeners.add(onStatus);
     return () => {
@@ -81,29 +115,27 @@ export function useDreaminaConnector(active: boolean): DreaminaConnectorState {
   // A connection made or dropped in another view (the Connectors tab) is read here too.
   useEffect(() => {
     if (!active) return undefined;
-    const reread = () => void refresh();
+    const reread = (event: Event) => {
+      if (announcingOwnChange) return;
+      const fresh = event !== lastExternalEvent;
+      lastExternalEvent = event;
+      void fetchStatus(fresh);
+    };
     window.addEventListener(CONNECTORS_CHANGED_EVENT, reread);
     return () => window.removeEventListener(CONNECTORS_CHANGED_EVENT, reread);
-  }, [active, refresh]);
+  }, [active, fetchStatus]);
   const signingIn = Boolean(status?.signIn);
   useEffect(() => {
     if (!active || !signingIn) return undefined;
     const timer = window.setInterval(() => void refresh(), SIGN_IN_POLL_MS);
     return () => window.clearInterval(timer);
   }, [active, signingIn, refresh]);
-  useEffect(() => {
-    if (!status) return;
-    if (known.current !== null && known.current !== status.connected) announceConnectorsChanged();
-    known.current = status.connected;
-  }, [status]);
   const update = useCallback(async (input: DreaminaConnectorInput) => {
     setBusy(true);
     try {
-      const previous = known.current;
       const next = await invoke<DreaminaConnector>('setDreaminaConnector', [input]);
       statusSaves += 1;
-      for (const listener of statusListeners) listener(next);
-      if (previous !== null && previous !== next.connected) announceConnectorsChanged();
+      publishStatus(next);
       setError('');
     } catch (reason) {
       setError(errorMessage(reason));
