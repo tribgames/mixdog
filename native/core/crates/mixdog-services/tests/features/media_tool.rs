@@ -1660,6 +1660,10 @@ async fn auto_last_used_pin_unset_ask_and_unattended_end_to_end_for_image_and_vi
     let reply: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("openai-oauth"), Some("gpt-image-2"), Some("remembered")));
 
+    // A Studio generation makes Dreamina the last-used generator again.
+    let again = jobs.start(&json!({ "kind": "image", "lane": "dreamina", "model": "jm_image_model_gg_bp_3", "prompt": "studio again" })).await.unwrap();
+    assert_eq!(wait_job(&jobs, again["id"].as_str().unwrap()).await["status"], "done");
+
     // 6. Failed generation records nothing.
     *generator.fail.lock().unwrap() = true;
     let failed_job = jobs.start(&json!({ "kind": "image", "lane": "grok-oauth", "model": "grok-imagine-image", "prompt": "broken" })).await.unwrap();
