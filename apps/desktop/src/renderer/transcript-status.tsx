@@ -40,7 +40,12 @@ import {
   TextShimmer,
 } from './transcript-primitives';
 import { defaultSessionLaneStore } from './session-lane-store';
-import { onSessionCompactEpochAdvance, sessionCompactEpoch } from './session-glance-store';
+import {
+  effectiveSessionCompactEpoch,
+  type ObservedCompactMeasurement,
+  onSessionCompactEpochAdvance,
+  useEffectiveSessionCompactEpoch,
+} from './session-glance-store';
 import { localizedTurnFailureReason } from './transcript-failure-text';
 import { activityVerb, thinkingEffortLabel } from './activity-verbs';
 import { QuietCue, useLaneSpinnerQuiet } from './quiet-cue';
@@ -160,22 +165,153 @@ type RememberedContextUsageEntry = {
   sessionId: string;
   usage: ReturnType<typeof resolveContextDisplayUsage>;
   signature: string;
+  invalidatedSignatures: Set<string>;
+  contradictedSignatures: Set<string>;
+  invalidatedUpdatedAt: number | null;
+  maxUpdatedAt: number | null;
   compactEpoch: number | null;
   invalidated: boolean;
 };
 
 const rememberedContextUsage = new Map<string, RememberedContextUsageEntry>();
+const rememberedContextRevisionBySession = new Map<string, number>();
+const rememberedContextListeners = new Set<() => void>();
+
+function bumpRememberedContextRevision(sessionId: string): void {
+  const next = (rememberedContextRevisionBySession.get(sessionId) ?? 0) + 1;
+  rememberedContextRevisionBySession.delete(sessionId);
+  rememberedContextRevisionBySession.set(sessionId, next);
+  if (rememberedContextRevisionBySession.size > CONTEXT_USAGE_MEMORY_LIMIT) {
+    const oldest = rememberedContextRevisionBySession.keys().next().value;
+    if (typeof oldest === 'string') rememberedContextRevisionBySession.delete(oldest);
+  }
+  for (const listener of [...rememberedContextListeners]) listener();
+}
+
+function subscribeRememberedContext(listener: () => void): () => void {
+  rememberedContextListeners.add(listener);
+  return () => rememberedContextListeners.delete(listener);
+}
+
+function useRememberedContextRevision(sessionId: string): number {
+  const read = () => (sessionId ? (rememberedContextRevisionBySession.get(sessionId) ?? 0) : 0);
+  return useSyncExternalStore(subscribeRememberedContext, read, read);
+}
 
 function contextUsageSignature(usage: ReturnType<typeof resolveContextDisplayUsage>): string {
   return `${usage.used ?? 'null'}\0${usage.source}\0${usage.updatedAt ?? 'null'}\0${usage.limit}`;
 }
 
-onSessionCompactEpochAdvance((sessionId, epoch) => {
+function higherTimestamp(a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.max(a, b);
+}
+
+function liveLaneRouteKey(sessionId: string): string | null {
+  const live = defaultSessionLaneStore.get(sessionId);
+  if (!live) return null;
+  const provider = String(live.sessionProvider ?? live.provider ?? '');
+  const model = String(live.sessionModel ?? live.model ?? '');
+  return provider || model ? `${sessionId}:${provider}:${model}` : null;
+}
+
+function isOlderThanLiveOrOtherRoute(
+  sessionId: string,
+  activeCacheKey: string,
+  incomingUpdatedAt: number | null
+): boolean {
+  const liveKey = liveLaneRouteKey(sessionId);
+  if (liveKey !== null && liveKey !== activeCacheKey) return true;
+  if (incomingUpdatedAt === null) return false;
   for (const [key, entry] of rememberedContextUsage) {
-    if (entry.sessionId === sessionId && (entry.compactEpoch === null ? epoch > 0 : entry.compactEpoch < epoch)) {
-      rememberedContextUsage.set(key, { ...entry, compactEpoch: epoch, invalidated: true });
+    if (entry.sessionId !== sessionId || key === activeCacheKey || entry.invalidated) continue;
+    const entryUpdatedAt = higherTimestamp(entry.maxUpdatedAt, entry.usage.updatedAt ?? null);
+    if (entryUpdatedAt !== null && incomingUpdatedAt < entryUpdatedAt) return true;
+  }
+  return false;
+}
+
+function invalidateOtherRoutesForSession(
+  sessionId: string,
+  activeCacheKey: string,
+  incomingUpdatedAt: number | null
+): void {
+  if (isOlderThanLiveOrOtherRoute(sessionId, activeCacheKey, incomingUpdatedAt)) return;
+  for (const [key, entry] of rememberedContextUsage) {
+    if (entry.sessionId !== sessionId || key === activeCacheKey || entry.invalidated) continue;
+    rememberedContextUsage.set(key, { ...entry, invalidated: true });
+  }
+}
+
+function observedMeasurementMatchesEntry(
+  entry: RememberedContextUsageEntry,
+  observed?: ObservedCompactMeasurement
+): boolean {
+  if (!observed) return true;
+  if (observed.source !== undefined && observed.source !== entry.usage.source) return false;
+  if (observed.reading !== undefined && observed.reading !== entry.usage.used) return false;
+  if (
+    observed.updatedAt !== undefined &&
+    observed.updatedAt !== null &&
+    entry.usage.updatedAt !== null &&
+    observed.updatedAt !== entry.usage.updatedAt
+  ) {
+    return false;
+  }
+  return true;
+}
+
+onSessionCompactEpochAdvance((sessionId, epoch, source, observed) => {
+  let mutated = false;
+  for (const [key, entry] of rememberedContextUsage) {
+    if (entry.sessionId !== sessionId) continue;
+    const observedContradicts =
+      source === 'observed' && observed !== undefined && !observedMeasurementMatchesEntry(entry, observed);
+    if (entry.compactEpoch === null && source === 'observed' && !observedContradicts) {
+      rememberedContextUsage.set(key, { ...entry, compactEpoch: epoch });
+      continue;
+    }
+    if (entry.compactEpoch === null ? epoch > 0 : entry.compactEpoch < epoch) {
+      const fenceUpdatedAt = higherTimestamp(
+        entry.invalidatedUpdatedAt,
+        higherTimestamp(entry.maxUpdatedAt, entry.usage.updatedAt ?? null)
+      );
+      const nextInvalidatedSignatures = new Set(entry.invalidatedSignatures);
+      const nextContradictedSignatures = new Set(entry.contradictedSignatures);
+      if (entry.usage.source !== 'pending') {
+        nextInvalidatedSignatures.add(entry.signature);
+        if (observedContradicts) {
+          nextContradictedSignatures.add(entry.signature);
+        }
+      }
+      rememberedContextUsage.set(key, {
+        ...entry,
+        compactEpoch: epoch,
+        invalidatedSignatures: nextInvalidatedSignatures,
+        contradictedSignatures: nextContradictedSignatures,
+        invalidatedUpdatedAt: fenceUpdatedAt,
+        maxUpdatedAt: fenceUpdatedAt,
+        invalidated: true,
+      });
+      mutated = true;
+    } else if (
+      entry.compactEpoch === epoch &&
+      entry.invalidated &&
+      observedContradicts &&
+      entry.usage.source !== 'pending' &&
+      !entry.contradictedSignatures.has(entry.signature)
+    ) {
+      const nextContradictedSignatures = new Set(entry.contradictedSignatures);
+      nextContradictedSignatures.add(entry.signature);
+      rememberedContextUsage.set(key, {
+        ...entry,
+        contradictedSignatures: nextContradictedSignatures,
+      });
+      mutated = true;
     }
   }
+  if (mutated) bumpRememberedContextRevision(sessionId);
 });
 
 type ContextUsageMetrics = NonNullable<ReturnType<typeof resolveContextDisplayUsage>>;
@@ -200,13 +336,15 @@ export function contextMetrics(snapshot: Snapshot) {
   const provider = String(snapshot.sessionProvider ?? snapshot.provider ?? '');
   const model = String(snapshot.sessionModel ?? snapshot.model ?? '');
   const cacheKey = `${sessionId}:${provider}:${model}`;
-  const compactEpoch = sessionCompactEpoch(sessionId);
+  const compactEpoch = effectiveSessionCompactEpoch(sessionId);
   const stats = asRecord(snapshot.stats) ?? {};
+  const hasConcreteRoute = Boolean(provider || model);
   const hasContextReading =
     Object.hasOwn(stats, 'currentContextTokens') ||
     Object.hasOwn(stats, 'currentEstimatedContextTokens') ||
     Object.hasOwn(stats, 'currentContextSource');
   if (!hasContextReading) {
+    if (hasConcreteRoute) invalidateOtherRoutesForSession(sessionId, cacheKey, null);
     const remembered = rememberedContextUsage.get(cacheKey);
     if (
       remembered &&
@@ -221,15 +359,61 @@ export function contextMetrics(snapshot: Snapshot) {
   if (usage.limit > 0) {
     const signature = contextUsageSignature(usage);
     const previous = rememberedContextUsage.get(cacheKey);
-    if (!(previous?.invalidated && previous.signature === signature)) {
-      rememberedContextUsage.delete(cacheKey);
-      rememberedContextUsage.set(cacheKey, { sessionId, usage, signature, compactEpoch, invalidated: false });
-      while (rememberedContextUsage.size > CONTEXT_USAGE_MEMORY_LIMIT) {
-        const oldest = rememberedContextUsage.keys().next().value;
-        if (typeof oldest !== 'string') break;
-        rememberedContextUsage.delete(oldest);
+    const usageUpdatedAt = usage.updatedAt ?? null;
+    const fenceUpdatedAt = previous?.invalidatedUpdatedAt ?? null;
+    const fenceSignatures = previous?.invalidatedSignatures;
+    const contradictedSignatures = previous?.contradictedSignatures;
+    const isStaleReplayAfterInvalidation =
+      (usage.source !== 'pending' && Boolean(fenceSignatures?.has(signature))) ||
+      (fenceUpdatedAt !== null &&
+        (usageUpdatedAt !== null ? usageUpdatedAt <= fenceUpdatedAt : usage.source !== 'pending'));
+    if (isStaleReplayAfterInvalidation) {
+      if (
+        previous &&
+        !previous.invalidated &&
+        (compactEpoch === null ||
+          (previous.compactEpoch !== null ? previous.compactEpoch >= compactEpoch : compactEpoch === 0))
+      ) {
+        return previous.usage;
       }
+      const strictlyOlderThanFence =
+        usageUpdatedAt !== null && fenceUpdatedAt !== null && usageUpdatedAt < fenceUpdatedAt;
+      const explicitlyContradicted = usage.source !== 'pending' && Boolean(contradictedSignatures?.has(signature));
+      if (strictlyOlderThanFence || explicitlyContradicted) {
+        return {
+          ...usage,
+          used: null,
+          percent: null,
+          known: false,
+          source: 'pending' as const,
+          updatedAt: null,
+        };
+      }
+      return usage;
     }
+    if (hasConcreteRoute && isOlderThanLiveOrOtherRoute(sessionId, cacheKey, usageUpdatedAt)) {
+      return usage;
+    }
+    if (hasConcreteRoute) invalidateOtherRoutesForSession(sessionId, cacheKey, usageUpdatedAt);
+    rememberedContextUsage.delete(cacheKey);
+    rememberedContextUsage.set(cacheKey, {
+      sessionId,
+      usage,
+      signature,
+      invalidatedSignatures: fenceSignatures ? new Set(fenceSignatures) : new Set(),
+      contradictedSignatures: contradictedSignatures ? new Set(contradictedSignatures) : new Set(),
+      invalidatedUpdatedAt: fenceUpdatedAt,
+      maxUpdatedAt: higherTimestamp(previous?.maxUpdatedAt ?? null, usageUpdatedAt),
+      compactEpoch,
+      invalidated: false,
+    });
+    while (rememberedContextUsage.size > CONTEXT_USAGE_MEMORY_LIMIT) {
+      const oldest = rememberedContextUsage.keys().next().value;
+      if (typeof oldest !== 'string') break;
+      rememberedContextUsage.delete(oldest);
+    }
+  } else if (hasConcreteRoute) {
+    invalidateOtherRoutesForSession(sessionId, cacheKey, usage.updatedAt ?? null);
   }
   // Complete backend readings always win. The cache only bridges frames that
   // omit context fields entirely; it never recomputes or mixes token sources.
@@ -277,6 +461,9 @@ function contextTone(percent: number | null | undefined): '' | 'warning' | 'dang
 /** A session's context reading for a surface that draws it itself (the
  *  session panel's Context category): the figures, their tone and Compact. */
 export function useContextUsage(snapshot: Snapshot) {
+  const usageSessionId = String(snapshot.sessionId || '').trim();
+  useEffectiveSessionCompactEpoch(usageSessionId);
+  useRememberedContextRevision(usageSessionId);
   const context = contextMetrics(snapshot);
   const action = useCompactAction(snapshot);
   return {
@@ -325,6 +512,9 @@ export function ContextUsageIndicator({
     });
     card.style.setProperty('--context-card-left', `${left}px`);
   }, [host, popoverOpen]);
+  const indicatorSessionId = String(snapshot.sessionId || '').trim();
+  useEffectiveSessionCompactEpoch(indicatorSessionId);
+  useRememberedContextRevision(indicatorSessionId);
   const context = contextMetrics(snapshot);
   const descriptionId = useId();
   const tone = contextTone(context?.percent);

@@ -396,20 +396,13 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
   await act(async () => pane.root.render(renderPortalPane(leafA, sidA, true, () => (midWaitReady += 1), 4)));
   await runFrames();
   assert.equal(midWaitReady, 0, 'compaction revisit initially waits on null-reading prefetch');
-  // A live turn update (new item + numeric reading) arrives while waiting: old null prefetch is cancelled
+  // A stats-only live update (no transcript item change!) arrives while waiting: old null prefetch is superseded
   // and handover retargets onto the replacement 25k prefetch instead of releasing prematurely.
   await act(async () => {
-    const base = laneOf(sidA, 25000, 'last_api_request');
-    pane.defaultSessionLaneStore.apply({
-      ...base,
-      snapshot: {
-        ...base.snapshot,
-        items: [...base.snapshot.items, { kind: 'assistant', id: 'r2', text: 'post-compact reply' }],
-      },
-    });
+    pane.defaultSessionLaneStore.apply(laneOf(sidA, 25000, 'last_api_request'));
   });
   await runFrames();
-  assert.equal(midWaitReady, 0, 'cancelling the old null prefetch retargets handover instead of releasing early');
+  assert.equal(midWaitReady, 0, 'stats-only pending -> 25k update retargets handover without needing item changes');
   // First pending IPC is the abandoned null-reading prefetch; resolving it late must NOT release handover.
   await resolveNextContext(sidA, {
     usedTokens: 12000,
@@ -424,6 +417,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     messages: { semantic: { system: { tokens: 5000 }, chat: { tokens: 20000 } } },
   });
   assert.equal(midWaitReady, 1, 'replacement 25k prefetch settling releases handover');
+  const midWaitRequestsBeforeCommit = contextRequests.filter((id) => id === sidA).length;
   let midWaitFirstParts = -1;
   await act(async () => {
     flushSync(() => {
@@ -437,6 +431,79 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     midWaitFirstParts,
     2,
     'first visible commit after retargeted handover paints fresh 25k rows without blanking or resurrecting 60k'
+  );
+  const midWaitPostEffectKeys = [
+    ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+  ]
+    .map((row) => row.getAttribute('data-context-key'))
+    .sort();
+  assert.deepEqual(
+    midWaitPostEffectKeys,
+    ['messages', 'system'],
+    'post-effect commit after stats-only pending -> 25k handover keeps 25k rows without flipping back'
+  );
+  assert.equal(
+    contextRequests.filter((id) => id === sidA).length,
+    midWaitRequestsBeforeCommit,
+    'post-effect commit after stats-only pending -> 25k handover keeps targeted prefetch lease with no extra IPC'
+  );
+
+  // 2b2. Cold numeric -> null retargeting while preparing: null target starts its own IPC and does NOT
+  // release handover when the superseded numeric IPC settles.
+  const sidColdNumNull = 'cold-numeric-to-null-retarget';
+  pane.defaultSessionLaneStore.setShownSessionIds([sidA, sidColdNumNull]);
+  pane.defaultSessionLaneStore.apply(laneOf(sidColdNumNull, 40000, 'last_api_request'));
+  let coldNumNullReady = 0;
+  await act(async () => pane.root.render(renderPortalPane(leafA, sidColdNumNull, true, () => (coldNumNullReady += 1), 8)));
+  await runFrames();
+  assert.equal(coldNumNullReady, 0);
+  // Stats-only compaction arrives while preparing: 40k -> null (pending).
+  await act(async () => {
+    pane.defaultSessionLaneStore.apply(laneOf(sidColdNumNull, null, 'pending'));
+  });
+  await runFrames();
+  assert.equal(
+    contextRequests.filter((id) => id === sidColdNumNull).length,
+    2,
+    'cold numeric -> null retarget starts a dedicated null-reading IPC instead of reusing the numeric IPC'
+  );
+  // Resolving the old numeric 40k IPC must NOT release the null-reading handover.
+  await resolveNextContext(sidColdNumNull, {
+    usedTokens: 40000,
+    usedSource: 'last_api_request',
+    messages: { semantic: { system: { tokens: 40000 } } },
+  });
+  assert.equal(coldNumNullReady, 0, 'superseded numeric IPC settling does not release null-reading handover');
+  // Resolving the new post-compact IPC releases handover and paints post-compact rows.
+  await resolveNextContext(sidColdNumNull, {
+    usedTokens: 9000,
+    usedSource: 'post_compact',
+    messages: { semantic: { chat: { tokens: 9000 } } },
+  });
+  assert.equal(coldNumNullReady, 1, 'null-reading replacement IPC releases handover');
+  const coldNullRequestsBeforeCommit = contextRequests.filter((id) => id === sidColdNumNull).length;
+  let coldNullKeys = [];
+  await act(async () => {
+    flushSync(() => {
+      pane.root.render(renderPortalPane(leafA, sidColdNumNull, false, noop, 8));
+    });
+    coldNullKeys = [
+      ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+    ].map((row) => row.getAttribute('data-context-key'));
+  });
+  assert.deepEqual(coldNullKeys, ['messages'], 'first commit paints post-compact breakdown');
+  const coldNullPostEffectKeys = [
+    ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+  ].map((row) => row.getAttribute('data-context-key'));
+  assert.deepEqual(
+    coldNullPostEffectKeys,
+    ['messages'],
+    'post-effect commit after stats-only 40k -> pending handover keeps post-compact rows without blanking'
+  );
+  assert.equal(
+    contextRequests.filter((id) => id === sidColdNumNull).length,
+    coldNullRequestsBeforeCommit,
+    'post-effect commit after stats-only 40k -> pending handover keeps targeted prefetch lease with no extra IPC'
   );
 
   // 2d. Catalog compaction epoch advancing mid-wait cancels the stale prefetch and retargets handover
@@ -763,4 +830,166 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
   assert.equal(unmountTimer.cleared, true, 'unmounting clears the 250ms handover timer');
   await resolveNextContext(unmountSid, { usedTokens: 40000, usedSource: 'last_api_request' });
   assert.equal(unmountReady, 0, 'unmounting clears waiter so late settlement never calls ready()');
+
+  // 6. Lagging catalog epoch: a prefetch reply carrying a newer compactCount settles handover in 1 IPC without self-evicting.
+  const lagSid = 'cold-ctx-lagging-catalog-epoch';
+  pane.defaultSessionLaneStore.setShownSessionIds([lagSid]);
+  publishSessionGlances([{ id: lagSid, title: 'L', preview: '', working: false, compactCount: 0 }]);
+  pane.defaultSessionLaneStore.apply(laneOf(lagSid, 40000));
+  let lagReady = 0;
+  await act(async () => pane.root.render(renderPortalPane(leafA, lagSid, true, () => (lagReady += 1), 9)));
+  await runFrames();
+  assert.equal(contextRequests.filter((id) => id === lagSid).length, 1);
+  assert.equal(lagReady, 0);
+  await resolveNextContext(lagSid, {
+    sessionId: lagSid,
+    usedTokens: 40000,
+    usedSource: 'last_api_request',
+    compaction: { compactCount: 1 },
+    messages: { semantic: { chat: { tokens: 40000 } } },
+  });
+  assert.equal(lagReady, 1, 'newer-epoch reply releases handover immediately instead of self-cancelling to the 250ms cap');
+  let lagKeys = [];
+  await act(async () => {
+    flushSync(() => {
+      pane.root.render(renderPortalPane(leafA, lagSid, false, () => (lagReady += 1), 9));
+    });
+    lagKeys = [
+      ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+    ].map((row) => row.getAttribute('data-context-key'));
+  });
+  assert.deepEqual(lagKeys, ['messages'], 'first visible commit paints newer-epoch breakdown');
+  assert.equal(contextRequests.filter((id) => id === lagSid).length, 1, 'newer-epoch handover completes in 1 IPC total');
+
+  // 7. 40k -> pending -> 40k during handover: pre-boundary 40k request settling during pending never resurrects
+  // pre-compaction rows for the post-boundary 40k without a fresh post-boundary reply.
+  const bounceSid = 'cold-ctx-40k-pending-40k';
+  pane.defaultSessionLaneStore.setShownSessionIds([bounceSid]);
+  pane.defaultSessionLaneStore.apply(laneOf(bounceSid, 40000));
+  let bounceReady = 0;
+  await act(async () => pane.root.render(renderPortalPane(leafA, bounceSid, true, () => (bounceReady += 1), 10)));
+  await runFrames();
+  assert.equal(contextRequests.filter((id) => id === bounceSid).length, 1);
+  // Enter pending (compaction boundary) while initial 40k IPC is still in flight.
+  await act(async () => {
+    pane.defaultSessionLaneStore.apply(laneOf(bounceSid, null, 'pending'));
+  });
+  await runFrames();
+  assert.equal(contextRequests.filter((id) => id === bounceSid).length, 2, 'entering pending dispatches null-reading IPC');
+  // Original pre-boundary 40k IPC resolves while in pending; it must be discarded.
+  await resolveNextContext(bounceSid, {
+    sessionId: bounceSid,
+    usedTokens: 40000,
+    usedSource: 'last_api_request',
+    messages: { semantic: { system: { tokens: 40000 } } },
+  });
+  assert.equal(bounceReady, 0, 'cancelled pre-boundary 40k settling during pending does not release handover');
+  // Post-boundary reading returns to 40k before null IPC finishes: must dispatch a fresh post-boundary 40k IPC.
+  await act(async () => {
+    pane.defaultSessionLaneStore.apply(laneOf(bounceSid, 40000, 'last_api_request'));
+  });
+  await runFrames();
+  assert.equal(
+    contextRequests.filter((id) => id === bounceSid).length,
+    3,
+    'returning to 40k after pending dispatches a fresh post-boundary IPC instead of reusing pre-boundary 40k'
+  );
+  assert.equal(bounceReady, 0, 'handover waits for the fresh post-boundary 40k IPC');
+  // Resolve abandoned pending IPC, then resolve fresh post-boundary 40k IPC.
+  await resolveNextContext(bounceSid, {
+    sessionId: bounceSid,
+    usedTokens: 9000,
+    usedSource: 'post_compact',
+    messages: { semantic: { system: { tokens: 9000 } } },
+  });
+  assert.equal(bounceReady, 0);
+  await resolveNextContext(bounceSid, {
+    sessionId: bounceSid,
+    usedTokens: 40000,
+    usedSource: 'last_api_request',
+    messages: { semantic: { chat: { tokens: 40000 } } },
+  });
+  assert.equal(bounceReady, 1, 'fresh post-boundary 40k IPC releases handover');
+  let bounceKeys = [];
+  await act(async () => {
+    flushSync(() => {
+      pane.root.render(renderPortalPane(leafA, bounceSid, false, () => (bounceReady += 1), 10));
+    });
+    bounceKeys = [
+      ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+    ].map((row) => row.getAttribute('data-context-key'));
+  });
+  assert.deepEqual(bounceKeys, ['messages'], 'first commit paints post-boundary 40k breakdown, never pre-boundary System');
+
+  // 8. pending -> 40k -> pending during preparing: second pending must advance the owner boundary floor
+  // before drawability/handover checks so it starts a 3rd IPC instead of releasing with the 1st pending reply.
+  const doublePendingSid = 'cold-ctx-pending-40k-pending';
+  pane.defaultSessionLaneStore.setShownSessionIds([doublePendingSid]);
+  pane.defaultSessionLaneStore.apply(laneOf(doublePendingSid, null, 'pending'));
+  let doublePendingReady = 0;
+  await act(async () =>
+    pane.root.render(renderPortalPane(leafA, doublePendingSid, true, () => (doublePendingReady += 1), 11))
+  );
+  await runFrames();
+  assert.equal(contextRequests.filter((id) => id === doublePendingSid).length, 1);
+  // Move to 40k: starts IPC #2 while IPC #1 is still in flight (and still leased by untargeted entry).
+  await act(async () => {
+    pane.defaultSessionLaneStore.apply(laneOf(doublePendingSid, 40000, 'last_api_request'));
+  });
+  await runFrames();
+  assert.equal(contextRequests.filter((id) => id === doublePendingSid).length, 2);
+  // First pending IPC settles with ~9k System while 40k IPC is still in flight.
+  await resolveNextContext(doublePendingSid, {
+    sessionId: doublePendingSid,
+    usedTokens: 9000,
+    usedSource: 'post_compact',
+    messages: { semantic: { system: { tokens: 9000 } } },
+  });
+  assert.equal(doublePendingReady, 0);
+  // Second pending transition: must NOT release handover with the first pending reply and must dispatch IPC #3.
+  await act(async () => {
+    pane.defaultSessionLaneStore.apply(laneOf(doublePendingSid, null, 'pending'));
+  });
+  await runFrames();
+  assert.equal(
+    contextRequests.filter((id) => id === doublePendingSid).length,
+    3,
+    'second pending transition dispatches a fresh 3rd IPC instead of reusing the 1st pending reply'
+  );
+  assert.equal(doublePendingReady, 0, 'second pending transition holds handover until 3rd IPC settles');
+  // Resolving superseded 40k IPC #2 does not release handover.
+  await resolveNextContext(doublePendingSid, {
+    sessionId: doublePendingSid,
+    usedTokens: 40000,
+    usedSource: 'last_api_request',
+    messages: { semantic: { system: { tokens: 40000 } } },
+  });
+  assert.equal(doublePendingReady, 0);
+  // Resolving 3rd IPC releases handover and paints fresh Messages breakdown.
+  await resolveNextContext(doublePendingSid, {
+    sessionId: doublePendingSid,
+    usedTokens: 9000,
+    usedSource: 'post_compact',
+    messages: { semantic: { chat: { tokens: 9000 } } },
+  });
+  assert.equal(doublePendingReady, 1, '3rd IPC settling releases second pending handover');
+  let doublePendingFirstKeys = [];
+  await act(async () => {
+    flushSync(() => {
+      pane.root.render(renderPortalPane(leafA, doublePendingSid, false, noop, 11));
+    });
+    doublePendingFirstKeys = [
+      ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+    ].map((row) => row.getAttribute('data-context-key'));
+  });
+  assert.deepEqual(
+    doublePendingFirstKeys,
+    ['messages'],
+    'first visible commit paints 3rd IPC Messages, never 1st pending System'
+  );
+  const doublePendingPostKeys = [
+    ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+  ].map((row) => row.getAttribute('data-context-key'));
+  assert.deepEqual(doublePendingPostKeys, ['messages'], 'post-effect commit keeps 3rd IPC Messages');
+  assert.equal(contextRequests.filter((id) => id === doublePendingSid).length, 3, 'no extra 4th IPC after handover');
 });

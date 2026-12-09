@@ -53,13 +53,15 @@ import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/s
 import { ComposerRoutineReadout } from './composer-routine-readout';
 import { ComposerUsageReadout, liveTokensPerSecond } from './composer-usage-readout';
 import { isSessionRailCategoryOpen } from './session-rail-folds';
-import { useSessionCompactEpoch } from './session-glance-store';
 import {
+  ContextPrefetchOwnerContext,
   contextRouteKey,
   hasDrawableContextStatus,
   isContextStatusPrefetchSettled,
   onContextStatusPrefetchSettled,
   prefetchContextStatus,
+  recordContextPrefetchOwnerReading,
+  useEffectiveCompactEpoch,
 } from './session-rail-info';
 import { useSessionRailOpen } from './session-rail-layout';
 import { TranscriptAssistantRow, type TranscriptAssistantRowProps } from './TranscriptAssistantRow';
@@ -221,6 +223,33 @@ function useWarmDraftHandoff(bootKey: string, surfaceReady: boolean): boolean {
 // side panel paints its bar and category rows on the first frame instead of flashing them in.
 const CONTEXT_PREFETCH_HANDOVER_CAP_MS = 250;
 
+function samePreparingContextMeasurement(left: Snapshot, right: Snapshot): boolean {
+  if (left === right) return true;
+  if (
+    left.sessionId !== right.sessionId ||
+    left.contextTokens !== right.contextTokens ||
+    left.usedTokens !== right.usedTokens ||
+    left.autoCompactTokenLimit !== right.autoCompactTokenLimit ||
+    left.displayContextWindow !== right.displayContextWindow ||
+    left.contextWindow !== right.contextWindow ||
+    left.rawContextWindow !== right.rawContextWindow ||
+    left.provider !== right.provider ||
+    left.model !== right.model ||
+    left.sessionProvider !== right.sessionProvider ||
+    left.sessionModel !== right.sessionModel
+  ) {
+    return false;
+  }
+  const a = left.stats && typeof left.stats === 'object' ? (left.stats as Record<string, unknown>) : null;
+  const b = right.stats && typeof right.stats === 'object' ? (right.stats as Record<string, unknown>) : null;
+  return (
+    a?.currentContextTokens === b?.currentContextTokens &&
+    a?.currentEstimatedContextTokens === b?.currentEstimatedContextTokens &&
+    a?.currentContextSource === b?.currentContextSource &&
+    a?.currentContextUpdatedAt === b?.currentContextUpdatedAt
+  );
+}
+
 export const PaneConversation = memo(function PaneConversation({
   focused,
   sessionId,
@@ -259,35 +288,74 @@ export const PaneConversation = memo(function PaneConversation({
   const railOpen = useSessionRailOpen(props.paneLeafId ?? '');
   const surfaceVisible = props.surfaceVisible !== false;
   const wantsContextPrefetch =
-    !hidden && surfaceVisible && !mobileSurface && railOpen && Boolean(sessionId) && !roomIdOfSession(sessionId);
-  const laneContext = lane && wantsContextPrefetch ? contextMetrics(lane) : null;
-  const laneRouteKey = lane
-    ? contextRouteKey(lane.sessionProvider ?? lane.provider, lane.sessionModel ?? lane.model)
+    !hidden &&
+    !heldSnapshot &&
+    surfaceVisible &&
+    !mobileSurface &&
+    railOpen &&
+    Boolean(sessionId) &&
+    !roomIdOfSession(sessionId);
+  const preparingContextLane = useSessionLane(
+    sessionId,
+    defaultSessionLaneStore,
+    samePreparingContextMeasurement,
+    presentation.preparing && wantsContextPrefetch && !heldSnapshot
+  );
+  const contextLane = heldSnapshot
+    ? lane
+    : presentation.preparing
+      ? live
+        ? preparingContextLane
+        : null
+      : ((sessionId ? defaultSessionLaneStore.get(sessionId) : null) ?? preparingContextLane ?? lane);
+  const laneContext = contextLane && wantsContextPrefetch ? contextMetrics(contextLane) : null;
+  const laneRouteKey = contextLane
+    ? contextRouteKey(contextLane.sessionProvider ?? contextLane.provider, contextLane.sessionModel ?? contextLane.model)
     : '';
-  const laneCompactEpoch = useSessionCompactEpoch(wantsContextPrefetch ? sessionId : '');
+  const laneCompactEpoch = useEffectiveCompactEpoch(wantsContextPrefetch ? sessionId : '');
   const laneReading = laneContext && laneContext.limit > 0 ? laneContext.used : undefined;
+  const laneSource = laneContext?.source;
+  const laneUpdatedAt = laneContext?.updatedAt ?? null;
   const targetedPrefetchKey =
     wantsContextPrefetch && laneReading !== undefined
-      ? `${sessionId}\0${laneReading ?? 'null'}\0${laneContext?.source ?? ''}\0${laneContext?.updatedAt ?? ''}\0${laneRouteKey}\0${laneCompactEpoch ?? ''}`
+      ? `${sessionId}\0${laneReading ?? 'null'}\0${laneSource ?? ''}\0${laneUpdatedAt ?? ''}\0${laneRouteKey}\0${laneCompactEpoch ?? ''}`
       : '';
+  const prefetchOwnerRef = useRef<object>({});
+  recordContextPrefetchOwnerReading(
+    prefetchOwnerRef.current,
+    sessionId,
+    wantsContextPrefetch ? laneReading : undefined
+  );
   const armedTargetedKeyRef = useRef('');
   if (!targetedPrefetchKey) armedTargetedKeyRef.current = '';
   else if (
     presentation.preparing &&
     !hasDrawableContextStatus(sessionId, laneReading, {
-      source: laneContext?.source,
-      updatedAt: laneContext?.updatedAt ?? null,
+      source: laneSource,
+      updatedAt: laneUpdatedAt,
       routeKey: laneRouteKey,
       compactEpoch: laneCompactEpoch,
+      owner: prefetchOwnerRef.current,
     })
   ) {
     armedTargetedKeyRef.current = targetedPrefetchKey;
   }
   const runTargetedPrefetch = Boolean(targetedPrefetchKey && armedTargetedKeyRef.current === targetedPrefetchKey);
-  const prefetchOwnerRef = useRef<object>({});
   const handoverWaitCancelRef = useRef<(() => void) | null>(null);
   const handoverDeadlineRef = useRef(0);
-  const handoverTargetRef = useRef('');
+  // Start a targeted prefetch first when the lane is already known so it carries the full
+  // measurement, route, and epoch identity; the untargeted entry effect below shares a
+  // same-owner targeted prefetch or warms cold sessions whose lane has not arrived yet.
+  useLayoutEffect(() => {
+    if (!runTargetedPrefetch || laneReading === undefined) return undefined;
+    return prefetchContextStatus(sessionId, laneReading, {
+      source: laneSource,
+      updatedAt: laneUpdatedAt,
+      routeKey: laneRouteKey,
+      compactEpoch: laneCompactEpoch,
+      owner: prefetchOwnerRef.current,
+    });
+  }, [runTargetedPrefetch, sessionId, laneReading, laneRouteKey, laneCompactEpoch, laneSource, laneUpdatedAt]);
   useLayoutEffect(() => {
     if (!wantsContextPrefetch) return undefined;
     const release = prefetchContextStatus(sessionId, undefined, { owner: prefetchOwnerRef.current });
@@ -299,27 +367,6 @@ export const PaneConversation = memo(function PaneConversation({
       release();
     };
   }, [wantsContextPrefetch, sessionId]);
-  // Re-entering a cached session after background compaction or a route change cannot reuse stale
-  // proportions: arm a targeted prefetch while preparing and hold its lease across the handover
-  // commit so ContextSection adopts it in useEffect without racing an in-mount compaction.
-  useLayoutEffect(() => {
-    if (!runTargetedPrefetch || laneReading === undefined) return undefined;
-    return prefetchContextStatus(sessionId, laneReading, {
-      source: laneContext?.source,
-      updatedAt: laneContext?.updatedAt ?? null,
-      routeKey: laneRouteKey,
-      compactEpoch: laneCompactEpoch,
-      owner: prefetchOwnerRef.current,
-    });
-  }, [
-    runTargetedPrefetch,
-    sessionId,
-    laneReading,
-    laneRouteKey,
-    laneCompactEpoch,
-    laneContext?.source,
-    laneContext?.updatedAt,
-  ]);
   const holdsList = mobileSurface && !presentation.preparing && !hidden && sessionId !== '' && lane === null;
   const listHeld = useTranscriptListGate(sessionId, holdsList);
   const coverIdRef = useRef(sessionId || 'draft');
@@ -497,12 +544,18 @@ export const PaneConversation = memo(function PaneConversation({
     Boolean(laneContext && laneContext.limit > 0) &&
     (isSessionRailCategoryOpen(sessionId, 'context') || laneContext?.used === null);
   useLayoutEffect(() => {
-    handoverTargetRef.current = targetedPrefetchKey;
     if (!presentation.preparing || !presentable) {
       handoverDeadlineRef.current = 0;
       return undefined;
     }
-    if (!waitContextPrefetch || isContextStatusPrefetchSettled(sessionId)) {
+    const targetOptions = {
+      source: laneSource,
+      updatedAt: laneUpdatedAt,
+      routeKey: laneRouteKey,
+      compactEpoch: laneCompactEpoch,
+      owner: prefetchOwnerRef.current,
+    };
+    if (!waitContextPrefetch || isContextStatusPrefetchSettled(sessionId, laneReading, targetOptions)) {
       handoverDeadlineRef.current = 0;
       presentation.ready();
       return undefined;
@@ -526,17 +579,32 @@ export const PaneConversation = memo(function PaneConversation({
       cancel();
       presentation.ready();
     };
-    // Only a genuine settlement releases handover; cancellation/invalidation retargets on
-    // the replacement prefetch while preserving the original handover cap deadline.
-    const unsub = onContextStatusPrefetchSettled(sessionId, (reason) => {
-      if (reason === 'settled') finish();
-    });
+    // Only a genuine settlement for this target releases handover; cancellation/invalidation
+    // retargets on the replacement prefetch while preserving the original handover cap deadline.
+    const unsub = onContextStatusPrefetchSettled(
+      sessionId,
+      (reason) => {
+        if (reason === 'settled') finish();
+      },
+      laneReading,
+      targetOptions
+    );
     const timer = window.setTimeout(finish, remainingMs);
     handoverWaitCancelRef.current = cancel;
     return cancel;
-  }, [presentable, presentation, sessionId, waitContextPrefetch, targetedPrefetchKey]);
+  }, [
+    presentable,
+    presentation,
+    sessionId,
+    waitContextPrefetch,
+    laneReading,
+    laneSource,
+    laneUpdatedAt,
+    laneRouteKey,
+    laneCompactEpoch,
+  ]);
   return (
-    <>
+    <ContextPrefetchOwnerContext.Provider value={prefetchOwnerRef.current}>
       <Conversation
         snapshot={paneSnapshot}
         routeSnapshot={routeSnapshot}
@@ -570,7 +638,7 @@ export const PaneConversation = memo(function PaneConversation({
           </div>
         </div>
       ) : null}
-    </>
+    </ContextPrefetchOwnerContext.Provider>
   );
 });
 

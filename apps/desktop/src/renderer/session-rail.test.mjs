@@ -3105,14 +3105,14 @@ test('Context handles unavailable null-reading refreshes, consecutive advances, 
   );
   assert.equal(pending.length, 1);
   assert.equal(contextBox()?.getAttribute('aria-busy'), 'true');
-  // Catalog catches up to compactCount 1 while 50k IPC is still in flight.
+  // Catalog catches up to compactCount 1 (already reflected in effective observed epoch 1) while 50k IPC is in flight:
+  // the in-flight 50k IPC is preserved without detaching or stranding, and rejecting it clears rows and aria-busy.
   await act(async () => {
     publishSessionGlances([{ id: catchupSid, title: 'C', preview: '', working: false, compactCount: 1 }]);
   });
-  assert.equal(pending.length, 2, 'catch-up during a non-exact refresh replaces the detached IPC instead of skipping');
+  assert.equal(pending.length, 1, 'catalog catch-up to an already-observed epoch preserves the in-flight refresh IPC');
   await act(async () => {
-    pending.shift().reject(new Error('detached 50k failed'));
-    pending.shift().reject(new Error('replacement 50k failed'));
+    pending.shift().reject(new Error('in-flight 50k failed'));
     await Promise.resolve();
   });
   assert.equal(drawn().length, 0, 'failed refresh clears stale rows');
@@ -3633,6 +3633,1962 @@ test('Context isolates prefetched replies per generation, keeps compaction fence
     document.querySelector('[data-category="context"] .session-rail-context')?.getAttribute('data-refreshing'),
     null
   );
+
+  // 6. Foreign-session prefetch reply never poisons a session's compaction fence.
+  await act(async () => root.render(null));
+  const foreignSid = 'foreign-epoch-poison-guard';
+  const releaseForeign = prefetchContextStatus(foreignSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: {},
+  });
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: 'different-session-id',
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        compaction: { compactCount: 99 },
+        messages: { semantic: { system: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  releaseForeign();
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: foreignSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+      })
+    )
+  );
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: foreignSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        compaction: { compactCount: 1 },
+        messages: { semantic: { chat: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(partKeys(), ['messages'], 'valid epoch-1 reply is accepted after ignoring foreign epoch-99 reply');
+
+  // 7. Observed compaction epoch is reactive across sibling panes and stays pinned under eviction.
+  await act(async () => root.render(null));
+  const reactiveEpochSid = 'reactive-observed-epoch-split';
+  publishSessionGlances([{ id: reactiveEpochSid, title: 'R', preview: '', working: false, compactCount: 0 }]);
+  await act(async () =>
+    root.render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(
+          'div',
+          { id: 'obs-pane-1' },
+          renderSection(
+            {
+              sessionId: reactiveEpochSid,
+              provider: 'openai',
+              model: 'gpt-5',
+              stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 1 },
+            },
+            'obs-1'
+          )
+        ),
+        React.createElement(
+          'div',
+          { id: 'obs-pane-2' },
+          renderSection(
+            {
+              sessionId: reactiveEpochSid,
+              provider: 'openai',
+              model: 'gpt-5',
+              stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 1 },
+            },
+            'obs-2'
+          )
+        )
+      )
+    )
+  );
+  const obsPane1 = () => document.getElementById('obs-pane-1');
+  const obsPane2 = () => document.getElementById('obs-pane-2');
+  const obsReq1 = pending.shift();
+  const obsReq2 = pending.shift();
+  await act(async () => {
+    obsReq1.resolve({
+      value: {
+        sessionId: reactiveEpochSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 40000, source: 'last_api_request', updatedAt: 1 },
+        compaction: { compactCount: 0 },
+        messages: { semantic: { system: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(partKeys(obsPane1()), ['system']);
+  // Sibling pane receives epoch 1 while catalog stays at 0: pane 1 must update reactively and not stay on epoch-0 System.
+  await act(async () => {
+    obsReq2.resolve({
+      value: {
+        sessionId: reactiveEpochSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 40000, source: 'last_api_request', updatedAt: 1 },
+        compaction: { compactCount: 1 },
+        messages: { semantic: { chat: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(partKeys(obsPane2()), ['messages']);
+  assert.deepEqual(partKeys(obsPane1()), ['messages'], 'sibling pane reactively adopts epoch-1 status without waiting for catalog');
+  // Advance 135 other sessions in the catalog to exercise eviction; active session must retain its observed epoch-1 fence.
+  const churnGlances = [{ id: reactiveEpochSid, title: 'R', preview: '', working: false, compactCount: 0 }];
+  for (let i = 0; i < 135; i += 1) {
+    churnGlances.push({ id: `evict-churn-${i}`, title: 'X', preview: '', working: false, compactCount: 1 });
+  }
+  await act(async () => {
+    publishSessionGlances(churnGlances);
+  });
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: reactiveEpochSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        stats: { currentContextTokens: 50000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 2 },
+      })
+    )
+  );
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: reactiveEpochSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 50000,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 50000, source: 'last_api_request', updatedAt: 2 },
+        compaction: { compactCount: 0 },
+        messages: { semantic: { system: { tokens: 50000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(partKeys(), [], 'active session retains its observed epoch fence even after >128 other sessions advance');
+
+  // 8. Concurrent route-specific prefetch leases settle independently without clobbering each other.
+  await act(async () => root.render(null));
+  const { hasDrawableContextStatus, onContextStatusPrefetchSettled } = await import('./session-rail-info.tsx');
+  const dualRouteSid = 'concurrent-dual-route-prefetch';
+  const routeB = contextRouteKey('anthropic', 'claude-4');
+  const relRouteA = prefetchContextStatus(dualRouteSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: {},
+  });
+  const relRouteB = prefetchContextStatus(dualRouteSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeB,
+    owner: {},
+  });
+  t.after(relRouteA);
+  t.after(relRouteB);
+  let settledA = 0;
+  let settledB = 0;
+  onContextStatusPrefetchSettled(dualRouteSid, (reason) => {
+    if (reason === 'settled') settledA += 1;
+  }, 40000, { source: 'last_api_request', routeKey: routeA });
+  onContextStatusPrefetchSettled(dualRouteSid, (reason) => {
+    if (reason === 'settled') settledB += 1;
+  }, 40000, { source: 'last_api_request', routeKey: routeB });
+  const reqA = pending.shift();
+  const reqB = pending.shift();
+  await act(async () => {
+    reqA.resolve({
+      value: {
+        sessionId: dualRouteSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { chat: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(settledA, 1);
+  assert.equal(settledB, 0);
+  assert.equal(hasDrawableContextStatus(dualRouteSid, 40000, { source: 'last_api_request', routeKey: routeA }), true);
+  assert.equal(hasDrawableContextStatus(dualRouteSid, 40000, { source: 'last_api_request', routeKey: routeB }), false);
+  await act(async () => {
+    reqB.resolve({
+      value: {
+        sessionId: dualRouteSid,
+        provider: 'anthropic',
+        model: 'claude-4',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { system: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(settledB, 1);
+  assert.equal(hasDrawableContextStatus(dualRouteSid, 40000, { source: 'last_api_request', routeKey: routeB }), true);
+
+  // 9. Mounted ContextUsageIndicator clears stale remembered total reactively on epoch advance,
+  // and replaying an older timestamp does not re-arm the invalidated cache.
+  const { ContextUsageIndicator, contextMetrics } = await import('./transcript-status.tsx');
+  const indicatorSid = 'indicator-reactive-epoch-and-ts';
+  publishSessionGlances([{ id: indicatorSid, title: 'I', preview: '', working: false, compactCount: 0 }]);
+  contextMetrics({
+    sessionId: indicatorSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 20 },
+  });
+  await act(async () =>
+    root.render(
+      React.createElement(ContextUsageIndicator, {
+        snapshot: {
+          sessionId: indicatorSid,
+          contextTokens: 200000,
+          sessionProvider: 'openai',
+          sessionModel: 'gpt-5',
+        },
+      })
+    )
+  );
+  assert.equal(
+    document.querySelector('.session-context-indicator .context-usage-value')?.getAttribute('stroke-dasharray'),
+    '20 100',
+    'stats-less indicator bridges 40k/200k (20%) before compaction'
+  );
+  await act(async () => {
+    publishSessionGlances([{ id: indicatorSid, title: 'I', preview: '', working: false, compactCount: 1 }]);
+  });
+  assert.equal(
+    document.querySelector('.session-context-indicator .context-usage-value')?.getAttribute('stroke-dasharray'),
+    '0 100',
+    'mounted stats-less ContextUsageIndicator reactively clears stale percentage on epoch advance'
+  );
+  // Replaying an older timestamp (30k@10 < invalidated 40k@20) must not re-arm remembered header usage,
+  // even after an intervening undated pending frame.
+  contextMetrics({
+    sessionId: indicatorSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: null, currentContextSource: 'pending' },
+  });
+  contextMetrics({
+    sessionId: indicatorSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 30000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 10 },
+  });
+  const afterOlderReplay = contextMetrics({
+    sessionId: indicatorSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+  });
+  assert.equal(
+    afterOlderReplay.used,
+    null,
+    'older timestamp replay after an undated pending frame still does not re-arm remembered header usage'
+  );
+  contextMetrics({
+    sessionId: indicatorSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 25000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 30 },
+  });
+  const afterNewerPostCompact = contextMetrics({
+    sessionId: indicatorSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+  });
+  assert.equal(afterNewerPostCompact.used, 25000, 'newer post-compaction timestamp updates remembered header usage');
+
+  // 10. Zero-token measured status against a pending lane still draws its rows and estimated head,
+  // but never exact-matches a positive numeric target reading.
+  await act(async () => root.render(null));
+  const zeroMeasuredSid = 'zero-measured-pending-lane';
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: zeroMeasuredSid,
+        stats: { currentContextTokens: null, currentContextSource: 'pending' },
+      })
+    )
+  );
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: zeroMeasuredSid,
+        usedTokens: 0,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 0, source: 'last_api_request', updatedAt: 50 },
+        messages: { semantic: { system: { tokens: 10000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(partKeys(), ['system'], 'zero-token measured status draws its rows over a pending lane');
+  assert.match(
+    document.querySelector('[data-category="context"]')?.textContent ?? '',
+    /~10k \/ 200k/,
+    'zero-token measured status draws estimated head instead of blanking to —'
+  );
+  await act(async () => root.render(null));
+  const zeroExactSid = 'zero-measured-no-positive-exact';
+  const askedBeforeZeroExact = asked.length;
+  const relZeroExact = prefetchContextStatus(zeroExactSid, 40000, { source: 'last_api_request', updatedAt: 50, owner: {} });
+  t.after(relZeroExact);
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: zeroExactSid,
+        usedTokens: 0,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 0, source: 'last_api_request', updatedAt: 50 },
+        messages: { semantic: { system: { tokens: 10000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(
+    hasDrawableContextStatus(zeroExactSid, 40000, { source: 'last_api_request', updatedAt: 50 }),
+    false,
+    'zero-token measured reply dispatched for 40k does not exact-match 40k'
+  );
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: zeroExactSid,
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 50 },
+      })
+    )
+  );
+  assert.equal(
+    asked.length,
+    askedBeforeZeroExact + 2,
+    'mounting at 40k dispatches a fresh IPC instead of treating 0-token measurement as exact'
+  );
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: zeroExactSid,
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 40000, source: 'last_api_request', updatedAt: 50 },
+        messages: { semantic: { chat: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(partKeys(), ['messages']);
+
+  // 11. Prefetch reply carrying a newer compaction epoch never self-evicts its own in-flight entry or waiters.
+  await act(async () => root.render(null));
+  const selfEpochSid = 'prefetch-newer-epoch-no-self-evict';
+  publishSessionGlances([{ id: selfEpochSid, title: 'S', preview: '', working: false, compactCount: 0 }]);
+  const askedBeforeSelfEpoch = asked.length;
+  const relSelfEpoch = prefetchContextStatus(selfEpochSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: {},
+  });
+  const selfEpochReasons = [];
+  onContextStatusPrefetchSettled(
+    selfEpochSid,
+    (reason) => {
+      selfEpochReasons.push(reason);
+    },
+    40000,
+    { source: 'last_api_request', routeKey: routeA }
+  );
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: selfEpochSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        compaction: { compactCount: 1 },
+        messages: { semantic: { chat: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(selfEpochReasons, ['settled'], 'newer-epoch reply settles its own waiter instead of self-cancelling');
+  assert.equal(
+    hasDrawableContextStatus(selfEpochSid, 40000, { source: 'last_api_request', routeKey: routeA }),
+    true,
+    'newer-epoch reply remains drawable in prefetched cache'
+  );
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: selfEpochSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+      })
+    )
+  );
+  assert.equal(asked.length, askedBeforeSelfEpoch + 1, 'mounting consumes the newer-epoch prefetch with 1 IPC total');
+  assert.deepEqual(partKeys(), ['messages']);
+  relSelfEpoch();
+
+  // 12. Distinct targeted prefetches never share an untargeted cold request or settle each other's waiters.
+  await act(async () => root.render(null));
+  const { isContextStatusPrefetchSettled } = await import('./session-rail-info.tsx');
+  const coldIsoSid = 'cold-untargeted-target-isolation';
+  const relColdUntargeted = prefetchContextStatus(coldIsoSid, undefined, { owner: {} });
+  const relColdTargetA = prefetchContextStatus(coldIsoSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: {},
+  });
+  const relColdTargetB = prefetchContextStatus(coldIsoSid, 50000, {
+    source: 'last_api_request',
+    routeKey: routeB,
+    owner: {},
+  });
+  t.after(() => {
+    relColdUntargeted();
+    relColdTargetA();
+    relColdTargetB();
+  });
+  let coldSettledA = 0;
+  let coldSettledB = 0;
+  onContextStatusPrefetchSettled(
+    coldIsoSid,
+    (reason) => {
+      if (reason === 'settled') coldSettledA += 1;
+    },
+    40000,
+    { source: 'last_api_request', routeKey: routeA }
+  );
+  onContextStatusPrefetchSettled(
+    coldIsoSid,
+    (reason) => {
+      if (reason === 'settled') coldSettledB += 1;
+    },
+    50000,
+    { source: 'last_api_request', routeKey: routeB }
+  );
+  const coldReq0 = pending.shift();
+  const coldReqA = pending.shift();
+  const coldReqB = pending.shift();
+  await act(async () => {
+    coldReq0.resolve({
+      value: {
+        sessionId: coldIsoSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { system: { tokens: 40000 } } },
+      },
+    });
+    coldReqA.resolve({
+      value: {
+        sessionId: coldIsoSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { system: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(coldSettledA, 1, 'target A waiter settles when target A resolves');
+  assert.equal(coldSettledB, 0, 'target B waiter does not settle from cold untargeted or target A reply');
+  assert.equal(
+    isContextStatusPrefetchSettled(coldIsoSid, 50000, { source: 'last_api_request', routeKey: routeB }),
+    false,
+    'target B stays unsettled until its own IPC resolves'
+  );
+  await act(async () => {
+    coldReqB.resolve({
+      value: {
+        sessionId: coldIsoSid,
+        provider: 'anthropic',
+        model: 'claude-4',
+        usedTokens: 50000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { chat: { tokens: 50000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(coldSettledB, 1, 'target B waiter settles when its own IPC resolves');
+
+  // 13. Another pane mounting on a different target never wipes a sibling pane's leased prefetched entry.
+  await act(async () => root.render(null));
+  const peerPreserveSid = 'peer-mount-preserves-leased-prefetch';
+  const relPeerA = prefetchContextStatus(peerPreserveSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: {},
+  });
+  t.after(relPeerA);
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: peerPreserveSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { system: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(hasDrawableContextStatus(peerPreserveSid, 40000, { source: 'last_api_request', routeKey: routeA }), true);
+  // Pane B mounts for route B 50k and runs its fallback scan; Pane A's leased route A entry must remain drawable.
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: peerPreserveSid,
+        provider: 'anthropic',
+        model: 'claude-4',
+        stats: { currentContextTokens: 50000, currentContextSource: 'last_api_request' },
+      })
+    )
+  );
+  assert.equal(
+    hasDrawableContextStatus(peerPreserveSid, 40000, { source: 'last_api_request', routeKey: routeA }),
+    true,
+    'mounting a different-route pane preserves sibling pane leased prefetch'
+  );
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: peerPreserveSid,
+        provider: 'anthropic',
+        model: 'claude-4',
+        usedTokens: 50000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { chat: { tokens: 50000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+
+  // 14. First mount binds an untargeted in-flight prefetch so an incompatible mount never shares it as exact.
+  await act(async () => root.render(null));
+  const bindAdoptSid = 'untargeted-bind-on-first-adopt';
+  const askedBeforeBind = asked.length;
+  const relBind = prefetchContextStatus(bindAdoptSid, undefined, { owner: {} });
+  t.after(relBind);
+  await act(async () =>
+    root.render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(
+          'div',
+          { id: 'bind-pane-a' },
+          renderSection(
+            {
+              sessionId: bindAdoptSid,
+              provider: 'openai',
+              model: 'gpt-5',
+              stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+            },
+            'bind-a'
+          )
+        ),
+        React.createElement(
+          'div',
+          { id: 'bind-pane-b' },
+          renderSection(
+            {
+              sessionId: bindAdoptSid,
+              provider: 'anthropic',
+              model: 'claude-4',
+              stats: { currentContextTokens: 50000, currentContextSource: 'last_api_request' },
+            },
+            'bind-b'
+          )
+        )
+      )
+    )
+  );
+  assert.equal(
+    asked.length,
+    askedBeforeBind + 2,
+    'incompatible second mount dispatches its own IPC instead of sharing the first mount bound untargeted request'
+  );
+  await act(async () => {
+    pending.shift().resolve({ value: { messages: { semantic: { system: { tokens: 40000 } } } } });
+    pending.shift().resolve({ value: { messages: { semantic: { chat: { tokens: 50000 } } } } });
+    await Promise.resolve();
+  });
+  assert.deepEqual(partKeys(document.getElementById('bind-pane-a')), ['system']);
+  assert.deepEqual(partKeys(document.getElementById('bind-pane-b')), ['messages']);
+
+  // 15. Header invalidation listens to observed compact epochs and preserves invalidated undated signatures across undated updates.
+  await act(async () => root.render(null));
+  const obsHeaderSid = 'header-observed-epoch-and-undated-fence';
+  publishSessionGlances([{ id: obsHeaderSid, title: 'O', preview: '', working: false, compactCount: 0 }]);
+  contextMetrics({
+    sessionId: obsHeaderSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+  });
+  await act(async () =>
+    root.render(
+      React.createElement(ContextUsageIndicator, {
+        snapshot: {
+          sessionId: obsHeaderSid,
+          contextTokens: 200000,
+          sessionProvider: 'openai',
+          sessionModel: 'gpt-5',
+        },
+      })
+    )
+  );
+  assert.equal(
+    document.querySelector('.session-context-indicator .context-usage-value')?.getAttribute('stroke-dasharray'),
+    '20 100'
+  );
+  // A status reply advances observed epoch to 1 while catalog remains at 0: header clears reactively.
+  const relObsHeader = prefetchContextStatus(obsHeaderSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: {},
+  });
+  t.after(relObsHeader);
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: obsHeaderSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        compaction: { compactCount: 1 },
+        messages: { semantic: { chat: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(
+    document.querySelector('.session-context-indicator .context-usage-value')?.getAttribute('stroke-dasharray'),
+    '0 100',
+    'observed compact epoch from status reply reactively clears stats-less header indicator'
+  );
+  // Undated 25k is accepted, and replaying the old invalidated undated 40k still stays blocked.
+  contextMetrics({
+    sessionId: obsHeaderSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 25000, currentContextSource: 'last_api_request' },
+  });
+  contextMetrics({
+    sessionId: obsHeaderSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+  });
+  const afterUndatedReplay = contextMetrics({
+    sessionId: obsHeaderSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+  });
+  assert.equal(
+    afterUndatedReplay.used,
+    25000,
+    'replaying old undated 40k after an intervening undated 25k does not restore 40k'
+  );
+
+  // 16. Fallback selection picks the newest compatible timestamp consistently in render and effect (never reverses to older).
+  await act(async () => root.render(null));
+  const fallbackOrderSid = 'fallback-newest-ts-order';
+  const relNewer = prefetchContextStatus(fallbackOrderSid, 40000, {
+    source: 'last_api_request',
+    updatedAt: 200,
+    routeKey: routeA,
+    owner: {},
+  });
+  const relOlder = prefetchContextStatus(fallbackOrderSid, 30000, {
+    source: 'last_api_request',
+    updatedAt: 100,
+    routeKey: routeA,
+    owner: {},
+  });
+  t.after(() => {
+    relNewer();
+    relOlder();
+  });
+  const newerReq = pending.shift();
+  const olderReq = pending.shift();
+  await act(async () => {
+    newerReq.resolve({
+      value: {
+        sessionId: fallbackOrderSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 40000, source: 'last_api_request', updatedAt: 200 },
+        messages: { semantic: { chat: { tokens: 40000 } } },
+      },
+    });
+    olderReq.resolve({
+      value: {
+        sessionId: fallbackOrderSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 30000,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 30000, source: 'last_api_request', updatedAt: 100 },
+        messages: { semantic: { system: { tokens: 30000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: fallbackOrderSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        stats: { currentContextTokens: 50000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 300 },
+      })
+    )
+  );
+  assert.deepEqual(
+    partKeys(),
+    ['messages'],
+    'effect fallback keeps newer Messages (@200) instead of reversing to older System (@100)'
+  );
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: fallbackOrderSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 50000,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 50000, source: 'last_api_request', updatedAt: 300 },
+        messages: { semantic: { chat: { tokens: 50000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+
+  // 17. Targeted undated 40k reply (no response timestamp) does not become an exact hit for 40k@200.
+  await act(async () => root.render(null));
+  const undatedExactSid = 'targeted-undated-not-exact-for-ts';
+  const askedBeforeUndatedExact = asked.length;
+  const relUndatedExact = prefetchContextStatus(undatedExactSid, 40000, {
+    source: 'last_api_request',
+    updatedAt: null,
+    routeKey: routeA,
+    owner: {},
+  });
+  t.after(relUndatedExact);
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: undatedExactSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { system: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(
+    hasDrawableContextStatus(undatedExactSid, 40000, {
+      source: 'last_api_request',
+      updatedAt: 200,
+      routeKey: routeA,
+    }),
+    false,
+    'targeted undated 40k prefetch is not an exact hit for 40k@200'
+  );
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: undatedExactSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 200 },
+      })
+    )
+  );
+  assert.equal(
+    asked.length,
+    askedBeforeUndatedExact + 2,
+    'mounting at 40k@200 revalidates instead of consuming undated 40k as exact'
+  );
+  assert.deepEqual(partKeys(), ['system'], 'undated 40k stays drawn provisionally while revalidating');
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: undatedExactSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 40000, source: 'last_api_request', updatedAt: 200 },
+        messages: { semantic: { chat: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(partKeys(), ['messages']);
+
+  // 18. Capacity eviction over 64 prefetched sessions never cancels live-leased entries.
+  const capLeaseReleases = [];
+  t.after(() => {
+    for (const release of capLeaseReleases) release();
+  });
+  for (let i = 0; i < 65; i += 1) {
+    const sid = `cap-leased-session-${i}`;
+    capLeaseReleases.push(
+      prefetchContextStatus(sid, 40000, { source: 'last_api_request', routeKey: routeA, owner: {} })
+    );
+    await act(async () => {
+      pending.shift().resolve({
+        value: {
+          sessionId: sid,
+          provider: 'openai',
+          model: 'gpt-5',
+          usedTokens: 40000,
+          usedSource: 'last_api_request',
+          messages: { semantic: { chat: { tokens: 40000 } } },
+        },
+      });
+      await Promise.resolve();
+    });
+  }
+  assert.equal(
+    hasDrawableContextStatus('cap-leased-session-0', 40000, { source: 'last_api_request', routeKey: routeA }),
+    true,
+    'first live-leased prefetched session stays drawable even after 65 distinct leased prefetches settle'
+  );
+
+  // 19. Per-owner compaction boundary floor blocks pre-boundary reuse across 40k->pending->40k (even with peer lease)
+  // and pending->40k->pending (single owner).
+  const sharedBounceSid = 'owner-boundary-floor-shared-40k';
+  const askedBeforeSharedBounce = asked.length;
+  const bounceOwnerA = {};
+  const bounceOwnerB = {};
+  const relBounceA40 = prefetchContextStatus(sharedBounceSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: bounceOwnerA,
+  });
+  const relBounceB40 = prefetchContextStatus(sharedBounceSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: bounceOwnerB,
+  });
+  t.after(() => {
+    relBounceA40();
+    relBounceB40();
+  });
+  const relBounceANull = prefetchContextStatus(sharedBounceSid, null, {
+    source: 'pending',
+    routeKey: routeA,
+    owner: bounceOwnerA,
+  });
+  t.after(relBounceANull);
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: sharedBounceSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { system: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(
+    hasDrawableContextStatus(sharedBounceSid, 40000, {
+      source: 'last_api_request',
+      routeKey: routeA,
+      owner: bounceOwnerB,
+    }),
+    true,
+    'peer owner that did not cross pending still sees its leased 40k reply'
+  );
+  assert.equal(
+    hasDrawableContextStatus(sharedBounceSid, 40000, {
+      source: 'last_api_request',
+      routeKey: routeA,
+      owner: bounceOwnerA,
+    }),
+    false,
+    'owner that crossed pending does not see pre-boundary 40k reply as drawable'
+  );
+  const relBounceAPost40 = prefetchContextStatus(sharedBounceSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: bounceOwnerA,
+  });
+  t.after(relBounceAPost40);
+  assert.equal(
+    asked.length,
+    askedBeforeSharedBounce + 3,
+    'ownerA dispatches a fresh post-boundary 40k IPC instead of reusing peer-leased pre-boundary 40k'
+  );
+  pending.shift().resolve({ value: null });
+  pending.shift().resolve({ value: null });
+
+  const pendBounceSid = 'owner-boundary-floor-pending-40k-pending';
+  const askedBeforePendBounce = asked.length;
+  const pendOwner = {};
+  const relPend1 = prefetchContextStatus(pendBounceSid, null, {
+    source: 'pending',
+    routeKey: routeA,
+    owner: pendOwner,
+  });
+  const relPendUntargeted = prefetchContextStatus(pendBounceSid, undefined, { owner: pendOwner });
+  t.after(() => {
+    relPend1();
+    relPendUntargeted();
+  });
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: pendBounceSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 9000,
+        usedSource: 'post_compact',
+        messages: { semantic: { system: { tokens: 9000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  const relPend40 = prefetchContextStatus(pendBounceSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: pendOwner,
+  });
+  t.after(relPend40);
+  const relPend2 = prefetchContextStatus(pendBounceSid, null, {
+    source: 'pending',
+    routeKey: routeA,
+    owner: pendOwner,
+  });
+  t.after(relPend2);
+  assert.equal(
+    asked.length,
+    askedBeforePendBounce + 3,
+    'pending -> 40k -> pending dispatches a fresh second pending IPC instead of reusing the first pending reply'
+  );
+  pending.shift().resolve({ value: null });
+  pending.shift().resolve({ value: null });
+
+  // 20. Settled untargeted metadata-free prefetch binds on first mount consumption so an incompatible mount cannot share it.
+  await act(async () => root.render(null));
+  const settledBindSid = 'settled-untargeted-bind-on-first-mount';
+  const askedBeforeSettledBind = asked.length;
+  const relSettledBind1 = prefetchContextStatus(settledBindSid, undefined, { owner: {} });
+  const relSettledBind2 = prefetchContextStatus(settledBindSid, undefined, { owner: {} });
+  t.after(() => {
+    relSettledBind1();
+    relSettledBind2();
+  });
+  await act(async () => {
+    pending.shift().resolve({
+      value: { messages: { semantic: { system: { tokens: 40000 } } } },
+    });
+    await Promise.resolve();
+  });
+  await act(async () =>
+    root.render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(
+          'div',
+          { id: 'settled-bind-a' },
+          renderSection(
+            {
+              sessionId: settledBindSid,
+              provider: 'openai',
+              model: 'gpt-5',
+              stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+            },
+            'sb-a'
+          )
+        ),
+        React.createElement(
+          'div',
+          { id: 'settled-bind-b' },
+          renderSection(
+            {
+              sessionId: settledBindSid,
+              provider: 'anthropic',
+              model: 'claude-4',
+              stats: { currentContextTokens: 50000, currentContextSource: 'last_api_request' },
+            },
+            'sb-b'
+          )
+        )
+      )
+    )
+  );
+  assert.equal(
+    asked.length,
+    askedBeforeSettledBind + 2,
+    'incompatible second mount dispatches a fresh IPC instead of consuming the settled untargeted reply bound to route A'
+  );
+  assert.deepEqual(partKeys(document.getElementById('settled-bind-a')), ['system']);
+  assert.deepEqual(partKeys(document.getElementById('settled-bind-b')), []);
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: settledBindSid,
+        provider: 'anthropic',
+        model: 'claude-4',
+        usedTokens: 50000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { chat: { tokens: 50000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(partKeys(document.getElementById('settled-bind-b')), ['messages']);
+
+  // 21. Same-session compaction count is recorded even when a direct reply has a mismatched route.
+  await act(async () => root.render(null));
+  const { effectiveSessionCompactEpoch } = await import('./session-glance-store.ts');
+  const routeMismatchEpochSid = 'route-mismatch-still-records-epoch';
+  publishSessionGlances([{ id: routeMismatchEpochSid, title: 'M', preview: '', working: false, compactCount: 0 }]);
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: routeMismatchEpochSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+      })
+    )
+  );
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: routeMismatchEpochSid,
+        provider: 'anthropic',
+        model: 'claude-4',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        compaction: { compactCount: 2 },
+        messages: { semantic: { system: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(partKeys(), [], 'mismatched route B rows are still rejected');
+  assert.equal(
+    effectiveSessionCompactEpoch(routeMismatchEpochSid),
+    2,
+    'same-session compactCount 2 is recorded even when the reply route mismatches'
+  );
+  // Drain the reactive epoch-2 refresh dispatched when observed compactEpoch advanced from 0 to 2.
+  while (pending.length > 0) {
+    pending.shift().resolve({ value: null });
+  }
+
+  // 22. Targeted route A dispatch returning a route B payload does not become an exact hit for route B.
+  const routeShiftSid = 'targeted-route-a-reply-route-b';
+  const relRouteShift = prefetchContextStatus(routeShiftSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: {},
+  });
+  t.after(relRouteShift);
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: routeShiftSid,
+        provider: 'anthropic',
+        model: 'claude-4',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { chat: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(
+    hasDrawableContextStatus(routeShiftSid, 40000, { source: 'last_api_request', routeKey: routeA }),
+    false,
+    'route A targeted entry with route B reply is not drawable for route A'
+  );
+  assert.equal(
+    hasDrawableContextStatus(routeShiftSid, 40000, { source: 'last_api_request', routeKey: routeB }),
+    false,
+    'route A targeted entry with route B reply is not an exact hit for route B'
+  );
+
+  // 23. Older fallback reply (@100) settling while refreshing target @300 never replaces newer Messages (@200).
+  await act(async () => root.render(null));
+  const replyFallbackSid = 'older-fallback-reply-keeps-newer';
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: replyFallbackSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 200 },
+      })
+    )
+  );
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: replyFallbackSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 40000, source: 'last_api_request', updatedAt: 200 },
+        messages: { semantic: { chat: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(partKeys(), ['messages']);
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: replyFallbackSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        stats: { currentContextTokens: 50000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 300 },
+      })
+    )
+  );
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: replyFallbackSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 30000,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 30000, source: 'last_api_request', updatedAt: 100 },
+        messages: { semantic: { system: { tokens: 30000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(partKeys(), ['messages'], 'older System @100 fallback reply does not replace newer Messages @200');
+
+  // 24. A dated post-compaction header write never erases the fence against replaying an invalidated undated reading.
+  const datedFenceSid = 'header-dated-write-keeps-undated-fence';
+  publishSessionGlances([{ id: datedFenceSid, title: 'D', preview: '', working: false, compactCount: 0 }]);
+  contextMetrics({
+    sessionId: datedFenceSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+  });
+  publishSessionGlances([{ id: datedFenceSid, title: 'D', preview: '', working: false, compactCount: 1 }]);
+  contextMetrics({
+    sessionId: datedFenceSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 25000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 100 },
+  });
+  contextMetrics({
+    sessionId: datedFenceSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+  });
+  const afterDatedFenceReplay = contextMetrics({
+    sessionId: datedFenceSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+  });
+  assert.equal(
+    afterDatedFenceReplay.used,
+    25000,
+    'replaying old undated 40k after dated 25k@100 still keeps remembered header usage at 25k'
+  );
+
+  // 25. After 40k->pending->40k with a peer lease, fresh post-boundary Messages beats later-settling peer System on mount.
+  await act(async () => root.render(null));
+  const peerWinSid = 'peer-preboundary-cannot-win-mount';
+  const ownerMountA = {};
+  const ownerMountB = {};
+  const relWinA1 = prefetchContextStatus(peerWinSid, 40000, { source: 'last_api_request', routeKey: routeA, owner: ownerMountA });
+  const relWinB1 = prefetchContextStatus(peerWinSid, 40000, { source: 'last_api_request', routeKey: routeA, owner: ownerMountB });
+  const relWinANull = prefetchContextStatus(peerWinSid, null, { source: 'pending', routeKey: routeA, owner: ownerMountA });
+  const relWinA2 = prefetchContextStatus(peerWinSid, 40000, { source: 'last_api_request', routeKey: routeA, owner: ownerMountA });
+  t.after(() => {
+    relWinA1();
+    relWinB1();
+    relWinANull();
+    relWinA2();
+  });
+  const oldPeerReq = pending.shift();
+  const nullPeerReq = pending.shift();
+  const freshPostReq = pending.shift();
+  // Settle fresh post-boundary 40k (Messages) FIRST, then peer-leased old 40k (System) SECOND.
+  await act(async () => {
+    freshPostReq.resolve({
+      value: {
+        sessionId: peerWinSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { chat: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+    oldPeerReq.resolve({
+      value: {
+        sessionId: peerWinSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { system: { tokens: 40000 } } },
+      },
+    });
+    nullPeerReq.resolve({ value: null });
+    await Promise.resolve();
+  });
+  await act(async () =>
+    root.render(
+      React.createElement(ContextSection, {
+        open: true,
+        onToggle() {},
+        prefetchOwner: ownerMountA,
+        snapshot: {
+          sessionId: peerWinSid,
+          contextTokens: 200000,
+          provider: 'openai',
+          model: 'gpt-5',
+          stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+        },
+        onViewDetails() {},
+      })
+    )
+  );
+  assert.deepEqual(
+    partKeys(),
+    ['messages'],
+    'mounting after 40k->pending->40k paints fresh post-boundary Messages even when old peer System settled later'
+  );
+
+  // 26. A superseded direct reply from an older route still records its same-session compaction count.
+  await act(async () => root.render(null));
+  const supersededEpochSid = 'superseded-direct-reply-records-epoch';
+  publishSessionGlances([{ id: supersededEpochSid, title: 'S', preview: '', working: false, compactCount: 0 }]);
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: supersededEpochSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+      })
+    )
+  );
+  const oldRouteDirectReq = pending.shift();
+  // Switch route before the old request finishes so oldRouteDirectReq is superseded.
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: supersededEpochSid,
+        provider: 'anthropic',
+        model: 'claude-4',
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+      })
+    )
+  );
+  await act(async () => {
+    oldRouteDirectReq.resolve({
+      value: {
+        sessionId: supersededEpochSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        compaction: { compactCount: 2 },
+        messages: { semantic: { system: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.equal(
+    effectiveSessionCompactEpoch(supersededEpochSid),
+    2,
+    'superseded direct reply still advances same-session effective compact epoch to 2'
+  );
+  while (pending.length > 0) pending.shift().resolve({ value: null });
+
+  // 27. Two incompatible panes mounting in the same first commit never both paint a settled metadata-free untargeted reply.
+  await act(async () => root.render(null));
+  const { flushSync } = await import('react-dom');
+  const firstCommitBindSid = 'first-commit-untargeted-bind';
+  const relFc1 = prefetchContextStatus(firstCommitBindSid, undefined, { owner: {} });
+  const relFc2 = prefetchContextStatus(firstCommitBindSid, undefined, { owner: {} });
+  t.after(() => {
+    relFc1();
+    relFc2();
+  });
+  await act(async () => {
+    pending.shift().resolve({ value: { messages: { semantic: { system: { tokens: 40000 } } } } });
+    await Promise.resolve();
+  });
+  let firstCommitA = [];
+  let firstCommitB = [];
+  await act(async () => {
+    flushSync(() => {
+      root.render(
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(
+            'div',
+            { id: 'fc-pane-a' },
+            renderSection(
+              {
+                sessionId: firstCommitBindSid,
+                provider: 'openai',
+                model: 'gpt-5',
+                stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+              },
+              'fc-a'
+            )
+          ),
+          React.createElement(
+            'div',
+            { id: 'fc-pane-b' },
+            renderSection(
+              {
+                sessionId: firstCommitBindSid,
+                provider: 'anthropic',
+                model: 'claude-4',
+                stats: { currentContextTokens: 50000, currentContextSource: 'last_api_request' },
+              },
+              'fc-b'
+            )
+          )
+        )
+      );
+    });
+    firstCommitA = partKeys(document.getElementById('fc-pane-a'));
+    firstCommitB = partKeys(document.getElementById('fc-pane-b'));
+  });
+  assert.deepEqual(firstCommitA, ['system'], 'first pane claims untargeted reply on first commit');
+  assert.deepEqual(firstCommitB, [], 'incompatible second pane never paints the untargeted reply even on first commit');
+  while (pending.length > 0) pending.shift().resolve({ value: null });
+
+  // 28. Wrong-route reply to a targeted prefetch does not settle handover and never shows provisionally on route B mount.
+  await act(async () => root.render(null));
+  const wrongRouteWaiterSid = 'wrong-route-no-settle-no-provisional';
+  const relWrongRoute = prefetchContextStatus(wrongRouteWaiterSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: {},
+  });
+  t.after(relWrongRoute);
+  const wrongRouteReasons = [];
+  onContextStatusPrefetchSettled(
+    wrongRouteWaiterSid,
+    (reason) => {
+      wrongRouteReasons.push(reason);
+    },
+    40000,
+    { source: 'last_api_request', routeKey: routeA }
+  );
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: wrongRouteWaiterSid,
+        provider: 'anthropic',
+        model: 'claude-4',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { system: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(wrongRouteReasons, ['cancelled'], 'wrong-route reply does not report settled for route A waiter');
+  assert.equal(hasDrawableContextStatus(wrongRouteWaiterSid, 40000, { source: 'last_api_request', routeKey: routeA }), false);
+  assert.equal(hasDrawableContextStatus(wrongRouteWaiterSid, 40000, { source: 'last_api_request', routeKey: routeB }), false);
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: wrongRouteWaiterSid,
+        provider: 'anthropic',
+        model: 'claude-4',
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+      })
+    )
+  );
+  assert.deepEqual(partKeys(), [], 'route B mount does not provisionally render route A targeted wrong-route entry');
+  while (pending.length > 0) pending.shift().resolve({ value: null });
+
+  // 29. Newer prefetched fallback (@200) kept over older reply (@100) survives lease release and warm remount.
+  await act(async () => root.render(null));
+  const warmFallbackSid = 'newer-fallback-survives-warm-remount';
+  const relWarm200 = prefetchContextStatus(warmFallbackSid, 40000, {
+    source: 'last_api_request',
+    updatedAt: 200,
+    routeKey: routeA,
+    owner: {},
+  });
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: warmFallbackSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 40000, source: 'last_api_request', updatedAt: 200 },
+        messages: { semantic: { chat: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: warmFallbackSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        stats: { currentContextTokens: 50000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 300 },
+      })
+    )
+  );
+  // Server returns older System @100 while target is 50k@300: Messages @200 must win in both state and cache.
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: warmFallbackSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 30000,
+        usedSource: 'last_api_request',
+        measurement: { tokens: 30000, source: 'last_api_request', updatedAt: 100 },
+        messages: { semantic: { system: { tokens: 30000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  assert.deepEqual(partKeys(), ['messages']);
+  relWarm200();
+  await act(async () => root.render(null));
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: warmFallbackSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        stats: { currentContextTokens: 50000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 300 },
+      })
+    )
+  );
+  assert.deepEqual(partKeys(), ['messages'], 'warm remount after releasing prefetch lease still draws Messages @200, not System @100');
+  while (pending.length > 0) pending.shift().resolve({ value: null });
+
+  // 30. Header multi-compaction fences keep prior undated signatures blocked while never fencing pending frames.
+  const multiCompactSid = 'header-multi-compact-undated-and-pending';
+  publishSessionGlances([{ id: multiCompactSid, title: 'MC', preview: '', working: false, compactCount: 0 }]);
+  contextMetrics({
+    sessionId: multiCompactSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+  });
+  publishSessionGlances([{ id: multiCompactSid, title: 'MC', preview: '', working: false, compactCount: 1 }]);
+  contextMetrics({
+    sessionId: multiCompactSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 25000, currentContextSource: 'last_api_request' },
+  });
+  publishSessionGlances([{ id: multiCompactSid, title: 'MC', preview: '', working: false, compactCount: 2 }]);
+  contextMetrics({
+    sessionId: multiCompactSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+  });
+  assert.equal(
+    contextMetrics({
+      sessionId: multiCompactSid,
+      contextTokens: 200000,
+      sessionProvider: 'openai',
+      sessionModel: 'gpt-5',
+    }).used,
+    null,
+    'second compaction still blocks replaying the first compaction undated 40k reading'
+  );
+
+  // Pending before epoch advance #1 must never fence pending during compaction #2.
+  const pendingTwiceSid = 'header-pending-never-fenced-across-compactions';
+  publishSessionGlances([{ id: pendingTwiceSid, title: 'PT', preview: '', working: false, compactCount: 0 }]);
+  contextMetrics({
+    sessionId: pendingTwiceSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: null, currentContextSource: 'pending' },
+  });
+  publishSessionGlances([{ id: pendingTwiceSid, title: 'PT', preview: '', working: false, compactCount: 1 }]);
+  contextMetrics({
+    sessionId: pendingTwiceSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 30000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 200 },
+  });
+  // Compaction #2 publishes pending before epoch 2 arrives: pending must overwrite 30k in remembered header memory.
+  contextMetrics({
+    sessionId: pendingTwiceSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: null, currentContextSource: 'pending' },
+  });
+  assert.equal(
+    contextMetrics({
+      sessionId: pendingTwiceSid,
+      contextTokens: 200000,
+      sessionProvider: 'openai',
+      sessionModel: 'gpt-5',
+    }).used,
+    null,
+    'second compaction pending reading overwrites remembered 30k instead of being fenced by first compaction pending'
+  );
+
+  // 31. Peer B consuming its older pre-boundary System lease after Pane A mounted fresh post-boundary Messages
+  // must not roll back the shared cache for subsequent warm remounts.
+  await act(async () => root.render(null));
+  const peerRollbackSid = 'peer-lease-cannot-rollback-shared-cache';
+  const peerOwnerA = {};
+  const peerOwnerB = {};
+  const relRbA1 = prefetchContextStatus(peerRollbackSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: peerOwnerA,
+  });
+  const relRbB1 = prefetchContextStatus(peerRollbackSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: peerOwnerB,
+  });
+  const relRbANull = prefetchContextStatus(peerRollbackSid, null, {
+    source: 'pending',
+    routeKey: routeA,
+    owner: peerOwnerA,
+  });
+  const relRbA2 = prefetchContextStatus(peerRollbackSid, 40000, {
+    source: 'last_api_request',
+    routeKey: routeA,
+    owner: peerOwnerA,
+  });
+  const rbOldReq = pending.shift();
+  const rbNullReq = pending.shift();
+  const rbFreshReq = pending.shift();
+  await act(async () => {
+    rbOldReq.resolve({
+      value: {
+        sessionId: peerRollbackSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { system: { tokens: 40000 } } },
+      },
+    });
+    rbNullReq.resolve({ value: null });
+    rbFreshReq.resolve({
+      value: {
+        sessionId: peerRollbackSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 40000,
+        usedSource: 'last_api_request',
+        messages: { semantic: { chat: { tokens: 40000 } } },
+      },
+    });
+    await Promise.resolve();
+  });
+  // Pane A mounts and consumes fresh post-boundary Messages (gen 3), then Pane B consumes its own pre-boundary System (gen 1).
+  await act(async () =>
+    root.render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(
+          'div',
+          { id: 'rb-pane-a' },
+          React.createElement(ContextSection, {
+            open: true,
+            onToggle() {},
+            prefetchOwner: peerOwnerA,
+            snapshot: {
+              sessionId: peerRollbackSid,
+              contextTokens: 200000,
+              provider: 'openai',
+              model: 'gpt-5',
+              stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+            },
+            onViewDetails() {},
+          })
+        ),
+        React.createElement(
+          'div',
+          { id: 'rb-pane-b' },
+          React.createElement(ContextSection, {
+            open: true,
+            onToggle() {},
+            prefetchOwner: peerOwnerB,
+            snapshot: {
+              sessionId: peerRollbackSid,
+              contextTokens: 200000,
+              provider: 'openai',
+              model: 'gpt-5',
+              stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+            },
+            onViewDetails() {},
+          })
+        )
+      )
+    )
+  );
+  assert.deepEqual(partKeys(document.getElementById('rb-pane-a')), ['messages']);
+  relRbA1();
+  relRbB1();
+  relRbANull();
+  relRbA2();
+  await act(async () => root.render(null));
+  // Warm remount after both leases are released must still draw fresh Messages, never rolled-back System.
+  await act(async () =>
+    root.render(
+      renderSection({
+        sessionId: peerRollbackSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+      })
+    )
+  );
+  assert.deepEqual(partKeys(), ['messages'], 'warm remount keeps newer post-boundary Messages after older peer consumed System');
+
+  // 32. Header contextMetrics: stale complete replay after a newer post-compaction reading displays the newer reading,
+  // route A -> B -> A stats-less never resurrects visit 1 total, and unlisted session baseline observed compactCount
+  // does not falsely invalidate stats-less bridging.
+  const displayFenceSid = 'header-display-fence-and-route-revisit';
+  publishSessionGlances([{ id: displayFenceSid, title: 'DF', preview: '', working: false, compactCount: 0 }]);
+  contextMetrics({
+    sessionId: displayFenceSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 20 },
+  });
+  publishSessionGlances([{ id: displayFenceSid, title: 'DF', preview: '', working: false, compactCount: 1 }]);
+  const strictlyOlderBeforePost = contextMetrics({
+    sessionId: displayFenceSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 30000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 10 },
+  });
+  assert.equal(
+    strictlyOlderBeforePost.used,
+    null,
+    'provably older 30k@10 snapshot after 40k@20 compaction returns pending before post-compaction reading arrives'
+  );
+  contextMetrics({
+    sessionId: displayFenceSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 25000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 30 },
+  });
+  const staleAfterPost = contextMetrics({
+    sessionId: displayFenceSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 20 },
+  });
+  assert.equal(staleAfterPost.used, 25000, 'stale pre-compaction complete replay after 25k@30 displays 25k instead of flickering 40k');
+  assert.equal(
+    contextMetrics({
+      sessionId: displayFenceSid,
+      contextTokens: 200000,
+      sessionProvider: 'openai',
+      sessionModel: 'gpt-5',
+    }).used,
+    25000,
+    'subsequent stats-less frame stays at 25k'
+  );
+
+  // Retained peer re-rendering older route A (40k@20) must not blank live route B (25k@30).
+  const peerRouteSid = 'header-peer-retained-route-isolation';
+  publishSessionGlances([{ id: peerRouteSid, title: 'PR', preview: '', working: false, compactCount: 0 }]);
+  assert.equal(
+    contextMetrics({
+      sessionId: peerRouteSid,
+      contextTokens: 200000,
+      sessionProvider: 'anthropic',
+      sessionModel: 'claude-4',
+      stats: { currentContextTokens: 25000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 30 },
+    }).used,
+    25000
+  );
+  contextMetrics({
+    sessionId: peerRouteSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 20 },
+  });
+  assert.equal(
+    contextMetrics({
+      sessionId: peerRouteSid,
+      contextTokens: 200000,
+      sessionProvider: 'anthropic',
+      sessionModel: 'claude-4',
+    }).used,
+    25000,
+    'older peer route-A snapshot (40k@20) does not blank live route-B (25k@30) stats-less header'
+  );
+
+  // Route A (40k) -> Route B (25k) -> Route A (stats-less) must not resurrect visit 1's 40k.
+  const routeBounceSid = 'header-route-a-b-a-no-resurrection';
+  publishSessionGlances([{ id: routeBounceSid, title: 'RB', preview: '', working: false, compactCount: 0 }]);
+  assert.equal(
+    contextMetrics({
+      sessionId: routeBounceSid,
+      contextTokens: 200000,
+      sessionProvider: 'openai',
+      sessionModel: 'gpt-5',
+      stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request' },
+    }).used,
+    40000
+  );
+  assert.equal(
+    contextMetrics({
+      sessionId: routeBounceSid,
+      contextTokens: 200000,
+      sessionProvider: 'anthropic',
+      sessionModel: 'claude-4',
+      stats: { currentContextTokens: 25000, currentContextSource: 'last_api_request' },
+    }).used,
+    25000
+  );
+  assert.equal(
+    contextMetrics({
+      sessionId: routeBounceSid,
+      contextTokens: 200000,
+      sessionProvider: 'openai',
+      sessionModel: 'gpt-5',
+    }).used,
+    null,
+    'returning to route A with a stats-less frame after visiting route B does not resurrect visit 1 40k'
+  );
+
+  // Unlisted session (absent from catalog): matching baseline observed compactCount: 1 preserves valid 30k,
+  // a contradicting post_compact observed reply invalidates stale 40k immediately, and 1 -> 2 invalidates 30k.
+  const unlistedSid = 'header-unlisted-session-observed-baseline';
+  const { recordObservedSessionCompactEpoch, notifyObservedSessionCompactEpoch } = await import(
+    './session-glance-store.ts'
+  );
+  assert.equal(
+    contextMetrics({
+      sessionId: unlistedSid,
+      contextTokens: 200000,
+      sessionProvider: 'openai',
+      sessionModel: 'gpt-5',
+      stats: { currentContextTokens: 30000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 200 },
+    }).used,
+    30000
+  );
+  recordObservedSessionCompactEpoch(unlistedSid, 1);
+  notifyObservedSessionCompactEpoch(unlistedSid, 1, {
+    reading: 30000,
+    source: 'last_api_request',
+    updatedAt: 200,
+  });
+  assert.equal(
+    contextMetrics({
+      sessionId: unlistedSid,
+      contextTokens: 200000,
+      sessionProvider: 'openai',
+      sessionModel: 'gpt-5',
+    }).used,
+    30000,
+    'matching baseline observed compactCount: 1 for an unlisted session preserves stats-less bridging of its valid 30k reading'
+  );
+  recordObservedSessionCompactEpoch(unlistedSid, 2);
+  notifyObservedSessionCompactEpoch(unlistedSid, 2);
+  assert.equal(
+    contextMetrics({
+      sessionId: unlistedSid,
+      contextTokens: 200000,
+      sessionProvider: 'openai',
+      sessionModel: 'gpt-5',
+    }).used,
+    null,
+    'subsequent observed advance 1 -> 2 DOES invalidate stats-less bridging of the prior 30k@200 reading'
+  );
+
+  // Unlisted session bridging 40k@20 invalidated by a real prefetch returning post_compact (9k, compactCount: 1):
+  // BOTH the exact contradicted complete snapshot and a stats-less frame must clear immediately.
+  while (pending.length > 0) pending.shift().resolve({ value: null });
+  const unlistedContradictedSid = 'header-unlisted-contradicted-by-prefetch';
+  const contradictedSnapshot = {
+    sessionId: unlistedContradictedSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 20 },
+  };
+  assert.equal(contextMetrics(contradictedSnapshot).used, 40000);
+  const relUnlisted = prefetchContextStatus(unlistedContradictedSid, undefined, { owner: {} });
+  t.after(relUnlisted);
+  assert.equal(pending.length, 1);
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: unlistedContradictedSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 9000,
+        usedSource: 'post_compact',
+        compaction: { compactCount: 1 },
+        messages: { semantic: { chat: { tokens: 9000 } } },
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  assert.equal(
+    contextMetrics(contradictedSnapshot).used,
+    null,
+    'contradicting post_compact prefetch reply clears the exact contradicted complete snapshot immediately'
+  );
+  assert.equal(
+    contextMetrics({
+      sessionId: unlistedContradictedSid,
+      contextTokens: 200000,
+      sessionProvider: 'openai',
+      sessionModel: 'gpt-5',
+    }).used,
+    null,
+    'contradicting post_compact prefetch reply invalidates unlisted session stats-less header bridging immediately'
+  );
+
+  // Catalog-first order: catalog establishes epoch 1 alone (preserving the complete reading for lagging-catalog flows),
+  // then a contradicting post_compact status reply arrives at epoch 1 and clears the mounted complete indicator immediately.
+  const catalogFirstSid = 'header-catalog-first-then-contradicting-reply';
+  publishSessionGlances([{ id: catalogFirstSid, title: 'CF', preview: '', working: false, compactCount: 0 }]);
+  const catalogFirstSnapshot = {
+    sessionId: catalogFirstSid,
+    contextTokens: 200000,
+    sessionProvider: 'openai',
+    sessionModel: 'gpt-5',
+    stats: { currentContextTokens: 40000, currentContextSource: 'last_api_request', currentContextUpdatedAt: 20 },
+  };
+  await act(async () =>
+    root.render(React.createElement(ContextUsageIndicator, { snapshot: catalogFirstSnapshot }))
+  );
+  const indicatorDash = () =>
+    document.querySelector('.session-context-indicator .context-usage-value')?.getAttribute('stroke-dasharray') ?? '';
+  assert.equal(indicatorDash(), '20 100', 'mounted complete indicator initially shows 20%');
+  await act(async () => {
+    publishSessionGlances([{ id: catalogFirstSid, title: 'CF', preview: '', working: false, compactCount: 1 }]);
+  });
+  assert.equal(
+    indicatorDash(),
+    '20 100',
+    'catalog advancing to epoch 1 alone preserves the complete snapshot reading for lagging-catalog flows'
+  );
+  while (pending.length > 0) pending.shift().resolve({ value: null });
+  const relCatalogFirst = prefetchContextStatus(catalogFirstSid, undefined, { owner: {} });
+  t.after(relCatalogFirst);
+  assert.equal(pending.length, 1);
+  await act(async () => {
+    pending.shift().resolve({
+      value: {
+        sessionId: catalogFirstSid,
+        provider: 'openai',
+        model: 'gpt-5',
+        usedTokens: 9000,
+        usedSource: 'post_compact',
+        compaction: { compactCount: 1 },
+        messages: { semantic: { chat: { tokens: 9000 } } },
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  assert.equal(
+    indicatorDash(),
+    '0 100',
+    'contradicting post_compact status reply at epoch 1 clears the mounted complete indicator immediately without replacing its snapshot prop'
+  );
+  assert.equal(contextMetrics(catalogFirstSnapshot).used, null);
 });
 
 test('Context preserves entry prefetch while usage limit hydrates and notifies handover waiters accurately', async (t) => {
