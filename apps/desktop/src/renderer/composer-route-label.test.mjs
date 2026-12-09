@@ -380,22 +380,20 @@ test('card layout: simple measures like standard without the readout, and return
   await bar.unmount();
 });
 
-// Like Composer, the model controls stand in the line or, as the card, in its row: a picker made anew in the card's
-// row while it loads (its loading stand-in, not its label) reads narrower there than it did in the line.
-test('card layout: controls that read narrower in the card row than in the line settle in the card instead of switching back and forth', async (t) => {
-  const IN_LINE = 150;
-  const IN_CARD = 60;
+// Like Composer, the model controls stand in the line or, as the card, in its row, made anew in each; `label` is what
+// they render and `inLine`/`inCard` their width in each place.
+async function renderMovingBar(t) {
   const sized = (box) => (element) => {
     if (element) element.getBoundingClientRect = () => ({ width: box });
   };
-  function MovingBar({ width }) {
+  function MovingBar({ width, inLine, inCard, label }) {
     const form = React.useRef(null);
     const card = useOneLineOverflow(form, true, 'moving');
     const controls = (box) =>
       React.createElement(
         'span',
         { className: 'composer-model-line-controls' },
-        React.createElement('div', { className: 'route-controls', ref: sized(box) })
+        React.createElement('div', { className: 'route-controls', ref: sized(box) }, label)
       );
     return React.createElement(
       React.Fragment,
@@ -409,7 +407,7 @@ test('card layout: controls that read narrower in the card row than in the line 
           },
           'data-overflow': String(card),
         },
-        React.createElement('div', { className: 'composer-footer' }, card && controls(IN_CARD))
+        React.createElement('div', { className: 'composer-footer' }, card && controls(inCard))
       ),
       React.createElement(
         'div',
@@ -425,7 +423,7 @@ test('card layout: controls that read narrower in the card row than in the line 
           className: 'composer-usage-readout',
           'data-full-width': '200',
         }),
-        !card && controls(IN_LINE)
+        !card && controls(inLine)
       )
     );
   }
@@ -438,8 +436,8 @@ test('card layout: controls that read narrower in the card row than in the line 
     host.remove();
   });
   // A re-render stands in for the window's resize, which the observers then report.
-  const show = async (width) => {
-    await act(async () => root.render(React.createElement(MovingBar, { width })));
+  const show = async (props) => {
+    await act(async () => root.render(React.createElement(MovingBar, { label: 'Model', ...props })));
     await act(async () => {
       for (const observer of resizeCallbacks) {
         if ([...observer.targets].some((target) => host.contains(target))) observer.callback();
@@ -447,6 +445,16 @@ test('card layout: controls that read narrower in the card row than in the line 
     });
   };
   const card = () => host.querySelector('form')?.dataset.overflow === 'true';
+  return { errors, show, card };
+}
+
+// A picker made anew in the card's row while it loads (its loading stand-in, not its label) reads narrower there
+// than it did in the line.
+test('card layout: controls that read narrower in the card row than in the line settle in the card instead of switching back and forth', async (t) => {
+  const IN_LINE = 150;
+  const IN_CARD = 60;
+  const { errors, show: showBar, card } = await renderMovingBar(t);
+  const show = (width) => showBar({ width, inLine: IN_LINE, inCard: IN_CARD });
   const inLine = 200 + IN_LINE;
   await show(inLine);
   assert.equal(card(), false, 'the items fit the line');
@@ -458,6 +466,21 @@ test('card layout: controls that read narrower in the card row than in the line 
   assert.equal(card(), true, 'still short of what the line needs');
   await show(inLine + CARD_RETURN_ROOM);
   assert.equal(card(), false, 'room for the line again gives it back');
+  assert.deepEqual(errors, []);
+});
+
+test('card layout: controls that render shorter while in the card give the line back once it fits', async (t) => {
+  const { errors, show, card } = await renderMovingBar(t);
+  const width = 200 + 150 - 20;
+  await show({ width: 200 + 150, inLine: 150, inCard: 150, label: 'Model · Blue' });
+  assert.equal(card(), false, 'the items fit the line');
+  await show({ width, inLine: 150, inCard: 150, label: 'Model · Blue' });
+  assert.equal(card(), true, 'too narrow for the line');
+  // Turning a model parameter off shortens the label: the line needs 260px now, with the return room 284px.
+  await show({ width, inLine: 60, inCard: 60, label: 'Model' });
+  assert.equal(card(), false, 'the line as it would now render fits');
+  await show({ width, inLine: 60, inCard: 60, label: 'Model' });
+  assert.equal(card(), false, 'and stays');
   assert.deepEqual(errors, []);
 });
 

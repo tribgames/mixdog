@@ -1215,8 +1215,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     void send(wait.slash, wait.source);
   }, [pendingLoadCount, surfaceActive, identityScope, send, attachmentErrorCount]);
   const phone = useMobileRemoteSurface() && !roomMembers;
-  // The route is what the model controls show: a new one sizes them anew (useOneLineOverflow).
-  const layoutKey = `${surfaceActive ? 1 : 0}:${bare ? 1 : 0}:${usageReadout ? 1 : 0}:${contextBar ? 1 : 0}:${identityScope}:${provider}:${model}:${effort}:${turnEffort}:${fast ? 1 : 0}:${effortAuto}`;
+  const layoutKey = `${surfaceActive ? 1 : 0}:${bare ? 1 : 0}:${usageReadout ? 1 : 0}:${contextBar ? 1 : 0}:${identityScope}`;
   const oneLineOverflows = useOneLineOverflow(
     paletteAnchor,
     !phone && !roomMembers && !bare,
