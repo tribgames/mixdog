@@ -9556,6 +9556,85 @@ async fn mid_turn_compaction_waits_for_call_kept_running_from_earlier_turn() {
     assert_eq!(ran_tools, vec!["read".to_owned()], "the Mixdog tool ran");
 }
 
+/// Defect caught: while a background call kept from an earlier turn holds `is_quiet()` false for the whole turn,
+/// sealing and clearing `appended` across tool rounds and `usage_update`s must still run so already-reported tool
+/// answers do not accumulate and trigger mid-turn compaction below the 256,000 limit when the background call ends.
+#[tokio::test]
+async fn non_quiet_turn_with_open_background_call_does_not_trigger_compaction_below_limit() {
+    for mode in ["delayed", "early"] {
+        let (world, tools) = handing_in(World::official(&[]));
+        let first = Surface::default();
+        let end1 = within(
+            "the first turn",
+            world.serve_with(&first, json!({ "role": "user", "content": "keep" }), None, Some("RULES"), "default", CancellationToken::new(), Turns::default()),
+        )
+        .await;
+        assert!(completed_text(&end1).contains("kept"), "mode={mode}: {end1:?}");
+
+        tools.release.add_permits(5);
+        let surface = Surface::default();
+        let mid_compacts = Arc::new(AtomicUsize::new(0));
+        let turns = Turns {
+            summary: Some(Ok("UNEXPECTED_COMPACTION")),
+            calls: Some(tools.calls(&surface)),
+            auto_compact: true,
+            mid_turn_compacts: Some(mid_compacts.clone()),
+            ..Turns::default()
+        };
+        let prompt = format!("keptrounds {mode} 5 170000 12000 1048576 36000");
+        let end = within(
+            "the non-quiet multi-round turn",
+            world.serve_with(
+                &surface,
+                json!({ "role": "user", "content": prompt }),
+                Some(held("sess-1")),
+                Some("RULES"),
+                "default",
+                CancellationToken::new(),
+                turns,
+            ),
+        )
+        .await;
+        let text = completed_text(&end);
+        let log = world.log();
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), 0, "mode={mode}: must not compact below 256,000 trigger: {log:?}");
+        assert_eq!(world.logged("session/cancel"), 0, "mode={mode}: must not send session/cancel below trigger: {log:?}");
+        assert!(log.iter().any(|line| line == "keptrounds-bg-completed"), "mode={mode}: background call completed: {log:?}");
+        assert!(log.iter().any(|line| line == "keptrounds-after-ok"), "mode={mode}: post-background tool ran normally: {log:?}");
+        assert!(text.contains("keptrounds-done"), "mode={mode}: turn completed cleanly without rollover: {text}");
+    }
+}
+
+/// Defect caught: while an agent-owned call opened in the current step is still open, launching a second Mixdog tool
+/// after a first Mixdog answer must not seal the first answer into the current step (where a delayed `usage_update`
+/// would discard it) and a second `usage_update` must not clear `appended`; both answers remain counted so compaction
+/// triggers once the own call completes and the turn becomes quiet.
+#[tokio::test]
+async fn open_own_call_across_mixdog_answers_does_not_undercount_on_delayed_usage() {
+    let (world, tools) = handing_in(World::official(&[]));
+    tools.release.add_permits(2);
+    let surface = Surface::default();
+    let mid_compacts = Arc::new(AtomicUsize::new(0));
+    let turns = Turns {
+        summary: Some(Ok("OPEN_OWN_SUMMARY")),
+        calls: Some(tools.calls(&surface)),
+        auto_compact: true,
+        mid_turn_compacts: Some(mid_compacts.clone()),
+        ..Turns::default()
+    };
+    let end = within("open own call across mixdog answers", world.ask(&surface, "openownundercount 240000 1048576 36000 18000", turns)).await;
+    let text = completed_text(&end);
+    let log = world.log();
+    assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "must compact once own call closes with full appended counted: {log:?}");
+    assert!(text.contains("resumed=false") && text.contains("OPEN_OWN_SUMMARY"), "fresh session continued turn: {text}");
+    assert!(log.iter().any(|line| line == "openown-m1-ok"), "M1 ran while a1 was open: {log:?}");
+    assert!(log.iter().any(|line| line == "openown-m2-ok"), "M2 ran while a1 was open: {log:?}");
+    assert!(log.iter().any(|line| line == "openown-after-refused"), "follow-up tool refused on rollover: {log:?}");
+    let done_idx = log.iter().position(|line| line == "openown-a1-completed").unwrap_or_else(|| panic!("a1 must complete: {log:?}"));
+    let cancel_idx = log.iter().position(|line| line == "session/cancel").unwrap_or_else(|| panic!("missing session/cancel: {log:?}"));
+    assert!(done_idx < cancel_idx, "session/cancel ({cancel_idx}) must wait for open own call a1 ({done_idx}): {log:?}");
+}
+
 /// The segment a rollover cancels reports its usage, as every other end of a segment does.
 #[tokio::test]
 async fn mid_turn_compaction_reports_cancelled_segment_usage() {
@@ -12845,4 +12924,187 @@ async fn post_rollover_prompt_includes_tail_reminder() {
     let said = completed_text(&end);
     assert!(said.contains("ROLLOVER_SUMMARY"), "expected rollover summary: {said}");
     assert!(said.contains(tail), "post-rollover continuation prompt must include tail reminder: {said}");
+}
+
+impl World {
+    #[allow(clippy::too_many_arguments, reason = "test helper passing an explicit compaction guard into serve")]
+    async fn serve_with_guard(
+        &self,
+        surface: &Surface,
+        input: Value,
+        stored: Option<Stored>,
+        turns: Turns,
+        compaction_guard: mixdog_agent::limits::CompactionGuard,
+    ) -> TurnEnd {
+        let turns = Arc::new(turns);
+        let homes: Vec<AbsPath> = [self.dir.path().join("home"), home_of(self.dir.path(), &self.preset.id)].into_iter().filter_map(AbsPath::new).collect();
+        let pictures = mixdog_acp::turn::Pictures { keep: turns.clone(), files: Arc::new(Files(self.opened.clone())), homes };
+        let request = TurnRequest {
+            thread: thread(),
+            cwd: turns.cwd.clone().unwrap_or_else(|| self.cwd()),
+            stored,
+            rules: Some("RULES".into()),
+            input,
+            conversation: turns.clone(),
+            attachments: turns.clone(),
+            last_context_tokens: turns.last_context_tokens,
+            context_window: turns.context_window,
+        };
+        let context = TurnContext {
+            model: "default".into(),
+            progress: turns.progress.clone(),
+            calls: turns.calls.clone(),
+            selected_window: turns.selected_window,
+            pictures: Some(pictures),
+            compaction_guard,
+            ..self.context(CancellationToken::new())
+        };
+        mixdog_acp::runs::serve(&self.agents, &self.preset, request, Arc::new(surface.clone()), context).await
+    }
+}
+
+#[tokio::test]
+async fn acp_compaction_guard_stops_consecutive_no_progress_rollovers_and_emits_one_notice() {
+    use mixdog_agent::limits::{CompactionGuard, DEFAULT_MAX_NO_PROGRESS_COMPACTIONS};
+
+    let guard = CompactionGuard::default();
+    let surface = Surface::default();
+    let mid_compacts = Arc::new(AtomicUsize::new(0));
+
+    // Rollover 1 (overflow recovery, no edit and no answer -> streak = 1).
+    {
+        let world = World::official(&[]);
+        let turns = Turns { summary: Some(Ok("ALWAYS_OVERFLOW")), auto_compact: true, mid_turn_compacts: Some(mid_compacts.clone()), ..Turns::default() };
+        let end = within(
+            "first progress-less rollover",
+            world.serve_with_guard(&surface, json!({ "role": "user", "content": "contextoverflow" }), None, turns, guard.clone()),
+        )
+        .await;
+        assert!(matches!(end, TurnEnd::ContextOverflow { .. }), "{end:?}");
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), 1);
+        assert_eq!(guard.consecutive_no_progress(), 1);
+        assert!(!guard.is_stopped());
+    }
+
+    // Rollovers 2 and 3 (mid-turn rollovers with only read/shell and tool-call preamble -> streak reaches 3 and trips guard).
+    {
+        let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_RECOMPACT", "50000 260687 1048576")]));
+        let turns = Turns {
+            summary: Some(Ok("ALWAYS_OVERFLOW")),
+            calls: Some(tools.calls(&surface)),
+            auto_compact: true,
+            mid_turn_compacts: Some(mid_compacts.clone()),
+            ..Turns::default()
+        };
+        let end = within(
+            "second and third progress-less rollovers trip guard",
+            world.serve_with_guard(&surface, json!({ "role": "user", "content": "midcompact 260687 1048576 read shell" }), None, turns, guard.clone()),
+        )
+        .await;
+        assert!(matches!(end, TurnEnd::ContextOverflow { .. }), "{end:?}");
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), DEFAULT_MAX_NO_PROGRESS_COMPACTIONS as usize);
+        assert!(guard.is_stopped(), "3 consecutive progress-less rollovers must trip the guard");
+        let notices: Vec<_> = surface.coded_notices().into_iter().filter(|(_, p)| p.code == "compaction-limit-reached").collect();
+        assert_eq!(notices.len(), 1, "expected exactly one compaction-limit-reached notice: {notices:?}");
+        assert_eq!(notices[0].1.params.get("reason").map(String::as_str), Some("no_progress"));
+        assert_eq!(notices[0].1.params.get("count").map(String::as_str), Some(DEFAULT_MAX_NO_PROGRESS_COMPACTIONS.to_string()).as_deref());
+        assert_eq!(notices[0].1.params.get("limit").map(String::as_str), Some(DEFAULT_MAX_NO_PROGRESS_COMPACTIONS.to_string()).as_deref());
+    }
+
+    // Once tripped, pre-turn compaction (even over window) is skipped and the session continues without a duplicate notice.
+    {
+        let world = World::new(&[]);
+        let turns = Turns {
+            summary: Some(Ok("SHOULD_NOT_COMPACT")),
+            auto_compact: true,
+            auto_trigger: Some(180_000),
+            last_context_tokens: Some(255_000),
+            context_window: Some(250_000),
+            ..Turns::default()
+        };
+        let end = within(
+            "pre-turn skipped once guard stopped",
+            world.serve_with_guard(&surface, json!({ "role": "user", "content": "whoami" }), Some(held("sess-9")), turns, guard.clone()),
+        )
+        .await;
+        let text = completed_text(&end);
+        assert!(text.starts_with("session=sess-9 resumed=true"), "stopped guard must skip pre-turn rollover: {text}");
+        assert!(!text.contains("SHOULD_NOT_COMPACT"), "stopped guard must not inject summary: {text}");
+        let notices: Vec<_> = surface.coded_notices().into_iter().filter(|(_, p)| p.code == "compaction-limit-reached").collect();
+        assert_eq!(notices.len(), 1, "must not duplicate compaction-limit-reached notice: {notices:?}");
+    }
+
+    // Once tripped, overflow rollover is also off and ContextOverflow surfaces directly.
+    {
+        let world = World::official(&[]);
+        let turns = Turns { summary: Some(Ok("SHOULD_NOT_ROLL_OVER")), auto_compact: true, mid_turn_compacts: Some(mid_compacts.clone()), ..Turns::default() };
+        let end = within(
+            "overflow surfaces once guard stopped",
+            world.serve_with_guard(&surface, json!({ "role": "user", "content": "contextoverflow" }), None, turns, guard.clone()),
+        )
+        .await;
+        assert!(matches!(end, TurnEnd::ContextOverflow { .. }), "{end:?}");
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), DEFAULT_MAX_NO_PROGRESS_COMPACTIONS as usize);
+        let notices: Vec<_> = surface.coded_notices().into_iter().filter(|(_, p)| p.code == "compaction-limit-reached").collect();
+        assert_eq!(notices.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn acp_compaction_guard_resets_on_edit_and_answer_allowing_unlimited_rollovers() {
+    use mixdog_agent::limits::CompactionGuard;
+
+    // Part 1: Delivered assistant answers reset the default guard (limit = 3), allowing 5 consecutive pre-turn compactions.
+    {
+        let guard = CompactionGuard::default();
+        let surface = Surface::default();
+        for round in 1..=5 {
+            let world = World::new(&[]);
+            let turns = Turns {
+                summary: Some(Ok("ANSWER_PROGRESS_SUMMARY")),
+                auto_compact: true,
+                auto_trigger: Some(180_000),
+                last_context_tokens: Some(200_000),
+                context_window: Some(250_000),
+                ..Turns::default()
+            };
+            let end = within(
+                "pre-turn compaction with delivered answer",
+                world.serve_with_guard(&surface, json!({ "role": "user", "content": "whoami" }), Some(held("sess-9")), turns, guard.clone()),
+            )
+            .await;
+            let text = completed_text(&end);
+            assert!(text.contains("ANSWER_PROGRESS_SUMMARY"), "round {round} must compact: {text}");
+        }
+        let compacted_count = surface.events().into_iter().filter(|e| matches!(e, Event::Compact(CompactStatus::Compacted))).count();
+        assert_eq!(compacted_count, 5);
+        assert!(!guard.is_stopped());
+        assert!(!surface.coded_notices().iter().any(|(_, p)| p.code == "compaction-limit-reached"));
+    }
+
+    // Part 2: Succeeded Mixdog `edit` tool calls reset the guard even with no assistant answer (4 rollovers on limit = 2).
+    {
+        let guard = CompactionGuard::new(2);
+        let surface = Surface::default();
+        let mid_compacts = Arc::new(AtomicUsize::new(0));
+        for round in 1..=4 {
+            let (world, tools) = handing_in(World::official(&[]));
+            let turns = Turns {
+                summary: Some(Ok("ALWAYS_OVERFLOW")),
+                calls: Some(tools.calls(&surface)),
+                auto_compact: true,
+                mid_turn_compacts: Some(mid_compacts.clone()),
+                ..Turns::default()
+            };
+            let end = within(
+                "mid-turn rollover after succeeded edit",
+                world.serve_with_guard(&surface, json!({ "role": "user", "content": "midcompact 260687 1048576 edit shell" }), None, turns, guard.clone()),
+            )
+            .await;
+            assert!(matches!(end, TurnEnd::ContextOverflow { .. }), "round {round}: {end:?}");
+            assert!(!guard.is_stopped(), "succeeded edit before round {round} rollover must keep guard active");
+        }
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), 4, "all 4 rollovers must run when an edit precedes each");
+        assert!(!surface.coded_notices().iter().any(|(_, p)| p.code == "compaction-limit-reached"));
+    }
 }

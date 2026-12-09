@@ -734,13 +734,13 @@ fn pre_turn_compaction_due(
     conversation: &dyn Conversation,
     sending: u64,
 ) -> Option<Due> {
+    let running = agents.running(thread).filter(|session| session.preset.id == preset.id);
+    let active_model = running.as_ref().and_then(|session| session.models().current);
+    let known_window = header_window.or_else(|| agents.reported_window(preset, &context.model));
+    let effective = resolve_effective_context_window(&preset.quirks, &context.model, active_model.as_deref(), known_window, context.selected_window);
     let policy_due = conversation.compaction_due();
     let cliff_due = last_context_tokens.map(|used| used + sending).and_then(|used| {
-        let running = agents.running(thread).filter(|session| session.preset.id == preset.id);
-        let active_model = running.as_ref().and_then(|session| session.models().current);
-        let known_window = header_window.or_else(|| agents.reported_window(preset, &context.model));
-        let effective = resolve_effective_context_window(&preset.quirks, &context.model, active_model.as_deref(), known_window, context.selected_window)?;
-        let trigger = effective_compaction_trigger(conversation, effective)?;
+        let trigger = effective_compaction_trigger(conversation, effective?)?;
         (used >= trigger).then_some(Due { used, trigger })
     });
     match (policy_due, cliff_due) {
@@ -791,14 +791,13 @@ fn failed_compaction_continuation_prompt(withheld: Vec<crate::turn::WithheldTool
     )
 }
 
-use mixdog_agent::limits::COMPACTION_EXHAUSTED_NOTICE;
 use mixdog_agent::limits::MAX_OUTPUT_RECOVERY_LIMIT;
 use mixdog_agent::limits::MAX_OUTPUT_RESUME_PROMPT;
 use mixdog_agent::limits::REFUSAL_RECOVERY_PROMPT;
 
 async fn emit_compaction_limit_notice(guard: &mixdog_agent::limits::CompactionGuard, surface: &Arc<dyn TurnSurface>) {
-    if let Some(reason) = guard.take_exhaustion_notice() {
-        let _ = surface.coded_notice(reason.user_message(), true, reason.notice_payload()).await;
+    if let Some(notice) = guard.take_stop_notice() {
+        let _ = surface.coded_notice(notice.user_message(), true, notice.notice_payload()).await;
     }
 }
 
@@ -884,7 +883,7 @@ async fn serve_with_refusal(
     let end = loop {
         let reports = session.reported_context_reports();
         let compaction =
-            (!compaction_failed && !context.compaction_guard.is_exhausted()).then(|| mid_turn_compaction_for(&conversation, after_rollover, &left_behind));
+            (!compaction_failed && !context.compaction_guard.is_stopped()).then(|| mid_turn_compaction_for(&conversation, after_rollover, &left_behind));
         let mut segment_context = clone_turn_context(&context, record.take(), compaction);
         segment_context.defer_final = Some(defer_slot.clone());
         segment_context.defer_cut_short_notice = true;
@@ -908,11 +907,6 @@ async fn serve_with_refusal(
                     left_behind.store(true, std::sync::atomic::Ordering::SeqCst);
                     break TurnEnd::Interrupted;
                 }
-                if context.compaction_guard.is_exhausted() {
-                    emit_compaction_limit_notice(&context.compaction_guard, &surface).await;
-                    prompt = same_session_continuation_prompt(withheld_tool_results, COMPACTION_EXHAUSTED_NOTICE);
-                    continue;
-                }
                 Rollover::Threshold { due, effective_window, withheld_tool_results }
             }
             TurnEnd::ContextOverflow { message, used, effective_window, tool_calls } => {
@@ -924,7 +918,7 @@ async fn serve_with_refusal(
                     break TurnEnd::Interrupted;
                 }
                 // A session that holds only the handoff and still overflows is not helped by another summary.
-                if (after_rollover && calls_since_open == 0) || compaction_failed || context.compaction_guard.is_exhausted() {
+                if (after_rollover && calls_since_open == 0) || compaction_failed || context.compaction_guard.is_stopped() {
                     emit_compaction_limit_notice(&context.compaction_guard, &surface).await;
                     break TurnEnd::ContextOverflow { message, used, effective_window, tool_calls: accumulated_tool_calls };
                 }
@@ -948,13 +942,7 @@ async fn serve_with_refusal(
                     left_behind.store(true, std::sync::atomic::Ordering::SeqCst);
                     break TurnEnd::Interrupted;
                 }
-                context.compaction_guard.record_cycle();
-                if context.compaction_guard.is_exhausted() {
-                    emit_compaction_limit_notice(&context.compaction_guard, &surface).await;
-                    prompt = same_session_continuation_prompt(withheld_tool_results, COMPACTION_EXHAUSTED_NOTICE);
-                } else {
-                    prompt = withdrawn_compaction_continuation_prompt(withheld_tool_results);
-                }
+                prompt = withdrawn_compaction_continuation_prompt(withheld_tool_results);
                 continue;
             }
             TurnEnd::Completed { text, stop_reason, tool_calls } => {
@@ -1050,8 +1038,7 @@ async fn serve_with_refusal(
                     (context.now_ms)() - began
                 );
                 let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Compacted)).await;
-                context.compaction_guard.record_cycle();
-                context.compaction_guard.begin_rollover_check();
+                context.compaction_guard.record_compaction();
                 emit_compaction_limit_notice(&context.compaction_guard, &surface).await;
                 summary
             }
@@ -1066,8 +1053,7 @@ async fn serve_with_refusal(
                     break TurnEnd::Interrupted;
                 }
                 let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::NoChange)).await;
-                context.compaction_guard.record_cycle();
-                context.compaction_guard.record_failure();
+                context.compaction_guard.record_compaction();
                 emit_compaction_limit_notice(&context.compaction_guard, &surface).await;
                 match rollover {
                     Rollover::Threshold { withheld_tool_results, .. } => {
@@ -1099,8 +1085,7 @@ async fn serve_with_refusal(
                     break TurnEnd::Interrupted;
                 }
                 let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Failed)).await;
-                context.compaction_guard.record_cycle();
-                context.compaction_guard.record_failure();
+                context.compaction_guard.record_compaction();
                 emit_compaction_limit_notice(&context.compaction_guard, &surface).await;
                 match rollover {
                     Rollover::Threshold { withheld_tool_results, .. } => {
@@ -1220,11 +1205,7 @@ async fn serve_with_refusal(
         }
         let archive_accessible = session_can_read_archive(&new_session, context.calls.as_deref());
         let lead = summary.render_lead(archive_accessible);
-        let base_continuation = if context.compaction_guard.is_exhausted() {
-            format!("{}\n\n{COMPACTION_EXHAUSTED_NOTICE}", mixdog_agent::compact::fresh::active_turn_continuation_text(archive_accessible))
-        } else {
-            mixdog_agent::compact::fresh::active_turn_continuation_text(archive_accessible).to_owned()
-        };
+        let base_continuation = mixdog_agent::compact::fresh::active_turn_continuation_text(archive_accessible).to_owned();
         let continuation = match context.tail_reminder.as_deref().filter(|t| !t.is_empty()) {
             Some(tail) => format!("{base_continuation}\n\n{tail}"),
             None => base_continuation,
@@ -1431,123 +1412,123 @@ async fn begin(
         _ => None,
     };
     let sending = made.as_ref().map_or(0, |(_, (blocks, ..))| sent_tokens(blocks, preset.quirks.chars_per_token()));
-    if !context.compaction_guard.is_exhausted()
-        && let (Some(_), Some(due)) =
-            (&stored, pre_turn_compaction_due(agents, preset, &thread, context, last_context_tokens, context_window, conversation.as_ref(), sending))
+    if let (Some(_), Some(due)) =
+        (&stored, pre_turn_compaction_due(agents, preset, &thread, context, last_context_tokens, context_window, conversation.as_ref(), sending))
     {
-        // The pass shows as a provider's does: the spinner's `compacting` while the summary is made, the divider of the
-        // compaction it stores, and the loop's marker of the pass, which the session shows where the loop's would be.
-        let _ = surface.stage("compacting").await;
-        let began = (context.now_ms)();
-        let mut compact_task = mixdog_rt::spawn(
-            "acp.compact.pre_turn",
-            mixdog_rt::TaskClass::Work,
-            mixdog_rt::carry_task_locals({
-                let conversation = conversation.clone();
-                async move { conversation.compact().await }
-            }),
-        );
-        let made = tokio::select! {
-            biased;
-            // The process holds the session the compaction was leaving behind: it ends with the stop, as the session
-            // is not to be continued past a compaction that may have been stored.
-            () = context.cancel.cancelled() => {
-                compact_task.abort();
-                agents.end_process(&thread);
-                return Err((TurnEnd::Interrupted, false));
-            }
-            joined = &mut compact_task => match joined {
-                Ok(made) => made,
-                Err(error) => Err(format!("pre-turn compaction task failed: {error}")),
-            },
-        };
-        let _ = surface.stage("requesting").await;
-        match made {
-            Ok(Some(summary)) => {
-                mixdog_rt::turn_trace!(
-                    "[acp] session={} mixdog compaction before the turn: {} at {} of trigger {} tokens in {}ms",
-                    thread.as_str(),
-                    preset.id,
-                    due.used,
-                    due.trigger,
-                    (context.now_ms)() - began
-                );
-                let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Compacted)).await;
-                context.compaction_guard.record_cycle();
-                context.compaction_guard.begin_rollover_check();
-                emit_compaction_limit_notice(&context.compaction_guard, surface).await;
-                compacted = Some(summary);
-                stored = None;
-                match after_summary(conversation.as_ref(), rules, cwd) {
-                    Ok((rebuilt, moved)) => {
-                        rules = rebuilt;
-                        cwd = moved;
-                    }
-                    Err(why) => {
-                        if preset.scope == ProcessScope::Shared
-                            && let Some(running) = agents.running(&thread)
-                        {
-                            agents.abandon_shared(preset, &running.session_id);
+        if context.compaction_guard.is_stopped() {
+            emit_compaction_limit_notice(&context.compaction_guard, surface).await;
+        } else {
+            // The pass shows as a provider's does: the spinner's `compacting` while the summary is made, the divider of the
+            // compaction it stores, and the loop's marker of the pass, which the session shows where the loop's would be.
+            let _ = surface.stage("compacting").await;
+            let began = (context.now_ms)();
+            let mut compact_task = mixdog_rt::spawn(
+                "acp.compact.pre_turn",
+                mixdog_rt::TaskClass::Work,
+                mixdog_rt::carry_task_locals({
+                    let conversation = conversation.clone();
+                    async move { conversation.compact().await }
+                }),
+            );
+            let made = tokio::select! {
+                biased;
+                // The process holds the session the compaction was leaving behind: it ends with the stop, as the session
+                // is not to be continued past a compaction that may have been stored.
+                () = context.cancel.cancelled() => {
+                    compact_task.abort();
+                    agents.end_process(&thread);
+                    return Err((TurnEnd::Interrupted, false));
+                }
+                joined = &mut compact_task => match joined {
+                    Ok(made) => made,
+                    Err(error) => Err(format!("pre-turn compaction task failed: {error}")),
+                },
+            };
+            let _ = surface.stage("requesting").await;
+            match made {
+                Ok(Some(summary)) => {
+                    mixdog_rt::turn_trace!(
+                        "[acp] session={} mixdog compaction before the turn: {} at {} of trigger {} tokens in {}ms",
+                        thread.as_str(),
+                        preset.id,
+                        due.used,
+                        due.trigger,
+                        (context.now_ms)() - began
+                    );
+                    let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Compacted)).await;
+                    context.compaction_guard.record_compaction();
+                    emit_compaction_limit_notice(&context.compaction_guard, surface).await;
+                    compacted = Some(summary);
+                    stored = None;
+                    match after_summary(conversation.as_ref(), rules, cwd) {
+                        Ok((rebuilt, moved)) => {
+                            rules = rebuilt;
+                            cwd = moved;
                         }
-                        agents.end_process(&thread);
-                        return Err((
-                            TurnEnd::Failed {
-                                message: why.clone(),
-                                code: None,
-                                reported: false,
-                                notice: Some(mixdog_agent::env::NoticePayload::new("acp-prompt-rebuild-failed").detail(why)),
-                            },
-                            false,
-                        ));
+                        Err(why) => {
+                            if preset.scope == ProcessScope::Shared
+                                && let Some(running) = agents.running(&thread)
+                            {
+                                agents.abandon_shared(preset, &running.session_id);
+                            }
+                            agents.end_process(&thread);
+                            return Err((
+                                TurnEnd::Failed {
+                                    message: why.clone(),
+                                    code: None,
+                                    reported: false,
+                                    notice: Some(mixdog_agent::env::NoticePayload::new("acp-prompt-rebuild-failed").detail(why)),
+                                },
+                                false,
+                            ));
+                        }
                     }
                 }
-            }
-            Ok(None) => {
-                if context.cancel.is_cancelled() {
-                    agents.end_process(&thread);
-                    return Err((TurnEnd::Interrupted, false));
+                Ok(None) => {
+                    if context.cancel.is_cancelled() {
+                        agents.end_process(&thread);
+                        return Err((TurnEnd::Interrupted, false));
+                    }
+                    tracing::warn!(
+                        "[acp] {}'s context reached the compaction trigger ({} of {} tokens) with nothing to compact; continuing in the current session",
+                        preset.id,
+                        due.used,
+                        due.trigger
+                    );
+                    let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::NoChange)).await;
+                    context.compaction_guard.record_compaction();
+                    emit_compaction_limit_notice(&context.compaction_guard, surface).await;
+                    compaction_failed = true;
                 }
-                tracing::warn!(
-                    "[acp] {}'s context reached the compaction trigger ({} of {} tokens) with nothing to compact; continuing in the current session",
-                    preset.id,
-                    due.used,
-                    due.trigger
-                );
-                let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::NoChange)).await;
-                context.compaction_guard.record_cycle();
-                context.compaction_guard.record_failure();
-                emit_compaction_limit_notice(&context.compaction_guard, surface).await;
-                compaction_failed = true;
-            }
-            Err(why) => {
-                if context.cancel.is_cancelled() {
-                    agents.end_process(&thread);
-                    return Err((TurnEnd::Interrupted, false));
+                Err(why) => {
+                    if context.cancel.is_cancelled() {
+                        agents.end_process(&thread);
+                        return Err((TurnEnd::Interrupted, false));
+                    }
+                    tracing::warn!(
+                        "[acp] {}'s context reached the compaction trigger ({} of {} tokens) and was not summarized: {why}",
+                        preset.id,
+                        due.used,
+                        due.trigger
+                    );
+                    let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Failed)).await;
+                    context.compaction_guard.record_compaction();
+                    emit_compaction_limit_notice(&context.compaction_guard, surface).await;
+                    let reason = mixdog_core_session::session::failure_record::classify_notice_reason(&why);
+                    let text = match mixdog_core_session::session::failure_record::notice_reason_english(reason) {
+                        Some(short) => format!(
+                            "Mixdog could not summarize the conversation before the turn for {} ({short}); continuing in the current session.",
+                            preset.label
+                        ),
+                        None => format!("Mixdog could not summarize the conversation before the turn for {}; continuing in the current session.", preset.label),
+                    };
+                    let payload = mixdog_agent::env::NoticePayload::new("acp-pre-turn-summary-failed")
+                        .param("agent", preset.label.as_str())
+                        .param("reason", reason)
+                        .detail(why);
+                    let _ = surface.coded_notice(text, true, payload).await;
+                    compaction_failed = true;
                 }
-                tracing::warn!(
-                    "[acp] {}'s context reached the compaction trigger ({} of {} tokens) and was not summarized: {why}",
-                    preset.id,
-                    due.used,
-                    due.trigger
-                );
-                let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Failed)).await;
-                context.compaction_guard.record_cycle();
-                context.compaction_guard.record_failure();
-                emit_compaction_limit_notice(&context.compaction_guard, surface).await;
-                let reason = mixdog_core_session::session::failure_record::classify_notice_reason(&why);
-                let text = match mixdog_core_session::session::failure_record::notice_reason_english(reason) {
-                    Some(short) => format!(
-                        "Mixdog could not summarize the conversation before the turn for {} ({short}); continuing in the current session.",
-                        preset.label
-                    ),
-                    None => format!("Mixdog could not summarize the conversation before the turn for {}; continuing in the current session.", preset.label),
-                };
-                let payload = mixdog_agent::env::NoticePayload::new("acp-pre-turn-summary-failed")
-                    .param("agent", preset.label.as_str())
-                    .param("reason", reason)
-                    .detail(why);
-                let _ = surface.coded_notice(text, true, payload).await;
-                compaction_failed = true;
             }
         }
     }
@@ -1855,7 +1836,7 @@ pub struct AgentTurn {
     pub output_produced: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Slot for an outer turn loop that decides after this round whether the turn continues or ends.
     pub defer_final: Option<Arc<std::sync::Mutex<Option<mixdog_core_session::session::ItemCommit>>>>,
-    /// Shared logical-turn compaction/rollover circuit breaker across outer continuation rounds and segments.
+    /// Shared logical-turn compaction guard across outer continuation rounds and segments.
     pub compaction_guard: mixdog_agent::limits::CompactionGuard,
 }
 

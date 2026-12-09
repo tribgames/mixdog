@@ -230,10 +230,14 @@ impl Run {
         }
         self.record_segment(&response.content, true);
         self.no_tool.ended_parts_end = self.no_tool.parts.len();
+        self.compaction_guard.record_progress();
         Ok(true)
     }
 
     fn finish_turn(&mut self, response: ModelResponse) -> Outcome {
+        if response.has_content() {
+            self.compaction_guard.record_progress();
+        }
         if self.no_tool.parts.is_empty() {
             return Outcome::Break(Box::new(self.no_tool.finalize(response)));
         }
@@ -282,10 +286,7 @@ impl Run {
             self.no_tool.reset_output_limit();
             return Ok(Outcome::Continue);
         }
-        let compaction_exhausted = self.compaction_guard.is_exhausted();
-        let completion = or_cancelled(&self.cancel, self.env.guards.completion_reminder(self.turn_limit_noticed || compaction_exhausted))
-            .await
-            .ok_or(AgentError::Aborted)?;
+        let completion = or_cancelled(&self.cancel, self.env.guards.completion_reminder(self.turn_limit_noticed)).await.ok_or(AgentError::Aborted)?;
         if let Some(reminder) = completion {
             // Every segment since the previous ended answer is this answer (an output cut splits one).
             let from = self.no_tool.ended_parts_end;
@@ -297,7 +298,7 @@ impl Run {
             self.push(AgentMessage::user(reminder)).await?;
             return Ok(Outcome::Continue);
         }
-        if self.hold_stop((!compaction_exhausted).then_some((&response, has_content))).await? {
+        if self.hold_stop(Some((&response, has_content))).await? {
             return Ok(Outcome::Continue);
         }
         Ok(self.finish_turn(response))
@@ -355,8 +356,8 @@ impl Run {
             // The partial assistant turn must be visible to the model so it
             // can resume at the exact cutoff; an empty cut has no output to
             // keep.
-            if has_content {
-                self.commit_intermediate(&response).await?;
+            if has_content && self.commit_intermediate(&response).await? {
+                self.compaction_guard.record_progress();
             }
             self.no_tool.max_output_recovery_count += 1;
             let attempt = self.no_tool.max_output_recovery_count;
@@ -367,6 +368,9 @@ impl Run {
             };
             self.push(prompt.with_attempt(attempt)).await?;
             return Ok(Outcome::Continue);
+        }
+        if has_content {
+            self.compaction_guard.record_progress();
         }
         let terminal = if has_content { format!("{}\n\n{MAX_OUTPUT_EXHAUSTED_NOTICE}", response.content) } else { MAX_OUTPUT_EXHAUSTED_NOTICE.to_owned() };
         let parts = &self.no_tool.parts;
@@ -427,6 +431,7 @@ impl Run {
         }
         if has_content {
             self.record_segment(&response.content, true);
+            self.compaction_guard.record_progress();
         }
         self.no_tool.provider_continuation_count += 1;
         self.no_tool.continuations_since_tool_batch += 1;
@@ -495,6 +500,17 @@ impl Run {
         // The UI sealed its streaming row at a tool boundary; earlier
         // committed parts must not re-prepend at terminal.
         self.no_tool.parts.clear();
+        let (execution, _, _) = self.execution_view(calls);
+        let edited = execution.iter().any(|call| {
+            self.messages[results_from..].iter().any(|m| {
+                m.tool_call_id() == Some(call.id.as_str())
+                    && m.tool_kind == Some(ToolKind::Normal)
+                    && crate::limits::is_committed_file_edit(&call.name, &call.arguments, m.ui_diff.as_deref(), Some(&m.text()))
+            })
+        });
+        if edited {
+            self.compaction_guard.record_progress();
+        }
         self.note_batch_reactions(calls, results_from);
         Ok(())
     }

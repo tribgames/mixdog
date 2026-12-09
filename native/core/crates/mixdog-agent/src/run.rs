@@ -755,8 +755,13 @@ impl Run {
         self.env.step_judge = Some(judge);
     }
 
-    pub fn with_compaction_budget(mut self, budget: crate::limits::CompactionBudget) -> Self {
-        self.compaction_guard = crate::limits::CompactionGuard::new(budget);
+    pub fn with_compaction_limit(mut self, limit: u32) -> Self {
+        self.compaction_guard = crate::limits::CompactionGuard::new(limit);
+        self
+    }
+
+    pub fn with_compaction_guard(mut self, guard: crate::limits::CompactionGuard) -> Self {
+        self.compaction_guard = guard;
         self
     }
 

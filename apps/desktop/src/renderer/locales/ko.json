@@ -535,6 +535,7 @@
   "Auto-update": "자동 업데이트",
   "Autocompact buffer": "자동 압축 버퍼",
   "Automatic (recommended)": "자동(권장)",
+  "Automatic compaction repeated {{limit}} times without an edit or reply and is off for the rest of this turn.": "편집이나 응답 없이 자동 압축이 {{limit}}회 반복되어 이번 턴의 남은 동안 자동 압축을 껐습니다.",
   "Automatic discovery returned no models. Add model IDs manually.": "자동 검색에서 모델이 반환되지 않았습니다. 모델 ID를 직접 추가하세요.",
   "Automatic reconnection is off for this server.": "이 서버는 자동으로 다시 연결하지 않도록 설정되어 있습니다.",
   "Automatically include AGENTS.md / CLAUDE.md rules from your home folder and the project folder in new sessions. Enabled files are trusted as instructions, so only enable this for repositories you trust.": "홈 폴더와 프로젝트 폴더의 AGENTS.md / CLAUDE.md 규칙을 새 세션에 자동으로 포함합니다. 활성화된 파일은 지침으로 신뢰되므로 신뢰하는 저장소에서만 사용하세요.",

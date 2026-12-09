@@ -47,6 +47,10 @@ enum Asked {
     CancelErrorCall,
     SelfCompactRound2 { low_used: u64, size: u64, fast: bool },
     SelfCompactFastRound3,
+    KeptRound { kept: String, round: usize, rounds: usize, base_used: u64, step_used: u64, size: u64, repeat_bytes: usize, early: bool },
+    KeptRoundFinal,
+    OpenOwnUndercountCalls { used: u64, size: u64, bytes1: usize, bytes2: usize },
+    OpenOwnUndercountAfterClose,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -963,6 +967,47 @@ impl Agent {
                 self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": kept, "status": "completed" }));
                 self.session().muted = Some(id);
             }
+            // With an open background call from an earlier turn (`keep`), runs multiple rounds of Mixdog tool answers
+            // and live usage_updates that all stay well below the compaction trigger, then completes the background
+            // call and issues one more Mixdog tool call to verify Mixdog did not falsely trigger mid-turn compaction.
+            "keptrounds" => {
+                let mut parts = rest.split_whitespace();
+                let early = parts.next() == Some("early");
+                let rounds: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(5);
+                let base_used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(170_000);
+                let step_used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(12_000);
+                let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
+                let repeat_bytes: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(36_000);
+                let kept = self.session().kept.take().unwrap_or_default();
+                if early {
+                    self.update(json!({ "sessionUpdate": "usage_update", "used": base_used, "size": size }));
+                } else {
+                    self.update(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "round 0" } }));
+                }
+                self.request(
+                    "fs/read_text_file",
+                    json!({ "path": "" }),
+                    Asked::KeptRound { kept, round: 0, rounds, base_used, step_used, size, repeat_bytes, early },
+                    true,
+                );
+                self.session().asked = Some(id);
+            }
+            // Opens an agent-owned call `a1` in the current step, completes two sequential Mixdog calls while `a1` is
+            // still open, emits step N's delayed usage_update (and a second distinct usage_update while `a1` stays
+            // open), then closes `a1` and attempts a follow-up Mixdog call.
+            "openownundercount" => {
+                let mut parts = rest.split_whitespace();
+                let used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(240_000);
+                let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
+                let bytes1: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(36_000);
+                let bytes2: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(18_000);
+                self.update(json!({
+                    "sessionUpdate": "tool_call", "toolCallId": "a1", "name": "run_command", "title": "Run check", "kind": "execute", "status": "in_progress",
+                    "rawInput": { "command": "cargo check" },
+                }));
+                self.request("fs/read_text_file", json!({ "path": "" }), Asked::OpenOwnUndercountCalls { used, size, bytes1, bytes2 }, true);
+                self.session().asked = Some(id);
+            }
             // Review 2 P1 orderings: pending (or omitted status, or in_progress) tool_call + usage_update + permission
             // request. Because the call is open, permission is answered normally, the call finishes with its real
             // result, and rollover happens at the quiet point after it completes.
@@ -1701,6 +1746,121 @@ impl Agent {
                 log(if refused3 { "round3-refused" } else { "round3-ok" });
                 let session = self.held().id.clone();
                 self.say(&format!("session={session} self-compacted-fast"));
+            }
+            Asked::KeptRound { kept, round, rounds, base_used, step_used, size, repeat_bytes, early } => {
+                let resp = mcp_try(
+                    &self.held().servers[0],
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": 40 + round as u64,
+                        "method": "tools/call",
+                        "params": { "name": "slow", "arguments": { "repeatBytes": repeat_bytes, "index": round } },
+                    }),
+                );
+                let refused = match &resp {
+                    Err(_) => true,
+                    Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
+                };
+                if refused {
+                    log(&format!("keptrounds-round{round}-refused"));
+                    answer(&prompt, json!({ "stopReason": "cancelled" }));
+                    return;
+                }
+                let next_round = round + 1;
+                if early {
+                    let used = base_used + (next_round as u64) * step_used;
+                    self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
+                } else {
+                    let used = base_used + (round as u64) * step_used;
+                    self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
+                }
+                if next_round < rounds {
+                    if !early {
+                        self.update(json!({
+                            "sessionUpdate": "agent_thought_chunk",
+                            "content": { "type": "text", "text": format!("round {next_round}") },
+                        }));
+                    }
+                    self.request(
+                        "fs/read_text_file",
+                        json!({ "path": "" }),
+                        Asked::KeptRound { kept, round: next_round, rounds, base_used, step_used, size, repeat_bytes, early },
+                        true,
+                    );
+                } else {
+                    log("keptrounds-bg-completed");
+                    self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": kept, "status": "completed" }));
+                    self.request("fs/read_text_file", json!({ "path": "" }), Asked::KeptRoundFinal, true);
+                }
+                self.session().asked = Some(prompt);
+                return;
+            }
+            Asked::KeptRoundFinal => {
+                let resp = mcp_try(
+                    &self.held().servers[0],
+                    &json!({ "jsonrpc": "2.0", "id": 49, "method": "tools/call", "params": { "name": "read", "arguments": { "step": "after-kept" } } }),
+                );
+                let refused = match &resp {
+                    Err(_) => true,
+                    Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
+                };
+                if refused {
+                    log("keptrounds-after-refused");
+                    answer(&prompt, json!({ "stopReason": "cancelled" }));
+                    return;
+                }
+                log("keptrounds-after-ok");
+                self.say("keptrounds-done");
+            }
+            Asked::OpenOwnUndercountCalls { used, size, bytes1, bytes2 } => {
+                for (idx, bytes, tag) in [(1usize, bytes1, "openown-m1"), (2usize, bytes2, "openown-m2")] {
+                    let resp = mcp_try(
+                        &self.held().servers[0],
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": 50 + idx as u64,
+                            "method": "tools/call",
+                            "params": { "name": "slow", "arguments": { "repeatBytes": bytes, "index": idx } },
+                        }),
+                    );
+                    let refused = match &resp {
+                        Err(_) => true,
+                        Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
+                    };
+                    if refused {
+                        log(&format!("{tag}-refused"));
+                        answer(&prompt, json!({ "stopReason": "cancelled" }));
+                        return;
+                    }
+                    log(&format!("{tag}-ok"));
+                }
+                self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
+                self.update(json!({ "sessionUpdate": "usage_update", "used": used + 1_000, "size": size }));
+                log("openown-a1-completed");
+                self.update(json!({
+                    "sessionUpdate": "tool_call_update", "toolCallId": "a1", "status": "completed",
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "A1_DONE" } }],
+                }));
+                self.request("fs/read_text_file", json!({ "path": "" }), Asked::OpenOwnUndercountAfterClose, true);
+                self.session().asked = Some(prompt);
+                return;
+            }
+            Asked::OpenOwnUndercountAfterClose => {
+                let resp = mcp_try(
+                    &self.held().servers[0],
+                    &json!({ "jsonrpc": "2.0", "id": 59, "method": "tools/call", "params": { "name": "read", "arguments": { "step": "after-a1" } } }),
+                );
+                let refused = match &resp {
+                    Err(_) => true,
+                    Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
+                };
+                if refused {
+                    log("openown-after-refused");
+                    answer(&prompt, json!({ "stopReason": "cancelled" }));
+                    return;
+                }
+                log("openown-after-ok");
+                self.say("openown-no-compact");
             }
             Asked::CancelErrorCall => {
                 let resp = mcp_try(

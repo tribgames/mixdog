@@ -535,6 +535,7 @@
   "Auto-update": "自動更新",
   "Autocompact buffer": "自動圧縮バッファ",
   "Automatic (recommended)": "自動（推奨）",
+  "Automatic compaction repeated {{limit}} times without an edit or reply and is off for the rest of this turn.": "編集や応答がないまま自動圧縮が {{limit}} 回繰り返されたため、このターンの残りは自動圧縮をオフにします。",
   "Automatic discovery returned no models. Add model IDs manually.": "自動検出でモデルが見つかりませんでした。モデル ID を手動で追加してください。",
   "Automatic reconnection is off for this server.": "このサーバーは自動で再接続しない設定です。",
   "Automatically include AGENTS.md / CLAUDE.md rules from your home folder and the project folder in new sessions. Enabled files are trusted as instructions, so only enable this for repositories you trust.": "ホームフォルダーとプロジェクトフォルダーにある AGENTS.md / CLAUDE.md のルールを新しいセッションに自動的に含めます。有効にしたファイルは指示として信頼されるため、信頼できるリポジトリでのみ有効にしてください。",

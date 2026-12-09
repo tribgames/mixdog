@@ -537,6 +537,7 @@
   "Auto-update": "Automatische Updates",
   "Autocompact buffer": "Auto-Komprimierungspuffer",
   "Automatic (recommended)": "Automatisch (empfohlen)",
+  "Automatic compaction repeated {{limit}} times without an edit or reply and is off for the rest of this turn.": "Die automatische Komprimierung wurde {{limit}}-mal ohne Bearbeitung oder Antwort wiederholt und ist für den Rest dieses Durchgangs deaktiviert.",
   "Automatic discovery returned no models. Add model IDs manually.": "Die automatische Ermittlung hat keine Modelle geliefert. Fügen Sie Modell-IDs manuell hinzu.",
   "Automatic reconnection is off for this server.": "Automatisches Neuverbinden ist für diesen Server deaktiviert.",
   "Automatically include AGENTS.md / CLAUDE.md rules from your home folder and the project folder in new sessions. Enabled files are trusted as instructions, so only enable this for repositories you trust.": "Regeln aus AGENTS.md / CLAUDE.md im Home-Ordner und im Projektordner automatisch in neue Sitzungen einbeziehen. Aktivierte Dateien gelten als vertrauenswürdige Anweisungen – aktivieren Sie dies daher nur für Repositorys, denen Sie vertrauen.",

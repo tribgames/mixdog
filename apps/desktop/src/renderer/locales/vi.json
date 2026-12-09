@@ -535,6 +535,7 @@
   "Auto-update": "Tự động cập nhật",
   "Autocompact buffer": "Bộ đệm tự động nén",
   "Automatic (recommended)": "Tự động (khuyến nghị)",
+  "Automatic compaction repeated {{limit}} times without an edit or reply and is off for the rest of this turn.": "Tự động nén đã lặp lại {{limit}} lần mà không có chỉnh sửa hay phản hồi nào nên đã tắt trong phần còn lại của lượt này.",
   "Automatic discovery returned no models. Add model IDs manually.": "Tự động phát hiện không trả về mô hình nào. Thêm ID mô hình thủ công.",
   "Automatic reconnection is off for this server.": "Máy chủ này đã tắt tự động kết nối lại.",
   "Automatically include AGENTS.md / CLAUDE.md rules from your home folder and the project folder in new sessions. Enabled files are trusted as instructions, so only enable this for repositories you trust.": "Tự động đưa các quy tắc AGENTS.md / CLAUDE.md từ thư mục chính và thư mục dự án vào các phiên mới. Các tệp được bật sẽ được tin cậy như hướng dẫn, vì vậy chỉ bật cho kho lưu trữ mà bạn tin tưởng.",

@@ -364,6 +364,7 @@ struct DriveContext {
     input_item: ItemId,
     asked: Arc<std::sync::atomic::AtomicBool>,
     handover: Arc<AgentReach>,
+    compaction_guard: mixdog_agent::limits::CompactionGuard,
 }
 
 struct LoopState {
@@ -608,6 +609,7 @@ async fn prepare_drive(
     let turn_context = super::super::lifecycle_hooks::turn_context(own_context.as_deref(), &verdict.context);
     // Single-pass pre-flight route selection: awaits cold ACP readiness, checks primary recovery across HTTP↔ACP, and
     // dispatches directly onto whichever runner (Outside or Loop) was selected without double-scanning.
+    let compaction_guard = mixdog_agent::limits::CompactionGuard::default();
     let outside = parts.outside_agents();
     let phase = match parts.preflight_turn(&thread, &turn, &header, &cancel).await {
         Ok(super::PreflightTurn::Cancelled { switch_events }) => {
@@ -699,6 +701,7 @@ async fn prepare_drive(
                     skill_selection: skill_selection.clone(),
                     committed_after_input: Vec::new(),
                     already_carried: false,
+                    compaction_guard: compaction_guard.clone(),
                 }))
             } else {
                 return Err(failed("the selected route requires an outside agent host", Value::Null));
@@ -773,6 +776,7 @@ async fn prepare_drive(
                         skill_selection: skill_selection.clone(),
                         committed_after_input: Vec::new(),
                         already_carried: false,
+                        compaction_guard: compaction_guard.clone(),
                     }))
                 } else {
                     NextPhase::Loop(Box::new(LoopState {
@@ -836,6 +840,7 @@ async fn prepare_drive(
         input_item,
         asked,
         handover,
+        compaction_guard,
         outside,
         slot,
         skill_selection,
@@ -928,6 +933,7 @@ async fn handle_outside_outcome(ctx: &DriveContext, outcome: super::outside::Out
                     skill_selection: ctx.skill_selection.clone(),
                     committed_after_input: state.committed_after_input,
                     already_carried: true,
+                    compaction_guard: ctx.compaction_guard.clone(),
                 })))
             } else {
                 flush_buffered_switches(switch_bus.as_ref(), &closing).await;
@@ -992,6 +998,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         input_item,
         asked,
         handover,
+        compaction_guard,
         outside,
         slot,
         skill_selection,
@@ -1368,7 +1375,9 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     asked.store(true, Ordering::SeqCst);
     // Node's `_api_call_with_interrupt` spans `agentLoop`: an abort inside reads "during call".
     progress_pub.model_loop(true);
-    let result = run_agent_boxed(Run::new(env, cancel.clone(), provider, tools, tool_env, config, messages, carry)).await;
+    let result =
+        run_agent_boxed(Run::new(env, cancel.clone(), provider, tools, tool_env, config, messages, carry).with_compaction_guard(compaction_guard.clone()))
+            .await;
     progress_pub.model_loop(false);
     // `releaseWebSearchUsage?.()` after `askSession`.
     drop(hears_search);
@@ -1560,6 +1569,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
                     skill_selection: skill_selection.clone(),
                     committed_after_input: left.committed_after_input,
                     already_carried: true,
+                    compaction_guard: compaction_guard.clone(),
                 })));
             }
             // The turn's terminal error: a provider timeout or stall that ended it (a retry the turn recovered from never

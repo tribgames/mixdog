@@ -412,6 +412,7 @@ test('every shared session notice code renders localized Korean copy with no uni
     'compact-nothing-to-compact': {},
     'compact-already-scheduled': {},
     'compact-scheduled': {},
+    'compaction-limit-reached': { reason: 'no_progress', count: '3', limit: '3' },
     'goal-resume-failed': { reason: 'timeout' },
     'allow-not-saved': {},
     'safety-refusal': {},
@@ -456,9 +457,54 @@ test('every shared session notice code renders localized Korean copy with no uni
   };
   for (const code of SESSION_NOTICE_CODES) {
     const rendered = sessionNoticeText({ code, params: samples[code] });
-    assert.ok(rendered.length > 0, `${code} must render non-empty text`);
+    assert.ok(rendered && rendered.length > 0, `${code} must render non-empty text`);
     assert.doesNotMatch(rendered, /\{\{|\}\}/, `${code} must not leave placeholders: ${rendered}`);
     assert.match(rendered, /[가-힣]/, `${code} must render Korean text: ${rendered}`);
     assert.doesNotMatch(rendered, /이\(가\)|은\(는\)|을\(를\)/, `${code} particles must resolve: ${rendered}`);
+  }
+});
+
+test('compaction-limit-reached renders localized copy only for no_progress and falls back for other reasons', async (t) => {
+  const { restore } = installTestDom(null, {
+    html: '<!doctype html><html><body><main id="root"></main></body></html>',
+    expose: ['navigator', 'Element', 'HTMLElement', 'Node', 'CustomEvent', 'MutationObserver'],
+  });
+  await withKorean(t);
+  const { localizeSessionNotice, sessionNoticeText } = await import('./session-notice.ts');
+  const { TranscriptRow } = await import('./transcript-row.tsx');
+  const root = createRoot(document.getElementById('root'));
+  try {
+    const noProgressNotice = {
+      kind: 'notice',
+      id: 'n-compaction-no-progress',
+      tone: 'warn',
+      code: 'compaction-limit-reached',
+      params: { reason: 'no_progress', count: '3', limit: '3' },
+      text: 'Automatic compaction repeated 3 times without an edit or reply and is off for the rest of this turn.',
+    };
+    const localized = localizeSessionNotice(noProgressNotice);
+    assert.ok(localized, 'no_progress reason must localize');
+    assert.match(localized.text, /3회/);
+    await act(async () => root.render(React.createElement(TranscriptRow, { item: noProgressNotice, sessionId: 'sess-1' })));
+    assert.equal(document.querySelector('.notice.warn')?.textContent, localized.text);
+
+    for (const params of [{ reason: 'cycle_limit', count: '5', limit: '5' }, { limit: '5' }]) {
+      const legacyText = 'Automatic compaction reached its legacy limit (5) for this turn.';
+      const legacyNotice = {
+        kind: 'notice',
+        id: 'n-compaction-other',
+        tone: 'warn',
+        code: 'compaction-limit-reached',
+        params,
+        text: legacyText,
+      };
+      assert.equal(sessionNoticeText({ code: 'compaction-limit-reached', params }), null);
+      assert.equal(localizeSessionNotice(legacyNotice), null);
+      await act(async () => root.render(React.createElement(TranscriptRow, { item: legacyNotice, sessionId: 'sess-1' })));
+      assert.equal(document.querySelector('.notice.warn')?.textContent, legacyText);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    restore();
   }
 });

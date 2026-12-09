@@ -535,6 +535,7 @@
   "Auto-update": "自動更新",
   "Autocompact buffer": "自動壓縮緩衝區",
   "Automatic (recommended)": "自動（建議）",
+  "Automatic compaction repeated {{limit}} times without an edit or reply and is off for the rest of this turn.": "自動壓縮已在沒有編輯或回覆的情況下重複 {{limit}} 次，本輪剩餘時間已關閉自動壓縮。",
   "Automatic discovery returned no models. Add model IDs manually.": "自動探索未傳回任何模型。請手動新增模型 ID。",
   "Automatic reconnection is off for this server.": "這台伺服器設定為不自動重新連線。",
   "Automatically include AGENTS.md / CLAUDE.md rules from your home folder and the project folder in new sessions. Enabled files are trusted as instructions, so only enable this for repositories you trust.": "在新工作階段中自動納入家目錄與專案資料夾中的 AGENTS.md / CLAUDE.md 規則。啟用的檔案將視為可信任的指示，請僅對信任的儲存庫啟用。",

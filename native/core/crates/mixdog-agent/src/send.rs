@@ -1478,6 +1478,9 @@ impl Run {
                 message.turn_reminder = self.last_reminder.clone();
                 self.push(message).await?;
                 self.record_segment(&text, true);
+                if partial.tool_calls.is_empty() && !mixdog_js::js_trim(&text).is_empty() {
+                    self.compaction_guard.record_progress();
+                }
             }
             if provisional_tool_shown && !error.exposure.tool_dispatched && self.eager.is_empty() {
                 self.emit(RunEvent::AttemptDisplaySettled);
@@ -1769,10 +1772,13 @@ impl Run {
             let settings = self.config.compact.as_ref();
             (settings.and_then(CompactPolicy::resolve), settings.and_then(|s| s.context_window).filter(|window| *window > 0))
         };
-        if !self.context_overflow_retry_used && !self.compaction_guard.is_exhausted() && policy.is_some() && replay_safe {
+        if !self.context_overflow_retry_used && !self.compaction_guard.is_stopped() && policy.is_some() && replay_safe {
             self.context_overflow_retry_used = true;
             self.reactive_overflow_retry_pending = true;
             return Ok(Recovery::RetryRound);
+        }
+        if self.compaction_guard.is_stopped() {
+            self.emit_compaction_stop_notice();
         }
         if let Some(compactor) = self.env.compactor.clone() {
             self.prepare_compactor(compactor.as_ref()).await;

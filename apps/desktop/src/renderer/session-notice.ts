@@ -59,7 +59,7 @@ function localizedNoticeReason(reason: string | undefined): string | null {
   }
 }
 
-export function sessionNoticeText(notice: SessionNotice): string {
+export function sessionNoticeText(notice: SessionNotice): string | null {
   const { code, params } = notice;
   const agent = params.agent || '';
   switch (code) {
@@ -145,6 +145,14 @@ export function sessionNoticeText(notice: SessionNotice): string {
       return t('Compaction is already scheduled for the end of this turn.');
     case 'compact-scheduled':
       return t('Compaction scheduled: it will run when the current turn finishes.');
+    case 'compaction-limit-reached':
+      if (params.reason !== 'no_progress') {
+        return null;
+      }
+      return t(
+        'Automatic compaction repeated {{limit}} times without an edit or reply and is off for the rest of this turn.',
+        { limit: params.limit || params.count || '3' }
+      );
     case 'goal-resume-failed': {
       const reason = localizedNoticeReason(params.reason);
       return reason ? t('Could not resume the goal ({{reason}}).', { reason }) : t('Could not resume the goal.');
@@ -314,7 +322,9 @@ export function localizeSessionNotice(
 ): { code: SessionNoticeCode; text: string; detail?: string } | null {
   const notice = readSessionNotice(value);
   if (!notice) return null;
+  const text = sessionNoticeText(notice);
+  if (!text) return null;
   return notice.detail
-    ? { code: notice.code, text: sessionNoticeText(notice), detail: notice.detail }
-    : { code: notice.code, text: sessionNoticeText(notice) };
+    ? { code: notice.code, text, detail: notice.detail }
+    : { code: notice.code, text };
 }

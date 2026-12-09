@@ -1843,7 +1843,19 @@ impl RunParts for HostRunParts {
             (Some(_), Some(handle)) => handle.surface().borrow().clone(),
             _ => input.surface.clone(),
         };
-        let header = &migrated.unwrap_or_else(|| input.header.clone());
+        let mut header = migrated.unwrap_or_else(|| input.header.clone());
+        // The turn-start fold ran before assembly: consume the one-shot compaction intent here so later outside turns
+        // do not keep re-folding the prompt.
+        if header.get("pendingCacheBreakIntent").and_then(Value::as_str).is_some() {
+            let change = mixdog_store::schema::record::HeaderChange {
+                set: serde_json::Map::new(),
+                unset: vec!["pendingCacheBreakIntent".into()],
+                patch: Default::default(),
+            };
+            input.port.save_header(change).await.map_err(|_| refuse("the session's pending cache break could not be taken"))?;
+            header.shift_remove("pendingCacheBreakIntent");
+        }
+        let header = &header;
         let cwd = cwd_of(header)?;
         let settings = seams.run_settings(thread, header);
         let agent = header.get("agent").and_then(Value::as_str).filter(|a| !a.is_empty());

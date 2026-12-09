@@ -23,16 +23,12 @@ pub const STOP_CONTINUATION_LIMIT: u32 = 8;
 pub const HEARTBEAT_MAX_TOOL_CALLS: u64 = 8;
 /// Default heartbeat turn wrap-up window (ms).
 pub const HEARTBEAT_WRAP_UP_MS: i64 = 60_000;
-/// Non-resetting ceiling on automatic compaction/rollover cycles in one logical turn.
-pub const DEFAULT_MAX_TURN_COMPACTIONS: u32 = 5;
-/// Circuit breaker on consecutive compaction failures or no-change passes.
-pub const DEFAULT_MAX_CONSECUTIVE_COMPACTION_FAILURES: u32 = 3;
-/// Circuit breaker on consecutive compaction cycles that did not free usable headroom.
-pub const DEFAULT_MAX_CONSECUTIVE_INEFFECTIVE_COMPACTIONS: u32 = 2;
+/// Maximum consecutive automatic compactions in one logical turn with no intervening
+/// progress (a succeeded file-changing tool call or assistant text delivered to the user).
+pub const DEFAULT_MAX_NO_PROGRESS_COMPACTIONS: u32 = 3;
 
 pub const MAX_OUTPUT_RESUME_PROMPT: &str = "[mixdog-runtime] Output token limit hit. Resume directly — no apology, no recap. Pick up exactly where you left off, and break the remaining work into smaller pieces.";
 pub const REFUSAL_RECOVERY_PROMPT: &str = "[mixdog-runtime] The previous completion was refused by the provider safety classifier (stopReason=refusal). Do not repeat it. Complete your assigned output within policy by omitting or reframing disallowed content; if no compliant output is possible, briefly state the refusal.";
-pub const COMPACTION_EXHAUSTED_NOTICE: &str = "[mixdog-runtime] Automatic compaction reached its per-turn safety limit and is disabled for the rest of this turn. Finish and reply now from what you already have, or report what remains open.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct TurnLimits {
@@ -48,102 +44,136 @@ impl TurnLimits {
     }
 }
 
-/// Logical-turn safety budget for automatic compaction and rollover recovery.
+/// One-shot user notice emitted when [`CompactionGuard`] stops automatic compaction for the turn.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct CompactionBudget {
-    pub max_cycles_per_turn: u32,
-    pub max_consecutive_failures: u32,
-    pub max_consecutive_ineffective: u32,
+pub struct CompactionStopNotice {
+    pub count: u32,
+    pub limit: u32,
 }
 
-impl Default for CompactionBudget {
-    fn default() -> Self {
-        Self {
-            max_cycles_per_turn: DEFAULT_MAX_TURN_COMPACTIONS,
-            max_consecutive_failures: DEFAULT_MAX_CONSECUTIVE_COMPACTION_FAILURES,
-            max_consecutive_ineffective: DEFAULT_MAX_CONSECUTIVE_INEFFECTIVE_COMPACTIONS,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CompactionBlockReason {
-    TurnCycleLimit { cycles: u32, limit: u32 },
-    ConsecutiveFailures { failures: u32, limit: u32 },
-    ConsecutiveIneffective { ineffective: u32, limit: u32 },
-}
-
-impl CompactionBlockReason {
-    pub fn code_reason(self) -> &'static str {
-        match self {
-            Self::TurnCycleLimit { .. } => "cycle_limit",
-            Self::ConsecutiveFailures { .. } => "consecutive_failures",
-            Self::ConsecutiveIneffective { .. } => "consecutive_ineffective",
-        }
-    }
-
+impl CompactionStopNotice {
     pub fn user_message(self) -> String {
-        match self {
-            Self::TurnCycleLimit { limit, .. } => {
-                format!("Automatic compaction reached its per-turn limit ({limit} cycles) and is paused for the rest of this turn.")
-            }
-            Self::ConsecutiveFailures { limit, .. } => {
-                format!("Automatic compaction failed {limit} times in a row and is paused for the rest of this turn.")
-            }
-            Self::ConsecutiveIneffective { limit, .. } => {
-                format!("Automatic compaction did not free usable context room {limit} times in a row and is paused for the rest of this turn.")
-            }
-        }
+        format!("Automatic compaction repeated {} times without an edit or reply and is off for the rest of this turn.", self.limit)
     }
 
     pub fn notice_payload(self) -> NoticePayload {
-        let (count, limit) = match self {
-            Self::TurnCycleLimit { cycles, limit } => (cycles, limit),
-            Self::ConsecutiveFailures { failures, limit } => (failures, limit),
-            Self::ConsecutiveIneffective { ineffective, limit } => (ineffective, limit),
-        };
-        NoticePayload::new("compaction-limit-reached").param("reason", self.code_reason()).param("count", count.to_string()).param("limit", limit.to_string())
+        NoticePayload::new("compaction-limit-reached")
+            .param("reason", "no_progress")
+            .param("count", self.count.to_string())
+            .param("limit", self.limit.to_string())
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct CompactionGuardSnapshot {
-    pub cycles: u32,
-    pub consecutive_failures: u32,
-    pub consecutive_ineffective: u32,
-    pub blocked: Option<CompactionBlockReason>,
+/// Whether a tool invocation's arguments request a dry run that validates without writing.
+pub fn is_dry_run_args(args: &serde_json::Value) -> bool {
+    args.get("dry_run").and_then(serde_json::Value::as_bool) == Some(true) || args.get("dryRun").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+fn unwrap_tool_call<'a>(name: &'a str, args: &'a serde_json::Value) -> (&'a str, &'a serde_json::Value) {
+    let bare = name.strip_prefix("mcp__plugin_mixdog_mixdog__").unwrap_or(name);
+    if bare == "call_tool"
+        && let Some(inner) = args.get("name").and_then(serde_json::Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty())
+    {
+        (inner.strip_prefix("mcp__plugin_mixdog_mixdog__").unwrap_or(inner), args.get("arguments").unwrap_or(&serde_json::Value::Null))
+    } else {
+        (bare, args)
+    }
+}
+
+/// Whether a succeeded Mixdog tool call (after unwrapping MCP prefix and `call_tool`) is a file-changing edit.
+/// Excludes dry runs (`dry_run: true`, `tidy fix` without `apply: true`) and never guesses shell mutations.
+pub fn is_file_changing_tool_call(name: &str, args: &serde_json::Value) -> bool {
+    let (target, target_args) = unwrap_tool_call(name, args);
+    if is_dry_run_args(target_args) {
+        return false;
+    }
+    match target.to_ascii_lowercase().as_str() {
+        "edit" | "write" | "apply_patch" | "strreplace" | "str_replace" | "str_replace_editor" | "search_replace" => true,
+        "office" => target_args
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_ascii_lowercase)
+            .is_some_and(|action| mixdog_tools::orch::office::writes(&action, target_args)),
+        "tidy" => {
+            target_args.get("action").and_then(serde_json::Value::as_str).is_some_and(|action| action.eq_ignore_ascii_case("fix"))
+                && target_args.get("apply") == Some(&serde_json::Value::Bool(true))
+        }
+        _ => false,
+    }
+}
+
+fn is_no_change_patch_result(target: &str, result_text: &str) -> bool {
+    if !target.eq_ignore_ascii_case("apply_patch") {
+        return false;
+    }
+    let mut lines = result_text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    if let Some(count) = first
+        .strip_prefix("apply_patch: applied ")
+        .or_else(|| first.strip_prefix("apply_patch: validated "))
+        .and_then(|rest| rest.strip_suffix(" section(s)"))
+        .and_then(|n| n.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+    {
+        let mut matched = 0usize;
+        for line in lines.take(count) {
+            if !line.starts_with("(no changes) ") {
+                return false;
+            }
+            matched += 1;
+        }
+        return matched == count;
+    }
+    false
+}
+
+/// Whether a succeeded Mixdog tool call represents a committed file edit: excludes dry runs and
+/// known no-change outcomes, prefers an existing committed-change signal (`ui_diff`) over the
+/// tool's ability to write, and falls back to [`is_file_changing_tool_call`] for tools or
+/// environments without a card diff.
+pub fn is_committed_file_edit(name: &str, args: &serde_json::Value, ui_diff: Option<&str>, result_text: Option<&str>) -> bool {
+    let (target, target_args) = unwrap_tool_call(name, args);
+    if is_dry_run_args(target_args) {
+        return false;
+    }
+    if ui_diff.is_some_and(|diff| !diff.trim().is_empty()) {
+        return true;
+    }
+    if result_text.is_some_and(|text| is_no_change_patch_result(target, text)) {
+        return false;
+    }
+    is_file_changing_tool_call(name, args)
 }
 
 #[derive(Debug)]
 struct CompactionGuardState {
-    budget: CompactionBudget,
-    cycles: u32,
-    consecutive_failures: u32,
-    consecutive_ineffective: u32,
-    pending_rollover_check: bool,
+    limit: u32,
+    consecutive_no_progress: u32,
+    stopped: bool,
     notice_emitted: bool,
 }
 
-impl CompactionGuardState {
-    fn block_reason(&self) -> Option<CompactionBlockReason> {
-        if self.budget.max_cycles_per_turn > 0 && self.cycles >= self.budget.max_cycles_per_turn {
-            return Some(CompactionBlockReason::TurnCycleLimit { cycles: self.cycles, limit: self.budget.max_cycles_per_turn });
-        }
-        if self.budget.max_consecutive_failures > 0 && self.consecutive_failures >= self.budget.max_consecutive_failures {
-            return Some(CompactionBlockReason::ConsecutiveFailures { failures: self.consecutive_failures, limit: self.budget.max_consecutive_failures });
-        }
-        if self.budget.max_consecutive_ineffective > 0 && self.consecutive_ineffective >= self.budget.max_consecutive_ineffective {
-            return Some(CompactionBlockReason::ConsecutiveIneffective {
-                ineffective: self.consecutive_ineffective,
-                limit: self.budget.max_consecutive_ineffective,
-            });
-        }
-        None
-    }
-}
-
-/// Shared logical-turn compaction/rollover circuit breaker used across native requests,
-/// ACP rollover segments, and outer continuation rounds.
+/// Shared logical-turn guard that stops automatic compaction for the rest of a turn once
+/// automatic compactions repeat `limit` times (default [`DEFAULT_MAX_NO_PROGRESS_COMPACTIONS`])
+/// with no intervening progress.
+///
+/// Progress resets the consecutive streak while the guard has not tripped and is defined as:
+/// - **Committed edit:** a succeeded file-changing tool call that actually writes (prefers a
+///   committed-change signal such as a non-empty `ui_diff` / card diff; excludes dry runs, failed
+///   or skipped calls, and shell commands).
+/// - **Standalone answer:** non-blank assistant text actually retained or delivered to the user
+///   and not attached to tool calls (includes kept retry partials and trailing standalone text
+///   committed on an ACP rollover; excludes tool-call preambles/narration, reasoning, runtime
+///   notices, safety/account refusals, and retracted drafts).
+///
+/// One guard instance is shared across the entire logical turn, including native <-> outside route
+/// handoffs. Once tripped, `stopped` latches for the remainder of the turn and emits at most one
+/// `"compaction-limit-reached"` notice; the guard touches automatic compaction only (never tools,
+/// completion reminders, Stop hooks, or manual `/compact`). Cache-only cold passes below the
+/// ordinary compaction trigger do not increment the streak, though a stopped guard still switches
+/// them off.
 #[derive(Clone, Debug)]
 pub struct CompactionGuard {
     state: Arc<Mutex<CompactionGuardState>>,
@@ -151,104 +181,55 @@ pub struct CompactionGuard {
 
 impl Default for CompactionGuard {
     fn default() -> Self {
-        Self::new(CompactionBudget::default())
+        Self::new(DEFAULT_MAX_NO_PROGRESS_COMPACTIONS)
     }
 }
 
 impl CompactionGuard {
-    pub fn new(budget: CompactionBudget) -> Self {
-        Self {
-            state: Arc::new(Mutex::new(CompactionGuardState {
-                budget,
-                cycles: 0,
-                consecutive_failures: 0,
-                consecutive_ineffective: 0,
-                pending_rollover_check: false,
-                notice_emitted: false,
-            })),
-        }
+    pub fn new(limit: u32) -> Self {
+        Self { state: Arc::new(Mutex::new(CompactionGuardState { limit, consecutive_no_progress: 0, stopped: false, notice_emitted: false })) }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CompactionGuardState> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub fn block_reason(&self) -> Option<CompactionBlockReason> {
-        self.lock().block_reason()
+    pub fn is_stopped(&self) -> bool {
+        self.lock().stopped
     }
 
-    pub fn is_exhausted(&self) -> bool {
-        self.block_reason().is_some()
+    pub fn consecutive_no_progress(&self) -> u32 {
+        self.lock().consecutive_no_progress
     }
 
-    /// Charges one automatic compaction or rollover cycle. Never resets within the logical turn.
-    pub fn record_cycle(&self) -> Option<CompactionBlockReason> {
+    /// Charges one automatic compaction pass or rollover. Latches stopped once the consecutive
+    /// no-progress run reaches `limit`.
+    pub fn record_compaction(&self) -> bool {
         let mut state = self.lock();
-        state.cycles = state.cycles.saturating_add(1);
-        state.block_reason()
+        state.consecutive_no_progress = state.consecutive_no_progress.saturating_add(1);
+        if state.limit > 0 && state.consecutive_no_progress >= state.limit {
+            state.stopped = true;
+        }
+        state.stopped
     }
 
-    /// Marks a cycle as having freed usable context headroom; clears consecutive failure/ineffective streaks
-    /// while preserving the non-resetting turn cycle count.
-    pub fn record_effective(&self) {
+    /// Resets the consecutive no-progress compaction streak after a succeeded edit or delivered
+    /// assistant answer. Once stopped, automatic compaction stays off for the rest of the turn.
+    pub fn record_progress(&self) {
         let mut state = self.lock();
-        state.consecutive_failures = 0;
-        state.consecutive_ineffective = 0;
+        if !state.stopped {
+            state.consecutive_no_progress = 0;
+        }
     }
 
-    pub fn record_ineffective(&self) -> Option<CompactionBlockReason> {
+    /// Returns the stop notice at most once per logical turn once the guard has tripped.
+    pub fn take_stop_notice(&self) -> Option<CompactionStopNotice> {
         let mut state = self.lock();
-        state.consecutive_ineffective = state.consecutive_ineffective.saturating_add(1);
-        state.block_reason()
-    }
-
-    pub fn record_failure(&self) -> Option<CompactionBlockReason> {
-        let mut state = self.lock();
-        state.consecutive_failures = state.consecutive_failures.saturating_add(1);
-        state.block_reason()
-    }
-
-    /// Arms a one-shot post-rollover headroom check for the next fresh session's first live usage report.
-    pub fn begin_rollover_check(&self) {
-        self.lock().pending_rollover_check = true;
-    }
-
-    /// Consumes the armed post-rollover headroom check once; subsequent calls for the same session are no-ops.
-    pub fn finish_rollover_check(&self, effective: bool) -> Option<CompactionBlockReason> {
-        let mut state = self.lock();
-        if !state.pending_rollover_check {
+        if !state.stopped || state.notice_emitted {
             return None;
         }
-        state.pending_rollover_check = false;
-        if effective {
-            state.consecutive_failures = 0;
-            state.consecutive_ineffective = 0;
-            None
-        } else {
-            state.consecutive_ineffective = state.consecutive_ineffective.saturating_add(1);
-            state.block_reason()
-        }
-    }
-
-    /// Returns the exhaustion reason at most once per logical turn so hosts emit one user notice.
-    pub fn take_exhaustion_notice(&self) -> Option<CompactionBlockReason> {
-        let mut state = self.lock();
-        if state.notice_emitted {
-            return None;
-        }
-        let reason = state.block_reason()?;
         state.notice_emitted = true;
-        Some(reason)
-    }
-
-    pub fn snapshot(&self) -> CompactionGuardSnapshot {
-        let state = self.lock();
-        CompactionGuardSnapshot {
-            cycles: state.cycles,
-            consecutive_failures: state.consecutive_failures,
-            consecutive_ineffective: state.consecutive_ineffective,
-            blocked: state.block_reason(),
-        }
+        Some(CompactionStopNotice { count: state.consecutive_no_progress, limit: state.limit })
     }
 }
 
@@ -302,38 +283,92 @@ mod tests {
     }
 
     #[test]
-    fn compaction_guard_cycle_limit_never_resets_on_effective_compaction() {
-        let guard = CompactionGuard::new(CompactionBudget { max_cycles_per_turn: 3, max_consecutive_failures: 3, max_consecutive_ineffective: 2 });
-        for _ in 0..2 {
-            assert!(guard.record_cycle().is_none());
-            guard.record_effective();
-            assert!(!guard.is_exhausted());
+    fn compaction_guard_trips_at_no_progress_limit_latches_and_emits_notice_once() {
+        let guard = CompactionGuard::default();
+        for expected in 1..DEFAULT_MAX_NO_PROGRESS_COMPACTIONS {
+            assert!(!guard.record_compaction());
+            assert!(!guard.is_stopped());
+            assert_eq!(guard.consecutive_no_progress(), expected);
+            assert_eq!(guard.take_stop_notice(), None);
         }
-        assert_eq!(guard.record_cycle(), Some(CompactionBlockReason::TurnCycleLimit { cycles: 3, limit: 3 }));
-        guard.record_effective();
-        assert!(guard.is_exhausted(), "effective compaction must not reset turn cycle ceiling");
-        assert_eq!(guard.take_exhaustion_notice(), Some(CompactionBlockReason::TurnCycleLimit { cycles: 3, limit: 3 }));
-        assert_eq!(guard.take_exhaustion_notice(), None, "exhaustion notice fires once");
+        assert!(guard.record_compaction());
+        assert!(guard.is_stopped());
+        guard.record_progress();
+        assert!(guard.is_stopped(), "once tripped, compaction stays off for the rest of the turn");
+
+        let notice = guard.take_stop_notice().expect("stop notice fires once");
+        assert_eq!(notice, CompactionStopNotice { count: DEFAULT_MAX_NO_PROGRESS_COMPACTIONS, limit: DEFAULT_MAX_NO_PROGRESS_COMPACTIONS });
+        let payload = notice.notice_payload();
+        assert_eq!(payload.code, "compaction-limit-reached");
+        assert_eq!(payload.params.get("reason").map(String::as_str), Some("no_progress"));
+        assert_eq!(payload.params.get("count").map(String::as_str), Some(DEFAULT_MAX_NO_PROGRESS_COMPACTIONS.to_string()).as_deref());
+        assert_eq!(payload.params.get("limit").map(String::as_str), Some(DEFAULT_MAX_NO_PROGRESS_COMPACTIONS.to_string()).as_deref());
+        assert_eq!(guard.take_stop_notice(), None, "stop notice fires at most once");
     }
 
     #[test]
-    fn compaction_guard_breaks_on_consecutive_failures_and_ineffective_passes() {
-        let failures = CompactionGuard::new(CompactionBudget { max_cycles_per_turn: 10, max_consecutive_failures: 3, max_consecutive_ineffective: 2 });
-        assert!(failures.record_failure().is_none());
-        assert!(failures.record_failure().is_none());
-        failures.record_effective();
-        assert!(failures.record_failure().is_none());
-        assert!(failures.record_failure().is_none());
-        assert_eq!(failures.record_failure(), Some(CompactionBlockReason::ConsecutiveFailures { failures: 3, limit: 3 }));
+    fn compaction_guard_resets_streak_on_progress_before_limit() {
+        let guard = CompactionGuard::new(3);
+        for _ in 0..8 {
+            assert!(!guard.record_compaction());
+            assert!(!guard.record_compaction());
+            assert_eq!(guard.consecutive_no_progress(), 2);
+            guard.record_progress();
+            assert_eq!(guard.consecutive_no_progress(), 0);
+            assert!(!guard.is_stopped());
+        }
+        assert_eq!(guard.take_stop_notice(), None);
+    }
 
-        let ineffective = CompactionGuard::new(CompactionBudget { max_cycles_per_turn: 10, max_consecutive_failures: 3, max_consecutive_ineffective: 2 });
-        assert!(ineffective.record_ineffective().is_none());
-        assert_eq!(ineffective.record_ineffective(), Some(CompactionBlockReason::ConsecutiveIneffective { ineffective: 2, limit: 2 }));
+    #[test]
+    fn is_file_changing_tool_call_classifies_edits_and_ignores_reads() {
+        use serde_json::json;
 
-        let rollover = CompactionGuard::new(CompactionBudget { max_cycles_per_turn: 10, max_consecutive_failures: 3, max_consecutive_ineffective: 2 });
-        rollover.begin_rollover_check();
-        assert!(rollover.finish_rollover_check(false).is_none());
-        assert!(rollover.finish_rollover_check(false).is_none(), "second call without new rollover must be a no-op");
-        assert_eq!(rollover.snapshot().consecutive_ineffective, 1);
+        assert!(is_file_changing_tool_call("edit", &json!({})));
+        assert!(is_file_changing_tool_call("write", &json!({})));
+        assert!(is_file_changing_tool_call("apply_patch", &json!({})));
+        assert!(is_file_changing_tool_call("mcp__plugin_mixdog_mixdog__edit", &json!({})));
+        assert!(is_file_changing_tool_call("call_tool", &json!({ "name": "office", "arguments": { "action": "save" } })));
+        assert!(is_file_changing_tool_call("tidy", &json!({ "action": "fix", "apply": true })));
+
+        assert!(!is_file_changing_tool_call("read", &json!({})));
+        assert!(!is_file_changing_tool_call("grep", &json!({})));
+        assert!(!is_file_changing_tool_call("shell", &json!({ "command": "echo hi" })));
+        assert!(!is_file_changing_tool_call("office", &json!({ "action": "get" })));
+        assert!(!is_file_changing_tool_call("tidy", &json!({ "action": "fix", "apply": false })));
+        assert!(!is_file_changing_tool_call("tidy", &json!({ "action": "check" })));
+    }
+
+    #[test]
+    fn dry_run_edit_does_not_count_as_progress_while_committed_diff_does() {
+        use serde_json::json;
+
+        assert!(!is_file_changing_tool_call("apply_patch", &json!({ "patch": "*** Begin Patch", "dry_run": true })));
+        assert!(!is_file_changing_tool_call("apply_patch", &json!({ "patch": "*** Begin Patch", "dryRun": true })));
+        assert!(!is_file_changing_tool_call("call_tool", &json!({ "name": "apply_patch", "arguments": { "patch": "*** Begin Patch", "dry_run": true } })));
+        assert!(!is_committed_file_edit("apply_patch", &json!({ "dry_run": true }), Some("@@ -1 +1 @@\n-a\n+b"), None));
+        assert!(!is_committed_file_edit("shell", &json!({ "command": "echo hi > a.txt" }), None, None));
+
+        assert!(!is_committed_file_edit(
+            "apply_patch",
+            &json!({ "patch": "*** Begin Patch", "dry_run": false }),
+            None,
+            Some("apply_patch: applied 2 section(s)\n(no changes) a.txt\n(no changes) b.txt"),
+        ));
+        assert!(!is_committed_file_edit(
+            "call_tool",
+            &json!({ "name": "apply_patch", "arguments": { "patch": "*** Begin Patch" } }),
+            None,
+            Some("apply_patch: applied 1 section(s)\n(no changes) a.txt\n[apply_patch] warning"),
+        ));
+        assert!(is_committed_file_edit(
+            "apply_patch",
+            &json!({ "patch": "*** Begin Patch", "dry_run": false }),
+            None,
+            Some("apply_patch: applied 2 section(s)\n(no changes) a.txt\n  OK b.txt (+1/-1)"),
+        ));
+        assert!(is_committed_file_edit("apply_patch", &json!({ "patch": "*** Begin Patch", "dry_run": false }), None, None));
+        assert!(is_committed_file_edit("custom_writer", &json!({}), Some("@@ -1 +1 @@\n-a\n+b"), None));
+        assert!(!is_committed_file_edit("custom_writer", &json!({}), Some("   "), None));
     }
 }

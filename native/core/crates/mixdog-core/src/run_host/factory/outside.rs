@@ -429,7 +429,7 @@ pub struct OutsideTurn {
     pub on_tool_result: Option<Arc<ToldResult>>,
     /// Reserved terminal-steer permit handed directly to the outside agent's prompt writer.
     pub prompt_permit: Option<OutsidePromptPermit>,
-    /// Shared logical-turn compaction/rollover circuit breaker across outer continuation rounds.
+    /// Shared logical-turn compaction guard across outer continuation rounds and route handoffs.
     pub compaction_guard: CompactionGuard,
     /// What the agent tells of its turn for the turn's end.
     pub report: Arc<OutsideReport>,
@@ -1007,6 +1007,8 @@ pub(super) struct Outside {
     pub(super) committed_after_input: Vec<(ItemId, Value)>,
     /// Reminders and prompt carry already ran for this turn on an earlier route phase.
     pub(super) already_carried: bool,
+    /// Logical-turn compaction guard shared across native <-> outside route handoffs.
+    pub(super) compaction_guard: CompactionGuard,
 }
 
 pub(super) struct OutsideHandover {
@@ -1289,6 +1291,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
         skill_selection,
         committed_after_input,
         already_carried,
+        compaction_guard,
     } = outside;
     let surface_now = surface.borrow().clone();
     let assembled = parts
@@ -1630,7 +1633,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
         preloaded_ids,
         turn_input,
         compaction_failed,
-        compaction_guard: CompactionGuard::default(),
+        compaction_guard,
         initial_history,
         round_header: header,
         current_input: initial_outgoing_input,
@@ -1779,6 +1782,9 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
             state.completed_rounds += 1;
             state.total_tool_calls += result.tool_calls_total;
             state.total_iterations += result.iterations.max(1);
+            if !result.content.trim().is_empty() && result.tool_calls_total == 0 && result.stop_reason.as_deref() != Some("refusal") {
+                state.compaction_guard.record_progress();
+            }
             if state.cancel.is_cancelled() {
                 let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
                 result.tool_calls_total = state.total_tool_calls;
@@ -1851,12 +1857,11 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                 return OutsideRoundStep::Finish(state, RunOutcome::Interrupted);
             }
             // 2. Turn-completion Todo and Goal reminder audit.
-            let compaction_exhausted = state.compaction_guard.is_exhausted();
             if !state.hidden_agent {
                 let completion = tokio::select! {
                     biased;
                     () = state.cancel.cancelled() => None,
-                    reminder = state.guards.completion_reminder(state.calls.turn_limit_noticed() || compaction_exhausted) => reminder,
+                    reminder = state.guards.completion_reminder(state.calls.turn_limit_noticed()) => reminder,
                 };
                 if let Some(reminder) = completion {
                     match flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
@@ -1894,7 +1899,7 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                     let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
                     return OutsideRoundStep::Finish(state, RunOutcome::Interrupted);
                 };
-                let continued = !compaction_exhausted && matches!(verdict, StopVerdict::Continue(_)) && state.stop_continuations < STOP_CONTINUATION_LIMIT;
+                let continued = matches!(verdict, StopVerdict::Continue(_)) && state.stop_continuations < STOP_CONTINUATION_LIMIT;
                 hooks.stop_settled(continued);
                 match verdict {
                     StopVerdict::Proceed => {}
@@ -1907,23 +1912,6 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                             }
                         }
                         let _ = state.port.coded_notice(message, Tone::Warn, notice).await;
-                    }
-                    StopVerdict::Continue(reason) if compaction_exhausted => {
-                        match flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
-                            Ok(()) => {}
-                            Err(RunError::Cancelled) => return OutsideRoundStep::Finish(state, RunOutcome::Interrupted),
-                            Err(err) => {
-                                return OutsideRoundStep::Finish(state, final_reply_save_failed(&err));
-                            }
-                        }
-                        let _ = state
-                            .port
-                            .coded_notice(
-                                format!("A Stop hook blocked the stop of a turn that cannot go on; it is ignored: {reason}"),
-                                Tone::Warn,
-                                mixdog_agent::env::NoticePayload::new("stop-hook-cannot-continue").detail(reason),
-                            )
-                            .await;
                     }
                     StopVerdict::Continue(_) if state.stop_continuations >= STOP_CONTINUATION_LIMIT => {
                         match flush_pending_final(&state.port, &state.end_port, &state.report, false).await {

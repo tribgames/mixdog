@@ -541,6 +541,7 @@
   "Auto-update": "Автообновление",
   "Autocompact buffer": "Буфер автосжатия",
   "Automatic (recommended)": "Автоматический (рекомендуется)",
+  "Automatic compaction repeated {{limit}} times without an edit or reply and is off for the rest of this turn.": "Автоматическое сжатие повторилось {{limit}} раз подряд без правок или ответа и отключено до конца этого хода.",
   "Automatic discovery returned no models. Add model IDs manually.": "Автопоиск не нашёл моделей. Добавьте ID моделей вручную.",
   "Automatic reconnection is off for this server.": "Для этого сервера автоматическое переподключение отключено.",
   "Automatically include AGENTS.md / CLAUDE.md rules from your home folder and the project folder in new sessions. Enabled files are trusted as instructions, so only enable this for repositories you trust.": "Автоматически подключать правила из AGENTS.md / CLAUDE.md в домашней папке и папке проекта в новых сессиях. Включённые файлы используются как доверенные инструкции, поэтому включайте это только для проверенных репозиториев.",

@@ -2426,11 +2426,11 @@ async fn turn_world_routed(
     assert!(!lead, "a Lead surface host needs the recorded tool pool, which only the local comparison build has");
     let folded_tools = Arc::new(Mutex::new(None));
     let fold_error = Arc::new(Mutex::new(None));
-    assert!(
-        path.turn_settings
-            .bind(Arc::new(LiveSettings(directory.clone(), settings.clone(), rebuilt_prompt.clone(), folded_tools.clone(), fold_error.clone())))
-            .is_ok()
-    );
+    let turn_settings: Arc<dyn super::super::turn_settings::TurnSettings> = outside_tests::TURN_SETTINGS
+        .with(|slot| slot.borrow_mut().take())
+        .map(|build| build(directory.clone()))
+        .unwrap_or_else(|| Arc::new(LiveSettings(directory.clone(), settings.clone(), rebuilt_prompt.clone(), folded_tools.clone(), fold_error.clone())));
+    assert!(path.turn_settings.bind(turn_settings).is_ok());
     World {
         workspace,
         rig,

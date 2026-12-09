@@ -199,7 +199,7 @@ pub struct TurnContext {
     pub output_produced: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Live automatic compaction policy for mid-turn `usage_update` readings; `None` when mid-turn compaction is off.
     pub mid_turn_compaction: Option<MidTurnCompaction>,
-    /// Shared logical-turn compaction/rollover circuit breaker across segments and outer continuation rounds.
+    /// Shared logical-turn compaction guard across segments and outer continuation rounds.
     pub compaction_guard: mixdog_agent::limits::CompactionGuard,
     /// Slot for an outer turn loop that may continue after this round (steers, completion reminder, Stop hook):
     /// a normal completion hands its trailing assistant commit here instead of committing before the outer loop decides.
@@ -489,6 +489,7 @@ struct Launch {
     /// Takes the call's finished result back to the turn loop.
     ended: tokio::sync::mpsc::UnboundedSender<LaunchedResult>,
     fit: Arc<dyn mixdog_core_api::domain::ext::ToolImageFitter>,
+    compaction_guard: mixdog_agent::limits::CompactionGuard,
 }
 
 fn image_output_for<'a>(session: &AgentSession, fit: &'a dyn mixdog_core_api::domain::ext::ToolImageFitter) -> crate::mcp::ImageOutput<'a> {
@@ -520,7 +521,7 @@ impl Launch {
     /// on as a background task, no longer the turn's; for one the session's loss or the turn's stop ended where it was
     /// (an approval it waits on included), that.
     async fn run(self, due: Due) {
-        let Self { ask, id, handover, calls, session, coordinate_space, attachments, cwd, stop, release, ended, fit } = self;
+        let Self { ask, id, handover, calls, session, coordinate_space, attachments, cwd, stop, release, ended, fit, compaction_guard } = self;
         let call = ToolCall { id: id.clone(), name: ask.name.clone(), arguments: ask.arguments.clone(), native_type: None };
         let held = calls.clone();
         let mut running: Running = Box::pin(async move { held.call_by_in_space(call, due.hold, coordinate_space).await });
@@ -536,6 +537,16 @@ impl Launch {
         let artifacts = calls.artifacts();
         let (row, skill_bodies, committed, answer, aborted) = match over {
             Ok(outcome) => {
+                if !outcome.failed
+                    && mixdog_agent::limits::is_committed_file_edit(
+                        &ask.name,
+                        &ask.arguments,
+                        outcome.message.ui_diff.as_deref(),
+                        Some(&outcome.message.text()),
+                    )
+                {
+                    compaction_guard.record_progress();
+                }
                 let skill_bodies = if is_skill_call(&ask.name, &ask.arguments) {
                     outcome.follow_ups.iter().filter(|text| text.trim_start().starts_with("<skill>")).cloned().collect()
                 } else {
@@ -675,6 +686,8 @@ struct Call {
     closed: bool,
     /// Its assistant card was opened as a `media` tool call.
     opened_as_media: bool,
+    /// Its committed edit has already been credited to the compaction guard.
+    edit_credited: bool,
 }
 
 /// State of mid-turn compaction when a live `usage_update` reaches Mixdog's trigger.
@@ -702,7 +715,7 @@ enum MidTurnCompact {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum StepUsage {
-    /// No model step is awaiting a live `usage_update`; the next quiet model output starts one.
+    /// No model step is awaiting a live `usage_update`; the next model output with no turn calls open starts one.
     #[default]
     Idle,
     /// The current/upcoming model step already received its live `usage_update` and has not finished any tool call yet.
@@ -731,6 +744,11 @@ struct Reply<'a> {
     /// Results shown here of calls an earlier turn made.
     late: u64,
     last_text: String,
+    /// Non-blank text committed via `end_text` (e.g. before a thought) that counts as a standalone
+    /// answer only if no tool call follows before the segment closes.
+    standalone_text_pending: bool,
+    /// Buffered `self.text` preceded a Mixdog tool call whose card has not been opened (e.g. refused on rollover).
+    text_attached_to_call: bool,
     /// The step the spinner was last told of.
     marked: Option<CallMark>,
     model_time: ModelTime,
@@ -774,7 +792,7 @@ struct Reply<'a> {
     /// The estimated tokens of the tool answers handed in the current batch, not yet entered into a model request.
     appended: u64,
     /// Inline UTF-16 characters of non-excluded tool results already handed in the current tool batch (reset on a new
-    /// quiet live usage report or quiet model output).
+    /// live usage report or model output with no turn calls open).
     batch_inline_chars: usize,
     /// Mid-turn compaction state once the agent's context, as read or as its next request is estimated, reaches Mixdog's trigger.
     mid_turn_compact: Option<MidTurnCompact>,
@@ -960,13 +978,13 @@ impl Reply<'_> {
                             self.step_usage = if tools_handed { StepUsage::Idle } else { StepUsage::Received };
                         }
                         StepUsage::Idle | StepUsage::Received => {
-                            if self.is_quiet() {
+                            if !self.calls_open() {
                                 self.appended = 0;
                                 self.step_usage = StepUsage::Received;
                             }
                         }
                     }
-                    if self.is_quiet() || dropped {
+                    if !self.calls_open() || dropped {
                         self.batch_inline_chars = 0;
                     }
                 }
@@ -992,23 +1010,15 @@ impl Reply<'_> {
                 .flatten();
             if let Some((trigger, after_rollover)) = auto_config {
                 let projected = context.used.saturating_add(self.pending_appended()).saturating_add(self.withheld_tokens());
-                if first_live && after_rollover {
-                    if context.used >= trigger {
-                        self.context.compaction_guard.finish_rollover_check(false);
-                        self.mid_turn_disabled = true;
-                        if matches!(
-                            self.mid_turn_compact,
-                            Some(
-                                MidTurnCompact::Armed { .. }
-                                    | MidTurnCompact::Observing { .. }
-                                    | MidTurnCompact::Confirmed { .. }
-                                    | MidTurnCompact::Trigger { .. }
-                            )
-                        ) {
-                            self.mid_turn_compact = None;
-                        }
-                    } else if context.used > 0 {
-                        self.context.compaction_guard.finish_rollover_check(true);
+                if first_live && after_rollover && context.used >= trigger {
+                    self.mid_turn_disabled = true;
+                    if matches!(
+                        self.mid_turn_compact,
+                        Some(
+                            MidTurnCompact::Armed { .. } | MidTurnCompact::Observing { .. } | MidTurnCompact::Confirmed { .. } | MidTurnCompact::Trigger { .. }
+                        )
+                    ) {
+                        self.mid_turn_compact = None;
                     }
                 }
                 if is_live && !self.mid_turn_disabled && context.used >= trigger {
@@ -1087,31 +1097,57 @@ impl Reply<'_> {
     async fn commit_assistant(&mut self, surface: &dyn TurnSurface, item: ItemId, text: &str, calls: Vec<(String, String, Value)>) -> Result<(), RunError> {
         self.mark_output();
         self.draft.message_committed();
+        let has_calls = !calls.is_empty();
+        let has_standalone_text = !text.trim().is_empty() && !has_calls;
         if !text.trim().is_empty() {
             self.last_text = text.to_owned();
-            if !calls.is_empty()
-                && let Some(transcript) = &self.context.transcript
-            {
+            if has_calls && let Some(transcript) = &self.context.transcript {
                 transcript.assistant_text(text);
             }
         }
-        surface.commit(rows::assistant(item, text, calls)).await
+        surface.commit(rows::assistant(item, text, calls)).await?;
+        if has_standalone_text {
+            self.standalone_text_pending = true;
+        }
+        Ok(())
     }
 
     /// Commits the text shown so far as an assistant row of its own.
     async fn end_text(&mut self, surface: &dyn TurnSurface) -> Result<(), RunError> {
         self.blank.clear();
+        let attached_to_call = std::mem::take(&mut self.text_attached_to_call);
         let Some((item, text)) = self.text.take() else { return Ok(()) };
-        self.commit_assistant(surface, item, &text, Vec::new()).await
+        self.commit_assistant(surface, item, &text, Vec::new()).await?;
+        if attached_to_call {
+            self.standalone_text_pending = false;
+        }
+        Ok(())
+    }
+
+    /// Marks any buffered or pending text as a preamble to a model tool call that did not open a card yet.
+    fn note_call_started_without_card(&mut self) {
+        self.standalone_text_pending = false;
+        if self.text.is_some() {
+            self.text_attached_to_call = true;
+        }
     }
 
     /// Closes trailing text at turn end: plain commit on error/cancel/compact/refusal/cut-short, final commit when the
     /// turn ends here, or deferred into `context.defer_final` when an outer loop still decides whether to continue.
     async fn end_text_close(&mut self, surface: &dyn TurnSurface, mode: TextClose) -> Result<(), RunError> {
         self.blank.clear();
-        let Some((item, text)) = self.text.take() else { return Ok(()) };
+        let pending_standalone = std::mem::take(&mut self.standalone_text_pending);
+        let attached_to_call = std::mem::take(&mut self.text_attached_to_call);
+        let is_refusal = matches!(mode, TextClose::Refusal);
+        let Some((item, text)) = self.text.take() else {
+            if pending_standalone && !is_refusal {
+                self.context.compaction_guard.record_progress();
+            }
+            return Ok(());
+        };
         self.mark_output();
         self.draft.message_committed();
+        let counts_as_answer = ((!text.trim().is_empty() && !attached_to_call) || pending_standalone) && !is_refusal;
         if !text.trim().is_empty() {
             self.last_text = text.to_owned();
         }
@@ -1120,15 +1156,23 @@ impl Reply<'_> {
             && let Some(slot) = &self.context.defer_final
         {
             *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(commit);
+            if counts_as_answer {
+                self.context.compaction_guard.record_progress();
+            }
             return Ok(());
         }
         let res = match mode {
-            TextClose::Plain => surface.commit(commit.clone()).await,
+            TextClose::Plain | TextClose::Refusal => surface.commit(commit.clone()).await,
             TextClose::FinalOrDefer => surface.commit_final(commit.clone()).await,
         };
         if matches!(res, Err(RunError::Cancelled)) {
-            let _ = surface.closing().commit(commit).await;
+            if surface.closing().commit(commit).await.is_ok() && counts_as_answer {
+                self.context.compaction_guard.record_progress();
+            }
             return Err(RunError::Cancelled);
+        }
+        if res.is_ok() && counts_as_answer {
+            self.context.compaction_guard.record_progress();
         }
         res
     }
@@ -1159,7 +1203,7 @@ impl Reply<'_> {
             self.blank.push_str(chunk);
             return Ok(());
         }
-        if self.is_quiet() {
+        if !self.calls_open() {
             self.seal_appended();
             self.batch_inline_chars = 0;
         }
@@ -1202,7 +1246,7 @@ impl Reply<'_> {
     }
 
     async fn thought(&mut self, chunk: &str) -> Result<(), RunError> {
-        if self.is_quiet() && !chunk.trim().is_empty() {
+        if !self.calls_open() && !chunk.trim().is_empty() {
             self.seal_appended();
             self.batch_inline_chars = 0;
         }
@@ -1257,7 +1301,14 @@ impl Reply<'_> {
         } else {
             earlier.tool.result_text()
         };
-        self.commit_result(rows::tool_result(new_item_id(), &id, result_text, earlier.tool.status == "failed", earlier.tool.diff(&self.differ))).await?;
+        let diff = earlier.tool.diff(&self.differ);
+        let is_edit = earlier.tool.status != "failed"
+            && !mixdog_agent::limits::is_dry_run_args(&earlier.tool.input)
+            && (diff.as_deref().is_some_and(|d| !d.trim().is_empty()) || matches!(earlier.tool.kind.as_str(), "edit" | "delete" | "move"));
+        if is_edit {
+            self.context.compaction_guard.record_progress();
+        }
+        self.commit_result(rows::tool_result(new_item_id(), &id, result_text, earlier.tool.status == "failed", diff)).await?;
         for (n, pic, prompt, aspect) in extra {
             let _ = self.show_picture(pic, &prompt, aspect.as_deref(), &format!("{agent_id}-picture-{}", n + 1)).await?;
         }
@@ -1271,6 +1322,8 @@ impl Reply<'_> {
     async fn text_before_call(&mut self) -> Result<(ItemId, String), RunError> {
         self.end_reasoning().await?;
         self.blank.clear();
+        self.standalone_text_pending = false;
+        self.text_attached_to_call = false;
         match self.text.take() {
             Some((item, text)) => {
                 self.surface.text_settled(item.clone()).await?;
@@ -1290,6 +1343,7 @@ impl Reply<'_> {
         }
         if !self.calls.contains_key(&agent_id) && self.is_mixdog_call(update).await {
             self.reports.insert(agent_id);
+            self.note_call_started_without_card();
             return Ok(None);
         }
         self.call_card(update).await
@@ -1328,11 +1382,11 @@ impl Reply<'_> {
             let surface = self.surface.clone();
             self.commit_assistant(surface.as_ref(), item, &text, vec![(id.clone(), name, arguments)]).await?;
             self.mark(CallMark::ToolCall).await;
-            if self.is_quiet() {
+            if !self.calls_open() {
                 self.seal_appended();
             }
             self.order.push(agent_id.clone());
-            self.calls.insert(agent_id.clone(), Call { id, tool, closed: false, opened_as_media });
+            self.calls.insert(agent_id.clone(), Call { id, tool, closed: false, opened_as_media, edit_credited: false });
             self.note_mid_turn_tool_activity();
         }
         let ended = self.calls.get(&agent_id).is_some_and(|call| !call.closed && call.tool.ended());
@@ -1342,8 +1396,8 @@ impl Reply<'_> {
             self.show_pictures(&agent_id).await?;
             self.mark_after_call().await;
             // The agent ran the call itself: it holds the call's result as it tells of its end.
+            self.note_tool_handed();
             if !self.calls_open() {
-                self.note_tool_handed();
                 self.model_time.resume((self.context.now_ms)());
             }
             self.settle_observing_if_quiet();
@@ -1358,7 +1412,7 @@ impl Reply<'_> {
         let surface = self.surface.clone();
         self.end_text(surface.as_ref()).await?;
         let cards = self.cards().to_owned();
-        let (earlier, tool, name, arguments, embed, pictures, prompt_aspect) = {
+        let (earlier, tool, name, arguments, embed, pictures, prompt_aspect, diff, newly_credited_diff) = {
             let Some(call) = self.calls.get_mut(agent_id) else { return Ok(()) };
             let (name, arguments) = call.tool.late_card(&cards, &call.id);
             let embed = name == "media" && call.tool.status != "failed";
@@ -1367,8 +1421,19 @@ impl Reply<'_> {
             if embed {
                 call.tool.drop_pictures();
             }
-            (call.id.clone(), call.tool.clone(), name, arguments, embed, pictures, prompt_aspect)
+            let diff = call.tool.diff(&self.differ);
+            let newly_credited_diff = !call.edit_credited
+                && call.tool.status != "failed"
+                && !mixdog_agent::limits::is_dry_run_args(&call.tool.input)
+                && diff.as_deref().is_some_and(|d| !d.trim().is_empty());
+            if newly_credited_diff {
+                call.edit_credited = true;
+            }
+            (call.id.clone(), call.tool.clone(), name, arguments, embed, pictures, prompt_aspect, diff, newly_credited_diff)
         };
+        if newly_credited_diff {
+            self.context.compaction_guard.record_progress();
+        }
         self.late += 1;
         let id = format!("{earlier}.update-{}", self.late);
         self.commit_assistant(surface.as_ref(), new_item_id(), "", vec![(id.clone(), name, arguments)]).await?;
@@ -1388,7 +1453,7 @@ impl Reply<'_> {
         } else {
             tool.result_text()
         };
-        self.commit_result(rows::tool_result(new_item_id(), &id, result_text, tool.status == "failed", tool.diff(&self.differ))).await?;
+        self.commit_result(rows::tool_result(new_item_id(), &id, result_text, tool.status == "failed", diff)).await?;
         for (n, pic, prompt, aspect) in extra {
             let _ = self.show_picture(pic, &prompt, aspect.as_deref(), &format!("{agent_id}-picture-{}", n + 1)).await?;
         }
@@ -1667,8 +1732,9 @@ impl Reply<'_> {
             release: self.release.clone(),
             ended: self.launched.clone(),
             fit: self.context.fit.clone(),
+            compaction_guard: self.context.compaction_guard.clone(),
         };
-        if self.is_quiet() {
+        if !self.calls_open() {
             self.seal_appended();
         }
         self.running += 1;
@@ -1873,7 +1939,7 @@ impl Reply<'_> {
 
     /// Commits the call's tool row: its own result, or `instead` for a call the turn ends before the agent did.
     async fn close_call(&mut self, surface: &dyn TurnSurface, agent_id: &str, instead: Option<(&str, bool)>) -> Result<(), RunError> {
-        let (call_id, embed_media, failed, pictures, prompt_aspect, fallback_text, diff) = {
+        let (call_id, embed_media, failed, pictures, prompt_aspect, fallback_text, diff, is_edit) = {
             let Some(call) = self.calls.get_mut(agent_id) else { return Ok(()) };
             call.closed = true;
             // Embed `picture_result` directly on this call only when its assistant card was opened as `media`;
@@ -1889,8 +1955,18 @@ impl Reply<'_> {
                 None => (call.tool.result_text(), call.tool.status == "failed"),
             };
             let diff = call.tool.diff(&self.differ);
-            (call.id.clone(), embed_media, failed, pictures, prompt_aspect, text, diff)
+            let is_edit = instead.is_none()
+                && !failed
+                && !mixdog_agent::limits::is_dry_run_args(&call.tool.input)
+                && (diff.as_deref().is_some_and(|d| !d.trim().is_empty()) || matches!(call.tool.kind.as_str(), "edit" | "delete" | "move"));
+            if is_edit {
+                call.edit_credited = true;
+            }
+            (call.id.clone(), embed_media, failed, pictures, prompt_aspect, text, diff, is_edit)
         };
+        if is_edit {
+            self.context.compaction_guard.record_progress();
+        }
         if embed_media && !pictures.is_empty() {
             let (prompt, aspect) = prompt_aspect;
             let mut iter = pictures.into_iter().enumerate();
@@ -2295,6 +2371,7 @@ async fn clear_handed_todo(calls: &HandedCalls, id: &str, tool_name: &str) -> St
 #[derive(Clone, Copy)]
 enum TextClose {
     Plain,
+    Refusal,
     FinalOrDefer,
 }
 
@@ -2602,6 +2679,8 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
         order: Vec::new(),
         late: 0,
         last_text: String::new(),
+        standalone_text_pending: false,
+        text_attached_to_call: false,
         marked: None,
         model_time: ModelTime::starting(started_at_ms),
         plans: 0,
@@ -3093,6 +3172,7 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
                 } else {
                     match reply.mid_turn_compact {
                         Some(MidTurnCompact::Cancelling { .. } | MidTurnCompact::Withdrawn) => {
+                            reply.note_call_started_without_card();
                             ask.refuse("Context compacted; continuing in a fresh session.");
                             Ok(())
                         }
@@ -3101,6 +3181,7 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
                             | MidTurnCompact::Confirmed { due, effective_window }
                             | MidTurnCompact::Observing { due, effective_window, settled: true },
                         ) if reply.is_quiet() => {
+                            reply.note_call_started_without_card();
                             reply.mid_turn_compact = Some(MidTurnCompact::Cancelling { due, effective_window });
                             session.tell("session/cancel", json!({ "sessionId": session.session_id }));
                             ask.refuse("Context compacted; continuing in a fresh session.");
@@ -3255,16 +3336,18 @@ async fn finish_turn(
             let (background, close_err) = if let Some(why) = short {
                 reply.launches_ended(surface.as_ref(), stop, launched_rows).await;
                 let text = format!("{} stopped before this call ended ({why}).", session.preset.label);
+                let mode = if stop_reason.as_deref() == Some("refusal") { TextClose::Refusal } else { TextClose::Plain };
                 // The "stopped early" notice follows the reply below, so this reply is committed unmarked.
-                let close_err = reply.close(surface.as_ref(), (&text, true), TextClose::Plain).await.err();
+                let close_err = reply.close(surface.as_ref(), (&text, true), mode).await.err();
                 (Vec::new(), close_err)
-            } else if notice.is_some() {
+            } else if let Some(notice_text) = notice.as_deref() {
                 reply.launches_ended(surface.as_ref(), stop, launched_rows).await;
-                let close_err = reply.close(surface.as_ref(), ("The agent's turn failed before this call ended.", true), TextClose::Plain).await.err();
+                let mode = if refuses(notice_text) { TextClose::Refusal } else { TextClose::Plain };
+                let close_err = reply.close(surface.as_ref(), ("The agent's turn failed before this call ended.", true), mode).await.err();
                 (Vec::new(), close_err)
             } else {
                 reply.launches_ended(surface.as_ref(), release, launched_rows).await;
-                let mode = if refused_by_text { TextClose::Plain } else { TextClose::FinalOrDefer };
+                let mode = if refused_by_text { TextClose::Refusal } else { TextClose::FinalOrDefer };
                 match reply.close(surface.as_ref(), ("Still running in the agent's background.", false), mode).await {
                     Ok(background) => (background, None),
                     Err(err) => (Vec::new(), Some(err)),
@@ -3564,6 +3647,8 @@ mod tests {
             order: Vec::new(),
             late: 0,
             last_text: String::new(),
+            standalone_text_pending: false,
+            text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
             plans: 0,
@@ -5078,6 +5163,8 @@ mod tests {
             order: Vec::new(),
             late: 0,
             last_text: String::new(),
+            standalone_text_pending: false,
+            text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
             plans: 0,
@@ -5131,19 +5218,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn first_live_usage_after_rollover_records_effectiveness_in_compaction_guard() {
+    async fn agent_edit_card_resets_compaction_guard_while_read_and_failed_edit_do_not() {
         let gated = gated_session().await;
         let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
         let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut ctx = test_context(CancellationToken::new());
-        ctx.mid_turn_compaction =
-            Some(MidTurnCompaction { trigger: Arc::new(Some), after_rollover: true, left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)) });
-        ctx.compaction_guard.record_cycle();
-        ctx.compaction_guard.begin_rollover_check();
+        let ctx = test_context(CancellationToken::new());
+        ctx.compaction_guard.record_compaction();
+        ctx.compaction_guard.record_compaction();
+        assert_eq!(ctx.compaction_guard.consecutive_no_progress(), 2);
 
         let mut reply = Reply {
             session: &gated.session,
-            surface: surface.clone(),
+            surface,
             context: &ctx,
             replying: false,
             cwd: String::new(),
@@ -5155,6 +5241,8 @@ mod tests {
             order: Vec::new(),
             late: 0,
             last_text: String::new(),
+            standalone_text_pending: false,
+            text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
             plans: 0,
@@ -5162,7 +5250,7 @@ mod tests {
             running: 0,
             planning: 0,
             launches: Vec::new(),
-            launched: launched.clone(),
+            launched,
             stop: CancellationToken::new(),
             release: CancellationToken::new(),
             pictures: 0,
@@ -5173,7 +5261,7 @@ mod tests {
             said: String::new(),
             differ: LineDiffer::new(),
             seen_context: None,
-            window: Some(256_000),
+            window: None,
             occupancy: None,
             step_usage: StepUsage::Idle,
             appended: 0,
@@ -5188,29 +5276,307 @@ mod tests {
             turn_end: CancellationToken::new(),
         };
 
-        // First live usage still at/over the trigger means rollover freed no usable headroom.
-        reply.context_reported(&Value::Null, Some((1, ContextUse { used: 256_000, size: 256_000 })), true).await.expect("context_reported");
-        assert!(reply.mid_turn_disabled);
-        let snap = ctx.compaction_guard.snapshot();
-        assert_eq!(snap.cycles, 1);
-        assert_eq!(snap.consecutive_ineffective, 1);
+        // Read card must not reset the guard.
+        reply.call_card(&json!({ "toolCallId": "r1", "title": "Read a.txt", "kind": "read", "status": "completed" })).await.expect("read card");
+        assert_eq!(ctx.compaction_guard.consecutive_no_progress(), 2);
 
-        // A same-session recovery segment (e.g. max_tokens/refusal) resets saw_live_usage without a new rollover:
-        // it must not double-count consecutive_ineffective for the same rollover.
-        reply.saw_live_usage = false;
-        reply.mid_turn_disabled = false;
-        reply.context_reported(&Value::Null, Some((2, ContextUse { used: 256_000, size: 256_000 })), true).await.expect("context_reported");
-        assert_eq!(ctx.compaction_guard.snapshot().consecutive_ineffective, 1);
+        // Failed edit card must not reset the guard.
+        reply.call_card(&json!({ "toolCallId": "e1", "title": "Edit a.txt", "kind": "edit", "status": "failed" })).await.expect("failed edit card");
+        assert_eq!(ctx.compaction_guard.consecutive_no_progress(), 2);
 
-        // A subsequent fresh session whose first live usage drops below trigger clears the ineffective streak
-        // without resetting the non-resetting turn cycle count.
-        ctx.compaction_guard.begin_rollover_check();
-        reply.saw_live_usage = false;
-        reply.mid_turn_disabled = false;
-        reply.context_reported(&Value::Null, Some((3, ContextUse { used: 120_000, size: 256_000 })), true).await.expect("context_reported");
-        let snap = ctx.compaction_guard.snapshot();
-        assert_eq!(snap.cycles, 1);
-        assert_eq!(snap.consecutive_ineffective, 0);
+        // Dry-run edit card must not reset the guard even if it succeeds.
+        reply
+            .call_card(&json!({ "toolCallId": "e-dry", "title": "Patch a.txt", "kind": "edit", "status": "completed", "rawInput": { "dry_run": true } }))
+            .await
+            .expect("dry-run edit card");
+        assert_eq!(ctx.compaction_guard.consecutive_no_progress(), 2);
+
+        // Succeeded edit card resets the consecutive no-progress streak.
+        reply.call_card(&json!({ "toolCallId": "e2", "title": "Edit a.txt", "kind": "edit", "status": "completed" })).await.expect("succeeded edit card");
+        assert_eq!(ctx.compaction_guard.consecutive_no_progress(), 0);
+    }
+
+    /// Defect caught (item b): a later `tool_call_update` that adds a committed diff to an already-closed
+    /// call stored the updated result without crediting `CompactionGuard`; it must credit progress once.
+    #[tokio::test]
+    async fn acp_closed_call_update_with_new_diff_credits_compaction_guard_once() {
+        let gated = gated_session().await;
+        let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+        let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctx = test_context(CancellationToken::new());
+        ctx.compaction_guard.record_compaction();
+        ctx.compaction_guard.record_compaction();
+        assert_eq!(ctx.compaction_guard.consecutive_no_progress(), 2);
+
+        let mut reply = Reply {
+            session: &gated.session,
+            surface,
+            context: &ctx,
+            replying: false,
+            cwd: String::new(),
+            epoch: 0,
+            text: None,
+            blank: String::new(),
+            reasoning: None,
+            calls: HashMap::new(),
+            order: Vec::new(),
+            late: 0,
+            last_text: String::new(),
+            standalone_text_pending: false,
+            text_attached_to_call: false,
+            marked: None,
+            model_time: ModelTime::starting(0),
+            plans: 0,
+            handed: 0,
+            running: 0,
+            planning: 0,
+            launches: Vec::new(),
+            launched,
+            stop: CancellationToken::new(),
+            release: CancellationToken::new(),
+            pictures: 0,
+            shown: HashSet::new(),
+            reports: HashSet::new(),
+            listed: None,
+            tools_digest: None,
+            said: String::new(),
+            differ: LineDiffer::new(),
+            seen_context: None,
+            window: None,
+            occupancy: None,
+            step_usage: StepUsage::Idle,
+            appended: 0,
+            batch_inline_chars: 0,
+            mid_turn_compact: None,
+            saw_live_usage: false,
+            mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
+            cost: None,
+            held: None,
+            draft: Draft::default(),
+            turn_end: CancellationToken::new(),
+        };
+
+        // Non-edit call closes with no diff yet: does not reset the guard.
+        reply.call_card(&json!({ "toolCallId": "u1", "title": "Apply change", "kind": "other", "status": "completed" })).await.expect("initial closed call");
+        assert_eq!(ctx.compaction_guard.consecutive_no_progress(), 2);
+
+        // Later update adds a committed diff to the already-closed call: resets the guard.
+        reply
+            .call_card(&json!({
+                "toolCallId": "u1",
+                "status": "completed",
+                "content": [{ "type": "diff", "path": "a.txt", "oldText": "old\n", "newText": "new\n" }],
+            }))
+            .await
+            .expect("late diff update");
+        assert_eq!(ctx.compaction_guard.consecutive_no_progress(), 0, "newly reported committed diff on closed call must reset the guard");
+
+        // Subsequent update to the same call must not credit progress a second time.
+        ctx.compaction_guard.record_compaction();
+        ctx.compaction_guard.record_compaction();
+        reply
+            .call_card(&json!({
+                "toolCallId": "u1",
+                "status": "completed",
+                "rawOutput": "updated note",
+                "content": [{ "type": "diff", "path": "a.txt", "oldText": "old\n", "newText": "new\n" }],
+            }))
+            .await
+            .expect("second update to already-credited call");
+        assert_eq!(ctx.compaction_guard.consecutive_no_progress(), 2, "an already-credited call must not reset the guard again");
+
+        // Failed or dry-run closed calls receiving a later diff update must not reset the guard.
+        reply.call_card(&json!({ "toolCallId": "u-fail", "title": "Failed", "kind": "other", "status": "failed" })).await.expect("failed call");
+        reply
+            .call_card(&json!({
+                "toolCallId": "u-fail",
+                "status": "failed",
+                "content": [{ "type": "diff", "path": "b.txt", "oldText": "a\n", "newText": "b\n" }],
+            }))
+            .await
+            .expect("failed call diff update");
+        reply
+            .call_card(&json!({
+                "toolCallId": "u-dry",
+                "title": "Dry run",
+                "kind": "other",
+                "status": "completed",
+                "rawInput": { "dry_run": true },
+            }))
+            .await
+            .expect("dry run call");
+        reply
+            .call_card(&json!({
+                "toolCallId": "u-dry",
+                "status": "completed",
+                "content": [{ "type": "diff", "path": "c.txt", "oldText": "a\n", "newText": "b\n" }],
+            }))
+            .await
+            .expect("dry run diff update");
+        assert_eq!(ctx.compaction_guard.consecutive_no_progress(), 2, "failed and dry-run diff updates must not reset the guard");
+    }
+
+    /// Defect caught (item a): an earlier turn's background call finishing right after the assistant
+    /// delivered standalone text committed a synthetic bookkeeping assistant row that cleared
+    /// `standalone_text_pending`, so an immediate rollover missed the standalone answer.
+    #[tokio::test]
+    async fn acp_late_background_result_preserves_standalone_answer_credit_on_rollover() {
+        let gated = gated_session().await;
+
+        // Turn 1 leaves a non-edit read call open in the background.
+        let turn1_surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+        let turn1_ctx = test_context(CancellationToken::new());
+        let feeder1 = gated.reply_to_next_prompt(vec![
+            agent_says(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "bg-read",
+                "title": "Read slow.txt",
+                "kind": "read",
+                "status": "in_progress",
+            })),
+            prompt_ends(1, "end_turn"),
+        ]);
+        let end1 = run(&gated.session, turn1_surface, hi(), turn1_ctx).await;
+        feeder1.await.expect("feeder1");
+        assert!(matches!(end1, TurnEnd::Completed { .. }), "{end1:?}");
+        assert!(gated.session.has_open_background_calls(), "turn 1 must leave bg-read open in background");
+
+        // Turn 2 streams a standalone answer, then bg-read finishes (`late_result`), then mid-turn
+        // compaction rolls over immediately.
+        let turn2_surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+        let mut turn2_ctx = test_context(CancellationToken::new());
+        turn2_ctx.compaction_guard.record_compaction();
+        turn2_ctx.compaction_guard.record_compaction();
+        turn2_ctx.mid_turn_compaction = Some(MidTurnCompaction {
+            trigger: Arc::new(|_| Some(500)),
+            after_rollover: false,
+            left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        });
+        let guard = turn2_ctx.compaction_guard.clone();
+        let feeder2 = gated.reply_to_next_prompt(vec![
+            context_report(900),
+            agent_says(json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Here is the standalone answer before rollover." },
+            })),
+            agent_says(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "bg-read",
+                "status": "completed",
+            })),
+            prompt_ends(2, "cancelled"),
+        ]);
+        let end2 = run(&gated.session, turn2_surface, hi(), turn2_ctx).await;
+        feeder2.await.expect("feeder2");
+        assert!(matches!(end2, TurnEnd::CompactNeeded { .. }), "expected mid-turn rollover, got {end2:?}");
+        assert_eq!(guard.consecutive_no_progress(), 0, "late_result bookkeeping row must not erase pending standalone answer credit");
+    }
+
+    /// Defect caught: ACP trailing standalone text committed on a mid-turn compaction rollover
+    /// bypassed `TurnEnd::Completed` and failed to reset `CompactionGuard`, while preambles,
+    /// reasoning, and refusals must not reset it.
+    #[tokio::test]
+    async fn acp_trailing_standalone_text_committed_on_rollover_resets_compaction_guard() {
+        // Part 1: Tool-call preamble, reasoning, and safety refusal do not reset the guard.
+        {
+            let gated = gated_session().await;
+            let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+            let ctx = test_context(CancellationToken::new());
+            ctx.compaction_guard.record_compaction();
+            ctx.compaction_guard.record_compaction();
+            let guard = ctx.compaction_guard.clone();
+            let feeder = gated.reply_to_next_prompt(vec![
+                agent_says(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "thinking..." } })),
+                agent_says(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Checking files..." } })),
+                agent_says(json!({ "sessionUpdate": "tool_call", "toolCallId": "r1", "title": "Read a.txt", "kind": "read", "status": "completed" })),
+                agent_says(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "I cannot comply." } })),
+                prompt_ends(1, "refusal"),
+            ]);
+            let end = run(&gated.session, surface, hi(), ctx).await;
+            feeder.await.expect("feeder");
+            assert!(matches!(end, TurnEnd::Completed { stop_reason: Some(ref r), .. } if r == "refusal"), "{end:?}");
+            assert_eq!(guard.consecutive_no_progress(), 2, "reasoning, tool preamble, and refusal must not reset the guard");
+        }
+
+        // Part 1b: Text followed by a thought and then a tool call (with silent end_turn or max_tokens) is
+        // still a tool-call preamble and must NOT reset the guard, whereas text followed by a thought with no
+        // subsequent tool call DOES count as a standalone answer.
+        {
+            for stop in ["end_turn", "max_tokens"] {
+                let gated = gated_session().await;
+                let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+                let ctx = test_context(CancellationToken::new());
+                ctx.compaction_guard.record_compaction();
+                ctx.compaction_guard.record_compaction();
+                let guard = ctx.compaction_guard.clone();
+                let feeder = gated.reply_to_next_prompt(vec![
+                    agent_says(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Let me inspect that..." } })),
+                    agent_says(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "planning tool call" } })),
+                    agent_says(json!({ "sessionUpdate": "tool_call", "toolCallId": "r2", "title": "Read b.txt", "kind": "read", "status": "completed" })),
+                    prompt_ends(1, stop),
+                ]);
+                let end = run(&gated.session, surface, hi(), ctx).await;
+                feeder.await.expect("feeder");
+                assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
+                assert_eq!(guard.consecutive_no_progress(), 2, "text -> thought -> tool_call -> {stop} must not reset the guard");
+            }
+
+            let gated = gated_session().await;
+            let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+            let ctx = test_context(CancellationToken::new());
+            ctx.compaction_guard.record_compaction();
+            ctx.compaction_guard.record_compaction();
+            let guard = ctx.compaction_guard.clone();
+            let feeder = gated.reply_to_next_prompt(vec![
+                agent_says(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Here is the final answer." } })),
+                agent_says(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "double checking" } })),
+                prompt_ends(1, "end_turn"),
+            ]);
+            let end = run(&gated.session, surface, hi(), ctx).await;
+            feeder.await.expect("feeder");
+            assert!(matches!(end, TurnEnd::Completed { .. }), "{end:?}");
+            assert_eq!(guard.consecutive_no_progress(), 0, "standalone text followed only by thought before end_turn must reset the guard");
+        }
+
+        // Part 2: Trailing standalone text committed when mid-turn compaction cancels the segment resets the guard.
+        {
+            let gated = gated_session().await;
+            let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+            let mut ctx = test_context(CancellationToken::new());
+            ctx.compaction_guard.record_compaction();
+            ctx.compaction_guard.record_compaction();
+            ctx.mid_turn_compaction = Some(MidTurnCompaction {
+                trigger: Arc::new(|_| Some(500)),
+                after_rollover: false,
+                left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            });
+            let guard = ctx.compaction_guard.clone();
+            let feeder = gated.reply_to_next_prompt(vec![
+                agent_says(json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "r1",
+                    "title": "Read a.txt",
+                    "kind": "read",
+                    "status": "in_progress",
+                })),
+                context_report(900),
+                agent_says(json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "Standalone progress update delivered before rollover." },
+                })),
+                agent_says(json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "r1",
+                    "status": "completed",
+                })),
+                prompt_ends(1, "cancelled"),
+            ]);
+            let end = run(&gated.session, surface, hi(), ctx).await;
+            feeder.await.expect("feeder");
+            assert!(matches!(end, TurnEnd::CompactNeeded { .. }), "expected mid-turn rollover, got {end:?}");
+            assert_eq!(guard.consecutive_no_progress(), 0, "trailing standalone text committed on rollover must reset the guard");
+        }
     }
 
     #[tokio::test]
@@ -5235,6 +5601,8 @@ mod tests {
             order: Vec::new(),
             late: 0,
             last_text: String::new(),
+            standalone_text_pending: false,
+            text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
             plans: 0,
@@ -5365,6 +5733,8 @@ mod tests {
             order: Vec::new(),
             late: 0,
             last_text: String::new(),
+            standalone_text_pending: false,
+            text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
             plans: 0,
@@ -5600,6 +5970,8 @@ mod tests {
             order: Vec::new(),
             late: 0,
             last_text: String::new(),
+            standalone_text_pending: false,
+            text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
             plans: 0,
@@ -5659,6 +6031,143 @@ mod tests {
         ));
     }
 
+    /// Defect caught: while an own call opened in the current step is open, model output/tool starts and multiple
+    /// live `usage_update`s must neither seal/clear `appended` nor reset `batch_inline_chars`.
+    #[tokio::test]
+    async fn open_own_call_preserves_appended_and_batch_inline_chars_across_usage_updates() {
+        let gated = gated_session().await;
+        let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+        let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ctx = test_context(CancellationToken::new());
+        ctx.mid_turn_compaction =
+            Some(MidTurnCompaction { trigger: Arc::new(Some), after_rollover: false, left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)) });
+        let mut reply = Reply {
+            session: &gated.session,
+            surface,
+            context: &ctx,
+            replying: false,
+            cwd: String::new(),
+            epoch: 0,
+            text: None,
+            blank: String::new(),
+            reasoning: None,
+            calls: HashMap::new(),
+            order: Vec::new(),
+            late: 0,
+            last_text: String::new(),
+            standalone_text_pending: false,
+            text_attached_to_call: false,
+            marked: None,
+            model_time: ModelTime::starting(0),
+            plans: 0,
+            handed: 0,
+            running: 0,
+            planning: 0,
+            launches: Vec::new(),
+            launched,
+            stop: CancellationToken::new(),
+            release: CancellationToken::new(),
+            pictures: 0,
+            shown: HashSet::new(),
+            reports: HashSet::new(),
+            listed: None,
+            tools_digest: None,
+            said: String::new(),
+            differ: LineDiffer::new(),
+            seen_context: Some((1, ContextUse { used: 220_000, size: 256_000 })),
+            window: Some(256_000),
+            occupancy: Some(220_000),
+            step_usage: StepUsage::Idle,
+            appended: 0,
+            batch_inline_chars: 0,
+            mid_turn_compact: None,
+            saw_live_usage: true,
+            mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
+            cost: None,
+            held: None,
+            draft: Draft::default(),
+            turn_end: CancellationToken::new(),
+        };
+
+        // Own call `a1` opens in step N -> seals step N into Awaiting, and `calls_open()` becomes true.
+        reply
+            .call_card(&json!({ "toolCallId": "a1", "name": "run_command", "title": "Run", "kind": "execute", "status": "in_progress" }))
+            .await
+            .expect("open a1");
+        assert!(reply.calls_open());
+        assert_eq!(reply.step_usage, StepUsage::Awaiting { sealed: 0, tools_handed: false });
+
+        // First Mixdog answer `m1` finishes while `a1` is still open.
+        reply.running = 1;
+        let (tx1, _rx1) = tokio::sync::oneshot::channel();
+        let body1 = "a".repeat(36_000);
+        let ans1 = crate::mcp::result_text(body1.clone(), false);
+        let h1 = reply.answer_tokens(&ans1);
+        let c1 = reply.answer_batch_inline_chars("grep", &ans1);
+        assert!(
+            reply
+                .launch_ended(LaunchedResult {
+                    row: rows::tool_result(new_item_id(), "m1", body1, false, None),
+                    skill_bodies: Vec::new(),
+                    committed: None,
+                    reply: Some(LaunchedAnswer {
+                        ask: ToolAsk { name: "grep".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx1 },
+                        answer: ans1,
+                        aborted: false,
+                    }),
+                })
+                .await
+                .expect("m1")
+                .is_none()
+        );
+        assert_eq!(reply.appended, h1);
+        assert_eq!(reply.batch_inline_chars, c1);
+
+        // Intervening thought/text while `a1` is still open must neither seal `h1` nor reset `batch_inline_chars`.
+        reply.thought("subagent working").await.expect("thought");
+        reply.text("progress").await.expect("text");
+        assert_eq!(reply.appended, h1);
+        assert_eq!(reply.batch_inline_chars, c1);
+
+        // Second Mixdog answer `m2` finishes while `a1` is still open.
+        reply.running = 1;
+        let (tx2, _rx2) = tokio::sync::oneshot::channel();
+        let body2 = "b".repeat(18_000);
+        let ans2 = crate::mcp::result_text(body2.clone(), false);
+        let h2 = reply.answer_tokens(&ans2);
+        let c2 = reply.answer_batch_inline_chars("grep", &ans2);
+        assert!(
+            reply
+                .launch_ended(LaunchedResult {
+                    row: rows::tool_result(new_item_id(), "m2", body2, false, None),
+                    skill_bodies: Vec::new(),
+                    committed: None,
+                    reply: Some(LaunchedAnswer {
+                        ask: ToolAsk { name: "grep".into(), arguments: json!({}), received: tokio::time::Instant::now(), answer: tx2 },
+                        answer: ans2,
+                        aborted: false,
+                    }),
+                })
+                .await
+                .expect("m2")
+                .is_none()
+        );
+        assert_eq!(reply.appended, h1 + h2);
+        assert_eq!(reply.batch_inline_chars, c1 + c2);
+
+        // Step N's delayed usage_update and a second distinct usage_update while `a1` is still open must preserve
+        // both `h1 + h2` and `batch_inline_chars == c1 + c2`.
+        reply.context_reported(&Value::Null, Some((2, ContextUse { used: 240_000, size: 256_000 })), true).await.expect("u1");
+        assert_eq!(reply.pending_appended(), h1 + h2);
+        assert_eq!(reply.batch_inline_chars, c1 + c2);
+        assert!(matches!(reply.mid_turn_compact, Some(MidTurnCompact::Trigger { due, .. }) if due.used == 240_000 + h1 + h2));
+
+        reply.context_reported(&Value::Null, Some((3, ContextUse { used: 241_000, size: 256_000 })), true).await.expect("u2");
+        assert_eq!(reply.pending_appended(), h1 + h2, "second usage while own call is open must not clear appended");
+        assert_eq!(reply.batch_inline_chars, c1 + c2, "usage while own call is open must not reset batch_inline_chars");
+    }
+
     #[tokio::test]
     async fn usage_headroom_answer_sizing_and_exact_trigger_boundary() {
         let gated = gated_session().await;
@@ -5681,6 +6190,8 @@ mod tests {
             order: Vec::new(),
             late: 0,
             last_text: String::new(),
+            standalone_text_pending: false,
+            text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
             plans: 0,
@@ -5802,6 +6313,8 @@ mod tests {
             order: Vec::new(),
             late: 0,
             last_text: String::new(),
+            standalone_text_pending: false,
+            text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
             plans: 0,
@@ -6042,6 +6555,8 @@ mod tests {
                         order: Vec::new(),
                         late: 0,
                         last_text: String::new(),
+                        standalone_text_pending: false,
+                        text_attached_to_call: false,
                         marked: None,
                         model_time: ModelTime::starting(0),
                         plans: 0,
@@ -7068,6 +7583,8 @@ mod tests {
             order: Vec::new(),
             late: 0,
             last_text: String::new(),
+            standalone_text_pending: false,
+            text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
             plans: 0,
@@ -7144,6 +7661,8 @@ mod tests {
             order: Vec::new(),
             late: 0,
             last_text: String::new(),
+            standalone_text_pending: false,
+            text_attached_to_call: false,
             marked: None,
             model_time: ModelTime::starting(0),
             plans: 0,

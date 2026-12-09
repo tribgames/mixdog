@@ -15,6 +15,7 @@ export const SESSION_NOTICE_CODES = [
   'compact-nothing-to-compact',
   'compact-already-scheduled',
   'compact-scheduled',
+  'compaction-limit-reached',
   'goal-resume-failed',
   'allow-not-saved',
   'safety-refusal',
