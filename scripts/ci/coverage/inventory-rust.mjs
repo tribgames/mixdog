@@ -378,20 +378,48 @@ function doctestsOf(file, docs) {
   return found;
 }
 
-const BIN_DIR = (rel) => [`src/bin/`, rel];
-
-function autoTargets(tracked, rel, dirName, kind, declared) {
-  const targets = [];
+function indexAutoTargets(tracked) {
+  const byDir = new Map();
+  const add = (dir, entry) => {
+    let list = byDir.get(dir);
+    if (!list) {
+      list = [];
+      byDir.set(dir, list);
+    }
+    list.push(entry);
+  };
   for (const file of tracked) {
-    const hit =
-      new RegExp(`^${escapeRegExp(rel(`${dirName}/`))}([^/]+)\\.rs$`).exec(file) ??
-      new RegExp(`^${escapeRegExp(rel(`${dirName}/`))}([^/]+)/main\\.rs$`).exec(file);
-    if (hit && !declared.has(file)) targets.push({ kind, name: hit[1], root: file });
+    if (!file.endsWith('.rs')) continue;
+    const slash = file.lastIndexOf('/');
+    if (slash < 0) continue;
+    const parent = file.slice(0, slash);
+    const base = file.slice(slash + 1);
+    if (parent === 'tests' || parent.endsWith('/tests') || parent === 'src/bin' || parent.endsWith('/src/bin')) {
+      add(parent, { name: base.slice(0, -3), root: file });
+    } else if (base === 'main.rs') {
+      const grandSlash = parent.lastIndexOf('/');
+      if (grandSlash >= 0) {
+        const grand = parent.slice(0, grandSlash);
+        if (grand === 'tests' || grand.endsWith('/tests') || grand === 'src/bin' || grand.endsWith('/src/bin')) {
+          add(grand, { name: parent.slice(grandSlash + 1), root: file });
+        }
+      }
+    }
+  }
+  return byDir;
+}
+
+function autoTargets(byDir, rel, dirName, kind, declared) {
+  const entries = byDir.get(rel(dirName));
+  if (!entries) return [];
+  const targets = [];
+  for (const entry of entries) {
+    if (!declared.has(entry.root)) targets.push({ kind, name: entry.name, root: entry.root });
   }
   return targets;
 }
 
-function packageTargets(toml, rel, set, tracked) {
+function packageTargets(toml, rel, set, byDir) {
   const name = toml.package.name;
   const targets = [];
   const lib = toml.lib ?? {};
@@ -419,14 +447,14 @@ function packageTargets(toml, rel, set, tracked) {
       !(toml.bin ?? []).some((bin) => bin.name === name)
     )
       targets.push({ kind: 'bin', name, root: rel('src/main.rs') });
-    targets.push(...autoTargets(tracked, rel, 'src/bin', 'bin', declared));
+    targets.push(...autoTargets(byDir, rel, 'src/bin', 'bin', declared));
   }
   for (const test of toml.test ?? []) {
     const root = rel(test.path ?? `tests/${test.name}.rs`);
     declared.add(root);
     if (test.test !== false) targets.push({ kind: 'test', name: test.name, root });
   }
-  if (toml.package.autotests !== false) targets.push(...autoTargets(tracked, rel, 'tests', 'test', declared));
+  if (toml.package.autotests !== false) targets.push(...autoTargets(byDir, rel, 'tests', 'test', declared));
   return targets;
 }
 
@@ -449,6 +477,7 @@ function nonTestTargetErrors(toml, path) {
  */
 export function readPackages(tracked, read) {
   const set = new Set(tracked);
+  const byDir = indexAutoTargets(tracked);
   const packages = [];
   const errors = [];
   for (const path of tracked.filter((file) => posix.basename(file) === 'Cargo.toml')) {
@@ -467,7 +496,7 @@ export function readPackages(tracked, read) {
       name: toml.package.name,
       manifest: path,
       dir,
-      targets: packageTargets(toml, rel, set, tracked),
+      targets: packageTargets(toml, rel, set, byDir),
       features: toml.features ?? {},
       toml,
     });
