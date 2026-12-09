@@ -945,6 +945,7 @@ async fn execution_tail_keeps_recent_reads_verbatim_skips_older_stubs_and_never_
 
 struct TestDir(std::path::PathBuf);
 
+#[allow(clippy::disallowed_methods, reason = "test-only: creates temporary fixture files on disk")]
 impl TestDir {
     fn new(tag: &str) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -960,6 +961,7 @@ impl TestDir {
     }
 }
 
+#[allow(clippy::disallowed_methods, reason = "test-only: removes temporary fixture files on disk")]
 impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -967,6 +969,7 @@ impl Drop for TestDir {
 }
 
 #[tokio::test]
+#[allow(clippy::disallowed_methods, reason = "test-only: writes temporary fixture files on disk")]
 async fn fresh_compaction_restores_omitted_disk_files_with_ranges_skips_tail_and_deleted_and_bounds_consecutive_runs() {
     use mixdog_agent::compact::file_restore::{DiskFileRestorer, MAX_INDEX_LINES};
     use mixdog_agent::compact::fresh::{Handoff, fresh_context_compact_messages_with_file_restore};
@@ -988,7 +991,7 @@ async fn fresh_compaction_restores_omitted_disk_files_with_ranges_skips_tail_and
     std::fs::write(root.join("src/tail.rs"), &tail_lines).expect("write tail");
     // `src/deleted.rs` is intentionally absent on disk to verify deletion pruning.
 
-    let restorer = DiskFileRestorer::new(Some(root.to_path_buf()));
+    let restorer = DiskFileRestorer::new(Some(root.to_path_buf()), mixdog_rt::testing::tokens().interactive_io);
     let owner = replay_owner();
     let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
     let rows = Rows;
@@ -1114,6 +1117,7 @@ async fn fresh_compaction_restores_omitted_disk_files_with_ranges_skips_tail_and
 }
 
 #[tokio::test]
+#[allow(clippy::disallowed_methods, reason = "test-only: writes temporary fixture files on disk")]
 async fn fresh_compaction_file_restore_respects_require_reduction_guard() {
     use mixdog_agent::compact::file_restore::DiskFileRestorer;
     use mixdog_agent::compact::fresh::fresh_context_compact_messages_with_file_restore;
@@ -1124,7 +1128,7 @@ async fn fresh_compaction_file_restore_respects_require_reduction_guard() {
     let big_file: String = (1..=350).map(|i| format!("big_disk_file_line_{i:03}_0123456789abcdef\n")).collect();
     std::fs::write(temp.path().join("big.rs"), &big_file).expect("write big.rs");
 
-    let restorer = DiskFileRestorer::new(Some(temp.path().to_path_buf()));
+    let restorer = DiskFileRestorer::new(Some(temp.path().to_path_buf()), mixdog_rt::testing::tokens().interactive_io);
     let owner = replay_owner();
     let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
     let rows = Rows;
@@ -1222,6 +1226,7 @@ async fn fresh_compaction_file_restore_respects_require_reduction_guard() {
 }
 
 #[tokio::test]
+#[allow(clippy::disallowed_methods, reason = "test-only: writes temporary fixture files on disk")]
 async fn fresh_compaction_file_restore_unifies_abs_rel_paths_keeps_globs_coords_base_path_brackets_redaction_and_determinism() {
     use mixdog_agent::compact::file_restore::DiskFileRestorer;
     use mixdog_agent::compact::fresh::{Handoff, fresh_context_compact_messages_with_file_restore};
@@ -1248,7 +1253,7 @@ async fn fresh_compaction_file_restore_unifies_abs_rel_paths_keeps_globs_coords_
     std::fs::write(root.join("app/[id]/page.tsx"), &bracket_body).expect("write bracket route");
     std::fs::write(root.join("src/ranged.rs"), &ranged_body).expect("write ranged");
 
-    let restorer = DiskFileRestorer::new(Some(root.to_path_buf()));
+    let restorer = DiskFileRestorer::new(Some(root.to_path_buf()), mixdog_rt::testing::tokens().interactive_io);
     let owner = replay_owner();
     let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
     let rows = Rows;
@@ -1422,6 +1427,7 @@ async fn fresh_compaction_file_restore_unifies_abs_rel_paths_keeps_globs_coords_
 }
 
 #[tokio::test]
+#[allow(clippy::disallowed_methods, reason = "test-only: writes temporary fixture files on disk")]
 async fn fresh_compaction_file_restore_suppresses_truncated_tail_reread_and_parses_batch_headers() {
     use mixdog_agent::compact::file_restore::DiskFileRestorer;
     use mixdog_agent::compact::fresh::fresh_context_compact_messages_with_file_restore;
@@ -1440,7 +1446,7 @@ async fn fresh_compaction_file_restore_suppresses_truncated_tail_reread_and_pars
     std::fs::write(root.join("app/a.ts"), "export const a = 1;\n").expect("write a.ts");
     std::fs::write(root.join("app/b.ts"), "export const b = 2;\n").expect("write b.ts");
 
-    let restorer = DiskFileRestorer::new(Some(root.to_path_buf()));
+    let restorer = DiskFileRestorer::new(Some(root.to_path_buf()), mixdog_rt::testing::tokens().interactive_io);
     let owner = replay_owner();
     let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
     let rows = Rows;
@@ -1530,4 +1536,135 @@ async fn fresh_compaction_file_restore_suppresses_truncated_tail_reread_and_pars
     assert!(batch_text.contains("[read] 'app/{a,b}.ts'"), "expanded brace glob in batch must survive as query: {batch_text}");
     assert!(batch_text.contains("`app/[id]/page.tsx`"), "literal bracket route in batch must stay as file: {batch_text}");
     assert!(batch_text.contains("dynamic_bracket_route_tsx"), "literal bracket route in batch must restore from disk: {batch_text}");
+}
+
+#[tokio::test]
+#[allow(clippy::disallowed_methods, reason = "test-only: writes temporary fixture files on disk")]
+async fn fresh_compaction_index_only_with_cwd_unifies_paths_keeps_bracket_route_and_never_reads_disk() {
+    use async_trait::async_trait;
+    use mixdog_agent::compact::file_restore::{DiskReadOutcome, FileRestorer, IndexOnlyFileRestorer, LineWindow};
+    use mixdog_agent::compact::fresh::fresh_context_compact_messages_with_file_restore;
+    use mixdog_agent::message::Source;
+    use serde_json::json;
+
+    struct NoDiskSpy(std::path::PathBuf);
+
+    #[async_trait]
+    impl FileRestorer for NoDiskSpy {
+        fn cwd(&self) -> Option<&std::path::Path> {
+            Some(self.0.as_path())
+        }
+
+        fn reads_disk(&self) -> bool {
+            false
+        }
+
+        async fn literal_file_exists(&self, path: &str) -> bool {
+            panic!("index-only mode must not check disk for {path}");
+        }
+
+        async fn read_slice(&self, path: &str, _window: Option<LineWindow>, _max_chars: usize) -> DiskReadOutcome {
+            panic!("index-only mode must not read disk for {path}");
+        }
+    }
+
+    let temp = TestDir::new("index-only");
+    let root = temp.path();
+    std::fs::create_dir_all(root.join("src")).expect("mkdir src");
+    std::fs::write(root.join("src/app.rs"), "DISK_SENTINEL_MUST_NOT_BE_READ\n").expect("write app.rs");
+    // Deliberately do NOT create `app/[id]/page.tsx` on disk: classification must rely on the
+    // transcript's batch headers rather than a disk check.
+
+    let index_only = IndexOnlyFileRestorer::new(root.to_path_buf());
+    let spy = NoDiskSpy(root.to_path_buf());
+    let owner = replay_owner();
+    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
+    let rows = Rows;
+    let archive = PreviewArchive { session: "file-restore-index-only".into() };
+    let ctx = FreshContext {
+        tail: TailContext { meter: &meter, rows: &rows, archive: &archive, redactor: &compact_support::NoRedaction, preview: false },
+        attachments: &NoAttachments,
+    };
+    let opts = FreshOptions {
+        force: true,
+        active_turn: true,
+        handoff_text: "Index-only compaction with session cwd.".into(),
+        context_window: 80_000,
+        require_reduction: false,
+        ..Default::default()
+    };
+
+    let abs_app = root.join("src").join("app.rs").display().to_string();
+    let abs_app_slash = abs_app.replace('\\', "/");
+    let filler = "older_context_filler_word ".repeat(260);
+
+    let messages: Vec<_> = [
+        json!({ "role": "user", "content": "Inspect app.rs and dynamic routes" }),
+        json!({
+            "role": "assistant",
+            "content": "",
+            "toolCalls": [
+                { "id": "r_rel", "name": "read", "arguments": { "file_path": "src/app.rs" } },
+                { "id": "e_abs", "name": "edit", "arguments": { "file_path": abs_app, "old_string": "a", "new_string": "b" } },
+                { "id": "r_batch", "name": "read", "arguments": { "file_path": ["app/[id]/page.tsx", "app/{a,b}.ts"] } },
+                { "id": "r_single_bracket", "name": "read", "arguments": { "file_path": "app/[slug]/layout.tsx" } }
+            ]
+        }),
+        json!({ "role": "tool", "toolCallId": "r_rel", "content": format!("app body\n{filler}") }),
+        json!({ "role": "tool", "toolCallId": "e_abs", "content": "Updated src/app.rs (1 replacement)" }),
+        json!({
+            "role": "tool",
+            "toolCallId": "r_batch",
+            "content": format!(
+                "read 3\n\napp/[id]/page.tsx [ok]\n[lines 1-4]\nexport default function Page() {{}}\n\napp/a.ts [ok]\nexport const a = 1;\n\napp/b.ts [ok]\nexport const b = 2;\n{filler}"
+            )
+        }),
+        json!({ "role": "tool", "toolCallId": "r_single_bracket", "content": format!("[lines 1-2]\nexport default function Layout() {{}}\n{filler}") }),
+        // Keep a bracket-path batch read in the volatile tail as well to cover `tail_visible_read_windows`.
+        json!({
+            "role": "assistant",
+            "content": "",
+            "toolCalls": [{ "id": "r_tail_batch", "name": "read", "arguments": { "file_path": ["app/[id]/page.tsx"] } }]
+        }),
+        json!({ "role": "tool", "toolCallId": "r_tail_batch", "content": "read 1\n\napp/[id]/page.tsx [ok]\nexport default function Page() {}" }),
+    ]
+    .iter()
+    .map(node_message)
+    .collect();
+
+    for restorer in [&index_only as &dyn FileRestorer, &spy as &dyn FileRestorer] {
+        let round1 = fresh_context_compact_messages_with_file_restore(&ctx, &messages, 60_000, &opts, Some(restorer)).await.expect("round1 index-only compact");
+        let restore_msg = round1.messages.iter().find(|m| m.source == Some(Source::CompactFileRestore)).expect("file index emitted");
+        let restore_text = restore_msg.text();
+
+        assert_eq!(restore_text.matches("`src/app.rs`").count(), 1, "relative and absolute spellings must unify into one entry: {restore_text}");
+        assert!(restore_text.contains("Modified files:\n- `src/app.rs`"), "unified entry must stay under Modified files: {restore_text}");
+        assert!(!restore_text.contains(&abs_app) && !restore_text.contains(&abs_app_slash), "absolute path must not duplicate relative entry: {restore_text}");
+        assert!(restore_text.contains("`app/[id]/page.tsx`"), "bracket path in batch read must stay a file entry: {restore_text}");
+        assert!(!restore_text.contains("[read] 'app/[id]/page.tsx'"), "bracket path in batch read must not become a glob query: {restore_text}");
+        assert!(restore_text.contains("`app/[slug]/layout.tsx`"), "single bracket path read must stay a file entry: {restore_text}");
+        assert!(restore_text.contains("[read] 'app/{a,b}.ts'"), "expanded brace glob in batch read must stay a query: {restore_text}");
+        assert!(!restore_text.contains("<restored-files>"), "index-only mode must not emit disk excerpts: {restore_text}");
+        assert!(!restore_text.contains("DISK_SENTINEL_MUST_NOT_BE_READ"), "index-only mode must not read disk: {restore_text}");
+
+        // Second compaction seeded from the first: touching the absolute path again must not duplicate `src/app.rs`.
+        let mut round2_msgs = vec![restore_msg.clone()];
+        round2_msgs.extend(
+            [
+                json!({ "role": "user", "content": "Edit app.rs again" }),
+                json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "e_abs2", "name": "edit", "arguments": { "file_path": abs_app, "old_string": "b", "new_string": "c" } }] }),
+                json!({ "role": "tool", "toolCallId": "e_abs2", "content": format!("Updated src/app.rs\n{filler}") }),
+                json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "l_tail", "name": "list", "arguments": { "path": "src" } }] }),
+                json!({ "role": "tool", "toolCallId": "l_tail", "content": "app.rs" }),
+            ]
+            .iter()
+            .map(node_message),
+        );
+        let round2 =
+            fresh_context_compact_messages_with_file_restore(&ctx, &round2_msgs, 60_000, &opts, Some(restorer)).await.expect("round2 index-only compact");
+        let round2_text = round2.messages.iter().find(|m| m.source == Some(Source::CompactFileRestore)).expect("round2 file index emitted").text();
+        assert_eq!(round2_text.matches("`src/app.rs`").count(), 1, "seeded compaction must keep unified entry without duplicates: {round2_text}");
+        assert!(!round2_text.contains(&abs_app) && !round2_text.contains(&abs_app_slash), "seeded compaction must not emit absolute path: {round2_text}");
+        assert!(!round2_text.contains("<restored-files>") && !round2_text.contains("DISK_SENTINEL_MUST_NOT_BE_READ"), "{round2_text}");
+    }
 }

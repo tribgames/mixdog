@@ -69,15 +69,21 @@ pub struct SessionCompactors {
     world: Arc<dyn CompactionWorld>,
     clock: Arc<dyn Clock>,
     skills: Option<(Arc<mixdog_mcp::skill_catalog::SkillCatalog>, Arc<super::skill_session::HeaderSkillArm>)>,
+    file_restore_io: Option<mixdog_rt::InteractiveIo>,
 }
 
 impl SessionCompactors {
     pub fn new(world: Arc<dyn CompactionWorld>, clock: Arc<dyn Clock>) -> Self {
-        Self { world, clock, skills: None }
+        Self { world, clock, skills: None, file_restore_io: None }
     }
 
     pub fn with_skills(mut self, catalog: Arc<mixdog_mcp::skill_catalog::SkillCatalog>, arm: Arc<super::skill_session::HeaderSkillArm>) -> Self {
         self.skills = Some((catalog, arm));
+        self
+    }
+
+    pub fn with_file_restore_io(mut self, io: mixdog_rt::InteractiveIo) -> Self {
+        self.file_restore_io = Some(io);
         self
     }
 }
@@ -134,8 +140,15 @@ impl SessionCompactors {
             }),
             file_restore: {
                 let cwd = super::resume_tools::header_cwd(header);
-                Some(Arc::new(mixdog_agent::compact::file_restore::DiskFileRestorer::new((!cwd.as_os_str().is_empty()).then_some(cwd)))
-                    as Arc<dyn mixdog_agent::compact::file_restore::FileRestorer>)
+                let cwd = (!cwd.as_os_str().is_empty()).then_some(cwd);
+                match self.file_restore_io {
+                    Some(io) => Some(Arc::new(mixdog_agent::compact::file_restore::DiskFileRestorer::new(cwd, io))
+                        as Arc<dyn mixdog_agent::compact::file_restore::FileRestorer>),
+                    None => cwd.map(|cwd| {
+                        Arc::new(mixdog_agent::compact::file_restore::IndexOnlyFileRestorer::new(cwd))
+                            as Arc<dyn mixdog_agent::compact::file_restore::FileRestorer>
+                    }),
+                }
             },
         });
         SessionCompactor {
@@ -417,5 +430,21 @@ mod tests {
         for (config, want) in cases {
             assert_eq!(summary_mode(config.as_ref()), want, "{config:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_index_gets_the_header_cwd_without_disk_access_when_no_io_lane_is_wired() {
+        let rows = Arc::new(StoredRows::new());
+        let (compactors, _) = source(None);
+        let mut with_cwd = header("openai", json!({}));
+        with_cwd.insert("cwd".into(), json!("/workspace/project"));
+        let compactor = compactors.fresh(&thread(), &with_cwd, &[], input(Some(200_000), &rows)).await.unwrap();
+        let restorer = compactor.parts.file_restore.as_ref().expect("index-only restorer carries header cwd");
+        assert_eq!(restorer.cwd(), Some(std::path::Path::new("/workspace/project")));
+        assert!(!restorer.reads_disk());
+
+        let without_cwd = header("openai", json!({}));
+        let compactor = compactors.fresh(&thread(), &without_cwd, &[], input(Some(200_000), &rows)).await.unwrap();
+        assert!(compactor.parts.file_restore.is_none());
     }
 }

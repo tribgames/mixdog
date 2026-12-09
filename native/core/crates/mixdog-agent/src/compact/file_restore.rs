@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 use mixdog_core_api::domain::provider::{Content, ContentPart, Role};
 use mixdog_js::js_trim;
+use mixdog_rt::{CancellationToken, InLane, InteractiveIo, LaneToken};
 use serde_json::{Map, Value, json};
 
 use super::dropped::Redactor;
@@ -123,7 +124,8 @@ pub enum DiskReadOutcome {
     Unavailable,
 }
 
-/// Supplies fresh disk slices for post-compaction restoration.
+/// Supplies the session working directory and optional fresh disk slices for post-compaction
+/// restoration.
 #[async_trait]
 pub trait FileRestorer: Send + Sync {
     /// Working directory used to canonicalize relative and absolute paths into one key space.
@@ -131,18 +133,66 @@ pub trait FileRestorer: Send + Sync {
         None
     }
 
+    /// Whether this restorer may inspect or read files on disk.
+    /// `false` for index-only mode: path canonicalization uses [`Self::cwd`] lexically and
+    /// nothing touches the disk.
+    fn reads_disk(&self) -> bool {
+        true
+    }
+
+    /// Whether a literal file exists at `path` under `cwd` (disambiguating paths containing
+    /// brace/bracket glob magic such as `app/[id]/page.tsx` off the async runtime thread).
+    async fn literal_file_exists(&self, _path: &str) -> bool {
+        false
+    }
+
     async fn read_slice(&self, path: &str, window: Option<LineWindow>, max_chars: usize) -> DiskReadOutcome;
+}
+
+/// Supplies only the session `cwd` for lexical path canonicalization and cwd-relative index
+/// display, without touching the disk or restoring file excerpts.
+#[derive(Clone, Debug)]
+pub struct IndexOnlyFileRestorer {
+    cwd: PathBuf,
+}
+
+impl IndexOnlyFileRestorer {
+    pub fn new(cwd: PathBuf) -> Self {
+        Self { cwd }
+    }
+}
+
+#[async_trait]
+impl FileRestorer for IndexOnlyFileRestorer {
+    fn cwd(&self) -> Option<&Path> {
+        (!self.cwd.as_os_str().is_empty()).then_some(self.cwd.as_path())
+    }
+
+    fn reads_disk(&self) -> bool {
+        false
+    }
+
+    async fn read_slice(&self, _path: &str, _window: Option<LineWindow>, _max_chars: usize) -> DiskReadOutcome {
+        DiskReadOutcome::Unavailable
+    }
 }
 
 /// Reads current file slices directly from disk relative to the session's `cwd`.
 #[derive(Clone, Debug)]
 pub struct DiskFileRestorer {
     cwd: Option<PathBuf>,
+    io: InteractiveIo,
 }
 
 impl DiskFileRestorer {
-    pub fn new(cwd: Option<PathBuf>) -> Self {
-        Self { cwd }
+    pub fn new(cwd: Option<PathBuf>, io: InteractiveIo) -> Self {
+        Self { cwd, io }
+    }
+
+    async fn on_lane<R: Send + 'static>(&self, job: impl FnOnce(&InLane<InteractiveIo>) -> R + Send + 'static) -> Option<R> {
+        let cancel = CancellationToken::new();
+        let handle = self.io.submit_wait(&cancel, job).await.ok()?;
+        handle.await.ok()
     }
 }
 
@@ -150,6 +200,14 @@ impl DiskFileRestorer {
 impl FileRestorer for DiskFileRestorer {
     fn cwd(&self) -> Option<&Path> {
         self.cwd.as_deref()
+    }
+
+    async fn literal_file_exists(&self, path: &str) -> bool {
+        let Some(cwd) = self.cwd.clone() else {
+            return false;
+        };
+        let owned = path.to_owned();
+        self.on_lane(move |lane| literal_magic_path_exists_sync(lane, &cwd, &owned)).await.unwrap_or(false)
     }
 
     async fn read_slice(&self, path: &str, window: Option<LineWindow>, max_chars: usize) -> DiskReadOutcome {
@@ -161,18 +219,19 @@ impl FileRestorer for DiskFileRestorer {
             return DiskReadOutcome::Unavailable;
         };
         let owned = trimmed.to_owned();
-        tokio::task::spawn_blocking(move || {
+        self.on_lane(move |lane| {
             let Some(resolved) = mixdog_tools::fs::admit_read_path_sync(&cwd, &owned) else {
                 return DiskReadOutcome::Unavailable;
             };
-            read_disk_slice_sync(&resolved, window, max_chars)
+            read_disk_slice_sync(lane, &resolved, window, max_chars)
         })
         .await
         .unwrap_or(DiskReadOutcome::Unavailable)
     }
 }
 
-fn read_disk_slice_sync(path: &Path, window: Option<LineWindow>, max_chars: usize) -> DiskReadOutcome {
+#[allow(clippy::disallowed_methods, reason = "runs only as an interactive-io lane job body (lane proof argument)")]
+fn read_disk_slice_sync(_lane: &InLane<InteractiveIo>, path: &Path, window: Option<LineWindow>, max_chars: usize) -> DiskReadOutcome {
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return DiskReadOutcome::Deleted,
@@ -263,9 +322,16 @@ fn has_glob_magic(path: &str) -> bool {
 /// Follows `read`'s literal-first rule for paths containing `[` or `{` (e.g. `app/[id]/page.tsx`
 /// vs `app/{a,b}.ts`): a path with brace/bracket magic is treated as a literal file when it
 /// actually exists on disk under `cwd`.
-fn literal_magic_path_exists(path: &str, cwd: Option<&Path>) -> bool {
-    let Some(cwd) = cwd else { return false };
+#[allow(clippy::disallowed_methods, reason = "runs only as an interactive-io lane job body (lane proof argument)")]
+fn literal_magic_path_exists_sync(_lane: &InLane<InteractiveIo>, cwd: &Path, path: &str) -> bool {
     mixdog_tools::fs::admit_read_path_sync(cwd, path).is_some_and(|p| p.is_file())
+}
+
+async fn literal_magic_path_exists(path: &str, restorer: Option<&dyn FileRestorer>) -> bool {
+    match restorer {
+        Some(restorer) if restorer.reads_disk() => restorer.literal_file_exists(path).await,
+        _ => false,
+    }
 }
 
 fn is_non_text_path(path: &str) -> bool {
@@ -591,8 +657,24 @@ pub(super) struct FileRestoreState {
     had_previous: bool,
 }
 
+/// Budget and mode controls for [`FileRestoreState::build`].
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RestoreOptions {
+    pub(super) context_window: u64,
+    pub(super) available_budget: u64,
+    pub(super) reclaimed_cap: u64,
+    pub(super) preview: bool,
+}
+
 impl FileRestoreState {
-    pub(super) fn extract(live: &[AgentMessage], previous: Option<&AgentMessage>, tail_volatile: &[AgentMessage], cwd: Option<&Path>) -> Self {
+    pub(super) async fn extract(
+        live: &[AgentMessage],
+        previous: Option<&AgentMessage>,
+        tail_volatile: &[AgentMessage],
+        cwd: Option<&Path>,
+        restorer: Option<&dyn FileRestorer>,
+    ) -> Self {
+        let restorer = restorer.filter(|r| r.reads_disk());
         let mut state = Self { cwd: cwd.map(Path::to_path_buf), next_seq: 1, ..Self::default() };
         if let Some(prev) = previous {
             state.seed_from_previous(prev);
@@ -625,7 +707,7 @@ impl FileRestoreState {
                 continue;
             }
             let args = call_arguments(raw_args);
-            state.record_tool(tool_name, &args, &result_text);
+            state.record_tool(tool_name, &args, &result_text, restorer).await;
         }
         state
     }
@@ -711,7 +793,7 @@ impl FileRestoreState {
         self.queries.insert(key.clone(), QueryEntry { key, label, last_seen: seq });
     }
 
-    fn record_tool(&mut self, tool: &str, args: &Value, result_text: &str) {
+    async fn record_tool(&mut self, tool: &str, args: &Value, result_text: &str, restorer: Option<&dyn FileRestorer>) {
         match tool {
             "edit" | "write" => {
                 if let Some(path) = args.get("file_path").or_else(|| args.get("path")).and_then(Value::as_str) {
@@ -736,7 +818,7 @@ impl FileRestoreState {
                     }
                 }
             }
-            "read" => self.record_read(args, result_text),
+            "read" => self.record_read(args, result_text, restorer).await,
             "grep" => self.record_grep(args, result_text),
             "code_graph" => self.record_code_graph(args, result_text),
             "glob" => self.record_path_scan("glob", args, "pattern", result_text),
@@ -747,7 +829,14 @@ impl FileRestoreState {
         }
     }
 
-    fn record_single_read(&mut self, raw: &str, explicit_window: Option<LineWindow>, result_text: &str, batch_headers: Option<&BatchReadHeaders>) {
+    async fn record_single_read(
+        &mut self,
+        raw: &str,
+        explicit_window: Option<LineWindow>,
+        result_text: &str,
+        batch_headers: Option<&BatchReadHeaders>,
+        restorer: Option<&dyn FileRestorer>,
+    ) {
         let (clean_path, coord_window) = parse_path_and_coordinate(raw);
         let key = canonical_path_key(&clean_path, self.cwd.as_deref());
         let is_glob_query = if has_wildcard_glob(&clean_path) {
@@ -755,13 +844,13 @@ impl FileRestoreState {
         } else if has_glob_magic(&clean_path) {
             match batch_headers {
                 Some(headers) => {
-                    if self.cwd.is_some() {
-                        !literal_magic_path_exists(&clean_path, self.cwd.as_deref())
+                    if self.cwd.is_some() && restorer.is_some() {
+                        !literal_magic_path_exists(&clean_path, restorer).await
                     } else {
                         !headers.all_keys.contains(&key)
                     }
                 }
-                None => result_text.starts_with("read ") && !literal_magic_path_exists(&clean_path, self.cwd.as_deref()),
+                None => result_text.starts_with("read ") && !literal_magic_path_exists(&clean_path, restorer).await,
             }
         } else {
             false
@@ -781,17 +870,17 @@ impl FileRestoreState {
         self.touch_file(&clean_path, false, true, window);
     }
 
-    fn record_read(&mut self, args: &Value, result_text: &str) {
+    async fn record_read(&mut self, args: &Value, result_text: &str, restorer: Option<&dyn FileRestorer>) {
         let base_window = line_window_from_args(args);
         if let Some(arr) = args.get("file_path").and_then(Value::as_array) {
             let batch_headers = parse_batch_read_headers(result_text, self.cwd.as_deref());
             for entry in arr {
                 match entry {
-                    Value::String(path) => self.record_single_read(path, base_window, result_text, batch_headers.as_ref()),
+                    Value::String(path) => self.record_single_read(path, base_window, result_text, batch_headers.as_ref(), restorer).await,
                     Value::Object(obj) => {
                         if let Some(path) = obj.get("file_path").or_else(|| obj.get("path")).and_then(Value::as_str) {
                             let w = line_window_from_args(entry).or(base_window);
-                            self.record_single_read(path, w, result_text, batch_headers.as_ref());
+                            self.record_single_read(path, w, result_text, batch_headers.as_ref(), restorer).await;
                         }
                     }
                     _ => {}
@@ -800,7 +889,7 @@ impl FileRestoreState {
             return;
         }
         if let Some(path) = args.get("file_path").or_else(|| args.get("path")).and_then(Value::as_str) {
-            self.record_single_read(path, base_window, result_text, None);
+            self.record_single_read(path, base_window, result_text, None, restorer).await;
         }
     }
 
@@ -967,27 +1056,25 @@ impl FileRestoreState {
         restorer: Option<&dyn FileRestorer>,
         redactor: &dyn Redactor,
         meter: &MessageMeter<'_>,
-        context_window: u64,
-        available_budget: u64,
-        reclaimed_cap: u64,
-        preview: bool,
+        opts: RestoreOptions,
     ) -> Option<AgentMessage> {
-        if available_budget == 0 {
+        if opts.available_budget == 0 {
             return None;
         }
-        let excerpt_cap = available_budget.min(reclaimed_cap);
-        let window_cap = if context_window > 0 {
-            ((context_window as f64 * RESTORE_BUDGET_CONTEXT_RATIO).floor() as u64).min(RESTORE_BUDGET_MAX_TOKENS)
+        let excerpt_cap = opts.available_budget.min(opts.reclaimed_cap);
+        let window_cap = if opts.context_window > 0 {
+            ((opts.context_window as f64 * RESTORE_BUDGET_CONTEXT_RATIO).floor() as u64).min(RESTORE_BUDGET_MAX_TOKENS)
         } else {
             RESTORE_BUDGET_MAX_TOKENS
         };
         let restore_budget = window_cap.min(excerpt_cap);
 
-        let visible_in_tail = tail_visible_read_windows(tail_volatile, self.cwd.as_deref());
+        let restorer = restorer.filter(|r| r.reads_disk());
+        let visible_in_tail = tail_visible_read_windows(tail_volatile, self.cwd.as_deref(), restorer).await;
         let mut excerpts: Vec<String> = Vec::new();
         let mut missing_keys: Vec<String> = Vec::new();
 
-        if !preview
+        if !opts.preview
             && let Some(restorer) = restorer
             && restore_budget > 128
         {
@@ -1013,16 +1100,14 @@ impl FileRestoreState {
 
             let mut used_excerpt_tokens = 0u64;
             let mut restored_files = 0usize;
-            let mut read_attempts = 0usize;
-            for (key, entry) in candidates {
-                if restored_files >= MAX_RESTORED_FILES || read_attempts >= MAX_DISK_READ_ATTEMPTS {
+            for (key, entry) in candidates.into_iter().take(MAX_DISK_READ_ATTEMPTS) {
+                if restored_files >= MAX_RESTORED_FILES {
                     break;
                 }
                 let remaining_tokens = restore_budget.saturating_sub(used_excerpt_tokens);
                 if remaining_tokens < 64 {
                     break;
                 }
-                read_attempts += 1;
                 let file_token_cap = remaining_tokens.min(PER_FILE_MAX_TOKENS);
                 let char_cap = ((file_token_cap as usize).saturating_mul(4)).min(PER_FILE_MAX_CHARS);
                 match restorer.read_slice(&entry.path, entry.window, char_cap).await {
@@ -1073,13 +1158,11 @@ impl FileRestoreState {
         // are empty, let the bounded exploration index itself survive within `available_budget`.
         loop {
             let msg = assemble_restore_message(&index_text, &excerpts, &persisted_meta, redactor);
-            let limit = if excerpts.is_empty() { available_budget } else { excerpt_cap };
+            let limit = if excerpts.is_empty() { opts.available_budget } else { excerpt_cap };
             if meter.compact_message(&msg) <= limit {
                 return Some(msg);
             }
-            if excerpts.pop().is_none() {
-                return None;
-            }
+            excerpts.pop()?;
         }
     }
 
@@ -1237,10 +1320,64 @@ fn tail_verbatim_tool_call_ids(tail: &[AgentMessage]) -> HashSet<&str> {
         .collect()
 }
 
+struct TailReadEntry<'a> {
+    raw: &'a str,
+    explicit_window: Option<LineWindow>,
+    result_text: &'a str,
+    is_batch_arg: bool,
+    batch_headers: Option<&'a BatchReadHeaders>,
+}
+
+async fn record_tail_visible(
+    visible: &mut HashMap<String, Vec<Option<LineWindow>>>,
+    entry: TailReadEntry<'_>,
+    cwd: Option<&Path>,
+    restorer: Option<&dyn FileRestorer>,
+) {
+    let (clean, coord_window) = parse_path_and_coordinate(entry.raw);
+    let Some(norm) = normalize_path(&clean) else { return };
+    let key = canonical_path_key(&norm, cwd);
+    let is_glob = has_wildcard_glob(&clean)
+        || (has_glob_magic(&clean)
+            && match entry.batch_headers {
+                Some(headers) => {
+                    if cwd.is_some() && restorer.is_some() {
+                        !literal_magic_path_exists(&clean, restorer).await
+                    } else {
+                        !headers.all_keys.contains(&key)
+                    }
+                }
+                None => !entry.is_batch_arg && entry.result_text.starts_with("read ") && !literal_magic_path_exists(&clean, restorer).await,
+            });
+    if is_glob {
+        return;
+    }
+    if let Some(headers) = entry.batch_headers
+        && headers.has_failures
+        && !headers.ok_keys.contains(&key)
+    {
+        return;
+    }
+    let mut win = entry.explicit_window.or(coord_window);
+    if !entry.is_batch_arg && looks_truncated_tail_read(entry.result_text) {
+        if let Some(delivered) = parse_delivered_lines_header(entry.result_text) {
+            win = Some(delivered);
+        } else if win.is_some_and(|w| w.tail.is_some()) {
+            return;
+        } else {
+            // Truncated forward read without a parseable `[lines a-b]` header still shows
+            // its delivered prefix starting at `start`, preventing duplicate unbounded restore.
+            let start = win.and_then(|w| w.offset).unwrap_or(1).max(1);
+            win = Some(LineWindow { offset: Some(start), limit: Some(1), tail: None });
+        }
+    }
+    visible.entry(key).or_default().push(win);
+}
+
 /// Collects canonical file keys and their delivered line windows whose content is
 /// already present verbatim in `tail_volatile` via a non-error, non-superseded,
 /// non-archived `read` result.
-fn tail_visible_read_windows(tail: &[AgentMessage], cwd: Option<&Path>) -> HashMap<String, Vec<Option<LineWindow>>> {
+async fn tail_visible_read_windows(tail: &[AgentMessage], cwd: Option<&Path>, restorer: Option<&dyn FileRestorer>) -> HashMap<String, Vec<Option<LineWindow>>> {
     let mut calls: HashMap<&str, (&str, &Value)> = HashMap::new();
     for msg in tail {
         if msg.role() == Role::Assistant {
@@ -1252,46 +1389,6 @@ fn tail_visible_read_windows(tail: &[AgentMessage], cwd: Option<&Path>) -> HashM
         }
     }
     let mut visible: HashMap<String, Vec<Option<LineWindow>>> = HashMap::new();
-    let mut mark_visible = |raw: &str, explicit_window: Option<LineWindow>, result_text: &str, is_batch_arg: bool, batch_headers: Option<&BatchReadHeaders>| {
-        let (clean, coord_window) = parse_path_and_coordinate(raw);
-        let Some(norm) = normalize_path(&clean) else { return };
-        let key = canonical_path_key(&norm, cwd);
-        let is_glob = has_wildcard_glob(&clean)
-            || (has_glob_magic(&clean)
-                && match batch_headers {
-                    Some(headers) => {
-                        if cwd.is_some() {
-                            !literal_magic_path_exists(&clean, cwd)
-                        } else {
-                            !headers.all_keys.contains(&key)
-                        }
-                    }
-                    None => !is_batch_arg && result_text.starts_with("read ") && !literal_magic_path_exists(&clean, cwd),
-                });
-        if is_glob {
-            return;
-        }
-        if let Some(headers) = batch_headers
-            && headers.has_failures
-            && !headers.ok_keys.contains(&key)
-        {
-            return;
-        }
-        let mut win = explicit_window.or(coord_window);
-        if !is_batch_arg && looks_truncated_tail_read(result_text) {
-            if let Some(delivered) = parse_delivered_lines_header(result_text) {
-                win = Some(delivered);
-            } else if win.is_some_and(|w| w.tail.is_some()) {
-                return;
-            } else {
-                // Truncated forward read without a parseable `[lines a-b]` header still shows
-                // its delivered prefix starting at `start`, preventing duplicate unbounded restore.
-                let start = win.and_then(|w| w.offset).unwrap_or(1).max(1);
-                win = Some(LineWindow { offset: Some(start), limit: Some(1), tail: None });
-            }
-        }
-        visible.entry(key).or_default().push(win);
-    };
     for msg in tail {
         if msg.role() != Role::Tool || msg.tool_kind == Some(ToolKind::Error) || msg.message.is_error || msg.compact_stub.is_some() {
             continue;
@@ -1312,18 +1409,38 @@ fn tail_visible_read_windows(tail: &[AgentMessage], cwd: Option<&Path>) -> HashM
             let batch_headers = parse_batch_read_headers(&text, cwd);
             for entry in arr {
                 match entry {
-                    Value::String(raw) => mark_visible(raw, base_window, &text, true, batch_headers.as_ref()),
+                    Value::String(raw) => {
+                        record_tail_visible(
+                            &mut visible,
+                            TailReadEntry { raw, explicit_window: base_window, result_text: &text, is_batch_arg: true, batch_headers: batch_headers.as_ref() },
+                            cwd,
+                            restorer,
+                        )
+                        .await;
+                    }
                     Value::Object(o) => {
                         if let Some(raw) = o.get("file_path").or_else(|| o.get("path")).and_then(Value::as_str) {
                             let w = line_window_from_args(entry).or(base_window);
-                            mark_visible(raw, w, &text, true, batch_headers.as_ref());
+                            record_tail_visible(
+                                &mut visible,
+                                TailReadEntry { raw, explicit_window: w, result_text: &text, is_batch_arg: true, batch_headers: batch_headers.as_ref() },
+                                cwd,
+                                restorer,
+                            )
+                            .await;
                         }
                     }
                     _ => {}
                 }
             }
         } else if let Some(raw) = args.get("file_path").or_else(|| args.get("path")).and_then(Value::as_str) {
-            mark_visible(raw, base_window, &text, false, None);
+            record_tail_visible(
+                &mut visible,
+                TailReadEntry { raw, explicit_window: base_window, result_text: &text, is_batch_arg: false, batch_headers: None },
+                cwd,
+                restorer,
+            )
+            .await;
         }
     }
     visible

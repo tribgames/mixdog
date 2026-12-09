@@ -21,6 +21,7 @@ use super::execution_tail::TailOptions;
 use super::execution_tail::build_execution_tail;
 use super::file_restore::FileRestoreState;
 use super::file_restore::FileRestorer;
+use super::file_restore::RestoreOptions;
 use super::messages::context_ack_message;
 use super::messages::is_protected_context_ack;
 use super::messages::latest_actual_user_instruction_index;
@@ -939,8 +940,9 @@ pub(super) async fn fresh_context_compact_messages_with_skills(
         finalize_assembled(messages, &base, &stable)
     };
     let replace_conversation = !mixdog_js::js_trim(&opts.handoff_text).is_empty() || (opts.preview && opts.preview_summary);
-    let file_state =
-        FileRestoreState::extract(&source.live, source.previous_file_restore.as_ref(), &layout.tail.volatile, file_restorer.and_then(FileRestorer::cwd));
+    let cwd = file_restorer.and_then(FileRestorer::cwd);
+    let disk_restorer = file_restorer.filter(|r| r.reads_disk());
+    let file_state = FileRestoreState::extract(&source.live, source.previous_file_restore.as_ref(), &layout.tail.volatile, cwd, disk_restorer).await;
     let result = if file_state.should_emit(replace_conversation, layout.tail.omitted_groups) {
         let after_skills_tokens = meter.compact_messages(&after_skills);
         let available_budget = budget.saturating_sub(after_skills_tokens);
@@ -949,7 +951,13 @@ pub(super) async fn fresh_context_compact_messages_with_skills(
         // while allowing the bounded exploration index itself to survive within `available_budget`.
         let reclaimed_cap = before_tokens.saturating_sub(after_skills_tokens) / 2;
         if let Some(file_msg) = file_state
-            .build(&layout.tail.volatile, file_restorer, ctx.tail.redactor, meter, opts.context_window, available_budget, reclaimed_cap, opts.preview)
+            .build(
+                &layout.tail.volatile,
+                disk_restorer,
+                ctx.tail.redactor,
+                meter,
+                RestoreOptions { context_window: opts.context_window, available_budget, reclaimed_cap, preview: opts.preview },
+            )
             .await
         {
             let mut stable = layout.stable_head;
