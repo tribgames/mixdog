@@ -81,4 +81,75 @@ test('only a loaded lane without rows has no entry to wait for', () => {
   assert.equal(conversationLaneIsEmpty({}), true);
   assert.equal(conversationLaneIsEmpty({ items: [{ id: 'u1' }] }), false);
   assert.equal(conversationLaneIsEmpty({ items: [], streamingTail: { id: 't' } }), false);
+  assert.equal(conversationLaneIsEmpty({ items: [], transcriptPreview: true }), false, 'empty preview waits for live');
+  assert.equal(conversationLaneIsEmpty({ items: [], transcriptHasOlder: true }), false, 'empty window with older history waits for backfill');
+  assert.equal(conversationLaneIsEmpty({ items: [], transcriptHistory: 'older' }), false);
+  assert.equal(conversationLaneIsEmpty({ items: [], transcriptHistory: 'both' }), false);
+  assert.equal(conversationLaneIsEmpty({ items: [], transcriptHistoryBefore: 5 }), false);
+});
+
+test('a populated boot preview parses while hidden and holds reveal until the authoritative live frame lands', async (t) => {
+  const React = (await import('react')).default;
+  const { act } = await import('react');
+  const { installPhonePaneDom } = await import('./test-support/phone-pane-dom.mjs');
+  const pane = await installPhonePaneDom(t, { mobile: false });
+  await (await import('./markdown-body-loader.ts')).preloadMarkdownBody();
+  const doc = pane.dom.window.document;
+  pane.dom.window.mixdogDesktop = {
+    prefetchSession: () => new Promise(() => {}),
+    invokeCapability: async () => ({
+      value: { supported: true, authoritative: true, snapshotKind: 'worktree', patch: '', files: [], agents: [] },
+    }),
+  };
+  t.after(() => {
+    delete pane.dom.window.mixdogDesktop;
+  });
+  const runFrames = () =>
+    act(async () => {
+      for (let round = 0; round < 6 && pane.frames.size; round += 1) {
+        const due = [...pane.frames.values()];
+        pane.frames.clear();
+        for (const cb of due) cb(performance.now());
+      }
+    });
+
+  const sid = 'boot-preview-session';
+  pane.defaultSessionLaneStore.seedPreview(sid, {
+    sessionId: sid,
+    items: [
+      { kind: 'user', id: 'p-u', text: 'preview prompt' },
+      { kind: 'assistant', id: 'p-a', text: 'preview answer' },
+    ],
+  });
+  await act(async () => pane.root.render(React.createElement(pane.PaneConversation, pane.props(sid))));
+  await runFrames();
+  await runFrames();
+  const previewLog = doc.querySelector('.transcript');
+  assert.ok(previewLog?.textContent.includes('preview answer'), 'preview rows mount and pre-parse while hidden');
+  assert.equal(
+    previewLog.style.visibility,
+    'hidden',
+    'populated boot preview stays hidden instead of completing entry before live data arrives'
+  );
+  assert.ok(doc.querySelector('.pane-surface-cover'), 'cover remains up while only preview rows are present');
+
+  await act(async () => {
+    pane.defaultSessionLaneStore.apply({
+      sessionId: sid,
+      frameSource: 'live',
+      snapshot: {
+        sessionId: sid,
+        items: [
+          { kind: 'user', id: 'l-u', text: 'live prompt' },
+          { kind: 'assistant', id: 'l-a', text: 'live authoritative answer' },
+        ],
+      },
+    });
+  });
+  await runFrames();
+  await runFrames();
+  const liveLog = doc.querySelector('.transcript');
+  assert.notEqual(liveLog?.style.visibility, 'hidden', 'reveals once authoritative live frame settles');
+  assert.ok(liveLog?.textContent.includes('live authoritative answer'));
+  assert.equal(doc.querySelector('.pane-surface-cover'), null, 'cover lifts only after authoritative reveal');
 });

@@ -1,13 +1,12 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import { measureDockInset, transcriptDockInset } from './transcript-list-dock-inset';
+import { dockInsetMatches, transcriptDockInset } from './transcript-list-dock-inset';
 import { ceilRowHeight, transcriptThreadInset } from './transcript-list-geometry';
 import { TRANSCRIPT_BOTTOM_SPACER, TRANSCRIPT_RELEARN_ATTRIBUTE } from './transcript-virtual-cache';
 import { transcriptScrollPosition } from './use-transcript-follow';
 
 // The island slot easing its height: a transition or WAAPI animation, which ends by itself.
 const DOCK_SLOT = '.composer-island-slot';
-const DOCKED_VIEWPORT = '.conversation > .transcript-shell > .transcript';
 // A turn's changes read never blocks session reveal (desktop or phone): frame 1 draws from `turndone.changes` or the
 // turn's own records, and a late read never resizes or swaps a visible row.
 const BODY_PENDING = '[data-transcript-pending]:not([data-transcript-pending="read"])';
@@ -87,6 +86,7 @@ export function useTranscriptReveal({
   placed = readerPlaced,
   growing = false,
   asking = notAsking,
+  provisional = false,
 }: {
   identity: string;
   /** Counts the times the timeline was put up to be presented: each is revealed anew. */
@@ -106,6 +106,9 @@ export function useTranscriptReveal({
   /** A read of older rows may still be asked for the rows shown (read at each sample): held like `growing`, sampling
    *  on until it is decided. */
   asking?: () => boolean;
+  /** True while showing a provisional stored preview: rows parse and measure behind the cover,
+   *  and reveal stays held until the authoritative live frame arrives. */
+  provisional?: boolean;
   enabled: boolean;
   draft: boolean;
   /** The phone: reveal in the first frame the rows in view hold their content (no pending body) at the extents
@@ -140,7 +143,7 @@ export function useTranscriptReveal({
       setRevealedVisit(visitKey);
       return undefined;
     }
-    if (!enabled) return undefined;
+    if (!enabled || provisional) return undefined;
     const warm = revealedTimelines.has(identity);
     // A revisit's undecided segments paint into the room the island reserves
     // for them; holding the rows for their reads replayed the pane's cover.
@@ -180,6 +183,7 @@ export function useTranscriptReveal({
       const visibleRowSet = new Set<HTMLElement>();
       const closedEnds: number[] = [];
       const absoluteMode = explicitTotal > 0 && rows[0]?.style.top !== '';
+      let mountedAbovePending = false;
       rows.forEach((row, index) => {
         let start: number;
         let end: number;
@@ -197,7 +201,15 @@ export function useTranscriptReveal({
           const height = ceilRowHeight(rect.height);
           start = rect.width > 0 || rect.height > 0 ? rect.top - spaceBox.top : row.offsetTop;
           end = start + height;
-          if (end <= top || start >= bottom) return;
+          const zeroPending = height === 0 && Boolean(row.querySelector(BODY_PENDING));
+          const aboveViewport = zeroPending ? start < top : end <= top;
+          if (aboveViewport) {
+            if (!row.querySelector(STREAMING) && row.querySelector(BODY_PENDING)) {
+              mountedAbovePending = true;
+            }
+            return;
+          }
+          if (zeroPending ? start > bottom : start >= bottom) return;
           visible++;
           visibleRows.push(row);
           visibleRowSet.add(row);
@@ -206,7 +218,7 @@ export function useTranscriptReveal({
         if (row.querySelector(STREAMING)) return;
         signature.push(Number(row.dataset.index), Math.round(start * 4) / 4, Math.round(end * 4) / 4);
       });
-      const rowsPending = settlingPending(space, visibleRowSet);
+      const rowsPending = mountedAbovePending || settlingPending(space, visibleRowSet);
       const flowLayoutPending = space.getAttribute('data-flow-layout') === 'pending';
       return {
         position,
@@ -238,16 +250,18 @@ export function useTranscriptReveal({
       const space = content.current;
       if (!root || !space) return;
       const measured = measure(root, space);
-      const { position, visible, rowsPending, flowLayoutPending, current } = measured;
+      const { position, visible, absoluteMode, rowsPending, flowLayoutPending, current } = measured;
       if (olderPageOut(position)) {
         previous = '';
         return;
       }
       const chromePending = chromePendingNow();
+      const insetStale = !absoluteMode && !dockInsetMatches(root);
       const pending =
         rowsPending ||
         flowLayoutPending ||
         chromePending ||
+        insetStale ||
         document.fonts?.status === 'loading' ||
         unfilledAsking(position);
       const readerOwnsPosition = hasScrollGesture();
@@ -257,7 +271,7 @@ export function useTranscriptReveal({
         reveal();
         return;
       }
-      if (!chromePending && !flowLayoutPending && (settled || readerOwnsPosition)) {
+      if (!chromePending && !flowLayoutPending && !insetStale && (settled || readerOwnsPosition)) {
         reveal();
         return;
       }
@@ -280,6 +294,7 @@ export function useTranscriptReveal({
       const pending =
         rowsPending ||
         flowLayoutPending ||
+        (!absoluteMode && !dockInsetMatches(root)) ||
         chromePendingNow() ||
         document.fonts?.status === 'loading' ||
         olderPageOut(position) ||
@@ -312,6 +327,7 @@ export function useTranscriptReveal({
     growing,
     hasScrollGesture,
     identity,
+    provisional,
     relayed,
     revealedTimelines,
     revealedVisit,
@@ -335,14 +351,7 @@ function isExact(
     return false;
   }
   if (!absoluteMode) {
-    const shell = root.parentElement;
-    if (shell && root.matches(DOCKED_VIEWPORT)) {
-      const expected = measureDockInset(root, shell);
-      if (expected >= 0 && Math.abs(transcriptDockInset(root) - expected) >= 1) {
-        return false;
-      }
-    }
-    return true;
+    return dockInsetMatches(root);
   }
   return rows.every(
     (row, index) =>

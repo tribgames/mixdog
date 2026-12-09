@@ -1,6 +1,14 @@
 import type { MarkdownAstRoot } from './markdown-ast';
 import { rememberMarkdownAstWeight } from './markdown-ast-weight';
 
+export type MarkdownParsePriority = 'high' | 'normal' | 'low';
+
+const PRIORITY_RANK: Record<MarkdownParsePriority, number> = {
+  high: 0,
+  normal: 1,
+  low: 2,
+};
+
 interface MarkdownWorkerResponse {
   id: number;
   root?: MarkdownAstRoot;
@@ -9,21 +17,28 @@ interface MarkdownWorkerResponse {
 }
 
 interface PendingMarkdownRequest {
+  text: string;
   resolve(root: MarkdownAstRoot): void;
   reject(error: Error): void;
 }
 
+interface QueuedMarkdownRequest extends PendingMarkdownRequest {
+  priority: MarkdownParsePriority;
+}
+
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 
-/** Owns only worker lifetime and delivery; cache/fallback policy stays in the
- * client. Spawns lazily on first parse, terminates after idle inactivity, and
- * respawns cleanly on the next parse. */
+/** Owns only worker lifetime, priority dispatch, and delivery; cache/fallback
+ *  policy stays in the client. Keeps one parse in flight on the worker so
+ *  higher-priority visible rows preempt queued offscreen and prefetch parses. */
 export class MarkdownWorkerHost {
   private worker: Worker | null = null;
   private failure: Error | null = null;
   private sequence = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly pending = new Map<number, PendingMarkdownRequest>();
+  private readonly queued: QueuedMarkdownRequest[] = [];
+  private pumpScheduled = false;
 
   constructor(
     private readonly createWorker: () => Worker = () => {
@@ -46,36 +61,103 @@ export class MarkdownWorkerHost {
     return this.worker !== null;
   }
 
-  parse(text: string): Promise<MarkdownAstRoot> {
+  parse(text: string, priority: MarkdownParsePriority = 'high'): Promise<MarkdownAstRoot> {
     this.clearIdleTimer();
     return new Promise((resolve, reject) => {
-      const worker = this.getWorker();
-      const id = ++this.sequence;
-      this.pending.set(id, { resolve, reject });
-      try {
-        worker.postMessage({ id, text });
-      } catch (error) {
-        this.pending.delete(id);
-        this.armIdleTimer();
-        reject(error instanceof Error ? error : new Error(String(error)));
+      if (this.failure) {
+        reject(this.failure);
+        return;
+      }
+      this.queued.push({ text, priority, resolve, reject });
+      if (priority === 'normal' && this.pending.size === 0) {
+        this.schedulePump();
+      } else {
+        this.pump();
       }
     });
+  }
+
+  /** Raises the priority of a queued request matching `text` (no-op if already in flight). */
+  promote(text: string, priority: MarkdownParsePriority): void {
+    const rank = PRIORITY_RANK[priority];
+    let promoted = false;
+    for (const item of this.queued) {
+      if (item.text === text && PRIORITY_RANK[item.priority] > rank) {
+        item.priority = priority;
+        promoted = true;
+      }
+    }
+    if (promoted && priority === 'high' && this.pending.size === 0) {
+      this.pump();
+    }
   }
 
   /** Updates the idle timeout and re-arms the single idle timer when idle. */
   setIdleTimeoutMs(ms: number): void {
     this.idleTimeoutMs = ms;
-    if (this.worker && this.pending.size === 0) this.armIdleTimer();
+    if (this.worker && this.pending.size === 0 && this.queued.length === 0) this.armIdleTimer();
   }
 
   /** Terminates the worker when no parse is in flight without marking it failed. */
   terminateIdle(): boolean {
-    if (!this.worker || this.pending.size > 0) return false;
+    if (!this.worker || this.pending.size > 0 || this.queued.length > 0) return false;
     this.clearIdleTimer();
     const worker = this.worker;
     this.worker = null;
     worker.terminate();
     return true;
+  }
+
+  private schedulePump(): void {
+    if (this.pumpScheduled) return;
+    this.pumpScheduled = true;
+    queueMicrotask(() => {
+      this.pumpScheduled = false;
+      this.pump();
+    });
+  }
+
+  private nextQueued(): QueuedMarkdownRequest | undefined {
+    const first = this.queued[0];
+    if (!first) return undefined;
+    let bestIndex = 0;
+    let bestRank = PRIORITY_RANK[first.priority];
+    for (let i = 1; i < this.queued.length && bestRank > 0; i += 1) {
+      const candidate = this.queued[i];
+      if (!candidate) continue;
+      const rank = PRIORITY_RANK[candidate.priority];
+      if (rank < bestRank) {
+        bestRank = rank;
+        bestIndex = i;
+      }
+    }
+    return this.queued.splice(bestIndex, 1)[0];
+  }
+
+  private pump(): void {
+    while (this.pending.size === 0 && this.queued.length > 0) {
+      let worker: Worker;
+      try {
+        worker = this.getWorker();
+      } catch (error) {
+        const failure = error instanceof Error ? error : new Error(String(error));
+        for (const item of this.queued.splice(0)) item.reject(failure);
+        return;
+      }
+      const next = this.nextQueued();
+      if (!next) return;
+      const id = ++this.sequence;
+      this.pending.set(id, { text: next.text, resolve: next.resolve, reject: next.reject });
+      try {
+        worker.postMessage({ id, text: next.text });
+      } catch (error) {
+        this.pending.delete(id);
+        next.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+    if (this.pending.size === 0 && this.queued.length === 0) {
+      this.armIdleTimer();
+    }
   }
 
   private clearIdleTimer(): void {
@@ -87,7 +169,7 @@ export class MarkdownWorkerHost {
 
   private armIdleTimer(): void {
     this.clearIdleTimer();
-    if (!this.worker || this.pending.size > 0 || this.idleTimeoutMs <= 0) return;
+    if (!this.worker || this.pending.size > 0 || this.queued.length > 0 || this.idleTimeoutMs <= 0) return;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       this.terminateIdle();
@@ -106,6 +188,7 @@ export class MarkdownWorkerHost {
     worker.terminate();
     for (const request of this.pending.values()) request.reject(error);
     this.pending.clear();
+    for (const item of this.queued.splice(0)) item.reject(error);
   }
 
   private getWorker(): Worker {
@@ -126,13 +209,13 @@ export class MarkdownWorkerHost {
       const request = this.pending.get(id);
       if (!request) return;
       this.pending.delete(id);
-      if (this.pending.size === 0) this.armIdleTimer();
       if (event.data.error || !event.data.root) {
         request.reject(new Error(event.data.error || 'Markdown Worker returned no AST'));
       } else {
         rememberMarkdownAstWeight(event.data.root, event.data.retainedChars);
         request.resolve(event.data.root);
       }
+      this.pump();
     });
     worker.addEventListener('error', (event) => {
       // Suppress the duplicate window error; the client recovers via its

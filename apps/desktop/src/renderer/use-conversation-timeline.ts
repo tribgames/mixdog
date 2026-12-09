@@ -147,6 +147,7 @@ export function useConversationTimeline({
   if (!showTimeline) listMounted.current = '';
   else if (placedRows) listMounted.current = identity;
   const transcriptListShown = showTimeline && !listHeld && listMounted.current === identity;
+  const authoritative = snapshot.transcriptPreview !== true;
   const populated = transcriptListShown && transcriptRows.length > 0;
   const phone = useMobileRemoteSurface();
   const readerPlaced = useCallback(() => pendingReaderPlace(pane, sessionKey) === null, [pane, sessionKey]);
@@ -175,6 +176,8 @@ export function useConversationTimeline({
     identity,
     visit: presentation.visit,
     enabled: populated,
+    // Keep preview rows parsing/measuring while hidden, but let only the authoritative transcript complete the visit.
+    provisional: !authoritative,
     draft: draftMode || sessionKey === 'new-task',
     viewport,
     content,
@@ -188,10 +191,10 @@ export function useConversationTimeline({
     growing: source.transcriptOlderReading,
     asking: fillAsking,
   });
-  // A disabled reveal reads as revealed; only populated rows count as an entry.
+  // A disabled reveal reads as revealed; only authoritative populated rows count as an entry.
   useLayoutEffect(() => {
-    if (transcriptRevealed && populated) onEntryRevealed?.(sessionKey);
-  }, [onEntryRevealed, populated, transcriptRevealed, sessionKey]);
+    if (transcriptRevealed && populated && authoritative) onEntryRevealed?.(sessionKey);
+  }, [authoritative, onEntryRevealed, populated, transcriptRevealed, sessionKey]);
   useLayoutEffect(() => {
     onTranscriptHiddenChange?.(!transcriptRevealed);
     return () => onTranscriptHiddenChange?.(false);

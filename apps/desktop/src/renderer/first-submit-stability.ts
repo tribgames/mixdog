@@ -55,12 +55,30 @@ export function nextConversationOriginSessionId(originSessionId: string, session
   return origin || nextId;
 }
 
-/** A loaded lane with no rows has no transcript to reveal, so its entry has
- *  nothing to wait for (the timeline never reveals an empty list). */
+/** A loaded lane with no rows and no older history awaiting backfill has no
+ *  transcript to reveal, so its entry has nothing to wait for. */
 export function conversationLaneIsEmpty(
-  lane: { items?: readonly unknown[]; streamingTail?: unknown } | null | undefined
+  lane:
+    | {
+        items?: readonly unknown[];
+        streamingTail?: unknown;
+        transcriptPreview?: true;
+        transcriptHasOlder?: boolean;
+        transcriptHistory?: string;
+        transcriptHistoryBefore?: number;
+      }
+    | null
+    | undefined
 ): boolean {
-  if (!lane) return false;
+  if (!lane || lane.transcriptPreview === true) return false;
+  if (
+    lane.transcriptHasOlder === true ||
+    lane.transcriptHistory === 'older' ||
+    lane.transcriptHistory === 'both' ||
+    (typeof lane.transcriptHistoryBefore === 'number' && lane.transcriptHistoryBefore > 0)
+  ) {
+    return false;
+  }
   return !(Array.isArray(lane.items) && lane.items.length > 0) && !lane.streamingTail;
 }
 

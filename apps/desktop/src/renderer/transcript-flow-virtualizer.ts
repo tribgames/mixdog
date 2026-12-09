@@ -313,6 +313,8 @@ export class TranscriptFlowModel {
     surfaceActive = true,
     previous,
     useHysteresis = false,
+    overscanPx,
+    overscanRows,
   }: {
     scrollTop: number;
     scrollInset: number;
@@ -325,6 +327,10 @@ export class TranscriptFlowModel {
     surfaceActive?: boolean;
     previous?: FlowWindow | null;
     useHysteresis?: boolean;
+    /** Optional per-side pixel overscan override (defaults to `viewportHeight`). */
+    overscanPx?: number;
+    /** Optional per-side row overscan override when `viewportHeight <= 0`. */
+    overscanRows?: number;
   }): FlowWindow {
     const n = this.rows.length;
     if (n === 0) return EMPTY_FLOW_WINDOW;
@@ -367,23 +373,28 @@ export class TranscriptFlowModel {
       visibleEnd = this.findRowStartingBefore(viewBottom, visibleStart);
     }
 
+    // Keep the per-side row cap tied to `viewportHeight` so short or collapsed
+    // rows still reach the pixel overscan needed by hysteresis below.
     let start: number;
     let end: number;
+    const maxOverscanRows =
+      viewportHeight > 0 ? Math.ceil(viewportHeight / TRANSCRIPT_MIN_ROW_PX) : TRANSCRIPT_VIRTUAL_OVERSCAN;
     if (viewportHeight > 0) {
-      const most = Math.ceil(viewportHeight / TRANSCRIPT_MIN_ROW_PX);
+      const overscanExtent = overscanPx !== undefined ? Math.max(0, overscanPx) : viewportHeight;
       const firstStart = offsets[visibleStart]!;
       const lastEnd = offsets[visibleEnd + 1]!;
       start = visibleStart;
-      while (start > 0 && visibleStart - start < most && offsets[start]! > firstStart - viewportHeight) {
+      while (start > 0 && visibleStart - start < maxOverscanRows && offsets[start]! > firstStart - overscanExtent) {
         start -= 1;
       }
       end = visibleEnd;
-      while (end < last && end - visibleEnd < most && offsets[end + 1]! < lastEnd + viewportHeight) {
+      while (end < last && end - visibleEnd < maxOverscanRows && offsets[end + 1]! < lastEnd + overscanExtent) {
         end += 1;
       }
     } else {
-      start = Math.max(0, visibleStart - TRANSCRIPT_VIRTUAL_OVERSCAN);
-      end = Math.min(last, visibleEnd + TRANSCRIPT_VIRTUAL_OVERSCAN);
+      const count = overscanRows !== undefined ? Math.max(0, overscanRows) : TRANSCRIPT_VIRTUAL_OVERSCAN;
+      start = Math.max(0, visibleStart - count);
+      end = Math.min(last, visibleEnd + count);
     }
 
     // Keep text selection contiguously mounted in normal flow.
@@ -416,8 +427,10 @@ export class TranscriptFlowModel {
         viewportHeight > 0 ? Math.ceil((viewportHeight * 2.5) / TRANSCRIPT_MIN_ROW_PX) : TRANSCRIPT_VIRTUAL_OVERSCAN * 3;
       const topMargin = offsets[visibleStart]! - offsets[previous.start]!;
       const bottomMargin = offsets[previous.end + 1]! - offsets[visibleEnd + 1]!;
-      const topCovered = previous.start === 0 || topMargin >= minMargin;
-      const bottomCovered = previous.end === last || bottomMargin >= minMargin;
+      const topCovered =
+        previous.start === 0 || topMargin >= minMargin || visibleStart - previous.start >= maxOverscanRows;
+      const bottomCovered =
+        previous.end === last || bottomMargin >= minMargin || previous.end - visibleEnd >= maxOverscanRows;
       const topBounded =
         previous.start >= start || (topMargin <= maxMargin && visibleStart - previous.start <= maxExtraRows);
       const bottomBounded =

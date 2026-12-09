@@ -333,3 +333,60 @@ test('client parses off-main-thread via lazy worker, deduplicates concurrent req
     else delete globalThis.requestIdleCallback;
   }
 });
+
+test('worker priority queue dispatches visible high parses ahead of offscreen normal and prefetch low parses, and supports promote', async () => {
+  const worker = new FakeWorker();
+  const host = new MarkdownWorkerHost(() => worker);
+
+  // Offscreen ('normal') enqueued first in the same commit flush yields to a visible ('high') parse.
+  const offscreenFirst = host.parse('offscreen-1', 'normal');
+  const visibleFirst = host.parse('visible-1', 'high');
+  assert.equal(worker.sent.length, 1, 'keeps one parse in flight on the worker');
+  assert.equal(worker.sent[0].text, 'visible-1', 'visible high parse dispatches before earlier same-flush normal parse');
+
+  // Enqueue low, normal, and another low while visible-1 is in flight, then promote the second low to high.
+  const lowA = host.parse('low-a', 'low');
+  const offscreenSecond = host.parse('offscreen-2', 'normal');
+  const promotedLow = host.parse('low-promoted', 'low');
+  host.promote('low-promoted', 'high');
+
+  worker.reply(0);
+  assert.equal((await visibleFirst).children[0].value, 'visible-1');
+  assert.equal(worker.sent[1].text, 'low-promoted', 'promoted high request preempts queued normal and low requests');
+
+  worker.reply(1);
+  assert.equal((await promotedLow).children[0].value, 'low-promoted');
+  assert.equal(worker.sent[2].text, 'offscreen-1', 'normal FIFO order runs ahead of low');
+
+  worker.reply(2);
+  assert.equal((await offscreenFirst).children[0].value, 'offscreen-1');
+  assert.equal(worker.sent[3].text, 'offscreen-2');
+
+  worker.reply(3);
+  assert.equal((await offscreenSecond).children[0].value, 'offscreen-2');
+  assert.equal(worker.sent[4].text, 'low-a', 'low priority prefetch runs last');
+
+  worker.reply(4);
+  assert.equal((await lowA).children[0].value, 'low-a');
+});
+
+test('worker error rejects both in-flight and queued non-high parses and marks host unavailable', async () => {
+  const worker = new FakeWorker();
+  const host = new MarkdownWorkerHost(() => worker);
+  const first = host.parse('queued-1', 'normal');
+  const second = host.parse('queued-2', 'normal');
+  assert.equal(worker.sent.length, 0, 'normal parses wait one microtask so same-flush high parses can preempt');
+  await Promise.resolve();
+  assert.equal(worker.sent.length, 1, 'dispatches first normal parse after microtask');
+  assert.equal(worker.sent[0].text, 'queued-1');
+
+  const settled = Promise.allSettled([first, second]);
+  worker.emit('error', { message: 'boom', preventDefault() {} });
+  assert.deepEqual(
+    (await settled).map((result) => result.status),
+    ['rejected', 'rejected']
+  );
+  assert.equal(host.available, false);
+  assert.equal(worker.terminated, 1);
+  await assert.rejects(host.parse('after-error', 'high'));
+});

@@ -1216,3 +1216,52 @@ test('width-0 virtual cache entries never replay when a concrete viewport width 
     forgetTranscriptVirtualSnapshot(key);
   }
 });
+
+test('entry overscan over short or collapsed rows stays stable across post-reveal hysteresis without scrolling', async () => {
+  const { TranscriptFlowModel } = await import('./transcript-flow-virtualizer.ts');
+  for (const [label, shortHeight] of [
+    ['8px rows', 8],
+    ['collapsed 0px rows', 0],
+  ]) {
+    const rows = Array.from({ length: 40 }, (_, i) => ({
+      _tag: 'UserMessage',
+      key: `r${i}`,
+      turnKey: `t${i}`,
+      estimate: i < 35 ? shortHeight : 160,
+      item: { kind: 'user', text: `m${i}` },
+    }));
+    const model = new TranscriptFlowModel();
+    model.setRows(rows, (row) => row.estimate);
+    for (const row of rows) model.setMeasuredSize(row.key, row.estimate);
+
+    const vh = 600;
+    const scrollTop = Math.max(0, model.totalExtent(0) - vh);
+    const entryWindow = model.computeWindow({
+      scrollTop,
+      scrollInset: 0,
+      viewportHeight: vh,
+      bottomInset: 0,
+      following: true,
+      selectionPinned: [],
+      activeIndexes: [],
+      overscanPx: Math.min(vh * 0.35, 300),
+      overscanRows: 4,
+    });
+    const postRevealWindow = model.computeWindow({
+      scrollTop,
+      scrollInset: 0,
+      viewportHeight: vh,
+      bottomInset: 0,
+      following: true,
+      selectionPinned: [],
+      activeIndexes: [],
+      previous: entryWindow,
+      useHysteresis: true,
+    });
+    assert.deepEqual(
+      { start: postRevealWindow.start, end: postRevealWindow.end },
+      { start: entryWindow.start, end: entryWindow.end },
+      `${label}: settled entry window must not immediately expand on post-reveal recomputation without a scroll`
+    );
+  }
+});

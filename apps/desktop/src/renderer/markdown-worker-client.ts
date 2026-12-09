@@ -1,7 +1,8 @@
 import type { MarkdownAstRoot } from './markdown-ast';
 import { registerIdleReclaim } from './idle-reclaim';
 import { containsMarkdownMath } from './markdown-math-detect';
-import { DEFAULT_IDLE_TIMEOUT_MS, MarkdownWorkerHost } from './markdown-worker-host';
+import { DEFAULT_IDLE_TIMEOUT_MS, type MarkdownParsePriority, MarkdownWorkerHost } from './markdown-worker-host';
+export type { MarkdownParsePriority };
 import { RendererLruCache } from './renderer-lru-cache';
 import {
   markdownAstCacheChars,
@@ -213,12 +214,17 @@ export function _failMarkdownParsersForTest(fail: boolean): void {
 
 /** `remember: false` is for a live tail: each snapshot is a transient prefix
  *  that would otherwise evict settled history ASTs from the cache. */
-export function parseStreamingMarkdownAst(text: string, remember = true): Promise<MarkdownAstRoot> {
+export function parseStreamingMarkdownAst(
+  text: string,
+  remember = true,
+  priority: MarkdownParsePriority = 'high'
+): Promise<MarkdownAstRoot> {
   const value = String(text ?? '');
   const cached = readCachedStreamingMarkdownAst(value);
   if (cached) return Promise.resolve(cached);
   const pending = inFlight.get(value);
   if (pending) {
+    workerHost.promote(value, priority);
     if (!remember) return pending;
     return pending.then((root) => {
       rememberStreamingMarkdownAst(value, root);
@@ -230,7 +236,7 @@ export function parseStreamingMarkdownAst(text: string, remember = true): Promis
     if (workerHost.available) {
       ensureVisibilityListener();
       syncWorkerIdlePolicy();
-      return workerHost.parse(value).catch(() => parseMarkdownOnRenderer(value));
+      return workerHost.parse(value, priority).catch(() => parseMarkdownOnRenderer(value));
     }
     return parseMarkdownOnRenderer(value);
   };
@@ -280,7 +286,7 @@ function pumpMarkdownPrefetch(): void {
       const text = prefetchQueue.shift() as string;
       if (astCache.peek(text) || inFlight.has(text)) continue;
       prefetchRunning += 1;
-      void parseStreamingMarkdownAst(text)
+      void parseStreamingMarkdownAst(text, true, 'low')
         .catch(() => undefined)
         .finally(() => {
           prefetchRunning = Math.max(0, prefetchRunning - 1);

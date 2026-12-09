@@ -48,6 +48,15 @@ export function measureDockInset(viewport: HTMLElement, shell: HTMLElement): num
   return dockInset(viewport.getBoundingClientRect(), shellBox);
 }
 
+/** Whether `viewport`'s recorded `--transcript-dock-inset` agrees with its
+ *  live dock footprint (or the viewport is not under a dock / has no size yet). */
+export function dockInsetMatches(viewport: HTMLElement): boolean {
+  const shell = viewport.parentElement;
+  if (!shell || !viewport.matches(DOCKED_VIEWPORT)) return true;
+  const expected = measureDockInset(viewport, shell);
+  return expected < 0 || Math.abs(transcriptDockInset(viewport) - expected) < 1;
+}
+
 /** Keeps the tail above the composer dock directly by observing `.composer-region`
  *  (and the shell/viewport for keyboard overhang) in a single ResizeObserver. */
 export function useDockInset({

@@ -19,7 +19,8 @@ import {
   flowMountedWindowsEqual,
   TranscriptFlowModel,
 } from './transcript-flow-virtualizer';
-import { useDockInset } from './transcript-list-dock-inset';
+import { dockInsetMatches, useDockInset } from './transcript-list-dock-inset';
+import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './MarkdownResponse';
 import { transcriptRowVariant, useTranscriptRowEstimates } from './transcript-list-estimates';
 import {
   ceilRowHeight,
@@ -99,6 +100,11 @@ interface LiveAnchor {
 const AT_BOTTOM_EPSILON = 2;
 const HELD_SHRINK_WINDOW_MS = 350;
 const BODY_PENDING = '[data-transcript-pending]:not([data-transcript-pending="read"])';
+// Must stay above computeWindow's hysteresis floor (`Math.min(vh * 0.25, 240)`) so the
+// first post-reveal resize/update does not immediately widen the window and jump scrollTop.
+const INITIAL_ENTRY_OVERSCAN_ROWS = 4;
+const INITIAL_ENTRY_OVERSCAN_MAX_PX = 300;
+const INITIAL_ENTRY_OVERSCAN_RATIO = 0.35;
 const INNER_ANCHOR_BLOCKS =
   'h1, h2, h3, h4, h5, h6, p, pre, li, blockquote, table, hr, .tool-activity-item, .reasoning-block';
 
@@ -361,35 +367,61 @@ export function TranscriptList({
         ready = true;
       } else if (win.start >= 0 && flowMountedWindowsEqual(win, requestedWindowRef.current)) {
         const range = visibleRangeRef.current;
-        const visStart = Math.max(win.start, range.start >= 0 ? range.start : win.visibleStart >= 0 ? win.visibleStart : win.start);
+        const visStart = Math.max(
+          win.start,
+          range.start >= 0 ? range.start : win.visibleStart >= 0 ? win.visibleStart : win.start
+        );
         const visEnd = Math.min(
           win.end,
           range.end >= 0 ? range.end : win.visibleEnd >= 0 ? win.visibleEnd : win.end,
           currentRows.length - 1
         );
-        let visibleMeasured = visStart <= visEnd;
-        for (let i = visStart; i <= visEnd; i += 1) {
+        const entering = element.style.visibility === 'hidden';
+        const viewRect = element.getBoundingClientRect();
+        const hasViewBox = viewRect.height > 0;
+        let checkStart = entering ? win.start : visStart;
+        let checkEnd = visEnd;
+        if (hasViewBox) {
+          for (let i = win.start; i <= win.end && i < currentRows.length; i += 1) {
+            const row = currentRows[i];
+            const el = row ? rowElementsRef.current.get(row.key) : undefined;
+            if (!el?.isConnected) continue;
+            const rect = el.getBoundingClientRect();
+            const intersects =
+              rect.height === 0
+                ? rect.top >= viewRect.top - 1 && rect.top <= viewRect.bottom + 1
+                : rect.bottom > viewRect.top && rect.top < viewRect.bottom;
+            if (intersects) {
+              if (!entering && i < checkStart) checkStart = i;
+              if (i > checkEnd) checkEnd = i;
+            }
+          }
+        }
+        let rowsSettled = checkStart <= checkEnd;
+        for (let i = checkStart; i <= checkEnd; i += 1) {
           const row = currentRows[i];
           const el = row ? rowElementsRef.current.get(row.key) : undefined;
           if (!el?.isConnected) {
-            visibleMeasured = false;
+            rowsSettled = false;
             break;
           }
           const streaming = Boolean(el.querySelector('.message.streaming'));
           if (!streaming && el.querySelector(BODY_PENDING)) {
-            visibleMeasured = false;
+            rowsSettled = false;
             break;
           }
           if (!streaming && !exactRowHeightsRef.current.has(row.key) && !model.hasMeasured(row.key)) {
             const rect = el.getBoundingClientRect();
             if (rect.width > 0 || rect.height > 0) {
-              visibleMeasured = false;
+              rowsSettled = false;
               break;
             }
           }
         }
-        if (visibleMeasured) {
-          if (followingRef.current && !heldEndRef.current) {
+        if (rowsSettled) {
+          if (!dockInsetMatches(element)) {
+            ready = false;
+          } else if (followingRef.current && !heldEndRef.current) {
             const maxTop = Math.max(0, element.scrollHeight - element.clientHeight);
             ready = !endPinRafRef.current && maxTop - element.scrollTop <= 1.5;
           } else {
@@ -885,6 +917,7 @@ export function TranscriptList({
             : pendingPlace.top;
         scrollTop = Math.max(0, start - topOffset);
       }
+      const entering = !laidOutRef.current || element?.style.visibility === 'hidden';
       return model.computeWindow({
         scrollTop,
         scrollInset: laidOutRef.current ? readScrollInset() : scrollInsetRef.current,
@@ -897,6 +930,12 @@ export function TranscriptList({
         surfaceActive: shownRef.current,
         previous: prevWin,
         useHysteresis,
+        ...(entering
+          ? {
+              overscanPx: vh > 0 ? Math.min(vh * INITIAL_ENTRY_OVERSCAN_RATIO, INITIAL_ENTRY_OVERSCAN_MAX_PX) : undefined,
+              overscanRows: INITIAL_ENTRY_OVERSCAN_ROWS,
+            }
+          : undefined),
       });
     },
     [activeIndexesRef, deviation, model, pendingPlace, readScrollInset, selectionPinnedIndexes, viewport]
@@ -941,6 +980,22 @@ export function TranscriptList({
       } else if (visChanged) {
         visibleRangeRef.current = { start: next.visibleStart, end: next.visibleEnd };
         syncOffscreenAttributes(windowRef.current, next.visibleStart, next.visibleEnd);
+        const currentRows = rowsRef.current;
+        let hasPendingVisible = false;
+        if (next.visibleStart >= 0) {
+          for (let i = next.visibleStart; i <= next.visibleEnd && i < currentRows.length; i += 1) {
+            const row = currentRows[i];
+            const el = row ? rowElementsRef.current.get(row.key) : undefined;
+            if (el?.isConnected && el.querySelector(BODY_PENDING)) {
+              hasPendingVisible = true;
+              break;
+            }
+          }
+        }
+        if (hasPendingVisible) {
+          requestedWindowRef.current = next;
+          setWindowState(next);
+        }
       }
     },
     [computeNextWindow, markFlowLayoutPending, syncOffscreenAttributes]
@@ -1083,9 +1138,9 @@ export function TranscriptList({
   // Single-pass width sync (also invoked synchronously by `syncTranscriptWidths`).
   const syncWidth = useCallback(
     (options?: { dockInset?: boolean }) => {
-      if (options?.dockInset) syncDockInset();
       const element = viewport.current;
       if (!element?.isConnected || !shownRef.current) return;
+      if (options?.dockInset) syncDockInset();
       const viewRect = element.getBoundingClientRect();
       const viewHeight = viewRect.height || element.clientHeight;
       const layoutWidth = element.clientWidth || viewRect.width;
@@ -1770,6 +1825,7 @@ export function TranscriptList({
   const topSpacerHeight = model.topSpacerHeight(renderWindow.start);
   const bottomSpacerHeight = model.bottomSpacerHeight(renderWindow.end, bottomInset.current);
 
+  const enteringRender = !laidOutRef.current || viewport.current?.style.visibility === 'hidden';
   return (
     <div className="transcript-virtual-space" ref={bindSpacer}>
       <div
@@ -1778,18 +1834,25 @@ export function TranscriptList({
         style={{ height: `${topSpacerHeight}px` }}
         aria-hidden="true"
       />
-      {mountedRows.map(({ index, pinnedOutside }) =>
-        renderFlowRow(
+      {mountedRows.map(({ index, pinnedOutside }) => {
+        const isOffscreen =
+          pinnedOutside ||
+          (renderWindow.visibleStart >= 0 && (index < renderWindow.visibleStart || index > renderWindow.visibleEnd));
+        const parseMode: MarkdownParseOffscreenMode =
+          isOffscreen && enteringRender && !pinnedOutside && renderWindow.visibleStart >= 0 && index < renderWindow.visibleStart
+            ? 'blocking'
+            : isOffscreen;
+        return renderFlowRow(
           index,
           rows,
           bindRowElement,
           rowNodes,
-          pinnedOutside ||
-            (renderWindow.visibleStart >= 0 && (index < renderWindow.visibleStart || index > renderWindow.visibleEnd)),
+          isOffscreen,
+          parseMode,
           pinnedOutside,
           waiting
-        )
-      )}
+        );
+      })}
       <div
         className="transcript-virtual-spacer-bottom"
         ref={bottomSpacerRef}
@@ -1909,6 +1972,7 @@ function renderFlowRow(
   bindRowElement: (key: unknown) => (node: HTMLDivElement | null) => void,
   rowNodes: TranscriptRowNodes,
   offscreen: boolean,
+  parseMode: MarkdownParseOffscreenMode,
   pinnedOutside: boolean,
   waiting: ReadonlySet<string>
 ) {
@@ -1943,11 +2007,13 @@ function renderFlowRow(
         data-blank={blank ? 'true' : undefined}
         data-variant={variant || undefined}
       >
-        {row._tag === 'Thinking' ? (
-          <BandDividerContext.Provider value={dividerAbove}>{node}</BandDividerContext.Provider>
-        ) : (
-          node
-        )}
+        <MarkdownParseOffscreenContext.Provider value={parseMode}>
+          {row._tag === 'Thinking' ? (
+            <BandDividerContext.Provider value={dividerAbove}>{node}</BandDividerContext.Provider>
+          ) : (
+            node
+          )}
+        </MarkdownParseOffscreenContext.Provider>
       </div>
     </div>
   );

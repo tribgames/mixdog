@@ -12,7 +12,7 @@ import {
   terminateIdleMarkdownWorker,
 } from './markdown-worker-client';
 import { _runIdleReclaimForTest } from './idle-reclaim';
-import { MarkdownResponse } from './MarkdownResponse';
+import { MarkdownParseOffscreenContext, MarkdownResponse } from './MarkdownResponse';
 import { MarkdownSessionContext } from './MarkdownLink';
 import { TranscriptRow } from './transcript-row';
 
@@ -41,6 +41,12 @@ function installFakeMarkdownWorker(t) {
     },
   });
   t.after(() => {
+    while (activeWorker) {
+      const pending = sent.find((item) => !item.replied);
+      if (!pending) break;
+      pending.replied = true;
+      activeWorker.reply(pending);
+    }
     terminateIdleMarkdownWorker();
     if (original) Object.defineProperty(globalThis, 'Worker', original);
     else delete globalThis.Worker;
@@ -483,4 +489,103 @@ test('a top-level raw-HTML block keeps its unit key from a tail parse to the who
   const tail = htmlKey(unitsOf(parseMarkdownToHast(source.slice(start)), start, start, source.length));
   assert.equal(whole, `text@${start}`);
   assert.equal(tail, whole, 'the settled parse finds the live unit by its key');
+});
+
+test('offscreen MarkdownResponse rows preserve the main-thread sync parse budget for visible rows mounted after them', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root' });
+  const worker = installFakeMarkdownWorker(t);
+  await preloadSyncMarkdownParser();
+  const offscreenText = Array.from({ length: 4 }, (_, i) => `**offscreen-${i}** ${'a'.repeat(3500)}`);
+  const visibleText = '**visible-tail-row** rendered synchronously';
+
+  await act(async () => {
+    root.render(
+      React.createElement(
+        'div',
+        null,
+        ...offscreenText.map((text, index) =>
+          React.createElement(
+            MarkdownParseOffscreenContext.Provider,
+            { key: `off-${index}`, value: true },
+            React.createElement('div', { 'data-role': 'offscreen' }, React.createElement(MarkdownResponse, { text, streaming: false }))
+          )
+        ),
+        React.createElement(
+          MarkdownParseOffscreenContext.Provider,
+          { value: false },
+          React.createElement('div', { 'data-role': 'visible' }, React.createElement(MarkdownResponse, { text: visibleText, streaming: false }))
+        )
+      )
+    );
+  });
+
+  const visibleNode = document.querySelector('[data-role="visible"]');
+  assert.equal(
+    visibleNode.querySelector('[data-transcript-pending]'),
+    null,
+    'visible row parses synchronously instead of falling behind offscreen rows'
+  );
+  assert.equal(visibleNode.querySelector('strong')?.textContent, 'visible-tail-row');
+  assert.equal(
+    document.querySelectorAll('[data-role="offscreen"] [data-transcript-pending]').length,
+    offscreenText.length,
+    'uncached offscreen rows defer to the worker instead of spending sync parse budget'
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  assert.equal(worker.sent.length, 1, 'offscreen rows serialize on the worker one at a time');
+  while (worker.sent.some((message) => !message.replied)) {
+    await worker.flushNext();
+  }
+  assert.equal(
+    document.querySelectorAll('[data-role="offscreen"] [data-transcript-pending]').length,
+    0,
+    'all offscreen rows finish resolving through the worker queue'
+  );
+  await act(async () => root.render(null));
+});
+
+test('blocking offscreen rows keep sync parse budget for visible rows but run at high worker priority ahead of normal offscreen work', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root' });
+  const worker = installFakeMarkdownWorker(t);
+  await preloadSyncMarkdownParser();
+  const blockingText = `**blocking-above** ${'b'.repeat(SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS + 64)}`;
+  const visibleLongText = `**visible-long** ${'v'.repeat(SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS + 64)}`;
+  const normalOffscreenText = `**normal-below** ${'n'.repeat(SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS + 64)}`;
+
+  await act(async () => {
+    root.render(
+      React.createElement(
+        'div',
+        null,
+        React.createElement(
+          MarkdownParseOffscreenContext.Provider,
+          { value: 'blocking' },
+          React.createElement('div', { 'data-role': 'blocking' }, React.createElement(MarkdownResponse, { text: blockingText, streaming: false }))
+        ),
+        React.createElement(
+          MarkdownParseOffscreenContext.Provider,
+          { value: true },
+          React.createElement('div', { 'data-role': 'normal' }, React.createElement(MarkdownResponse, { text: normalOffscreenText, streaming: false }))
+        ),
+        React.createElement(
+          MarkdownParseOffscreenContext.Provider,
+          { value: false },
+          React.createElement('div', { 'data-role': 'visible' }, React.createElement(MarkdownResponse, { text: visibleLongText, streaming: false }))
+        )
+      )
+    );
+  });
+
+  // Visible row dispatched first synchronously; blocking row queues at 'high' ahead of 'normal'.
+  assert.equal(worker.sent.length, 1);
+  assert.equal(worker.sent[0].text, visibleLongText, 'visible row starts first on the worker');
+  await worker.flushNext();
+  assert.equal(worker.sent[1]?.text, blockingText, 'reveal-blocking above-viewport row runs ahead of normal offscreen row');
+  await worker.flushNext();
+  assert.equal(worker.sent[2]?.text, normalOffscreenText, 'normal offscreen row runs after high-priority work');
+  await worker.flushNext();
+  assert.equal(document.querySelectorAll('[data-transcript-pending]').length, 0);
+  await act(async () => root.render(null));
 });

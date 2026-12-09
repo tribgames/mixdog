@@ -19,6 +19,7 @@ function mount(
     pinned = false,
     rowHeight: initialRowHeight = 100,
     dpr = 1,
+    hasScrollGesture: initialHasScrollGesture = () => false,
   } = {}
 ) {
   let now = 0;
@@ -51,7 +52,7 @@ function mount(
   const row = document.querySelector('[data-index="0"]');
   let rowHeight = initialRowHeight;
   row.getBoundingClientRect = () => ({ height: rowHeight, top: 0, bottom: rowHeight, width: 600 });
-  const hasScrollGesture = () => false;
+  const hasScrollGesture = initialHasScrollGesture;
   let revealed = false;
   let identity = 'entry';
   let visit = 0;
@@ -647,4 +648,168 @@ test('a cold normal-flow desktop entry waits for rAF stability while a warm revi
   entry.visit('flow-cold-entry');
   await act(async () => {});
   assert.equal(entry.revealed(), true, 'warm normal-flow revisit reveals in its commit microtask');
+});
+
+test('a normal-flow docked transcript holds reveal while --transcript-dock-inset disagrees with .composer-region height', async (t) => {
+  const entry = mount(t, { contentHeight: 0, scrollHeight: 100 });
+  entry.ready();
+  const viewport = document.getElementById('viewport');
+  const content = document.getElementById('content');
+  const row = document.querySelector('[data-index="0"]');
+  content.style.height = '';
+  row.style.top = '';
+  content.setAttribute('data-flow-layout', 'ready');
+
+  const conversation = document.createElement('div');
+  conversation.className = 'conversation';
+  conversation.getBoundingClientRect = () => ({ top: 0, left: 0, right: 600, bottom: 500, width: 600, height: 500 });
+  const shell = document.createElement('div');
+  shell.className = 'transcript-shell';
+  const dock = document.createElement('div');
+  dock.className = 'composer-region';
+  dock.getBoundingClientRect = () => ({ top: 444, left: 0, right: 600, bottom: 500, width: 600, height: 56 });
+  viewport.className = 'transcript';
+  viewport.getBoundingClientRect = () => ({ top: 0, left: 0, right: 600, bottom: 500, width: 600, height: 500 });
+  const parent = viewport.parentElement;
+  shell.append(viewport);
+  conversation.append(shell, dock);
+  parent.append(conversation);
+
+  // Stale pre-collapse inset (102px) while actual composer-region is already 56px.
+  viewport.style.setProperty('--transcript-dock-inset', '102px');
+  entry.visit('flow-stale-inset');
+  await act(async () => {});
+  entry.tick(16);
+  entry.tick(32);
+  assert.equal(entry.revealed(), false, 'must not reveal while dock inset is stale relative to composer height');
+
+  viewport.style.setProperty('--transcript-dock-inset', '56px');
+  entry.tick(48);
+  entry.tick(64);
+  assert.equal(entry.revealed(), true, 'reveals once dock inset matches the live composer-region height');
+});
+
+test('a warm normal-flow return holds reveal on stale dock inset even with a recent scroll gesture until useDockInset syncs', async (t) => {
+  const { useDockInset } = await import('./transcript-list-dock-inset');
+  const { createRoot } = await import('react-dom/client');
+  let gestured = false;
+  const entry = mount(t, { contentHeight: 0, scrollHeight: 100, hasScrollGesture: () => gestured });
+  entry.ready();
+  const viewport = document.getElementById('viewport');
+  const content = document.getElementById('content');
+  const row = document.querySelector('[data-index="0"]');
+  content.style.height = '';
+  row.style.top = '';
+  content.setAttribute('data-flow-layout', 'ready');
+
+  let dockHeight = 102;
+  const conversation = document.createElement('div');
+  conversation.className = 'conversation';
+  conversation.getBoundingClientRect = () => ({ top: 0, left: 0, right: 600, bottom: 500, width: 600, height: 500 });
+  const shell = document.createElement('div');
+  shell.className = 'transcript-shell';
+  const dock = document.createElement('div');
+  dock.className = 'composer-region';
+  dock.getBoundingClientRect = () => ({
+    top: 500 - dockHeight,
+    left: 0,
+    right: 600,
+    bottom: 500,
+    width: 600,
+    height: dockHeight,
+  });
+  viewport.className = 'transcript';
+  viewport.getBoundingClientRect = () => ({ top: 0, left: 0, right: 600, bottom: 500, width: 600, height: 500 });
+  const parent = viewport.parentElement;
+  shell.append(viewport);
+  conversation.append(shell, dock);
+  parent.append(conversation);
+
+  let syncDock = () => false;
+  const bottomInsetRef = { current: 0 };
+  function DockWriter() {
+    syncDock = useDockInset({
+      viewport: { current: viewport },
+      spacer: { current: content },
+      bottomInset: bottomInsetRef,
+      onChange() {},
+    });
+    return null;
+  }
+  const writerHost = document.createElement('div');
+  document.body.append(writerHost);
+  const writerRoot = createRoot(writerHost);
+  try {
+    await act(async () => writerRoot.render(React.createElement(DockWriter)));
+    assert.equal(viewport.style.getPropertyValue('--transcript-dock-inset'), '102px');
+
+    // First visit settles at 102px.
+    entry.visit('flow-gesture-warm');
+    await act(async () => {});
+    entry.tick(16);
+    assert.equal(entry.revealed(), true);
+
+    // Switch away, dock collapses to 56px while off-screen, then warm return with a recent scroll gesture.
+    entry.visit('flow-other-gesture');
+    await act(async () => {});
+    dockHeight = 56;
+    gestured = true;
+    entry.visit('flow-gesture-warm');
+    await act(async () => {});
+    entry.tick(32);
+    entry.tick(48);
+    assert.equal(
+      entry.revealed(),
+      false,
+      'scroll gesture shortcut must not bypass stale dock inset before useDockInset writes the new height'
+    );
+
+    // Real dock writer updates the CSS custom property and releases the reveal.
+    assert.equal(syncDock(), true);
+    assert.equal(viewport.style.getPropertyValue('--transcript-dock-inset'), '56px');
+    entry.tick(64);
+    assert.equal(entry.revealed(), true, 'real useDockInset sync releases the reveal on the next frame');
+  } finally {
+    await act(async () => writerRoot.unmount());
+    writerHost.remove();
+  }
+});
+
+test('a normal-flow cold entry holds reveal while a mounted row above the viewport still has a pending body', async (t) => {
+  const entry = mount(t, { contentHeight: 0, scrollHeight: 400 });
+  entry.ready();
+  const viewport = document.getElementById('viewport');
+  const content = document.getElementById('content');
+  const visibleRow = document.querySelector('[data-index="0"]');
+  content.style.height = '';
+  visibleRow.style.top = '';
+  content.setAttribute('data-flow-layout', 'ready');
+
+  viewport.scrollTop = 200;
+  content.getBoundingClientRect = () => ({ top: -200, left: 0, right: 600, bottom: 200, width: 600, height: 400 });
+  visibleRow.getBoundingClientRect = () => ({ top: 0, left: 0, right: 600, bottom: 100, width: 600, height: 100 });
+
+  const aboveRow = document.createElement('div');
+  aboveRow.className = 'transcript-virtual-row';
+  aboveRow.dataset.index = '-1';
+  aboveRow.getBoundingClientRect = () => ({ top: -120, left: 0, right: 600, bottom: -120, width: 600, height: 0 });
+  const marker = pendingMarker();
+  aboveRow.append(marker);
+  content.prepend(aboveRow);
+
+  entry.visit('flow-above-pending');
+  await act(async () => {});
+  entry.tick(16);
+  entry.tick(32);
+  assert.equal(
+    entry.revealed(),
+    false,
+    'must not reveal normal-flow entry while a mounted above-viewport row is still pending'
+  );
+
+  marker.remove();
+  aboveRow.getBoundingClientRect = () => ({ top: -120, left: 0, right: 600, bottom: -20, width: 600, height: 100 });
+  entry.tick(48);
+  entry.tick(64);
+  assert.equal(entry.revealed(), true, 'reveals once the mounted above-viewport row settles');
 });
