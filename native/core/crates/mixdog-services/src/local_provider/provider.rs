@@ -1027,6 +1027,9 @@ impl LocalProvider {
     }
 
     fn acquire_runtime_switch_guard(&self) -> Result<IdleSwitchGuard, RuntimeUpdateError> {
+        if self.server.is_starting() {
+            return Err(RuntimeUpdateError::busy("Local Provider is currently starting a model server."));
+        }
         let Some(guard) = self.queue.try_acquire_idle() else {
             return Err(RuntimeUpdateError::busy("A local model request is currently in progress. Wait for it to finish before switching runtimes."));
         };

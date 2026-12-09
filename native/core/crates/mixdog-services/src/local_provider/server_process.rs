@@ -421,6 +421,7 @@ impl ServerProcess {
             };
             let result = if lane.is_some() { server.start(spec, token).await } else { Err("aborted".into()) };
             server.pending.lock().unwrap().1.retain(|(id, _)| *id != ticket);
+            server.signal.notify();
             result
         })
         .await;
@@ -931,5 +932,21 @@ mod tests {
         let (stops, took, outcome) = stop_ignoring(usize::MAX).await;
         assert_eq!(stops, vec![("SIGTERM".to_owned(), 0), ("SIGKILL".to_owned(), 1000)]);
         assert_eq!((took, outcome.unwrap_err()), (2000, "[local-provider] llama-server did not exit after termination".to_owned()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ensure_notifies_signal_when_pending_start_clears() {
+        let signal = ChangeSignal::default();
+        let launcher = Arc::new(FakeLauncher::default());
+        let health = Arc::new(FakeHealth(AtomicBool::new(true)));
+        let timing = Timing { start_timeout: Duration::from_secs(5), stop_timeout: Duration::from_secs(1), poll: Duration::from_millis(10) };
+        let s = Arc::new(ServerProcess::new(launcher, health, timing, Arc::new(|_| {})).with_signal(signal.clone()));
+        let ready = Arc::new(AtomicUsize::new(0));
+        s.ensure(spec("k1", ready.clone()), None).await.unwrap();
+        assert!(!s.is_starting());
+        let ticks = signal.subscribe();
+        s.ensure(spec("k1", ready), None).await.unwrap();
+        assert!(!s.is_starting());
+        assert!(ticks.has_changed().unwrap(), "clearing a pending ensure notifies waiters");
     }
 }

@@ -72,7 +72,15 @@ pub struct RequestQueue(Arc<Inner>);
 
 /// Holds the queue's exclusive lane while switching or reverting the runtime binary.
 pub struct IdleSwitchGuard {
-    _permit: tokio::sync::OwnedSemaphorePermit,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    signal: ChangeSignal,
+}
+
+impl Drop for IdleSwitchGuard {
+    fn drop(&mut self) {
+        self.permit.take();
+        self.signal.notify();
+    }
 }
 
 struct RequestGuard<'a> {
@@ -82,12 +90,14 @@ struct RequestGuard<'a> {
 
 impl Drop for RequestGuard<'_> {
     fn drop(&mut self) {
-        let mut state = self.queue.0.state.lock().unwrap();
-        if let Some(index) = state.requests.iter().position(|r| r.id == self.id) {
-            let request = state.requests.remove(index);
-            state.active -= if request.started { 1 } else { 0 };
+        {
+            let mut state = self.queue.0.state.lock().unwrap();
+            if let Some(index) = state.requests.iter().position(|r| r.id == self.id) {
+                let request = state.requests.remove(index);
+                state.active -= if request.started { 1 } else { 0 };
+            }
+            self.queue.schedule_idle(&mut state);
         }
-        self.queue.schedule_idle(&mut state);
         self.queue.0.signal.notify();
     }
 }
@@ -96,8 +106,10 @@ struct StopGuard(RequestQueue);
 
 impl Drop for StopGuard {
     fn drop(&mut self) {
-        let mut state = self.0.0.state.lock().unwrap();
-        state.stopping = false;
+        {
+            let mut state = self.0.0.state.lock().unwrap();
+            state.stopping = false;
+        }
         self.0.0.signal.notify();
     }
 }
@@ -253,6 +265,17 @@ mod tests {
         mixdog_rt::time::sleep(Duration::from_secs(40)).await;
         assert_eq!(counter.0.load(Ordering::SeqCst), 1);
     }
+
+    #[test]
+    fn dropping_idle_switch_guard_releases_lane_and_notifies_waiters() {
+        let (q, _) = queue(0, None);
+        let guard = q.try_acquire_idle().expect("idle queue grants guard");
+        assert!(q.try_acquire_idle().is_none(), "lane stays exclusive while guard is held");
+        let ticks = q.0.signal.subscribe();
+        drop(guard);
+        assert!(ticks.has_changed().unwrap(), "dropping IdleSwitchGuard notifies waiters");
+        assert!(q.try_acquire_idle().is_some(), "lane is available immediately when the tick fires");
+    }
 }
 
 impl RequestQueue {
@@ -297,9 +320,10 @@ impl RequestQueue {
                     return;
                 }
             }
-            let _lane = this.0.serial.acquire().await;
+            let lane = this.0.serial.acquire().await;
             let outcome = this.0.unloader.unload().await;
             this.0.state.lock().unwrap().last_unload_error = outcome.err();
+            drop(lane);
             this.0.signal.notify();
         }));
     }
@@ -350,8 +374,8 @@ impl RequestQueue {
         self.0.signal.notify();
         let out = operation(token).await;
         leaving.disarm();
-        drop(request);
         drop(lane);
+        drop(request);
         Ok(out)
     }
 
@@ -372,10 +396,11 @@ impl RequestQueue {
         // A caller can drop its wait, but admitting new requests before unload finishes races the old child.
         let done = tokio::spawn(async move {
             let outcome = this.0.unloader.unload().await;
-            let _lane = this.0.serial.acquire().await;
+            let lane = this.0.serial.acquire().await;
             if let Err(message) = outcome {
                 this.0.state.lock().unwrap().last_unload_error = Some(message);
             }
+            drop(lane);
             drop(stopping);
         })
         .await;
@@ -394,7 +419,7 @@ impl RequestQueue {
         }
         let permit = self.0.serial.clone().try_acquire_owned().ok()?;
         Self::clear_idle(&mut state);
-        Some(IdleSwitchGuard { _permit: permit })
+        Some(IdleSwitchGuard { permit: Some(permit), signal: self.0.signal.clone() })
     }
 
     pub fn configure(&self, seconds: u64) {
