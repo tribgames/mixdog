@@ -23,7 +23,6 @@ This release adds Goal revision in chat, steadies transcript scrolling, and fixe
 - Changed the agent to answer a message you send mid-task before it goes back to waiting on background work.
 - Changed compaction to keep an index of recently explored files and searches along with fresh excerpts of active files so agents retain context after compacting.
 - Changed automatic compaction to pause with a notice and ask the agent to wrap up when it runs too many times in one turn or stops freeing context space.
-- Changed sub-agents to have a default per-turn tool-call limit, and applied turn limits consistently across built-in and ACP sessions.
 
 ### Bug fixes
 

@@ -883,8 +883,8 @@ async fn serve_with_refusal(
     let mut prompt_permit = context.prompt_permit.take();
     let end = loop {
         let reports = session.reported_context_reports();
-        let compaction = (!compaction_failed && !context.compaction_guard.is_exhausted())
-            .then(|| mid_turn_compaction_for(&conversation, after_rollover, &left_behind));
+        let compaction =
+            (!compaction_failed && !context.compaction_guard.is_exhausted()).then(|| mid_turn_compaction_for(&conversation, after_rollover, &left_behind));
         let mut segment_context = clone_turn_context(&context, record.take(), compaction);
         segment_context.defer_final = Some(defer_slot.clone());
         segment_context.defer_cut_short_notice = true;

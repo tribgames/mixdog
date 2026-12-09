@@ -1486,13 +1486,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
             initial_outgoing_input = append_text_to_input(&initial_outgoing_input, &extra);
         }
     }
-    let limits = super::super::settings::resolve_turn_limits(
-        limits,
-        &header,
-        false,
-        super::super::compaction_world::is_agent_owner(&header),
-        clock.now_ms(),
-    );
+    let limits = super::super::settings::resolve_turn_limits(limits, &header, false, clock.now_ms());
     let fallback_vision: Arc<dyn ModelVision> = match vision {
         Some(inner) => Arc::new(BoundVision {
             inner,

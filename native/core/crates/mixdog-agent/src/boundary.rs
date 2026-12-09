@@ -956,11 +956,7 @@ impl Run {
 
     async fn wrap_up_compaction_exhausted(&mut self) -> Result<(), AgentError> {
         if let Some(reason) = self.compaction_guard.take_exhaustion_notice() {
-            self.emit(RunEvent::Stage(Stage::CodedNotice {
-                message: reason.user_message(),
-                tone: crate::env::Tone::Warn,
-                notice: reason.notice_payload(),
-            }));
+            self.emit(RunEvent::Stage(Stage::CodedNotice { message: reason.user_message(), tone: crate::env::Tone::Warn, notice: reason.notice_payload() }));
         }
         if !self.turn_limit_noticed {
             self.turn_limit_noticed = true;

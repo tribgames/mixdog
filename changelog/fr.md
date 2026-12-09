@@ -23,7 +23,6 @@ Cette version ajoute la révision de Goal dans la discussion, stabilise le défi
 - Modification de l'agent afin qu'il réponde à un message envoyé en cours de tâche avant de retourner attendre les tâches en arrière-plan.
 - Modification du compactage pour conserver un index des fichiers et recherches récemment explorés ainsi que des extraits à jour des fichiers actifs, afin que les agents gardent le contexte après le compactage.
 - Modification du compactage automatique pour se mettre en pause avec un avis et demander à l'agent de conclure lorsqu'il se déclenche trop de fois au cours d'un même tour ou ne libère plus d'espace de contexte.
-- Modification des sous-agents pour leur appliquer une limite par défaut d'appels d'outils par tour, et application cohérente des limites de tour aux sessions intégrées et ACP.
 
 ### Corrections de bugs
 

@@ -29,29 +29,19 @@ fn explicit_header_limits(header: &Header) -> Option<TurnLimits> {
     let max_tool_calls = obj.and_then(|o| o.get("maxToolCalls")).or_else(|| header.get("maxToolCalls")).and_then(Value::as_u64).filter(|n| *n > 0);
     let max_tool_rounds = obj.and_then(|o| o.get("maxToolRounds")).or_else(|| header.get("maxToolRounds")).and_then(Value::as_u64).filter(|n| *n > 0);
     let wrap_up_at_ms = obj.and_then(|o| o.get("wrapUpAtMs")).or_else(|| header.get("wrapUpAtMs")).and_then(Value::as_i64);
-    (max_tool_calls.is_some() || max_tool_rounds.is_some() || wrap_up_at_ms.is_some())
-        .then_some(TurnLimits { max_tool_calls, wrap_up_at_ms, max_tool_rounds })
+    (max_tool_calls.is_some() || max_tool_rounds.is_some() || wrap_up_at_ms.is_some()).then_some(TurnLimits { max_tool_calls, wrap_up_at_ms, max_tool_rounds })
 }
 
 /// Single `TurnLimits` resolver shared by native (`merge_settings`) and outside/ACP turns:
-/// explicit caller/config limits > header `turnLimits` > heartbeat (process mark or header) > delegated agent default.
-pub fn resolve_turn_limits(
-    explicit: Option<TurnLimits>,
-    header: &Header,
-    is_heartbeat_marked: bool,
-    is_agent_owner: bool,
-    now_ms: i64,
-) -> Option<TurnLimits> {
+/// explicit caller/config limits > header `turnLimits` > heartbeat (process mark or header); otherwise none.
+pub fn resolve_turn_limits(explicit: Option<TurnLimits>, header: &Header, is_heartbeat_marked: bool, now_ms: i64) -> Option<TurnLimits> {
     if let Some(limits) = explicit {
         return Some(limits);
     }
     if let Some(limits) = explicit_header_limits(header) {
         return Some(limits);
     }
-    if is_heartbeat_marked || header_is_heartbeat(header) {
-        return Some(TurnLimits::heartbeat(now_ms));
-    }
-    is_agent_owner.then(TurnLimits::delegated_default)
+    (is_heartbeat_marked || header_is_heartbeat(header)).then(|| TurnLimits::heartbeat(now_ms))
 }
 
 /// `isHeartbeatSession(sessionId)` (`routine-trigger.mjs:98`): an in-process mark set when a heartbeat
@@ -149,13 +139,7 @@ pub fn merge_settings(mut base: RunSettings, sources: &SettingsSources, turn: &T
     base.escalated_max_output_tokens = ceilings.escalated;
     base.model_max_output_tokens = ceilings.model_max;
 
-    base.limits = resolve_turn_limits(
-        base.limits,
-        turn.header,
-        sources.heartbeats.is_heartbeat(turn.thread.as_str()),
-        super::compaction_world::is_agent_owner(turn.header),
-        turn.now_ms,
-    );
+    base.limits = resolve_turn_limits(base.limits, turn.header, sources.heartbeats.is_heartbeat(turn.thread.as_str()), turn.now_ms);
     base.attachments = Some(sources.attachments.clone());
     base.vision = sources.vision.clone();
     base.file_text = sources.media.as_ref().map(|media| {
@@ -315,7 +299,7 @@ mod tests {
         let delegated_header: Header = json!({ "provider": "anthropic", "model": "opus", "owner": "agent" }).as_object().unwrap().clone();
         let delegated_turn = TurnFacts { header: &delegated_header, ..turn(false) };
         let delegated = merge_settings(base(), &sources("other"), &delegated_turn, None);
-        assert_eq!(delegated.limits, Some(TurnLimits::delegated_default()));
+        assert_eq!(delegated.limits, None, "a delegated agent's turn has no limit of its own");
 
         let custom_header: Header =
             json!({ "provider": "anthropic", "model": "opus", "owner": "agent", "turnLimits": { "maxToolCalls": 42 } }).as_object().unwrap().clone();

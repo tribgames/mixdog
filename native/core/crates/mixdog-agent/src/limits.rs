@@ -23,8 +23,6 @@ pub const STOP_CONTINUATION_LIMIT: u32 = 8;
 pub const HEARTBEAT_MAX_TOOL_CALLS: u64 = 8;
 /// Default heartbeat turn wrap-up window (ms).
 pub const HEARTBEAT_WRAP_UP_MS: i64 = 60_000;
-/// Default tool-call safety ceiling for delegated subagent turns when no explicit limit is configured.
-pub const DELEGATED_AGENT_MAX_TOOL_CALLS: u64 = 200;
 /// Non-resetting ceiling on automatic compaction/rollover cycles in one logical turn.
 pub const DEFAULT_MAX_TURN_COMPACTIONS: u32 = 5;
 /// Circuit breaker on consecutive compaction failures or no-change passes.
@@ -46,15 +44,7 @@ pub struct TurnLimits {
 
 impl TurnLimits {
     pub fn heartbeat(now_ms: i64) -> Self {
-        Self {
-            max_tool_calls: Some(HEARTBEAT_MAX_TOOL_CALLS),
-            wrap_up_at_ms: Some(now_ms + HEARTBEAT_WRAP_UP_MS),
-            max_tool_rounds: None,
-        }
-    }
-
-    pub fn delegated_default() -> Self {
-        Self { max_tool_calls: Some(DELEGATED_AGENT_MAX_TOOL_CALLS), wrap_up_at_ms: None, max_tool_rounds: None }
+        Self { max_tool_calls: Some(HEARTBEAT_MAX_TOOL_CALLS), wrap_up_at_ms: Some(now_ms + HEARTBEAT_WRAP_UP_MS), max_tool_rounds: None }
     }
 }
 
@@ -112,10 +102,7 @@ impl CompactionBlockReason {
             Self::ConsecutiveFailures { failures, limit } => (failures, limit),
             Self::ConsecutiveIneffective { ineffective, limit } => (ineffective, limit),
         };
-        NoticePayload::new("compaction-limit-reached")
-            .param("reason", self.code_reason())
-            .param("count", count.to_string())
-            .param("limit", limit.to_string())
+        NoticePayload::new("compaction-limit-reached").param("reason", self.code_reason()).param("count", count.to_string()).param("limit", limit.to_string())
     }
 }
 
@@ -143,10 +130,7 @@ impl CompactionGuardState {
             return Some(CompactionBlockReason::TurnCycleLimit { cycles: self.cycles, limit: self.budget.max_cycles_per_turn });
         }
         if self.budget.max_consecutive_failures > 0 && self.consecutive_failures >= self.budget.max_consecutive_failures {
-            return Some(CompactionBlockReason::ConsecutiveFailures {
-                failures: self.consecutive_failures,
-                limit: self.budget.max_consecutive_failures,
-            });
+            return Some(CompactionBlockReason::ConsecutiveFailures { failures: self.consecutive_failures, limit: self.budget.max_consecutive_failures });
         }
         if self.budget.max_consecutive_ineffective > 0 && self.consecutive_ineffective >= self.budget.max_consecutive_ineffective {
             return Some(CompactionBlockReason::ConsecutiveIneffective {
@@ -319,11 +303,7 @@ mod tests {
 
     #[test]
     fn compaction_guard_cycle_limit_never_resets_on_effective_compaction() {
-        let guard = CompactionGuard::new(CompactionBudget {
-            max_cycles_per_turn: 3,
-            max_consecutive_failures: 3,
-            max_consecutive_ineffective: 2,
-        });
+        let guard = CompactionGuard::new(CompactionBudget { max_cycles_per_turn: 3, max_consecutive_failures: 3, max_consecutive_ineffective: 2 });
         for _ in 0..2 {
             assert!(guard.record_cycle().is_none());
             guard.record_effective();
@@ -338,11 +318,7 @@ mod tests {
 
     #[test]
     fn compaction_guard_breaks_on_consecutive_failures_and_ineffective_passes() {
-        let failures = CompactionGuard::new(CompactionBudget {
-            max_cycles_per_turn: 10,
-            max_consecutive_failures: 3,
-            max_consecutive_ineffective: 2,
-        });
+        let failures = CompactionGuard::new(CompactionBudget { max_cycles_per_turn: 10, max_consecutive_failures: 3, max_consecutive_ineffective: 2 });
         assert!(failures.record_failure().is_none());
         assert!(failures.record_failure().is_none());
         failures.record_effective();
@@ -350,19 +326,11 @@ mod tests {
         assert!(failures.record_failure().is_none());
         assert_eq!(failures.record_failure(), Some(CompactionBlockReason::ConsecutiveFailures { failures: 3, limit: 3 }));
 
-        let ineffective = CompactionGuard::new(CompactionBudget {
-            max_cycles_per_turn: 10,
-            max_consecutive_failures: 3,
-            max_consecutive_ineffective: 2,
-        });
+        let ineffective = CompactionGuard::new(CompactionBudget { max_cycles_per_turn: 10, max_consecutive_failures: 3, max_consecutive_ineffective: 2 });
         assert!(ineffective.record_ineffective().is_none());
         assert_eq!(ineffective.record_ineffective(), Some(CompactionBlockReason::ConsecutiveIneffective { ineffective: 2, limit: 2 }));
 
-        let rollover = CompactionGuard::new(CompactionBudget {
-            max_cycles_per_turn: 10,
-            max_consecutive_failures: 3,
-            max_consecutive_ineffective: 2,
-        });
+        let rollover = CompactionGuard::new(CompactionBudget { max_cycles_per_turn: 10, max_consecutive_failures: 3, max_consecutive_ineffective: 2 });
         rollover.begin_rollover_check();
         assert!(rollover.finish_rollover_check(false).is_none());
         assert!(rollover.finish_rollover_check(false).is_none(), "second call without new rollover must be a no-op");

@@ -22,7 +22,6 @@ Questa versione aggiunge la revisione di Goal in chat, rende più stabile lo sco
 - Modificato l'agente affinché risponda a un messaggio inviato a metà di un'attività prima di tornare ad attendere il lavoro in background.
 - Modificata la compattazione affinché mantenga un indice dei file e delle ricerche esplorati di recente insieme a estratti aggiornati dei file attivi, così che gli agenti conservino il contesto dopo la compattazione.
 - Modificata la compattazione automatica affinché si metta in pausa con un avviso e chieda all'agente di concludere quando viene eseguita troppe volte in un singolo turno o smette di liberare spazio nel contesto.
-- Modificati i sotto-agenti affinché abbiano un limite predefinito di chiamate agli strumenti per turno, applicando in modo coerente i limiti di turno sia alle sessioni integrate sia a quelle ACP.
 
 ### Correzioni di bug
 

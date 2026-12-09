@@ -23,7 +23,6 @@ Esta versión añade la revisión de Goal en el chat, estabiliza el desplazamien
 - Se cambió el agente para que responda a un mensaje que envíes en mitad de una tarea antes de volver a esperar trabajo en segundo plano.
 - Se cambió la compactación para conservar un índice de los archivos y búsquedas explorados recientemente junto con fragmentos actualizados de los archivos activos, de modo que los agentes mantengan el contexto tras compactar.
 - Se cambió la compactación automática para pausarse con un aviso y pedir al agente que concluya cuando se ejecuta demasiadas veces en un mismo turno o deja de liberar espacio de contexto.
-- Se cambiaron los subagentes para que tengan un límite predeterminado de llamadas a herramientas por turno, y se aplicaron los límites de turno de forma uniforme en sesiones integradas y ACP.
 
 ### Correcciones de errores
 

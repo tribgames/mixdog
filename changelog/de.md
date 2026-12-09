@@ -22,7 +22,6 @@ Diese Version fügt die Goal-Überarbeitung im Chat hinzu, stabilisiert das Scro
 - Den Agenten so geändert, dass er eine mitten in einer Aufgabe gesendete Nachricht beantwortet, bevor er wieder auf Hintergrundarbeit wartet.
 - Die Komprimierung so geändert, dass ein Index kürzlich durchsuchter Dateien und Suchanfragen sowie aktuelle Auszüge aktiver Dateien erhalten bleiben, damit Agenten nach dem Komprimieren den Kontext behalten.
 - Die automatische Komprimierung so geändert, dass sie mit einem Hinweis pausiert und den Agenten bittet, abzuschließen, wenn sie in einem Durchgang zu oft läuft oder keinen Kontextplatz mehr freigibt.
-- Sub-Agenten so geändert, dass für sie ein Standardlimit für Werkzeugaufrufe pro Durchgang gilt, und Durchgangslimits einheitlich auf integrierte und ACP-Sitzungen angewendet.
 
 ### Fehlerbehebungen
 

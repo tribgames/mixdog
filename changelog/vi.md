@@ -22,7 +22,6 @@ Bản phát hành này bổ sung tính năng chỉnh sửa Goal ngay trong cuộ
 - Thay đổi agent để trả lời tin nhắn bạn gửi giữa chừng khi đang làm việc trước khi quay lại chờ tác vụ nền.
 - Thay đổi cơ chế nén để giữ lại mục lục các tệp và tìm kiếm vừa duyệt gần đây cùng các đoạn trích mới nhất của tệp đang làm việc, giúp agent giữ được ngữ cảnh sau khi nén.
 - Thay đổi cơ chế nén tự động để tạm dừng kèm thông báo và yêu cầu agent hoàn tất phản hồi khi quá trình nén chạy quá nhiều lần trong một lượt hoặc không còn giải phóng thêm dung lượng ngữ cảnh.
-- Thay đổi các agent phụ để có giới hạn lệnh gọi công cụ mặc định cho mỗi lượt, đồng thời áp dụng giới hạn lượt nhất quán trên cả phiên tích hợp sẵn lẫn phiên ACP.
 
 ### Sửa lỗi
 

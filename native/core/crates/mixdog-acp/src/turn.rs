@@ -999,7 +999,10 @@ impl Reply<'_> {
                         if matches!(
                             self.mid_turn_compact,
                             Some(
-                                MidTurnCompact::Armed { .. } | MidTurnCompact::Observing { .. } | MidTurnCompact::Confirmed { .. } | MidTurnCompact::Trigger { .. }
+                                MidTurnCompact::Armed { .. }
+                                    | MidTurnCompact::Observing { .. }
+                                    | MidTurnCompact::Confirmed { .. }
+                                    | MidTurnCompact::Trigger { .. }
                             )
                         ) {
                             self.mid_turn_compact = None;
@@ -1764,8 +1767,7 @@ impl Reply<'_> {
             }
             StepUsage::Awaiting { sealed, tools_handed } => {
                 if tools_handed || self.appended > 0 {
-                    self.step_usage =
-                        StepUsage::Awaiting { sealed: sealed.saturating_add(std::mem::take(&mut self.appended)), tools_handed: false };
+                    self.step_usage = StepUsage::Awaiting { sealed: sealed.saturating_add(std::mem::take(&mut self.appended)), tools_handed: false };
                 }
             }
         }
@@ -5316,13 +5318,9 @@ mod tests {
         reply.occupancy = Some(252_000);
         reply.step_usage = StepUsage::Awaiting { sealed: 0, tools_handed: true };
         reply.appended = 0;
-        reply.withheld_tool_results = vec![WithheldToolResult {
-            tool_name: "read".into(),
-            is_error: false,
-            content: vec![json!({ "type": "text", "text": "x".repeat(15_000) })],
-        }];
-        reply.mid_turn_compact =
-            Some(MidTurnCompact::Cancelling { due: crate::runs::Due { used: 257_000, trigger: 256_000 }, effective_window: 256_000 });
+        reply.withheld_tool_results =
+            vec![WithheldToolResult { tool_name: "read".into(), is_error: false, content: vec![json!({ "type": "text", "text": "x".repeat(15_000) })] }];
+        reply.mid_turn_compact = Some(MidTurnCompact::Cancelling { due: crate::runs::Due { used: 257_000, trigger: 256_000 }, effective_window: 256_000 });
         reply.context_reported(&Value::Null, Some((4, ContextUse { used: 253_000, size: 256_000 })), true).await.expect("context_reported");
         assert!(
             matches!(reply.mid_turn_compact, Some(MidTurnCompact::Cancelling { .. })),
