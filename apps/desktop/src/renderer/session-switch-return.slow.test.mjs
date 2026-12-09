@@ -198,7 +198,8 @@ test('a kept session at another text size: the frame of the switch shows the rea
   const arrived = assertHandover(frames, before, 'A', 'text size, kept');
   for (const view of frames.slice(arrived)) {
     assert.equal(view.first.key, left.first.key);
-    assert.equal(view.first.offset, left.first.offset);
+    // Rows at the large size have fractional heights: the row is put back within a pixel of where it stood.
+    assert.ok(Math.abs(view.first.offset - left.first.offset) <= 1, `its offset (${describe(view)})`);
   }
 });
 

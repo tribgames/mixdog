@@ -911,8 +911,13 @@ function paneView(cell) {
         .find((host) => host.hasAttribute('data-preparing'))
         ?.querySelector('.transcript')?.dataset.sessionKey ?? null,
     mounted: rows.map(({ index, key }) => `${index}:${key}`),
-    /** Mounted rows whose boxes lie wholly more than a viewport height from the view. */
-    far: rows.filter(({ box: row }) => row.bottom < box.top - box.height || row.top > box.bottom + box.height).length,
+    /** How far from the view the farthest mounted row in the flow reaches, in px. */
+    reach: Math.max(
+      0,
+      ...rows
+        .filter(({ row }) => row.dataset.pinnedOutside !== 'true')
+        .map(({ box: row }) => Math.max(box.top - row.bottom, row.top - box.bottom))
+    ),
     first: visible[0] ? { key: visible[0].key, offset: round(visible[0].box.top - box.top) } : null,
     last: visible.at(-1) ? { key: visible.at(-1).key, bottom: round(visible.at(-1).box.bottom - box.top) } : null,
     gap: round(view.scrollHeight - view.clientHeight - view.scrollTop),

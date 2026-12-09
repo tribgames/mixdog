@@ -224,10 +224,12 @@ test('a revisit paints only rows at their final boxes, from its first frame when
 
   await page.evaluate(() => window.settle());
   // First visits settle as they always did: A (mount), then B and C.
-  // Its data is present and its rows exact in the click's commit: the final,
-  // settled rows paint in frame 1 (no covered frames, no later correction).
+  // Its data is present, but rows laid out in flow have no measured boxes
+  // before their first layout: one covered frame at most, then the final,
+  // settled rows (no later correction).
   const firstB = await visit('B');
-  expect(firstVisible(firstB) === 0, 'a first visit with its data present paints settled rows in frame 1');
+  const firstShown = firstVisible(firstB);
+  expect(firstShown === 0 || firstShown === 1, 'a first visit with its data present paints settled rows by frame 2');
   assertNoWrongFrame(firstB, 'first visit');
   // Fonts still loading is a genuine wait: the cover holds frame 1.
   await page.evaluate(() =>

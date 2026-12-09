@@ -35,8 +35,24 @@ async function mountChat({ surface }) {
   const keys = ['window', 'document', 'IS_REACT_ACT_ENVIRONMENT', 'ResizeObserver', 'HTMLElement', 'Element'];
   const previous = new Map(keys.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   const viewport = dom.window.document.getElementById('viewport');
-  const spacerHeight = () =>
-    Number.parseFloat(viewport.querySelector('.transcript-virtual-space')?.style.height || '0') || 0;
+  // The rows lie in normal flow: after the top spacer, one under another, the bottom spacer after them.
+  const flowRowTops = () => {
+    const space = viewport.querySelector('.transcript-virtual-space');
+    const tops = new Map();
+    if (!space) return { tops, total: 0 };
+    const spacer = (name) => Number.parseFloat(space.querySelector(`.transcript-virtual-spacer-${name}`)?.style.height || '0') || 0;
+    let cursor = spacer('top');
+    for (const row of space.querySelectorAll('.transcript-virtual-row')) {
+      if (row.dataset.pinnedOutside === 'true') {
+        tops.set(row, Number.parseFloat(row.style.top || '0') || 0);
+      } else {
+        tops.set(row, cursor);
+        cursor += heights.get(row.dataset?.timelineKey) ?? 0;
+      }
+    }
+    return { tops, total: cursor + spacer('bottom') };
+  };
+  const spacerHeight = () => flowRowTops().total;
   let top = 0;
   const maxTop = () => Math.max(0, spacerHeight() - VIEWPORT);
   Object.defineProperties(viewport, {
@@ -58,7 +74,8 @@ async function mountChat({ surface }) {
   const heightOf = (target) => (target === viewport ? VIEWPORT : (heights.get(target.dataset?.timelineKey) ?? 0));
   dom.window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
     const height = heightOf(this);
-    return { top: 0, bottom: height, height, left: 0, right: 600, width: 600, x: 0, y: 0 };
+    const rowTop = this === viewport ? 0 : (flowRowTops().tops.get(this) ?? 0) - top;
+    return { top: rowTop, bottom: rowTop + height, height, left: 0, right: 600, width: 600, x: 0, y: rowTop };
   };
   const observers = new Set();
   class FakeResizeObserver {

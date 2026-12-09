@@ -230,7 +230,11 @@ const PROBE = `
   };
   window.scrollToRatio = (ratio) => {
     const viewport = window.viewport();
-    viewport.scrollTop = (viewport.scrollHeight - viewport.clientHeight) * ratio;
+    const target = (viewport.scrollHeight - viewport.clientHeight) * ratio;
+    // The reader's wheel is behind the move: one no input vouches for is put back at the followed end.
+    const deltaY = target < viewport.scrollTop ? -120 : 120;
+    viewport.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }));
+    viewport.scrollTop = target;
     return window.settled();
   };
 `;

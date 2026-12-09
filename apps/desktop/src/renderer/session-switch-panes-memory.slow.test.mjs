@@ -51,7 +51,15 @@ test('two panes on one session: switching one away and back moves nothing in the
   assertStill(paneFrames(away, 'pane-1'), first, 'the other pane');
   const back = await p.frames(({ ws }) => ws.open(ws.session('A'), 'pane-2'), { count: 12 });
   assertStill(paneFrames(back, 'pane-1'), first, 'the other pane');
-  assertStill(paneFrames(back, 'pane-2'), second, 'the pane that returned');
+  // The pane shows the session it leaves until the one it returns to is laid out, then that one as it left it.
+  const returned = assertHandover(
+    paneFrames(back, 'pane-2'),
+    paneFrames(away, 'pane-2').at(-1),
+    'A',
+    'the pane that returned',
+    second
+  );
+  assert.ok(returned <= 1, `the pane that returned shows A by frame 2 (frame ${returned + 1})`);
   assert.equal(await p.run(() => window.rig.core.resumes('A')), 1, 'a session a pane still shows is not followed anew');
 });
 
@@ -67,12 +75,12 @@ test('a pane narrowed by a split beside it, its reader in old history: the row a
   const frames = paneFrames(await p.frames(({ ws }) => ws.split(ws.session('B')), { count: 12 }));
   assertPainted(frames, 'narrowed');
   assert.ok(frames.at(-1).viewport.width < before.viewport.width, 'the pane is narrower');
+  // The row crossing the top re-wraps at the new width: the line the reader was on keeps its place, so the row's own
+  // top moves by what re-wrapped above that line, once, in the frame of the split.
   frames.forEach((view, index) => {
     assert.equal(view.first.key, before.first.key, `frame ${index + 1}: the row at the top (${describe(view)})`);
-    assert.ok(
-      Math.abs(view.first.offset - before.first.offset) <= 1,
-      `frame ${index + 1}: its offset (${describe(view)})`
-    );
+    assert.ok(view.first.offset <= 0, `frame ${index + 1}: the row still crosses the top (${describe(view)})`);
+    assert.equal(view.first.offset, frames[0].first.offset, `frame ${index + 1}: its offset (${describe(view)})`);
   });
 });
 
@@ -114,7 +122,11 @@ test('a session followed while turns run: every frame mounts the rows in view an
   for (let frame = 2; frame <= 90; frame += 1) at[frame] = frame % 6 === 2 ? tool : frame % 6 === 4 ? close : turn;
   const frames = paneFrames(await p.frames(() => {}, { count: 92, at }));
   assertPainted(frames, 'followed');
-  assert.ok(frames.at(-1).far <= 2, `at rest ${frames.at(-1).far} rows are mounted more than a viewport from the view`);
+  // The list keeps a window it already mounted while that reaches no farther than two and a half viewports (or 1600px)
+  // from the view (transcript-flow-virtualizer.ts `computeWindow`).
+  const rest = frames.at(-1);
+  const bound = Math.max(rest.viewport.height * 2.5, 1600);
+  assert.ok(rest.reach <= bound, `at rest a mounted row lies ${rest.reach}px from the view (bound ${bound}px)`);
   const most = Math.max(...frames.map((view) => view.mounted.length));
   t.diagnostic(
     `a session followed over ${frames.length} frames of running turns: at most ${most} rows mounted, ${Math.max(...frames.map((view) => view.shown.length))} in view`

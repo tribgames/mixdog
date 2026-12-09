@@ -440,9 +440,9 @@ test('a page whose rows arrived live before the host took it leaves no page wait
   await settle(20);
   const { historyPagePending } = await import('./tool-full-output.tsx');
   assert.equal(historyPagePending(), false, 'no page is left waiting');
-  assert.ok(c.resumes.at(-1) > 120, `a page was asked of the core after the one that asked for nothing: ${c.resumes}`);
-  // The pane follows the live rows at its end; the history that page brought is above them.
+  // The live rows fill the pane past its scroll lead, so the reader's scroll to the top asks the next page.
   await scrollToTop(1);
+  assert.ok(c.resumes.at(-1) > 120, `a page was asked of the core after the one that asked for nothing: ${c.resumes}`);
   assert.deepEqual(questionsShown(log()), [0], 'and it brought the history above the card');
 });
 
