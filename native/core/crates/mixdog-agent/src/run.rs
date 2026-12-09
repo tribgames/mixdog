@@ -542,6 +542,7 @@ pub struct Run {
     pub(crate) shared_repeat: Option<Arc<std::sync::Mutex<crate::tools::RepeatGuards>>>,
     pub(crate) quiet_compact_retry_used: bool,
     pub(crate) compaction_guard: crate::limits::CompactionGuard,
+    pub(crate) model_notice_injected_this_iteration: bool,
     pub(crate) eager: std::collections::HashMap<String, tokio::task::JoinHandle<crate::tools::Executed>>,
     /// What each streamed call and the batch tell each other about the call's group retry and its place at the file lock.
     pub(crate) eager_settles: std::collections::HashMap<String, crate::batch::SettleSlot>,
@@ -724,6 +725,7 @@ impl Run {
             shared_repeat: None,
             quiet_compact_retry_used: false,
             compaction_guard: crate::limits::CompactionGuard::default(),
+            model_notice_injected_this_iteration: false,
             eager: std::collections::HashMap::new(),
             eager_settles: std::collections::HashMap::new(),
             settle_gate: tokio::sync::watch::Sender::new(true),
@@ -970,6 +972,7 @@ impl Run {
         self.prepare_request_boundary().await?;
         self.apply_step_effort().await?;
         self.options_for_next_request();
+        self.model_notice_injected_this_iteration |= self.inject_compaction_limit_model_notice().await?;
         Ok(())
     }
 
@@ -984,6 +987,7 @@ impl Run {
     /// Folds a completed send into the state: usage, baselines, budgets.
     fn settle_send(&mut self, response: &ModelResponse) -> Result<(), AgentError> {
         self.context_overflow_retry_used = false;
+        self.model_notice_injected_this_iteration = false;
         self.iterations += 1;
         if let Some(log) = &self.env.failures {
             let sent_at = self.send_started_ms;

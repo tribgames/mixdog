@@ -801,6 +801,19 @@ async fn emit_compaction_limit_notice(guard: &mixdog_agent::limits::CompactionGu
     }
 }
 
+fn append_prompt_notice(prompt: &mut Vec<Value>, notice: &str) {
+    if let Some(last_text) = prompt.iter_mut().rev().find(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+        && let Some(Value::String(text)) = last_text.get_mut("text")
+    {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(notice);
+        return;
+    }
+    prompt.push(json!({ "type": "text", "text": notice }));
+}
+
 fn recovery_prompt(instruction: &str, tail_reminder: Option<&str>) -> Vec<Value> {
     let text = match tail_reminder.filter(|t| !t.is_empty()) {
         Some(tail) => format!("{instruction}\n\n{tail}"),
@@ -884,6 +897,14 @@ async fn serve_with_refusal(
         let reports = session.reported_context_reports();
         let compaction =
             (!compaction_failed && !context.compaction_guard.is_stopped()).then(|| mid_turn_compaction_for(&conversation, after_rollover, &left_behind));
+        let took_model_notice = !context.cancel.is_cancelled()
+            && match context.compaction_guard.take_model_notice() {
+                Some(model_notice) => {
+                    append_prompt_notice(&mut prompt, model_notice);
+                    true
+                }
+                None => false,
+            };
         let mut segment_context = clone_turn_context(&context, record.take(), compaction);
         segment_context.defer_final = Some(defer_slot.clone());
         segment_context.defer_cut_short_notice = true;
@@ -982,6 +1003,14 @@ async fn serve_with_refusal(
                 break TurnEnd::Completed { text: final_text, stop_reason, tool_calls: accumulated_tool_calls + tool_calls };
             }
             other => {
+                if took_model_notice
+                    && matches!(other, TurnEnd::Failed { .. })
+                    && accumulated_tool_calls == 0
+                    && accumulated_text.is_empty()
+                    && context.output_produced.as_ref().is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::SeqCst))
+                {
+                    context.compaction_guard.restore_model_notice();
+                }
                 needs_settle = false;
                 break other;
             }

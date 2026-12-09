@@ -13108,3 +13108,90 @@ async fn acp_compaction_guard_resets_on_edit_and_answer_allowing_unlimited_rollo
         assert!(!surface.coded_notices().iter().any(|(_, p)| p.code == "compaction-limit-reached"));
     }
 }
+
+#[tokio::test]
+async fn acp_compaction_guard_tells_model_once_in_continuing_session_and_skips_on_overflow_break() {
+    use mixdog_agent::limits::{COMPACTION_LIMIT_MODEL_NOTICE, CompactionGuard};
+
+    // Part 1: Mid-turn rollover trips the guard -> the new continuing session receives the runtime instruction
+    // once, tools remain enabled, and a follow-up prompt on the same tripped guard does not duplicate it.
+    {
+        let guard = CompactionGuard::new(1);
+        let surface = Surface::default();
+        let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read")]));
+        let turns = Turns { summary: Some(Ok("HANDOFF_SUMMARY")), calls: Some(tools.calls(&surface)), auto_compact: true, ..Turns::default() };
+        let end = within(
+            "mid-turn rollover tripping guard",
+            world.serve_with_guard(&surface, json!({ "role": "user", "content": "midcompact 260687 1048576 read shell" }), None, turns, guard.clone()),
+        )
+        .await;
+        let text = completed_text(&end);
+        assert!(text.contains("session=sess-1"), "rollover must continue in fresh session on restarted server: {text}");
+        assert!(text.contains("resumed=false"), "rollover must open a fresh session, not resume: {text}");
+        assert_eq!(world.logged("start acp"), 2, "rollover must retire old server and start a fresh one");
+        assert!(text.contains("HANDOFF_SUMMARY"), "fresh session must carry summary: {text}");
+        assert_eq!(text.matches(COMPACTION_LIMIT_MODEL_NOTICE).count(), 1, "continuing ACP session must receive the model instruction exactly once: {text}");
+        assert_eq!(
+            tools.ran.lock().unwrap().iter().filter(|(_, name, _)| name == "read").count(),
+            2,
+            "tools must stay enabled in the continuing session after guard trips"
+        );
+        let notices: Vec<_> = surface.coded_notices().into_iter().filter(|(_, p)| p.code == "compaction-limit-reached").collect();
+        assert_eq!(notices.len(), 1, "expected one user notice: {notices:?}");
+
+        let follow_world = World::new(&[]);
+        let end2 = within(
+            "follow-up prompt on already-tripped guard",
+            follow_world.serve_with_guard(
+                &surface,
+                json!({ "role": "user", "content": "[mixdog-runtime] follow-up check" }),
+                None,
+                Turns::default(),
+                guard.clone(),
+            ),
+        )
+        .await;
+        let text2 = completed_text(&end2);
+        assert!(!text2.contains(COMPACTION_LIMIT_MODEL_NOTICE), "must not re-send model instruction on later prompts: {text2}");
+    }
+
+    // Part 2: Mid-turn compaction failure trips the guard and continues in the SAME session -> that same
+    // session's continuation prompt receives the instruction once.
+    {
+        let guard = CompactionGuard::new(1);
+        let surface = Surface::default();
+        let (world, tools) = handing_in(World::official(&[]));
+        let turns = Turns { mid_turn_summary: Some(Err("summary unavailable")), calls: Some(tools.calls(&surface)), auto_compact: true, ..Turns::default() };
+        let end = within(
+            "failed mid-turn compaction tripping guard",
+            world.serve_with_guard(&surface, json!({ "role": "user", "content": "midcompact 260687 1048576 read shell" }), None, turns, guard.clone()),
+        )
+        .await;
+        let text = completed_text(&end);
+        assert!(text.contains("session=sess-1"), "failed compaction must continue in the same session: {text}");
+        assert!(text.contains("Mixdog could not compact the session context mid-turn"), "expected same-session continuation prompt: {text}");
+        assert_eq!(text.matches(COMPACTION_LIMIT_MODEL_NOTICE).count(), 1, "same-session continuation must carry the model instruction once: {text}");
+        assert_eq!(guard.take_model_notice(), None, "one-shot model instruction must be consumed once delivered");
+    }
+
+    // Part 3: Overflow break where compaction fails and trips the guard with no follow-up prompt ->
+    // nothing is injected and the one-shot remains unconsumed on the shared guard.
+    {
+        let guard = CompactionGuard::new(1);
+        let surface = Surface::default();
+        let world = World::official(&[]);
+        let turns = Turns { mid_turn_summary: Some(Err("cannot summarize overflow")), auto_compact: true, ..Turns::default() };
+        let end = within(
+            "overflow break tripping guard without next prompt",
+            world.serve_with_guard(&surface, json!({ "role": "user", "content": "contextoverflow" }), None, turns, guard.clone()),
+        )
+        .await;
+        assert!(matches!(end, TurnEnd::ContextOverflow { .. }), "{end:?}");
+        assert!(guard.is_stopped());
+        assert_eq!(
+            guard.take_model_notice(),
+            Some(COMPACTION_LIMIT_MODEL_NOTICE),
+            "overflow break with no follow-up prompt must not consume or inject the model notice"
+        );
+    }
+}

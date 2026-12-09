@@ -1148,6 +1148,7 @@ struct PreparedOutside {
     total_tool_calls: u64,
     total_iterations: u32,
     completed_rounds: u32,
+    took_model_notice_this_round: bool,
 }
 
 enum OutsideRoundStep {
@@ -1642,6 +1643,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
         total_tool_calls: 0,
         total_iterations: 0,
         completed_rounds: 0,
+        took_model_notice_this_round: false,
     }))
 }
 
@@ -1735,7 +1737,7 @@ async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, 
         });
         OutsidePromptPermit { permit: pending.permit, on_flushed }
     });
-    let prompt_input = match state.tail_reminder.text(&state.model).filter(|_| state.prompts_turn) {
+    let mut prompt_input = match state.tail_reminder.text(&state.model).filter(|_| state.prompts_turn) {
         Some(tail) => {
             let mut with_tail = append_text_to_input(&state.current_input, &tail);
             if let Some(obj) = with_tail.as_object_mut() {
@@ -1748,6 +1750,15 @@ async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, 
         }
         None => state.current_input.clone(),
     };
+    state.took_model_notice_this_round = false;
+    if state.prompts_turn
+        && !state.cancel.is_cancelled()
+        && !state.signal.is_aborted()
+        && let Some(model_notice) = state.compaction_guard.take_model_notice()
+    {
+        prompt_input = append_text_to_input(&prompt_input, model_notice);
+        state.took_model_notice_this_round = true;
+    }
     let pre_progress = state.progress.borrow().snapshot(state.clock.now_ms());
     let begun = OutsideTurn {
         thread: state.thread.clone(),
@@ -1766,6 +1777,10 @@ async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, 
         report: state.report.clone(),
     };
     if state.cancel.is_cancelled() || state.signal.is_aborted() {
+        if state.took_model_notice_this_round {
+            state.compaction_guard.restore_model_notice();
+            state.took_model_notice_this_round = false;
+        }
         drop(begun);
         let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
         return Err(RunOutcome::Interrupted);
@@ -2025,6 +2040,9 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                     }
                     match decision {
                         mixdog_agent::env::RouteDecision::Switch(switch) => {
+                            if state.took_model_notice_this_round {
+                                state.compaction_guard.restore_model_notice();
+                            }
                             drop(state.watchdog.take());
                             state.hints.finish().await;
                             state.progress.send_modify(|p| p.evict_terminal());
@@ -2055,6 +2073,9 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                             });
                         }
                         mixdog_agent::env::RouteDecision::Outside(moved) => {
+                            if state.took_model_notice_this_round {
+                                state.compaction_guard.restore_model_notice();
+                            }
                             drop(state.watchdog.take());
                             state.hints.finish().await;
                             state.progress.send_modify(|p| p.evict_terminal());

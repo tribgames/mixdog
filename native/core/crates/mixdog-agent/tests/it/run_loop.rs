@@ -6876,7 +6876,9 @@ async fn wrap_up_limit_does_not_admit_eager_calls_during_streaming() {
 
 #[tokio::test]
 async fn compaction_guard_stops_consecutive_no_progress_compactions_and_keeps_turn_untouched() {
-    use mixdog_agent::limits::DEFAULT_MAX_NO_PROGRESS_COMPACTIONS;
+    use mixdog_agent::limits::{COMPACTION_LIMIT_MODEL_NOTICE, DEFAULT_MAX_NO_PROGRESS_COMPACTIONS};
+    use mixdog_agent::message::Source;
+    use mixdog_core_api::domain::provider::{Content, Role};
 
     struct OneShotReminderGuards {
         seen_turn_limited: Mutex<Vec<bool>>,
@@ -6901,8 +6903,9 @@ async fn compaction_guard_stops_consecutive_no_progress_compactions_and_keeps_tu
     }
 
     // Part 1: 4 read-only rounds (with preamble narration before tool calls) + completion reminder + Stop hook.
-    // Compactions 1..=3 run and trip the default guard; round 4 stays over trigger with compaction off, tools
-    // remain enabled, no wrap-up message is injected, and both completion reminders and Stop hooks still fire.
+    // Compactions 1..=3 run and trip the default guard; the next request carries the one-shot runtime model
+    // instruction once (at a valid position, never as TurnLimit), round 4 stays over trigger with compaction
+    // off, tools remain enabled, and both completion reminders and Stop hooks still fire.
     {
         let mut attempts = Vec::new();
         for round in 0..4 {
@@ -6957,11 +6960,45 @@ async fn compaction_guard_stops_consecutive_no_progress_compactions_and_keeps_tu
         assert_eq!(notices[0].params.get("reason").map(String::as_str), Some("no_progress"));
         assert_eq!(notices[0].params.get("count").map(String::as_str), Some(DEFAULT_MAX_NO_PROGRESS_COMPACTIONS.to_string()).as_deref());
         assert_eq!(notices[0].params.get("limit").map(String::as_str), Some(DEFAULT_MAX_NO_PROGRESS_COMPACTIONS.to_string()).as_deref());
-        assert!(h.provider.requests().iter().all(|req| req.options.tool_choice.is_none()), "guard must never force tool_choice=none");
+        let requests = h.provider.requests();
+        assert!(requests.iter().all(|req| req.options.tool_choice.is_none()), "guard must never force tool_choice=none");
+        assert!(requests.iter().all(|req| !req.tools.is_empty()), "guard must leave tools enabled");
+        assert!(!output.transcript.iter().any(|m| m.source == Some(Source::TurnLimit)), "guard must never inject a TurnLimit message");
+        let model_notices: Vec<_> = output.transcript.iter().filter(|m| m.text().contains(COMPACTION_LIMIT_MODEL_NOTICE)).collect();
+        assert_eq!(model_notices.len(), 1, "expected exactly one advisory model notice in transcript: {model_notices:?}");
+        assert_eq!(model_notices[0].role(), Role::User);
+        assert_eq!(model_notices[0].source, Some(Source::Hook));
         assert!(
-            !output.transcript.iter().any(|m| m.source == Some(mixdog_agent::message::Source::TurnLimit)),
-            "guard must never inject a TurnLimit wrap-up message"
+            !mixdog_agent::project::is_actual_user_instruction(model_notices[0]),
+            "advisory notice must be classified as runtime text, never a user instruction"
         );
+        let notice_positions = |req: &ModelRequest| -> Vec<usize> {
+            req.messages
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, m)| match &m.content {
+                    Content::Text(text) if text.contains(COMPACTION_LIMIT_MODEL_NOTICE) => Some(idx),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(notice_positions(&requests[0]).is_empty(), "must not inject before compaction limit is reached");
+        assert!(notice_positions(&requests[1]).is_empty(), "must not inject before compaction limit is reached");
+        let first_after_trip = notice_positions(&requests[2]);
+        assert_eq!(first_after_trip.len(), 1, "first request after trip must carry the advisory notice once");
+        let notice_idx = first_after_trip[0];
+        assert_eq!(notice_idx, requests[2].messages.len() - 1, "advisory notice must land at the tail before the next request");
+        assert_eq!(requests[2].messages[notice_idx].role, Role::User);
+        if let Content::Text(text) = &requests[2].messages[notice_idx].content {
+            assert!(text.contains("<mixdog-runtime kind=\"runtime-control\">"), "wire request must envelope advisory notice as runtime-control: {text}");
+        }
+        assert!(
+            notice_idx == 0 || !(requests[2].messages[notice_idx - 1].role == Role::Assistant && !requests[2].messages[notice_idx - 1].tool_calls.is_empty()),
+            "advisory notice must never sit between an assistant tool call and its results"
+        );
+        for (idx, req) in requests.iter().enumerate().skip(3) {
+            assert_eq!(notice_positions(req).len(), 1, "request {idx} must not receive a duplicate advisory notice");
+        }
         assert_eq!(output.response.history_content.as_deref(), Some("final"));
         assert_eq!(*guards.seen_turn_limited.lock().unwrap(), vec![false, false, false]);
         assert_eq!(*hook.settled.lock().unwrap(), vec![true, false]);
@@ -7274,6 +7311,10 @@ async fn compaction_guard_charges_skipped_attempts_and_emits_notice_before_fold_
             .filter(|event| matches!(event, RunEvent::Stage(Stage::CodedNotice { notice, .. }) if notice.code == "compaction-limit-reached"))
             .collect();
         assert_eq!(notices.len(), 1, "one-shot stop notice must emit at the charge point before fold failure returns");
+        assert!(
+            !err.transcript.iter().any(|m| m.text().contains(mixdog_agent::limits::COMPACTION_LIMIT_MODEL_NOTICE)),
+            "must not inject model notice when fold failure ends the turn with no further request"
+        );
     }
 }
 
@@ -7611,4 +7652,68 @@ async fn cold_pass_charging_uses_ordinary_provider_reading_over_local_estimate()
         assert_eq!(requests[0].1, CompactTrigger::CacheExpired);
         assert_eq!(guard.consecutive_no_progress(), 0, "provider reading precedence below trigger must not spend a guard strike");
     }
+}
+
+/// Defect caught: cancelling a native turn between the tripping boundary pass and the next send
+/// previously still injected and committed `COMPACTION_LIMIT_MODEL_NOTICE` into the transcript sink.
+#[tokio::test]
+async fn compaction_guard_skips_model_notice_injection_when_cancelled_after_boundary_pass() {
+    use mixdog_agent::limits::{COMPACTION_LIMIT_MODEL_NOTICE, CompactionGuard};
+
+    struct CancelOnStopNotice {
+        inner: Arc<Observer>,
+        cancel: CancellationToken,
+    }
+    impl RunObserver for CancelOnStopNotice {
+        fn event(&self, event: RunEvent) {
+            if matches!(&event, RunEvent::Stage(Stage::CodedNotice { notice, .. }) if notice.code == "compaction-limit-reached") {
+                self.cancel.cancel();
+            }
+            self.inner.event(event);
+        }
+        fn early_result_superseded(&self, generation: u64, message: AgentMessage) {
+            self.inner.early_result_superseded(generation, message);
+        }
+        fn early_result_replaced(&self, generation: u64, call_id: &str, result: Option<AgentMessage>) {
+            self.inner.early_result_replaced(generation, call_id, result);
+        }
+        fn can_retract(&self) -> bool {
+            self.inner.can_retract()
+        }
+        fn retract_text(&self, retraction: TextRetraction) -> Retracted {
+            self.inner.retract_text(retraction)
+        }
+    }
+
+    let mut h = Harness::new(vec![turn(vec![text("never sent"), done(StopReason::EndTurn)])]);
+    let compactor = Arc::new(Compactor100::default());
+    h.compactor = Some(compactor.clone());
+    let mut cfg = config();
+    cfg.compact =
+        Some(CompactSettings { auto: true, context_window: Some(1_000), auto_limit: Some(400), token_calibration: 1.0, ..CompactSettings::default() });
+    let messages: Vec<AgentMessage> = (0..5).map(|i| AgentMessage::user(format!("m{i}"))).collect();
+    let guard = CompactionGuard::new(1);
+
+    let mut env = h.run_env();
+    env.observer = Arc::new(CancelOnStopNotice { inner: h.observer.clone(), cancel: h.cancel.clone() });
+    let run = Run::new(
+        env,
+        h.cancel.clone(),
+        h.provider.clone(),
+        ToolSet::with_builtins(vec![Echo::tool()], Vec::new()),
+        h.tool_env(),
+        cfg,
+        messages,
+        RunCarry::default(),
+    )
+    .with_compaction_guard(guard.clone());
+    let err = run.run().await.expect_err("cancelled turn must abort before injecting model notice");
+    assert!(matches!(err.error, AgentError::Aborted), "expected Aborted, got {:?}", err.error);
+    assert!(h.provider.requests().is_empty(), "cancelled turn must not send a request");
+    let committed = h.sink.committed.lock().unwrap().clone();
+    assert!(
+        committed.iter().all(|m| !m.text().contains(COMPACTION_LIMIT_MODEL_NOTICE)),
+        "cancelled turn must not commit a stored model notice row: {committed:?}"
+    );
+    assert_eq!(guard.take_model_notice(), Some(COMPACTION_LIMIT_MODEL_NOTICE), "skipped inject on cancel must leave the one-shot model notice unconsumed");
 }

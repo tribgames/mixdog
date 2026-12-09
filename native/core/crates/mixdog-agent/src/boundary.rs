@@ -963,6 +963,15 @@ impl Run {
         }
     }
 
+    pub(crate) async fn inject_compaction_limit_model_notice(&mut self) -> Result<bool, AgentError> {
+        self.throw_if_aborted()?;
+        let Some(text) = self.compaction_guard.take_model_notice() else {
+            return Ok(false);
+        };
+        self.push(crate::message::AgentMessage::sourced(crate::message::Source::Hook, text)).await?;
+        Ok(true)
+    }
+
     /// The prompt fold a rewritten transcript owes, taken now: the request that follows writes the conversation anew, so
     /// the rebuilt system text and tools cost no cache the turn still holds, and none is left for a later turn start to
     /// break. The transcript's thinking is already unbound (`rebind_thinking`).

@@ -560,6 +560,13 @@ impl Run {
                         Claimed::Owner(lease) => {
                             // A failed reduction hands back the leave of this request, which the next build carries.
                             self.config.options.tail_unreduced = self.cold_pass(lease).await?;
+                            if self.inject_compaction_limit_model_notice().await? {
+                                self.model_notice_injected_this_iteration = true;
+                                self.config.options.tail_unreduced = None;
+                                if let Some(ticket) = self.unsaved.take() {
+                                    self.until_durable(ticket).await?;
+                                }
+                            }
                             None
                         }
                         Claimed::Wait(ticket) => Some(ticket),
@@ -1642,6 +1649,10 @@ impl Run {
         let switch = match decision {
             RouteDecision::Switch(switch) => switch,
             RouteDecision::Outside(outside) => {
+                if self.model_notice_injected_this_iteration {
+                    self.compaction_guard.restore_model_notice();
+                    self.model_notice_injected_this_iteration = false;
+                }
                 let stage = match outside.notice_payload.clone() {
                     Some(notice) => Stage::CodedNotice { message: outside.notice.clone(), tone: Tone::Info, notice },
                     None => Stage::Notice { message: outside.notice.clone(), tone: Tone::Info },

@@ -29,6 +29,7 @@ pub const DEFAULT_MAX_NO_PROGRESS_COMPACTIONS: u32 = 3;
 
 pub const MAX_OUTPUT_RESUME_PROMPT: &str = "[mixdog-runtime] Output token limit hit. Resume directly — no apology, no recap. Pick up exactly where you left off, and break the remaining work into smaller pieces.";
 pub const REFUSAL_RECOVERY_PROMPT: &str = "[mixdog-runtime] The previous completion was refused by the provider safety classifier (stopReason=refusal). Do not repeat it. Complete your assigned output within policy by omitting or reframing disallowed content; if no compliant output is possible, briefly state the refusal.";
+pub const COMPACTION_LIMIT_MODEL_NOTICE: &str = "[mixdog-runtime] Automatic compaction is off for the rest of this turn because context compacted repeatedly without an edit or reply. Do not explore further — reply now with what you have: your findings, current state, and what remains.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct TurnLimits {
@@ -153,6 +154,7 @@ struct CompactionGuardState {
     consecutive_no_progress: u32,
     stopped: bool,
     notice_emitted: bool,
+    model_notice_emitted: bool,
 }
 
 /// Shared logical-turn guard that stops automatic compaction for the rest of a turn once
@@ -187,7 +189,15 @@ impl Default for CompactionGuard {
 
 impl CompactionGuard {
     pub fn new(limit: u32) -> Self {
-        Self { state: Arc::new(Mutex::new(CompactionGuardState { limit, consecutive_no_progress: 0, stopped: false, notice_emitted: false })) }
+        Self {
+            state: Arc::new(Mutex::new(CompactionGuardState {
+                limit,
+                consecutive_no_progress: 0,
+                stopped: false,
+                notice_emitted: false,
+                model_notice_emitted: false,
+            })),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CompactionGuardState> {
@@ -230,6 +240,26 @@ impl CompactionGuard {
         }
         state.notice_emitted = true;
         Some(CompactionStopNotice { count: state.consecutive_no_progress, limit: state.limit })
+    }
+
+    /// Returns the one-shot advisory instruction for the model at most once per logical turn once
+    /// the guard has tripped. Consume only when a model request or prompt is actually being sent.
+    pub fn take_model_notice(&self) -> Option<&'static str> {
+        let mut state = self.lock();
+        if !state.stopped || state.model_notice_emitted {
+            return None;
+        }
+        state.model_notice_emitted = true;
+        Some(COMPACTION_LIMIT_MODEL_NOTICE)
+    }
+
+    /// Re-arms the one-shot model instruction if a route consumed it for a round that failed
+    /// before producing output and handed off to another route.
+    pub fn restore_model_notice(&self) {
+        let mut state = self.lock();
+        if state.stopped {
+            state.model_notice_emitted = false;
+        }
     }
 }
 
@@ -290,6 +320,7 @@ mod tests {
             assert!(!guard.is_stopped());
             assert_eq!(guard.consecutive_no_progress(), expected);
             assert_eq!(guard.take_stop_notice(), None);
+            assert_eq!(guard.take_model_notice(), None);
         }
         assert!(guard.record_compaction());
         assert!(guard.is_stopped());
@@ -304,6 +335,11 @@ mod tests {
         assert_eq!(payload.params.get("count").map(String::as_str), Some(DEFAULT_MAX_NO_PROGRESS_COMPACTIONS.to_string()).as_deref());
         assert_eq!(payload.params.get("limit").map(String::as_str), Some(DEFAULT_MAX_NO_PROGRESS_COMPACTIONS.to_string()).as_deref());
         assert_eq!(guard.take_stop_notice(), None, "stop notice fires at most once");
+        assert_eq!(guard.take_model_notice(), Some(COMPACTION_LIMIT_MODEL_NOTICE), "model notice fires once");
+        assert_eq!(guard.take_model_notice(), None, "model notice fires at most once");
+        guard.restore_model_notice();
+        assert_eq!(guard.take_model_notice(), Some(COMPACTION_LIMIT_MODEL_NOTICE), "restore re-arms one-shot model notice");
+        assert_eq!(guard.take_model_notice(), None);
     }
 
     #[test]
