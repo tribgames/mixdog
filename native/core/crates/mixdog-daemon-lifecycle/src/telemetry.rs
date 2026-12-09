@@ -10,21 +10,24 @@
 //! so the line carries `privateBytes`, the memory the process committed for itself (the crash record's `heapUsedBytes`), and
 //! there are no heap total, heap limit, external or array-buffer fields and no post-GC minimum.
 //!
-//! The stall sampler is on while `<data dir>/lag-profile.on` exists (a file the user creates by hand; nothing in Mixdog writes
-//! it). The file is read once and again only after the data directory reports a change to it (the watch the daemon's discovery
-//! uses, `notify`), as Node re-read it on a directory-watch event: a daemon at rest does not look for it, and creating or
-//! removing the file starts or stops the sampler at once, without a restart. A window whose lag
-//! was bad (p99 or max of a second or more) is kept in `<data dir>/profiles/daemon-lag-<time>.json` (the newest ten) with a
-//! summary line in `daemon.log`. V8's CPU profiler has no native counterpart that needs no debug symbols or a second tool, so
-//! a kept window holds what the runtime can say about itself: the window's lag, the in-flight work and the state `context`
-//! returns (the lanes and spans the wiring chooses).
+//! The stall sampler is on while `<data dir>/lag-profile.on` exists and its modification time is not in the future and is
+//! less than 24 hours old (`0 <= now - mtime <` [`FLAG_MAX_AGE`]; a file the user creates by hand; nothing in Mixdog writes
+//! it). The file's `mtime` is read once and again only after the data directory reports a change to it (the watch the daemon's
+//! discovery uses, `notify`), as Node re-read it on a directory-watch event: a daemon at rest does not poll the disk, creating
+//! or touching the file starts a fresh 24-hour window without a restart, removing it stops the sampler at once, a future
+//! `mtime` does not activate or extend the window, and a forgotten flag expires automatically once 24 hours have passed since
+//! its `mtime`. A window whose lag was bad (p99 or max of a second or more) is kept in
+//! `<data dir>/profiles/daemon-lag-<time>.json` (the newest ten) with a summary line in `daemon.log`. V8's CPU profiler has
+//! no native counterpart that needs no debug symbols or a second tool, so a kept window holds what the runtime can say about
+//! itself: the window's lag, the in-flight work and the state `context` returns (the lanes and spans the wiring chooses).
 //!
-//! While `<data dir>/heap-summary.on` exists (created by hand, read and watched as `lag-profile.on` is), the memory line also
-//! ends with `heapInUseBytes=` and `heapCommittedBytes=`: the busy and committed bytes of the process's default heap (the one
-//! the Rust and C allocators share), from `HeapSummary`, read right after the private bytes. Windows only; elsewhere, and
-//! without the file, the line is unchanged and nothing is read. Cost while on: `HeapSummary` walks every block of the heap
-//! holding its lock, about 17 ms for 600K live blocks and 80 ms for 1.3 GiB, once per line written; for that time every
-//! thread's allocation or free above the low-fragmentation sizes waits (small ones do not).
+//! While `<data dir>/heap-summary.on` exists and its modification time is not in the future and is less than 24 hours old
+//! (created by hand, read, watched, and expired after [`FLAG_MAX_AGE`] from `mtime` just as `lag-profile.on` is), the memory
+//! line also ends with `heapInUseBytes=` and `heapCommittedBytes=`: the busy and committed bytes of the process's default heap
+//! (the one the Rust and C allocators share), from `HeapSummary`, read right after the private bytes. Windows only; elsewhere,
+//! and without a fresh flag file, the line is unchanged and nothing is read. Cost while on: `HeapSummary` walks every block of
+//! the heap holding its lock, about 17 ms for 600K live blocks and 80 ms for 1.3 GiB, once per line written; for that time
+//! every thread's allocation or free above the low-fragmentation sizes waits (small ones do not).
 
 use std::fmt::Write as _;
 use std::io;
@@ -59,6 +62,10 @@ const LAG_KEEP_MS: u64 = 1000;
 pub const LAG_PROFILE_FLAG_FILE: &str = "lag-profile.on";
 /// The flag file that adds the heap's in-use and committed bytes to the memory line.
 pub const HEAP_SUMMARY_FLAG_FILE: &str = "heap-summary.on";
+/// Diagnostic flag files expire automatically this long after their modification time so a
+/// forgotten flag does not keep imposing profiling or heap-walk overhead indefinitely.
+pub const FLAG_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const FLAG_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1_000;
 const PROFILE_DIR: &str = "profiles";
 /// `LAG_PROFILE_KEEP`.
 const PROFILE_KEEP: usize = 10;
@@ -227,13 +234,23 @@ pub fn process_memory() -> MemoryUsage {
     MemoryUsage { rss_bytes: pages.get(1).map(|n| n * page), heap_bytes: pages.get(5).map(|n| n * page) }
 }
 
+fn flag_active_at(modified_ms: Option<i64>, at_ms: i64) -> bool {
+    modified_ms.is_some_and(|mtime| (0..FLAG_MAX_AGE_MS).contains(&at_ms.saturating_sub(mtime)))
+}
+
+fn file_modified_ms(lane: &InLane<MaintenanceIo>, path: &std::path::Path) -> Option<i64> {
+    let modified = mixdog_statefile::metadata(lane, path).ok()?.modified().ok()?;
+    let ms = modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+    i64::try_from(ms).ok()
+}
+
 /// The profile directory as the sampler needs it. Each call runs on the maintenance lane.
 pub trait ProfileStore: Send + Sync + 'static {
-    /// Whether `lag-profile.on` exists.
-    fn flag_present(&self, lane: &InLane<MaintenanceIo>) -> bool;
-    /// Whether `heap-summary.on` exists.
-    fn heap_flag_present(&self, _lane: &InLane<MaintenanceIo>) -> bool {
-        false
+    /// Modification time (Unix epoch ms) of `lag-profile.on`, or `None` when absent/unreadable.
+    fn flag_modified_ms(&self, lane: &InLane<MaintenanceIo>) -> Option<i64>;
+    /// Modification time (Unix epoch ms) of `heap-summary.on`, or `None` when absent/unreadable.
+    fn heap_flag_modified_ms(&self, _lane: &InLane<MaintenanceIo>) -> Option<i64> {
+        None
     }
     /// The profile file `name` written, the directory made first.
     fn save(&self, lane: &InLane<MaintenanceIo>, name: &str, bytes: &[u8]) -> io::Result<()>;
@@ -262,12 +279,12 @@ impl DiskProfileStore {
 }
 
 impl ProfileStore for DiskProfileStore {
-    fn flag_present(&self, lane: &InLane<MaintenanceIo>) -> bool {
-        mixdog_statefile::metadata(lane, &self.data_dir.join(LAG_PROFILE_FLAG_FILE)).is_ok()
+    fn flag_modified_ms(&self, lane: &InLane<MaintenanceIo>) -> Option<i64> {
+        file_modified_ms(lane, &self.data_dir.join(LAG_PROFILE_FLAG_FILE))
     }
 
-    fn heap_flag_present(&self, lane: &InLane<MaintenanceIo>) -> bool {
-        mixdog_statefile::metadata(lane, &self.data_dir.join(HEAP_SUMMARY_FLAG_FILE)).is_ok()
+    fn heap_flag_modified_ms(&self, lane: &InLane<MaintenanceIo>) -> Option<i64> {
+        file_modified_ms(lane, &self.data_dir.join(HEAP_SUMMARY_FLAG_FILE))
     }
 
     fn save(&self, lane: &InLane<MaintenanceIo>, name: &str, bytes: &[u8]) -> io::Result<()> {
@@ -324,11 +341,12 @@ struct Sampler {
     pending: AtomicBool,
     /// `enabled` and `lastFailure`.
     state: Mutex<(bool, String)>,
-    /// Whether the flag file was there when it was last read, and whether it may have changed since (true until the first read).
-    flag: Mutex<bool>,
+    /// Last-read mtime of `lag-profile.on`, refreshed only on first read and after a reported change.
+    flag_mtime: Mutex<Option<i64>>,
     flag_stale: AtomicBool,
-    /// The heap flag, read on the lane as the stall flag is; the memory line reads the last answer.
-    heap_flag: AtomicBool,
+    /// Last-read mtime of `heap-summary.on`, and whether it was last logged as enabled.
+    heap_flag_mtime: Mutex<Option<i64>>,
+    heap_enabled: AtomicBool,
     heap_flag_stale: AtomicBool,
 }
 
@@ -343,13 +361,14 @@ impl Sampler {
         job.unwrap_or(SamplerOutcome::Failed)
     }
 
-    /// The flag file's presence: read from the store only for the first window and after a change was reported.
-    fn flag_present(&self, lane: &InLane<MaintenanceIo>) -> bool {
-        let mut known = self.flag.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Whether `lag-profile.on` is active at `at_ms`: mtime is read from the store only on the
+    /// first window and after a reported change, then checked against [`FLAG_MAX_AGE`].
+    fn flag_active(&self, lane: &InLane<MaintenanceIo>, at_ms: i64) -> bool {
+        let mut known = self.flag_mtime.lock().unwrap_or_else(PoisonError::into_inner);
         if self.flag_stale.swap(false, Ordering::AcqRel) {
-            *known = self.store.flag_present(lane);
+            *known = self.store.flag_modified_ms(lane);
         }
-        *known
+        flag_active_at(*known, at_ms)
     }
 
     fn fail(&self, stage: &str, error: &dyn std::fmt::Display, log: &(dyn Fn(&str) + Send + Sync)) {
@@ -362,20 +381,30 @@ impl Sampler {
         state.1 = message;
     }
 
-    /// Reads the heap flag again after a reported change, and says when it turned on or off.
-    fn refresh_heap_flag(&self, lane: &InLane<MaintenanceIo>, log: &(dyn Fn(&str) + Send + Sync)) {
-        if !self.heap_flag_stale.swap(false, Ordering::AcqRel) {
-            return;
-        }
-        let present = self.store.heap_flag_present(lane);
-        if self.heap_flag.swap(present, Ordering::AcqRel) != present {
-            log(if present { "heap-summary enabled" } else { "heap-summary disabled" });
+    /// Refreshes the cached mtime of `heap-summary.on` after a reported change, checks expiry at
+    /// `at_ms`, and logs when it turns on or off (including when it expires past [`FLAG_MAX_AGE`]).
+    fn refresh_heap_flag(&self, lane: &InLane<MaintenanceIo>, at_ms: i64, log: &(dyn Fn(&str) + Send + Sync)) {
+        let mtime = {
+            let mut known = self.heap_flag_mtime.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.heap_flag_stale.swap(false, Ordering::AcqRel) {
+                *known = self.store.heap_flag_modified_ms(lane);
+            }
+            *known
+        };
+        let active = flag_active_at(mtime, at_ms);
+        if self.heap_enabled.swap(active, Ordering::AcqRel) != active {
+            log(if active { "heap-summary enabled" } else { "heap-summary disabled" });
         }
     }
 
+    fn heap_active_at(&self, at_ms: i64) -> bool {
+        let mtime = *self.heap_flag_mtime.lock().unwrap_or_else(PoisonError::into_inner);
+        flag_active_at(mtime, at_ms)
+    }
+
     fn pass(&self, lane: &InLane<MaintenanceIo>, at_ms: i64, lag: LagWindow, work: WorkCounts, log: &(dyn Fn(&str) + Send + Sync)) -> SamplerOutcome {
-        self.refresh_heap_flag(lane, log);
-        let present = self.flag_present(lane);
+        self.refresh_heap_flag(lane, at_ms, log);
+        let present = self.flag_active(lane, at_ms);
         {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let was = std::mem::replace(&mut state.0, present);
@@ -469,18 +498,19 @@ impl Telemetry {
             profile_dir,
             pending: AtomicBool::new(false),
             state: Mutex::new((false, String::new())),
-            flag: Mutex::new(false),
+            flag_mtime: Mutex::new(None),
             flag_stale: AtomicBool::new(true),
-            heap_flag: AtomicBool::new(false),
+            heap_flag_mtime: Mutex::new(None),
+            heap_enabled: AtomicBool::new(false),
             heap_flag_stale: AtomicBool::new(true),
         });
         Arc::new(Self { seams, activity: AtomicBool::new(false), sampler, heap: process_heap, watch: Mutex::new(None) })
     }
 
-    /// The memory and work line; the heap's reading follows the private bytes' while the heap flag is on.
+    /// The memory and work line; the heap's reading follows the private bytes' while the heap flag is active.
     fn memory_line(&self, reason: Reason, at_ms: i64, work: WorkCounts) -> String {
         let memory = (self.seams.memory)();
-        let heap = if self.sampler.heap_flag.load(Ordering::Acquire) { (self.heap)() } else { None };
+        let heap = if self.sampler.heap_active_at(at_ms) { (self.heap)() } else { None };
         with_heap(format_line(reason, at_ms, self.seams.pid, memory, work), heap)
     }
 
@@ -588,20 +618,30 @@ mod tests {
     /// An in-memory profile directory.
     #[derive(Default)]
     struct MemStore {
-        flag: AtomicBool,
-        heap_flag: AtomicBool,
+        flag_mtime: Mutex<Option<i64>>,
+        heap_flag_mtime: Mutex<Option<i64>>,
         files: Mutex<BTreeSet<String>>,
         fail_save: AtomicBool,
         saves: AtomicUsize,
     }
 
-    impl ProfileStore for MemStore {
-        fn flag_present(&self, _: &InLane<MaintenanceIo>) -> bool {
-            self.flag.load(Ordering::SeqCst)
+    impl MemStore {
+        fn set_flag(&self, mtime_ms: Option<i64>) {
+            *self.flag_mtime.lock().unwrap() = mtime_ms;
         }
 
-        fn heap_flag_present(&self, _: &InLane<MaintenanceIo>) -> bool {
-            self.heap_flag.load(Ordering::SeqCst)
+        fn set_heap_flag(&self, mtime_ms: Option<i64>) {
+            *self.heap_flag_mtime.lock().unwrap() = mtime_ms;
+        }
+    }
+
+    impl ProfileStore for MemStore {
+        fn flag_modified_ms(&self, _: &InLane<MaintenanceIo>) -> Option<i64> {
+            *self.flag_mtime.lock().unwrap()
+        }
+
+        fn heap_flag_modified_ms(&self, _: &InLane<MaintenanceIo>) -> Option<i64> {
+            *self.heap_flag_mtime.lock().unwrap()
         }
 
         fn save(&self, _: &InLane<MaintenanceIo>, name: &str, bytes: &[u8]) -> io::Result<()> {
@@ -707,14 +747,14 @@ mod tests {
         f.telemetry.tick(LagWindow::default());
         assert_eq!(memory_lines(&f), [PLAIN]);
 
-        f.store.heap_flag.store(true, Ordering::SeqCst);
+        f.store.set_heap_flag(Some(1_793_925_139_716));
         f.telemetry.flag_changed();
         // The first window's own pass may still hold the sampler (`Busy`): passes go on until one has read the flag.
         for _ in 0..100 {
             if lines(&f).iter().any(|line| line == "heap-summary enabled") {
                 break;
             }
-            f.telemetry.sample(0, LagWindow::default(), WorkCounts::default()).await;
+            f.telemetry.sample(1_793_925_139_716, LagWindow::default(), WorkCounts::default()).await;
             tokio::task::yield_now().await;
         }
         assert!(lines(&f).iter().any(|line| line == "heap-summary enabled"));
@@ -771,13 +811,13 @@ mod tests {
     async fn the_flag_starts_and_stops_the_sampler_without_a_restart() {
         let f = fixture();
         let at = 1_793_925_139_716;
-        f.store.flag.store(true, Ordering::SeqCst);
+        f.store.set_flag(Some(at));
         f.telemetry.flag_changed();
         assert_eq!(f.telemetry.sample(at, LagWindow::default(), WorkCounts::default()).await, SamplerOutcome::Discarded);
         assert_eq!(lines(&f), ["lag-profile enabled dir=data/profiles"]);
         assert_eq!(f.telemetry.sample(at, LagWindow::default(), WorkCounts::default()).await, SamplerOutcome::Discarded);
         assert_eq!(lines(&f).len(), 1, "enabled is said once");
-        f.store.flag.store(false, Ordering::SeqCst);
+        f.store.set_flag(None);
         assert_eq!(
             f.telemetry.sample(at, LagWindow::default(), WorkCounts::default()).await,
             SamplerOutcome::Discarded,
@@ -792,23 +832,24 @@ mod tests {
     #[tokio::test]
     async fn only_a_late_window_is_kept_and_the_newest_ten_stay() {
         let f = fixture();
-        f.store.flag.store(true, Ordering::SeqCst);
+        let start = 1_793_925_139_716;
+        f.store.set_flag(Some(start));
         let work = WorkCounts { busy_sessions: 5, ..WorkCounts::default() };
-        assert_eq!(f.telemetry.sample(0, LagWindow { p95_ms: 10, p99_ms: 999, max_ms: 999 }, work).await, SamplerOutcome::Discarded);
+        assert_eq!(f.telemetry.sample(start, LagWindow { p95_ms: 10, p99_ms: 999, max_ms: 999 }, work).await, SamplerOutcome::Discarded);
         assert!(f.store.files.lock().unwrap().is_empty());
         for n in 0..12 {
-            let out = f.telemetry.sample(1_793_925_139_716 + n * 30_000, BAD, work).await;
+            let out = f.telemetry.sample(start + n * 30_000, BAD, work).await;
             assert!(matches!(out, SamplerOutcome::Saved(_)));
         }
         let kept: Vec<String> = f.store.files.lock().unwrap().iter().cloned().collect();
         assert_eq!(kept.len(), 10);
-        assert_eq!(kept[0], profile_file_name(1_793_925_139_716 + 2 * 30_000));
+        assert_eq!(kept[0], profile_file_name(start + 2 * 30_000));
         assert!(lines(&f).last().unwrap().starts_with("lag-profile saved file=daemon-lag-2026-11-06T00-37-49.716Z.json p99=1200ms max=3000ms busySessions=5"));
     }
     #[tokio::test]
     async fn a_failed_save_is_reported_once_per_cause() {
         let f = fixture();
-        f.store.flag.store(true, Ordering::SeqCst);
+        f.store.set_flag(Some(0));
         f.store.fail_save.store(true, Ordering::SeqCst);
         assert_eq!(f.telemetry.sample(0, BAD, WorkCounts::default()).await, SamplerOutcome::Failed);
         assert_eq!(f.telemetry.sample(1, BAD, WorkCounts::default()).await, SamplerOutcome::Failed);
@@ -820,5 +861,91 @@ mod tests {
         let f = fixture();
         f.telemetry.sampler.pending.store(true, Ordering::SeqCst);
         assert_eq!(f.telemetry.sample(0, BAD, WorkCounts::default()).await, SamplerOutcome::Busy);
+    }
+    #[tokio::test]
+    async fn expired_flags_are_ignored_and_active_flags_expire_automatically_after_max_age() {
+        let start = 1_793_925_139_716i64;
+        let now = Arc::new(std::sync::atomic::AtomicI64::new(start));
+        let store = Arc::new(MemStore::default());
+        let logged = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&logged);
+        let clock = Arc::clone(&now);
+        let seams = Seams {
+            work: Arc::new(WorkCounts::default),
+            memory: Arc::new(|| MemoryUsage { rss_bytes: Some(1000), heap_bytes: None }),
+            log: Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+            now_ms: Arc::new(move || clock.load(Ordering::SeqCst)),
+            pid: 77,
+        };
+        let mut telemetry = Telemetry::new(
+            seams,
+            store.clone(),
+            PathBuf::from("data/profiles"),
+            tokens().maintenance_io,
+            CancellationToken::new(),
+            Arc::new(|| Value::Null),
+        );
+        Arc::get_mut(&mut telemetry).expect("unique").heap = || Some(HeapUse { in_use_bytes: 123, committed_bytes: 456 });
+
+        // Flags already 24 h old at start are ignored.
+        store.set_flag(Some(start - FLAG_MAX_AGE_MS));
+        store.set_heap_flag(Some(start - FLAG_MAX_AGE_MS));
+        assert_eq!(telemetry.sample(start, BAD, WorkCounts::default()).await, SamplerOutcome::Off);
+        telemetry.boot();
+        assert!(!logged.lock().unwrap().last().unwrap().contains("heapInUseBytes="));
+
+        // Fresh flags activate both lag-profile and heap-summary.
+        store.set_flag(Some(start));
+        store.set_heap_flag(Some(start));
+        telemetry.flag_changed();
+        assert!(matches!(telemetry.sample(start, BAD, WorkCounts::default()).await, SamplerOutcome::Saved(_)));
+        telemetry.boot();
+        assert!(logged.lock().unwrap().last().unwrap().contains("heapInUseBytes=123 heapCommittedBytes=456"));
+
+        // Advancing time past 24 h disables both without needing a directory watch event.
+        let expired = start + FLAG_MAX_AGE_MS;
+        now.store(expired, Ordering::SeqCst);
+        telemetry.boot();
+        assert!(!logged.lock().unwrap().last().unwrap().contains("heapInUseBytes="), "heap summary stops at expiry");
+        assert_eq!(telemetry.sample(expired, BAD, WorkCounts::default()).await, SamplerOutcome::Off);
+        let all = logged.lock().unwrap().clone();
+        assert!(all.iter().any(|line| line == "heap-summary disabled"));
+        assert!(all.iter().any(|line| line == "lag-profile disabled"));
+
+        // Touching the flag refreshes its mtime and starts a fresh 24 h window.
+        store.set_flag(Some(expired));
+        store.set_heap_flag(Some(expired));
+        telemetry.flag_changed();
+        assert!(matches!(telemetry.sample(expired + 1000, BAD, WorkCounts::default()).await, SamplerOutcome::Saved(_)));
+        now.store(expired + 1000, Ordering::SeqCst);
+        telemetry.boot();
+        assert!(logged.lock().unwrap().last().unwrap().contains("heapInUseBytes=123 heapCommittedBytes=456"));
+
+        // A future modification time cannot activate or extend the 24 h window.
+        let future = expired + 1000 + FLAG_MAX_AGE_MS * 10;
+        store.set_flag(Some(future));
+        store.set_heap_flag(Some(future));
+        telemetry.flag_changed();
+        assert_eq!(telemetry.sample(expired + 1000, BAD, WorkCounts::default()).await, SamplerOutcome::Off);
+        telemetry.boot();
+        assert!(!logged.lock().unwrap().last().unwrap().contains("heapInUseBytes="), "future mtime must not enable heap summary");
+        assert!(!flag_active_at(Some(expired + 1001), expired + 1000), "even 1 ms in the future is rejected");
+    }
+    #[tokio::test]
+    async fn disk_profile_store_reads_flag_modification_time() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = DiskProfileStore::new(dir.path().to_path_buf());
+        let lane = tokens().maintenance_io;
+        let cancel = CancellationToken::new();
+        let missing = mixdog_core_base::support::on_lane(lane, &cancel, {
+            let dir = dir.path().to_path_buf();
+            move |in_lane| DiskProfileStore::new(dir).heap_flag_modified_ms(in_lane)
+        })
+        .await
+        .expect("lane");
+        assert!(missing.is_none());
+        std::fs::write(dir.path().join(HEAP_SUMMARY_FLAG_FILE), b"").expect("flag");
+        let mtime = mixdog_core_base::support::on_lane(lane, &cancel, move |in_lane| store.heap_flag_modified_ms(in_lane)).await.expect("lane");
+        assert!(mtime.is_some_and(|ms| ms > 0));
     }
 }

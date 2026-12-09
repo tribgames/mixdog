@@ -23,20 +23,22 @@ use super::invocation::ps_quote;
 /// `MIXDOG_SESSION_CWD`).
 const HAND_OFF_KEYS: [&str; 4] = ["TEMP", "TMP", "TMPDIR", "MIXDOG_SESSION_CWD"];
 
-/// Bounded pool of warm PowerShell standbys so concurrent shell calls and multi-worktree agents get
-/// warm hits without evicting each other's parked shells.
-const POOL_CAPACITY: usize = 3;
+/// Keep one warm PowerShell standby for the next sequential shell call (`shell.rs:take`);
+/// concurrent bursts beyond one cold-spawn instead of parking idle shells at rest.
+const POOL_CAPACITY: usize = 1;
 
 fn disabled() -> bool {
     std::env::var("MIXDOG_SHELL_WARM_STANDBY").as_deref() == Ok("0")
 }
 
 /// `STANDBY_TTL_MS`: how long a standby may wait for its command.
+/// 45 s covers typical model-turn gaps between consecutive shell calls while releasing the parked
+/// shell promptly once a turn finishes.
 fn idle_limit() -> Duration {
     let configured = std::env::var("MIXDOG_SHELL_WARM_STANDBY_IDLE_MS").ok().and_then(|ms| ms.trim().parse::<f64>().ok());
     match configured {
         Some(ms) if ms.is_finite() && ms >= 100.0 => Duration::from_millis(ms.floor() as u64),
-        _ => Duration::from_secs(120),
+        _ => Duration::from_secs(45),
     }
 }
 
@@ -373,25 +375,24 @@ mod tests {
         assert_eq!(signature(&env_alpha), signature(&env_quote));
         assert_eq!(signature(&env_alpha), signature(&env_cleared));
 
-        // First cold take warms the full pool up to POOL_CAPACITY.
+        // First cold take warms a single standby up to POOL_CAPACITY (1).
         assert!(standby.take(&processes, "pwsh.exe", &env_alpha).is_none());
-        mixdog_rt::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let mut signal = std::pin::pin!(standby.parked_signal.notified());
-                signal.as_mut().enable();
-                if standby.state().parked.len() == POOL_CAPACITY {
-                    break;
-                }
-                signal.await;
-            }
-        })
-        .await
-        .expect("pool warmed to POOL_CAPACITY");
+        let first_parked = mixdog_rt::time::timeout(Duration::from_secs(5), standby.wait_parked()).await.expect("standby warmed");
+        assert_eq!(mock.spawned.lock().unwrap().len(), 1, "only one standby is parked at rest");
 
-        // Concurrent/multi-worktree callers with different MIXDOG_SESSION_CWD all get warm hits.
+        // Sequential callers across different MIXDOG_SESSION_CWD values each get a warm hit once
+        // the single slot refills, without evicting any parked shell.
         let mut handles = HashSet::new();
-        for env in [&env_alpha, &env_beta, &env_quote] {
-            let hit = standby.take(&processes, "pwsh.exe", env).expect("warm hit from pool");
+        let hit_alpha = standby.take(&processes, "pwsh.exe", &env_alpha).expect("warm hit for alpha");
+        assert_eq!(hit_alpha, first_parked);
+        assert!(handles.insert(hit_alpha));
+        // A second immediate take while the refill has not landed yet cold-misses rather than
+        // pulling from extra parked processes.
+        assert!(standby.take(&processes, "pwsh.exe", &env_beta).is_none());
+
+        for env in [&env_beta, &env_quote] {
+            let _ = mixdog_rt::time::timeout(Duration::from_secs(5), standby.wait_parked()).await.expect("standby refilled");
+            let hit = standby.take(&processes, "pwsh.exe", env).expect("warm hit after refill");
             assert!(handles.insert(hit), "each pooled standby handle is distinct");
         }
         assert!(mock.killed.lock().unwrap().is_empty(), "warm hits across cwds must not evict parked shells");
@@ -402,10 +403,40 @@ mod tests {
         let prelude_cleared = hand_off_prelude(&env_cleared, "C:\\work\\beta");
         assert!(prelude_cleared.contains("Remove-Item -LiteralPath 'Env:MIXDOG_SESSION_CWD' -ErrorAction SilentlyContinue; "), "{prelude_cleared}");
 
-        // Wait for at least one refilled standby and verify end() kills every parked standby.
+        // Wait for the refilled standby and verify end() kills it.
         let _ = mixdog_rt::time::timeout(Duration::from_secs(5), standby.wait_parked()).await.expect("pool refilled");
         standby.end();
         assert!(standby.parked().is_none());
         assert!(!mock.killed.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn standby_ends_parked_shell_after_idle_limit() {
+        let _tokens = mixdog_rt::testing::tokens();
+        let mock = Arc::new(MockStandbyProcesses::default());
+        let processes: Arc<dyn ProcessManager> = mock.clone();
+        let standby = Arc::new(Standby::default());
+        let env = env_with_cwd(Some("C:\\work\\idle"));
+
+        assert!(standby.take(&processes, "pwsh.exe", &env).is_none());
+        let handle = mixdog_rt::time::timeout(Duration::from_secs(5), standby.wait_parked()).await.expect("standby warmed");
+
+        // Still warm just before the idle limit elapses.
+        let limit = idle_limit();
+        tokio::time::advance(limit.saturating_sub(Duration::from_secs(1))).await;
+        tokio::task::yield_now().await;
+        assert_eq!(standby.parked().as_ref(), Some(&handle));
+        assert!(mock.killed.lock().unwrap().is_empty());
+
+        // Killed automatically once the idle limit passes without another shell call.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+            if standby.parked().is_none() {
+                break;
+            }
+        }
+        assert!(standby.parked().is_none(), "idle standby should be evicted");
+        assert_eq!(mock.killed.lock().unwrap().as_slice(), &[handle]);
     }
 }

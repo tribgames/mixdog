@@ -1,6 +1,8 @@
 // The opt-in renderer performance probe (shared/renderer-probe.ts). Off, it is
-// one flag read through main at start and every 30 s; on, it observes long
-// frames and writes a summary every 10 s.
+// one flag read through main at start and every 30 s (`renderer-profile.on`
+// expires 24 h after its mtime); on, it passively observes long frames (>50 ms),
+// app-scheduled animation frames (without requesting frames itself), and IPC
+// volume, writing a summary every 10 s.
 import type { DesktopApi } from '../shared/contract';
 import type { DesktopRendererProbeApi, DesktopRendererProbeScript } from '../shared/renderer-probe';
 
@@ -51,14 +53,22 @@ function recordLongFrames(probe: DesktopRendererProbeApi): () => void {
     }
   });
   observer.observe({ type: entryType });
-  // Asking for every frame makes `frames` the delivered frame rate; it costs a
-  // callback per frame only while the probe is on.
-  let frameRequest = 0;
-  const countFrame = (): void => {
-    frames += 1;
-    frameRequest = window.requestAnimationFrame(countFrame);
+  // Passively count distinct animation frames requested by the app itself;
+  // never schedule a frame from the probe, so idle windows stay at 0 fps.
+  const originalRaf = window.requestAnimationFrame.bind(window);
+  const rawOriginalRaf = window.requestAnimationFrame;
+  let lastFrameTimestamp = Number.NaN;
+  const wrappedRaf: typeof window.requestAnimationFrame = (callback) => {
+    if (typeof callback !== 'function') return originalRaf(callback);
+    return originalRaf((timestamp) => {
+      if (timestamp !== lastFrameTimestamp) {
+        lastFrameTimestamp = timestamp;
+        frames += 1;
+      }
+      callback(timestamp);
+    });
   };
-  frameRequest = window.requestAnimationFrame(countFrame);
+  window.requestAnimationFrame = wrappedRaf;
   const summaryTimer = window.setInterval(() => {
     const now = performance.now();
     probe.write({
@@ -76,7 +86,9 @@ function recordLongFrames(probe: DesktopRendererProbeApi): () => void {
   }, SUMMARY_MS);
   return () => {
     observer.disconnect();
-    window.cancelAnimationFrame(frameRequest);
+    if (window.requestAnimationFrame === wrappedRaf) {
+      window.requestAnimationFrame = rawOriginalRaf;
+    }
     window.clearInterval(summaryTimer);
     probe.countIpc(false);
   };
