@@ -638,6 +638,10 @@ __MIXDOG_ACCNAME__
     return inspectEl(found.el, Boolean(found.isDocumentRoot));
   };
   if (specs === '__scan_sensitive__') return scanPopulatedSensitive();
-  if (specs === null) return inspectEl(this, false);
+  if (specs === null) {
+    if (!this || this.isConnected === false) return { resolved: false, stale: true };
+    const inspected = inspectEl(this, false);
+    return inspected === null ? { resolved: false, stale: true } : inspected;
+  }
   return Array.isArray(specs) ? specs.map(inspect) : [];
 })()

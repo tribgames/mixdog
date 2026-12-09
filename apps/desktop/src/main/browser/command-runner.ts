@@ -34,6 +34,7 @@ import { browserDocumentId, type BrowserGuestStateStore } from './host-state';
 import type { createBrowserLinkedSignIns } from './linked-sign-in';
 import { normalizeBrowserPostcondition, normalizeBrowserSettleMs } from './postcondition';
 import { redactBrowserText } from './redaction';
+import { RefRecoveryStopError } from './reply-ref-recovery';
 import { browserSessionId, type BrowserSessionRegistry } from './session-registry';
 import { throwIfBrowserCancelled } from './settle';
 import type { createBrowserTabs } from './tabs';
@@ -367,23 +368,61 @@ export function createBrowserCommandRunner(host: BrowserCommandRunnerHost) {
         }
         return pt;
       };
-      const readPayment = (targets: PaymentEvidenceTarget[]) =>
+      const runRefCall = async (candidate: string, declaration: string): Promise<unknown> => {
+        const value = await services.refActions.callRef<unknown>(guest, candidate, declaration, [], signal);
+        if (value && typeof value === 'object' && (value as { stale?: unknown }).stale === true) {
+          throw new Error(`ref ${candidate} is stale; element is detached`);
+        }
+        return value;
+      };
+      const callRefWithRecovery = async (
+        sourceRef: string,
+        declaration: string,
+        allowRecovery: boolean
+      ): Promise<unknown> => {
+        if (allowRecovery && refRecovery.source?.refs?.has(sourceRef) && typeof reply.withRefRecovery === 'function') {
+          try {
+            return await reply.withRefRecovery(
+              guest,
+              refRecovery,
+              sourceRef,
+              (candidate) => runRefCall(candidate, declaration),
+              signal
+            );
+          } catch (error) {
+            if (error instanceof RefRecoveryStopError || signal?.aborted) throw error;
+            return null;
+          }
+        }
+        const effective = refRecovery.replacements?.get(sourceRef) || sourceRef;
+        try {
+          return await runRefCall(effective, declaration);
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          return null;
+        }
+      };
+      const readPayment = (targets: PaymentEvidenceTarget[], options?: { recheck?: boolean }) =>
         probePagePayment(
           (expression) => cdp.evaluate(guest, expression, signal),
           targets.map((t) => ('point' in t ? { point: scalePoint(t.point) } : t)),
           childEvaluators(),
-          (ref, declaration) => services.refActions.callRef<unknown>(guest, ref, declaration, [], signal),
+          (ref, declaration) => callRefWithRecovery(ref, declaration, options?.recheck !== true),
           resolvePointFrame
         );
       const inspectRefFn = approvalInspectRefFunction();
       const enrichWithRefSet = (spec: { ref?: string }, dom: StepDomFacts | null): StepDomFacts | null => {
         const refs = state.peek(guest)?.refSet;
         if (!refs || !spec.ref) return dom;
-        const fp = refs.refs.get(spec.ref);
+        const effectiveRef = refRecovery.replacements?.get(spec.ref) || spec.ref;
+        const fp = refs.refs instanceof Map ? (refs.refs.get(effectiveRef) ?? refs.refs.get(spec.ref)) : undefined;
         if (!fp) return dom;
         return enrichDomWithRefSnapshot(fp, dom);
       };
-      const inspectLiveTargets = async (targets: Parameters<typeof inspectApprovalTargets>[1]) => {
+      const inspectLiveTargets = async (
+        targets: Parameters<typeof inspectApprovalTargets>[1],
+        options?: { recheck?: boolean }
+      ) => {
         // Rule 4: ref-addressed targets are inspected directly in their exact frame/realm via callRef
         // (the same node dispatch acts on); activeElement targets inspect live focus across frames.
         const out: Array<StepDomFacts | null> = new Array(targets.length).fill(null);
@@ -392,12 +431,9 @@ export function createBrowserCommandRunner(host: BrowserCommandRunnerHost) {
         for (let idx = 0; idx < targets.length; idx++) {
           const spec = targets[idx];
           if (spec.ref && typeof services.refActions?.callRef === 'function') {
-            try {
-              const raw = await services.refActions.callRef<unknown>(guest, spec.ref, inspectRefFn, [], signal);
-              out[idx] = enrichWithRefSet(spec, parseInspectedDomFacts(raw));
-            } catch {
-              out[idx] = enrichWithRefSet(spec, { resolved: false, unresolved: true });
-            }
+            const raw = await callRefWithRecovery(spec.ref, inspectRefFn, options?.recheck !== true);
+            const parsed = raw === null ? { resolved: false, unresolved: true } : parseInspectedDomFacts(raw);
+            out[idx] = enrichWithRefSet(spec, parsed);
           } else if (spec.useActive || spec.point || spec.selector) {
             let nextSpec = spec;
             const g = spec.point ? state.peek(guest)?.visualGrounding : undefined;
@@ -525,7 +561,7 @@ export function createBrowserCommandRunner(host: BrowserCommandRunnerHost) {
         if (!approvedStepBinding?.focusBound && expectedKey) {
           const spec = inspectTargetOfStep(command);
           if (!spec) throw new Error('Browser Use approval target changed; nothing was dispatched');
-          const [dom] = await inspectLiveTargets([spec]);
+          const [dom] = await inspectLiveTargets([spec], { recheck: true });
           if (!dom?.resolved || (dom.elementKey || '') !== expectedKey) {
             throw new Error('Browser Use approval target changed; nothing was dispatched');
           }
@@ -535,7 +571,7 @@ export function createBrowserCommandRunner(host: BrowserCommandRunnerHost) {
           // payment when the person was asked: it is resolved and read now.
           await preResolveApprovalTargets();
           const spec = command.ref ? inspectTargetOfStep(command) : null;
-          if (spec) liveDom = (await inspectLiveTargets([spec]))[0] ?? null;
+          if (spec) liveDom = (await inspectLiveTargets([spec], { recheck: true }))[0] ?? null;
         }
         // Rule 5: re-evaluate payment before dispatching an approved sequence step.
         const stepWithDom = { ...command, dom: liveDom };
@@ -547,16 +583,14 @@ export function createBrowserCommandRunner(host: BrowserCommandRunnerHost) {
                   : { focused: true as const, implicitSubmit: false },
               ]
             : paymentTargetsOfCommand(stepWithDom);
-          const probe = targets.length ? await readPayment(targets) : { payment: false, failed: true };
+          const probe = targets.length
+            ? await readPayment(targets, { recheck: true })
+            : { payment: false, failed: true };
           if (probe.payment) {
             throw new Error('Browser Use approval target changed; nothing was dispatched');
           }
           if (probe.failed) {
-            throw new Error(
-              command.unattended_run === true
-                ? PAYMENT_CHECK_FAILED
-                : 'Browser Use approval target changed; nothing was dispatched'
-            );
+            throw new Error(PAYMENT_CHECK_FAILED);
           }
         }
         approvedElementKey = expectedKey || undefined;

@@ -668,13 +668,17 @@ impl PageCtx {
             }
             return Ok(());
         }
-        if action == Action::Fill && command.get("submit") == Some(&Value::Bool(true)) {
-            if let Some(fields) = command.get("fields").and_then(Value::as_array)
-                && !fields.is_empty()
-                && !fields.iter().any(|f| truthy(f.get("ref")))
-            {
+        if action == Action::Fill
+            && let Some(fields) = command.get("fields").and_then(Value::as_array)
+            && !fields.is_empty()
+        {
+            if command.get("submit") == Some(&Value::Bool(true)) && !fields.iter().any(|f| truthy(f.get("ref"))) {
                 let raw_targets: Vec<Value> = fields.iter().filter_map(|f| f.get("target").filter(|t| !t.is_null()).cloned()).collect();
                 if raw_targets.len() == fields.len() {
+                    let check = approval::approval_command(&self.thread, command, "");
+                    if let Err(err) = crate::approval::classify::plan(&self.inner.ports.approval_policy, &check) {
+                        return Err(err.into());
+                    }
                     let resolved = self.resolve_targets(&raw_targets).await?;
                     let mut cx = ActionContext { host: self.host(), page: self, command, cancel: &self.cancel, recovery, effect_baseline: baseline };
                     adopt_resolved_targets(&mut cx, &resolved);
@@ -767,7 +771,7 @@ impl PageCtx {
                 // Step of a sequence not covered by a prior send approval: re-classify right before dispatch so steps
                 // that became sends after earlier steps ask before running.
                 self.pre_resolve_approval_targets(action, &mut command, &mut recovery, &mut baseline).await?;
-                let bound = self.inner.approve(&self.thread, &mut command, Some(self), &self.cancel, &self.user_wait).await?;
+                let bound = self.inner.approve(&self.thread, &mut command, Some(self), Some(&mut recovery), &self.cancel, &self.user_wait).await?;
                 if let Some(key) = bound.as_ref().and_then(|b| b.element_keys.first()).filter(|k| !k.is_empty()) {
                     recovery.approved_element_key = Some(key.clone());
                 }
@@ -775,7 +779,7 @@ impl PageCtx {
             }
         } else {
             self.pre_resolve_approval_targets(action, &mut command, &mut recovery, &mut baseline).await?;
-            let bound = self.inner.approve(&self.thread, &mut command, Some(self), &self.cancel, &self.user_wait).await?;
+            let bound = self.inner.approve(&self.thread, &mut command, Some(self), Some(&mut recovery), &self.cancel, &self.user_wait).await?;
             if let Some(key) = bound.as_ref().and_then(|b| b.element_keys.first()).filter(|k| !k.is_empty()) {
                 recovery.approved_element_key = Some(key.clone());
             }

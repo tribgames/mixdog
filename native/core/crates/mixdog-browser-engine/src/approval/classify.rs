@@ -79,7 +79,7 @@ pub enum ApprovalError {
     FileChanged,
     /// The page changed in the last moment before dispatch.
     TargetChangedBeforeDispatch,
-    /// Payment probe failed in an unattended run on a step that sends.
+    /// Payment probe failed to read the page on a probed step.
     PaymentCheckFailed,
 }
 
@@ -102,7 +102,7 @@ impl fmt::Display for ApprovalError {
             Self::TargetChanged => out.write_str("Browser Use approval target changed; nothing was dispatched"),
             Self::FileChanged => out.write_str("approved upload file changed; nothing was dispatched"),
             Self::TargetChangedBeforeDispatch => out.write_str("approval target changed before dispatch"),
-            Self::PaymentCheckFailed => out.write_str("Browser Use payment check failed in an unattended run; nothing was dispatched"),
+            Self::PaymentCheckFailed => out.write_str("Browser Use payment check failed: could not read the page; nothing was dispatched"),
         }
     }
 }

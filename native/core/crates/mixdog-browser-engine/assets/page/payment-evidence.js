@@ -313,8 +313,14 @@ __MIXDOG_ACCNAME__
   if (mode === '__page_card__') return { payment: false, pageCardEvidence, resolved: [] };
   // The control itself, called on the element a ref names.
   if (mode === '__this__' || mode === '__this_submit__') {
-    const el = this && this.isConnected ? enclosingControl(this) || this : null;
-    return answer(el && el.isConnected ? [itemOf(el, mode === '__this_submit__')] : []);
+    if (!this || !this.isConnected) {
+      return { payment: false, pageCardEvidence, resolved: [], stale: true };
+    }
+    const el = enclosingControl(this) || this;
+    if (!el || !el.isConnected) {
+      return { payment: false, pageCardEvidence, resolved: [], stale: true };
+    }
+    return answer([itemOf(el, mode === '__this_submit__')]);
   }
   // A target addressed by CSS selector (e.g. mixed sequence without pre-resolved ref).
   if (mode && typeof mode === 'object' && typeof mode.selector === 'string') {

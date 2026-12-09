@@ -53,6 +53,10 @@ export function decorateRecovery(
   };
 }
 
+/** Thrown when automatic stale-ref recovery stops definitively (navigation,
+ *  blocking dialog, ambiguity, or missing target) rather than an ordinary read error. */
+export class RefRecoveryStopError extends Error {}
+
 export function createRefRecovery(host: RefRecoveryHost, replies: RefRecoveryReplies) {
   const { state, captureSnapshotPayload } = host;
 
@@ -76,11 +80,13 @@ export function createRefRecovery(host: RefRecoveryHost, replies: RefRecoveryRep
       if (!isBrowserStaleRefError(error) || context.attempted.has(sourceRef)) throw error;
       context.attempted.add(sourceRef);
       if (guest.getURL() !== source.url) {
-        throw new Error(`ref ${sourceRef} became stale after navigation; automatic recovery will not cross URLs`);
+        throw new RefRecoveryStopError(
+          `ref ${sourceRef} became stale after navigation; automatic recovery will not cross URLs`
+        );
       }
       // Recovery runs before the gesture is dispatched.
       const dialog = replies.dialogResult(guest, false);
-      if (dialog) throw new Error(dialog.text);
+      if (dialog) throw new RefRecoveryStopError(dialog.text);
       const freshPayload = await captureSnapshotPayload(guest, { action: 'snapshot', maxElements: 500 }, signal);
       const fresh = state.peek(guest)?.refSet;
       if (!fresh) throw error;
@@ -90,7 +96,7 @@ export function createRefRecovery(host: RefRecoveryHost, replies: RefRecoveryRep
       }
       const recovered = recoverBrowserRef(source, fresh);
       if (!recovered.ref) {
-        throw new Error(
+        throw new RefRecoveryStopError(
           `ref ${sourceRef} became stale; automatic recovery stopped because ${recovered.reason}.\n\n` +
             replies.reportSnapshot(guest, freshPayload)
         );

@@ -331,13 +331,18 @@ pub fn approval_inspect_ref_function() -> String {
     format!("function() {{ return {body}; }}")
 }
 
-/// Inspects a resolved snapshot ref directly in its own frame/realm through `call_ref`.
-pub async fn inspect_ref_target(host: &dyn BrowserHost, target: &RefTarget<'_>, cancel: &CancellationToken) -> Option<StepDomFacts> {
-    let value = call_ref(host, target, &approval_inspect_ref_function(), Vec::new(), cancel).await.ok()?;
+/// Parses a raw `approval-inspect.js` ref-inspection return value into [`StepDomFacts`].
+pub fn parse_inspected_ref_value(value: serde_json::Value) -> Option<StepDomFacts> {
     if value.is_null() {
         return None;
     }
     serde_json::from_value::<RawInspected>(value).ok().map(StepDomFacts::from)
+}
+
+/// Inspects a resolved snapshot ref directly in its own frame/realm through `call_ref`.
+pub async fn inspect_ref_target(host: &dyn BrowserHost, target: &RefTarget<'_>, cancel: &CancellationToken) -> Option<StepDomFacts> {
+    let value = call_ref(host, target, &approval_inspect_ref_function(), Vec::new(), cancel).await.ok()?;
+    parse_inspected_ref_value(value)
 }
 
 /// Reads the live isolated-registry node identity (`elementKey`) of a ref's element via `call_ref`.

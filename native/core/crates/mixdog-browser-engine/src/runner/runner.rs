@@ -536,7 +536,7 @@ impl Inner {
         let session = thread.as_str();
         if action.is_tabless() {
             // A tab-less step is asked about like any other, against the session itself.
-            self.approve(thread, &mut command, None, &ctx.cancel, &ctx.user_wait).await?;
+            self.approve(thread, &mut command, None, None, &ctx.cancel, &ctx.user_wait).await?;
             return self.tabless(action, &command, session, &tab, ctx).await;
         }
         locked(&self.tasks).begin(session, turn).map_err(RunError::Failed)?;

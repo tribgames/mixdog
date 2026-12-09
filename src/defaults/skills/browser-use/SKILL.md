@@ -208,12 +208,13 @@ Use `wait` with a concrete condition (`text`, `textGone`, `url` substring) or `e
   absence is not approval. Payment attempts — activating an order-commit control
   (e.g. "Place your order", "Complete purchase", "Pay $50", "Pay NZD 49.00",
   "Pay 10.00", "결제하기", "주문하기", "바로 결제", "지금 결제", "49,000원 결제")
-  with or without visible card evidence, activating a card-page pay control
+  with or without visible card evidence, or activating a card-page pay control
   alongside visible card/processor evidence (in the same form or elsewhere on
-  the page, including Enter in a field whose form submits that control), or a
-  failed payment check on a probed
-  step — always ask once in every session (ordinary and Lead sessions included),
-  cannot be remembered, and are refused in schedule/webhook runs.
+  the page, including Enter in a field whose form submits that control) —
+  always ask once in every session (ordinary and Lead sessions included),
+  cannot be remembered, and are refused in schedule/webhook runs. A failed
+  payment check on a probed step refuses dispatch and reports the page-read
+  failure instead of treating the action as a payment.
   Non-pay submits inside a card form ("Apply coupon", "Update shipping",
   "Continue to review") and checkout-entry buttons ("Check out", "Proceed to
   checkout", "Buy now",

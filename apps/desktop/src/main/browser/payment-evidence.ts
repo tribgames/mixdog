@@ -9,10 +9,11 @@
  *
  *  Certain payments ask every time, are never rememberable, and are refused
  *  unattended. A failed payment check is reported via `failed: true` so
- *  callers fail closed on probed steps (treating it as a payment when
- *  attended and refusing in unattended runs). */
+ *  callers fail closed on probed steps by refusing dispatch and reporting the
+ *  page-read failure. */
 import { APPROVAL_RULES } from './approval-inspect';
 import { loadBrowserPageAsset } from './page-asset-loader';
+import { RefRecoveryStopError } from './reply-ref-recovery';
 
 export const PAYMENT_PROCESSOR_FRAME_HOSTS: readonly string[] = APPROVAL_RULES.paymentProcessorFrameHosts;
 
@@ -176,7 +177,14 @@ export async function probePagePayment(
         continue;
       }
       const decl = target.implicitSubmit === true ? submitRefDecl : clickRefDecl;
-      const probe = parseProbe(await callRef(target.ref, decl).catch(() => null));
+      let raw: unknown = null;
+      try {
+        raw = await callRef(target.ref, decl);
+      } catch (error) {
+        if (error instanceof RefRecoveryStopError) throw error;
+        raw = null;
+      }
+      const probe = parseProbe(raw);
       if (!probe || probe.resolved.length === 0) {
         targetFailed = true;
         continue;

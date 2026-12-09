@@ -1693,7 +1693,7 @@ async fn space_press_on_focused_pay_button_raises_payment_card_and_two_payments_
     assert_eq!(prompts[0].steps[0].label, "Pay $10");
     host.finish().expect("two-payment sequence script");
 
-    // 3. Failed payment check: attended send step fails closed as payment; unattended send step refuses with PaymentCheckFailed.
+    // 3. Failed payment check: refuses with PaymentCheckFailed (read failure, not a payment prompt) in both attended and unattended runs.
     let inspect_sub = || {
         Expect::ok(
             "host/browser/ref/call",
@@ -1706,28 +1706,26 @@ async fn space_press_on_focused_pay_button_raises_payment_card_and_two_payments_
             Expect::err("host/browser/ref/call", HostCallError::Failed { message: "ref failed".into() }),
         ]
     };
-    // Attended: fails closed as payment: true.
+    // Attended: refuses before asking and reports the page-read failure instead of asking as payment.
     let mut att_script = vec![resolved_on_loopback(session), inspect_sub()];
     att_script.extend(failed_probe());
     let host = Arc::new(FakeHost::scripted(att_script));
     let approvals = Asked::answering(false);
     let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
-    let denied = run_in(&engine, session, "click", json!({"ref": "p1-s1-e1"})).await.expect_err("denied");
-    assert_eq!(denied.code, ToolErrorCode::PermissionDenied);
-    assert_eq!(approvals.prompts().len(), 1);
-    assert!(approvals.prompts()[0].payment, "attended failed check fails closed as payment");
+    let refused = run_in(&engine, session, "click", json!({"ref": "p1-s1-e1"})).await.expect_err("refused");
+    assert!(refused.message_for_model.contains("payment check failed: could not read the page"), "{}", refused.message_for_model);
+    assert!(approvals.prompts().is_empty(), "must report read failure instead of raising a payment prompt");
     host.finish().expect("attended failed probe");
 
-    // Attended with confirm_submit off: failed payment probe on a sending step still asks as payment.
+    // Attended with confirm_submit off: failed payment probe on a sending step still refuses with read failure.
     let mut att_off_script = vec![resolved_on_loopback(session), inspect_sub()];
     att_off_script.extend(failed_probe());
     let host = Arc::new(FakeHost::scripted(att_off_script));
     let approvals = Asked::answering(false);
     let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, Some("0"), is_action));
-    let denied = run_in(&engine, session, "click", json!({"ref": "p1-s1-e1"})).await.expect_err("denied");
-    assert_eq!(denied.code, ToolErrorCode::PermissionDenied);
-    assert_eq!(approvals.prompts().len(), 1);
-    assert!(approvals.prompts()[0].payment, "confirm_submit off must still ask as payment when probe fails");
+    let refused = run_in(&engine, session, "click", json!({"ref": "p1-s1-e1"})).await.expect_err("refused");
+    assert!(refused.message_for_model.contains("payment check failed: could not read the page"), "{}", refused.message_for_model);
+    assert!(approvals.prompts().is_empty(), "confirm_submit off must still refuse with read failure when probe fails");
     host.finish().expect("attended confirm_submit off failed probe");
 
     // Unattended send step: refused with PaymentCheckFailed BEFORE asking (even with confirm_submit off).
@@ -1737,7 +1735,7 @@ async fn space_press_on_focused_pay_button_raises_payment_card_and_two_payments_
     let approvals = Asked::answering(true);
     let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, Some("0"), is_action));
     let refused = run_in(&engine, session, "click", json!({"ref": "p1-s1-e1", "unattended_run": true})).await.expect_err("must refuse unattended");
-    assert!(refused.message_for_model.contains("payment check failed in an unattended run"), "{}", refused.message_for_model);
+    assert!(refused.message_for_model.contains("payment check failed: could not read the page"), "{}", refused.message_for_model);
     assert!(approvals.prompts().is_empty(), "must refuse before asking");
     host.finish().expect("unattended failed probe");
 }
@@ -1998,16 +1996,15 @@ async fn failed_payment_read_fails_closed_on_non_sending_button_click_attended_a
         ]
     };
 
-    // Attended: non-sending JS button with failed payment check must ask as payment (never dispatch unasked).
+    // Attended: non-sending JS button with failed payment check refuses with read failure (never dispatches or asks as payment).
     let mut script = vec![resolved_on_loopback(session), inspect_js_pay_btn()];
     script.extend(failed_probe());
     let host = Arc::new(FakeHost::scripted(script));
     let approvals = Asked::answering(false);
     let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
-    let denied = run_in(&engine, session, "click", json!({"ref": "p1-s1-e7"})).await.expect_err("denied");
-    assert_eq!(denied.code, ToolErrorCode::PermissionDenied);
-    assert_eq!(approvals.prompts().len(), 1);
-    assert!(approvals.prompts()[0].payment);
+    let refused = run_in(&engine, session, "click", json!({"ref": "p1-s1-e7"})).await.expect_err("refused");
+    assert!(refused.message_for_model.contains("payment check failed: could not read the page"), "{}", refused.message_for_model);
+    assert!(approvals.prompts().is_empty());
     host.finish().expect("non-sending failed probe attended");
 
     // Unattended: non-sending JS button with failed payment check must refuse with PaymentCheckFailed.
@@ -2017,7 +2014,7 @@ async fn failed_payment_read_fails_closed_on_non_sending_button_click_attended_a
     let approvals = Asked::answering(true);
     let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
     let refused = run_in(&engine, session, "click", json!({"ref": "p1-s1-e7", "unattended_run": true})).await.expect_err("refused");
-    assert!(refused.message_for_model.contains("payment check failed in an unattended run"), "{}", refused.message_for_model);
+    assert!(refused.message_for_model.contains("payment check failed: could not read the page"), "{}", refused.message_for_model);
     assert!(approvals.prompts().is_empty());
     host.finish().expect("non-sending failed probe unattended");
 }
@@ -2037,4 +2034,207 @@ async fn right_click_on_commit_control_does_not_probe_payment_or_ask() {
     let _ = run_in(&engine, session, "click", json!({"ref": "p1-s1-e1", "button": "right", "target": {"name": "Place your order", "role": "button"}})).await;
     assert!(approvals.prompts().is_empty(), "right click on commit control must never ask");
     assert!(host.calls().iter().all(|c| c.method != "host/browser/page/eval"), "right click must not run payment or approval page evals");
+}
+
+#[tokio::test]
+async fn stale_ref_recovers_for_payment_check_on_ordinary_button_and_still_refuses_real_payment() {
+    // Regression for #531: a toggle button detached by an innerHTML re-render recovers its ref during inspection/payment check
+    // and dispatches unasked, whereas a recovered real payment button still raises a payment prompt and refuses when denied.
+    let run_case = |label: &'static str, commit_label: bool| async move {
+        let snapshots = AtomicU64::new(0);
+        let host = DynamicHost::new(move |method, params| match method {
+            "host/browser/pages/resolve" => Ok(json!({"page": page_row("p1", "v1"), "leaseId": "lease-1"})),
+            "host/browser/snapshot" => {
+                let n = snapshots.fetch_add(1, Ordering::SeqCst) + 1;
+                let sid = format!("p1-s{n}");
+                let body = payload(&sid, vec![element(&format!("{sid}-e5"), "button", label)], "https://a.test/");
+                Ok(json!({
+                    "snapshotId": sid,
+                    "documentId": "p1:1",
+                    "revision": n as u32,
+                    "payload": serde_json::to_value(body).expect("payload"),
+                    "warnings": [],
+                    "facts": page_facts("p1", n + 1),
+                }))
+            }
+            "host/browser/page/eval" => Ok(json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": page_facts("p1", 10)})),
+            "host/browser/ref/call" => {
+                let ref_id = params.get("ref").and_then(Value::as_str).unwrap_or("");
+                let decl = params.get("functionDeclaration").and_then(Value::as_str).unwrap_or("");
+                if ref_id == "p1-s1-e5" {
+                    if decl.contains("cc-(number|exp") {
+                        return Ok(json!({"value": {"payment": false, "pageCardEvidence": false, "resolved": [], "stale": true}, "facts": page_facts("p1", 11)}));
+                    }
+                    return Ok(json!({"value": {"resolved": false, "stale": true}, "facts": page_facts("p1", 11)}));
+                }
+                if decl.contains("cc-(number|exp") {
+                    return Ok(json!({
+                        "value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": commit_label, "payLabel": commit_label}]},
+                        "facts": page_facts("p1", 12),
+                    }));
+                }
+                if decl.contains("mixdog.approval.nodes") {
+                    if decl.contains("isSubmitControl") {
+                        return Ok(json!({
+                            "value": {"resolved": true, "elementKey": "k-recovered", "label": label, "text": label, "role": "button", "isSubmitControl": false, "isButtonLike": true},
+                            "facts": page_facts("p1", 12),
+                        }));
+                    }
+                    return Ok(json!({"value": "k-recovered", "facts": page_facts("p1", 12)}));
+                }
+                Ok(json!({"value": {"x": 40, "y": 20, "via": "control"}, "facts": page_facts("p1", 13)}))
+            }
+            "host/browser/input/batch" => Ok(json!({
+                "outcome": "completed",
+                "completedSteps": 1,
+                "timing": {"inputMs": 1.0, "keyEvents": 0, "mouseEvents": 3},
+                "facts": page_facts("p1", 14),
+            })),
+            "host/browser/page/renderCheckpoint" => Ok(json!({"reached": true, "facts": page_facts("p1", 15)})),
+            "host/browser/page/domQuiet" => Ok(json!({"quiet": true, "mutations": 0, "facts": page_facts("p1", 16)})),
+            "host/browser/downloads" => Ok(json!({"items": []})),
+            other => panic!("unexpected RPC: {other}"),
+        });
+        let approvals = Asked::answering(false);
+        let engine = BrowserEngine::new(
+            host.clone(),
+            EnginePorts {
+                mirror: Arc::new(Mirror::new()),
+                hold: Arc::new(UserHold::new()),
+                approvals: approvals.clone(),
+                takeover: Arc::new(Takeovers(None)),
+                blobs: Arc::new(NoBlobs),
+                files: Arc::new(NoFiles),
+                secrets: Arc::new(Masks),
+                approval_policy: ActionPolicy::from_env(None, None, None, is_action),
+                urls: UrlPolicy::default(),
+                frame_dir: PathBuf::from("frames"),
+            },
+        );
+        run(&engine, "snapshot", json!({})).await.expect("initial snapshot");
+        let outcome = run(&engine, "click", json!({"ref": "p1-s1-e5"})).await;
+        (outcome, approvals.prompts(), host.calls())
+    };
+
+    let (ordinary, ordinary_prompts, ordinary_calls) = run_case("시계열", false).await;
+    let reply = ordinary.expect("ordinary toggle button click should recover and succeed");
+    assert!(ordinary_prompts.is_empty(), "ordinary toggle button must not ask for payment or approval");
+    assert!(reply.text.contains("p1-s1-e5 -> p1-s2-e5"), "{}", reply.text);
+    assert!(ordinary_calls.iter().any(|(m, _)| m == "host/browser/input/batch"), "click was dispatched");
+
+    let (payment, payment_prompts, payment_calls) = run_case("결제하기", true).await;
+    let denied = payment.expect_err("real payment button must still be refused when denied");
+    assert_eq!(denied.code, ToolErrorCode::PermissionDenied);
+    assert_eq!(payment_prompts.len(), 1);
+    assert!(payment_prompts[0].payment, "recovered real payment button must ask as payment");
+    assert!(payment_calls.iter().all(|(m, _)| m != "host/browser/input/batch"), "denied payment must not dispatch");
+}
+
+#[tokio::test]
+async fn fill_submit_with_target_selector_preresolves_ref_so_ordinary_textarea_is_not_payment_while_real_payment_still_asks() {
+    // Regression for #533: fill with submit:true and target {role:"textbox", selector:"textarea"} on a page with two
+    // <textarea> nodes (one visible textbox, one hidden fallback) must pre-resolve to the single ref before approval so
+    // the payment probe reads that ref instead of failing on ambiguous CSS selector matches.
+    let run_case = |commit_label: bool| async move {
+        let snapshots = AtomicU64::new(0);
+        let host = DynamicHost::new(move |method, params| match method {
+            "host/browser/pages/resolve" => Ok(json!({"page": page_row("p1", "v1"), "leaseId": "lease-1"})),
+            "host/browser/snapshot" => {
+                let n = snapshots.fetch_add(1, Ordering::SeqCst) + 1;
+                let sid = format!("p1-s{n}");
+                let body = payload(&sid, vec![element(&format!("{sid}-e3"), "textbox", "Message")], "https://a.test/");
+                Ok(json!({
+                    "snapshotId": sid,
+                    "documentId": "p1:1",
+                    "revision": n as u32,
+                    "payload": serde_json::to_value(body).expect("payload"),
+                    "warnings": [],
+                    "facts": page_facts("p1", n + 1),
+                }))
+            }
+            "host/browser/page/eval" => {
+                let expr = params.get("expression").and_then(Value::as_str).unwrap_or("");
+                if expr.contains("querySelectorAll") {
+                    // Two <textarea> elements in DOM: one listed in the snapshot as role="textbox", one hidden fallback.
+                    return Ok(json!({
+                        "value": {
+                            "count": 2,
+                            "table": true,
+                            "matches": [
+                                {"ref": "p1-s1-e3", "role": "textarea", "name": "Message"},
+                                {"ref": "p1-s1-t1", "role": "textarea", "name": ""}
+                            ]
+                        },
+                        "facts": page_facts("p1", 5),
+                    }));
+                }
+                if expr.contains("cc-(number|exp") {
+                    return Ok(json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": page_facts("p1", 6)}));
+                }
+                Ok(json!({"value": [], "facts": page_facts("p1", 6)}))
+            }
+            "host/browser/ref/call" => {
+                let ref_id = params.get("ref").and_then(Value::as_str).unwrap_or("");
+                assert_eq!(ref_id, "p1-s1-e3", "approval and payment probe must run on the pre-resolved ref");
+                let decl = params.get("functionDeclaration").and_then(Value::as_str).unwrap_or("");
+                if decl.contains("cc-(number|exp") {
+                    return Ok(json!({
+                        "value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": commit_label, "payLabel": commit_label}]},
+                        "facts": page_facts("p1", 7),
+                    }));
+                }
+                Ok(json!({
+                    "value": {
+                        "resolved": true,
+                        "elementKey": "k-textarea",
+                        "label": "Message",
+                        "text": "Message",
+                        "role": "textbox",
+                        "nonSecret": true,
+                        "isSubmitControl": false,
+                        "isButtonLike": false
+                    },
+                    "facts": page_facts("p1", 7),
+                }))
+            }
+            other => panic!("unexpected RPC: {other}"),
+        });
+        let approvals = Asked::answering(false);
+        let engine = BrowserEngine::new(
+            host.clone(),
+            EnginePorts {
+                mirror: Arc::new(Mirror::new()),
+                hold: Arc::new(UserHold::new()),
+                approvals: approvals.clone(),
+                takeover: Arc::new(Takeovers(None)),
+                blobs: Arc::new(NoBlobs),
+                files: Arc::new(NoFiles),
+                secrets: Arc::new(Masks),
+                approval_policy: ActionPolicy::from_env(None, None, None, is_action),
+                urls: UrlPolicy::default(),
+                frame_dir: PathBuf::from("frames"),
+            },
+        );
+        let outcome = run(
+            &engine,
+            "fill",
+            json!({
+                "submit": true,
+                "target": {"role": "textbox", "selector": "textarea"},
+                "text": "generate pixel art icon sheet"
+            }),
+        )
+        .await;
+        (outcome, approvals.prompts())
+    };
+
+    let (ordinary, ordinary_prompts) = run_case(false).await;
+    assert_eq!(ordinary.expect_err("denied by test approval port").code, ToolErrorCode::PermissionDenied);
+    assert_eq!(ordinary_prompts.len(), 1);
+    assert!(!ordinary_prompts[0].payment, "ordinary textarea fill+submit must not be classified as payment");
+
+    let (payment, payment_prompts) = run_case(true).await;
+    assert_eq!(payment.expect_err("denied by test approval port").code, ToolErrorCode::PermissionDenied);
+    assert_eq!(payment_prompts.len(), 1);
+    assert!(payment_prompts[0].payment, "fill+submit whose form submits a commit control must still ask as payment");
 }

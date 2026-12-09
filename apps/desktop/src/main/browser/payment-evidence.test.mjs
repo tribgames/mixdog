@@ -15,6 +15,7 @@ import {
   paymentEvidenceSelectorExpression,
   probePagePayment,
 } from './payment-evidence.ts';
+import { RefRecoveryStopError } from './reply-ref-recovery.ts';
 
 /** Runs `read` with `html` as the page; every element takes up 200x40 unless `boxes` gives its own geometry. */
 function inDom(html, read, boxes = new Map()) {
@@ -889,4 +890,34 @@ test('shared paymentLabelCases corpus matches live payment-evidence.js DOM evalu
     assert.equal(Boolean(res.resolved[0]?.commitLabel), entry.expectCommitLabel, `${entry.name}: commitLabel`);
     assert.equal(res.payment, entry.expectPayment, `${entry.name}: payment`);
   }
+});
+
+test('disconnected ref elements report stale:true for recovery and RefRecoveryStopError propagates out of probePagePayment', async () => {
+  const html = '<div id="toolbar"><button id="toggle" type="button" aria-pressed="false">시계열</button></div>';
+  const detached = inDom(html, (document) => {
+    const btn = document.querySelector('#toggle');
+    document.querySelector('#toolbar').innerHTML =
+      '<button id="toggle" type="button" aria-pressed="false">시계열</button>';
+    // biome-ignore lint/security/noGlobalEval: page-side source under test
+    const inspectFn = (0, eval)(`(${approvalInspectRefFunction()})`);
+    // biome-ignore lint/security/noGlobalEval: page-side source under test
+    const paymentFn = (0, eval)(`(${paymentEvidenceRefFunction()})`);
+    return { inspected: inspectFn.call(btn), payment: paymentFn.call(btn) };
+  });
+  assert.equal(detached.inspected.resolved, false);
+  assert.equal(detached.inspected.stale, true);
+  assert.equal(detached.payment.stale, true);
+  assert.deepEqual(detached.payment.resolved, []);
+
+  await assert.rejects(
+    probePagePayment(
+      async () => probe(false),
+      [{ ref: 'p1-s1-e5' }],
+      [],
+      async () => {
+        throw new RefRecoveryStopError('ref p1-s1-e5 became stale after navigation');
+      }
+    ),
+    /became stale after navigation/
+  );
 });

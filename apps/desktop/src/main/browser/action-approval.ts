@@ -18,6 +18,7 @@ import type { ApprovalBox, ApprovalSnapshot, ApprovalViewport, BoundPageCardCont
 import { APPROVAL_RULES, type ApprovalInspectTarget, type StepDomFacts } from './approval-inspect';
 import type { BrowserCommand } from './host-types';
 import type { PaymentEvidenceTarget, PaymentProbeOutcome } from './payment-evidence';
+import { RefRecoveryStopError } from './reply-ref-recovery';
 import { describeBrowserTarget } from './target-resolve';
 import { redactBrowserText } from './redaction';
 import type { UserWait } from './user-wait';
@@ -167,7 +168,8 @@ export function browserNotApproved(reason = ''): string {
 }
 
 const TARGET_CHANGED = 'Browser Use approval target changed; nothing was dispatched';
-export const PAYMENT_CHECK_FAILED = 'Browser Use payment check failed in an unattended run; nothing was dispatched';
+export const PAYMENT_CHECK_FAILED =
+  'Browser Use payment check failed: could not read the page; nothing was dispatched';
 
 /** `scheme://host[:port]` of a URL; '' when it has no tuple origin. */
 export function originOfUrl(url: string): string {
@@ -1088,10 +1090,16 @@ export function createBrowserActionApproval(host: {
     userWait?: UserWait,
     /** Payment detection of the probed control (payment-evidence.ts);
      *  read for any submit, post, or button-like click/Space, even when confirmSubmit is false. */
-    paymentEvidence?: (targets: PaymentEvidenceTarget[]) => Promise<boolean | PaymentProbeOutcome>,
+    paymentEvidence?: (
+      targets: PaymentEvidenceTarget[],
+      options?: { recheck?: boolean }
+    ) => Promise<boolean | PaymentProbeOutcome>,
     /** Optional live DOM inspector for language-independent submit/button/Enter/Space
      *  classification, positive non-secret detection, receiver URL, and element binding. */
-    inspectTargets?: (targets: ApprovalInspectTarget[]) => Promise<Array<StepDomFacts | null>>,
+    inspectTargets?: (
+      targets: ApprovalInspectTarget[],
+      options?: { recheck?: boolean }
+    ) => Promise<Array<StepDomFacts | null>>,
     /** Optional ask-time reader for page title, favicon, and target-framed snapshot
      *  of the bound page (invoked lazily only when a card is actually shown). */
     readPageCard?: (
@@ -1174,7 +1182,10 @@ export function createBrowserActionApproval(host: {
         }
       }
       if (specs.length) {
-        const inspected = await inspectTargets(specs).catch(() => specs.map(() => null));
+        const inspected = await inspectTargets(specs).catch((error) => {
+          if (error instanceof RefRecoveryStopError || signal?.aborted) throw error;
+          return specs.map(() => null);
+        });
         for (let i = 0; i < slots.length; i++) {
           const slot = slots[i];
           const item = slot.kind === 'top' ? view : slot.kind === 'step' ? steps[slot.idx] : fields[slot.idx];
@@ -1198,16 +1209,20 @@ export function createBrowserActionApproval(host: {
     const paymentFloorOnly = !submits && !uploads && !confirmed && probesPayment;
     if (!submits && !uploads && !confirmed && !paymentFloorOnly) return {};
 
-    const runPaymentProbe = async (targets: PaymentEvidenceTarget[]): Promise<PaymentProbeOutcome> => {
+    const runPaymentProbe = async (
+      targets: PaymentEvidenceTarget[],
+      options?: { recheck?: boolean }
+    ): Promise<PaymentProbeOutcome> => {
       if (!paymentEvidence) return { payment: false, failed: false };
       try {
-        const raw = await paymentEvidence(targets);
+        const raw = options ? await paymentEvidence(targets, options) : await paymentEvidence(targets);
         if (typeof raw === 'boolean') return { payment: raw, failed: false };
         if (raw && typeof raw === 'object') {
           return { payment: raw.payment === true, failed: raw.failed === true };
         }
         return { payment: false, failed: true };
-      } catch {
+      } catch (error) {
+        if (error instanceof RefRecoveryStopError || signal?.aborted) throw error;
         return { payment: false, failed: true };
       }
     };
@@ -1238,32 +1253,23 @@ export function createBrowserActionApproval(host: {
     }
 
     const unattended = command.unattended_run === true;
-    const stepPaymentAt = (idx: number): boolean => {
-      const probe = stepProbes[idx];
-      if (!probe) return false;
-      if (probe.payment) return true;
-      return !unattended && stepProbesPayment(seqSteps[idx]) && probe.failed;
-    };
+    const stepPaymentAt = (idx: number): boolean => stepProbes[idx]?.payment === true;
     const paymentIndices = seqSteps.map((_, idx) => (stepPaymentAt(idx) ? idx : -1)).filter((idx) => idx >= 0);
     const splitSequence = isSequence && paymentIndices.length > 1;
     const coverEnd = splitSequence ? paymentIndices[0] : seqSteps.length - 1;
 
-    if (unattended) {
-      if (isSequence) {
-        for (let idx = 0; idx <= coverEnd && idx < seqSteps.length; idx++) {
-          const probe = stepProbes[idx];
-          if (stepProbesPayment(seqSteps[idx]) && probe?.failed && !probe.payment) {
-            throw new Error(PAYMENT_CHECK_FAILED);
-          }
+    if (isSequence) {
+      for (let idx = 0; idx <= coverEnd && idx < seqSteps.length; idx++) {
+        const probe = stepProbes[idx];
+        if (stepProbesPayment(seqSteps[idx]) && probe?.failed && !probe.payment) {
+          throw new Error(PAYMENT_CHECK_FAILED);
         }
-      } else if (probesPayment && singleProbe.failed && !singleProbe.payment) {
-        throw new Error(PAYMENT_CHECK_FAILED);
       }
+    } else if (probesPayment && singleProbe.failed && !singleProbe.payment) {
+      throw new Error(PAYMENT_CHECK_FAILED);
     }
 
-    const payment = isSequence
-      ? paymentIndices.length > 0
-      : singleProbe.payment || (!unattended && probesPayment && singleProbe.failed);
+    const payment = isSequence ? paymentIndices.length > 0 : singleProbe.payment;
     if (paymentFloorOnly && !payment) return {};
 
     const cardView = splitSequence ? { ...view, steps: seqSteps.slice(0, coverEnd + 1) } : view;
@@ -1364,7 +1370,9 @@ export function createBrowserActionApproval(host: {
     // node; one that was not (its key is empty) was shown by what the command
     // names, and the command is bound above.
     if (inspectTargets && cardBoundKeys.some((key) => key)) {
-      const rechecked = await inspectTargets(cardBoundSpecs).catch(() => cardBoundSpecs.map(() => null));
+      const rechecked = await inspectTargets(cardBoundSpecs, { recheck: true }).catch(() =>
+        cardBoundSpecs.map(() => null)
+      );
       const currentKeys = rechecked.map((dom) => (dom?.resolved ? dom.elementKey || '' : ''));
       if (
         currentKeys.length !== cardBoundKeys.length ||
@@ -1376,13 +1384,12 @@ export function createBrowserActionApproval(host: {
     // Payment is re-evaluated at dispatch; escalation to payment or a failed
     // payment check on any probed step blocks dispatch.
     if (cardProbesPayment && paymentEvidence) {
-      const liveProbe = await runPaymentProbe(cardPaymentTargets);
+      const liveProbe = await runPaymentProbe(cardPaymentTargets, { recheck: true });
       if (liveProbe.payment && !payment) {
         throw new Error(TARGET_CHANGED);
       }
-      if (liveProbe.failed && !liveProbe.payment) {
-        if (unattended) throw new Error(PAYMENT_CHECK_FAILED);
-        if (!payment) throw new Error(TARGET_CHANGED);
+      if (liveProbe.failed && !liveProbe.payment && (unattended || !payment)) {
+        throw new Error(PAYMENT_CHECK_FAILED);
       }
     }
     if (signal?.aborted || target().identity !== original.identity || target().url !== original.url)

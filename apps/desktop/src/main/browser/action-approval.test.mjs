@@ -15,7 +15,11 @@ import {
 } from './action-approval.ts';
 import { approvalInspectRefFunction, inspectApprovalTargets, parseInspectedDomFacts } from './approval-inspect.ts';
 import { siteGrantAction } from './approval-dialog.ts';
+import { createBrowserCommandRunner } from './command-runner.ts';
 import { pageHasPayment, probePagePayment } from './payment-evidence.ts';
+import { createBrowserRefSet } from './ref-recovery.ts';
+import { createRefRecovery, refRecoveryFor } from './reply-ref-recovery.ts';
+import { BrowserSessionRegistry } from './session-registry.ts';
 
 const target = () => ({ url: 'https://fixture.example/', identity: 'session:p1:d1' });
 test('action policy denies before asking and rejects invalid policy names', async () => {
@@ -1682,7 +1686,7 @@ test('two payment steps in one sequence get separate occurrences and separate ca
   assert.equal(asked[1].steps[0].label, 'Pay $20');
 });
 
-test('failed payment check fails closed on attended sending steps and refuses sending steps in unattended runs', async () => {
+test('failed payment check refuses probed steps as a read failure in attended and unattended runs', async () => {
   const asked = [];
   const approval = createBrowserActionApproval({
     ask: async (request) => {
@@ -1702,20 +1706,23 @@ test('failed payment check fails closed on attended sending steps and refuses se
       elementKey: 'k-sub',
     },
   ];
-  // Attended + throwing payment check on a sending step -> fails closed as payment: true.
-  await approval.approve(
-    submitCmd,
-    target,
-    undefined,
-    undefined,
-    undefined,
-    async () => {
-      throw new Error('eval failed');
-    },
-    inspectSubmit
+  const paymentCheckFailedPattern = new RegExp(PAYMENT_CHECK_FAILED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  // Attended + throwing payment check on a sending step -> refuses BEFORE asking as a read failure (not a payment prompt).
+  await assert.rejects(
+    approval.approve(
+      submitCmd,
+      target,
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        throw new Error('eval failed');
+      },
+      inspectSubmit
+    ),
+    paymentCheckFailedPattern
   );
-  assert.equal(asked.length, 1);
-  assert.equal(asked[0].payment, true);
+  assert.equal(asked.length, 0);
 
   // Unattended + throwing payment check on a send step -> refused BEFORE asking (even with confirmSubmit: false).
   await assert.rejects(
@@ -1730,7 +1737,7 @@ test('failed payment check fails closed on attended sending steps and refuses se
       },
       inspectSubmit
     ),
-    /payment check failed in an unattended run/
+    paymentCheckFailedPattern
   );
   const confirmOff = createBrowserActionApproval({ confirmSubmit: false, ask: async () => true });
   await assert.rejects(
@@ -1743,7 +1750,7 @@ test('failed payment check fails closed on attended sending steps and refuses se
       async () => ({ payment: false, failed: true }),
       inspectSubmit
     ),
-    /payment check failed in an unattended run/
+    paymentCheckFailedPattern
   );
 
   // Unattended pre-dispatch re-check failure after ask allowed -> refused.
@@ -1761,7 +1768,7 @@ test('failed payment check fails closed on attended sending steps and refuses se
       },
       inspectSubmit
     ),
-    /payment check failed in an unattended run/
+    paymentCheckFailedPattern
   );
 
   // Unattended non-send button click -> failed payment check ALSO fails closed and refuses.
@@ -1792,7 +1799,7 @@ test('failed payment check fails closed on attended sending steps and refuses se
         },
       ]
     ),
-    /payment check failed in an unattended run/
+    paymentCheckFailedPattern
   );
   assert.equal(neutralAsked.length, 0);
 });
@@ -1884,7 +1891,7 @@ test('iframe and unresolved non-send clicks and Space presses do not ask as post
   assert.equal(asked[0].receiverUnconfirmed, true);
 });
 
-test('attended sending step treats a failed payment inspection as payment and refuses failed pre-dispatch re-check', async () => {
+test('attended sending step refuses failed payment inspection and pre-dispatch re-check as read failures', async () => {
   const asked = [];
   const approval = createBrowserActionApproval({
     ask: async (request) => {
@@ -1904,22 +1911,25 @@ test('attended sending step treats a failed payment inspection as payment and re
       elementKey: 'k-sub',
     },
   ];
-  // Attended submit + throwing payment check -> fails closed as payment: true.
-  await approval.approve(
-    submitCmd,
-    target,
-    undefined,
-    undefined,
-    undefined,
-    async () => {
-      throw new Error('eval failed');
-    },
-    inspectSubmit
+  const paymentCheckFailedPattern = new RegExp(PAYMENT_CHECK_FAILED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  // Attended submit + throwing payment check -> refuses with read failure instead of asking as payment.
+  await assert.rejects(
+    approval.approve(
+      submitCmd,
+      target,
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        throw new Error('eval failed');
+      },
+      inspectSubmit
+    ),
+    paymentCheckFailedPattern
   );
-  assert.equal(asked.length, 1);
-  assert.equal(asked[0].payment, true, 'failed payment check on attended submit must fail closed as payment');
+  assert.equal(asked.length, 0, 'failed payment check must not raise a payment prompt');
 
-  // Attended submit with confirmSubmit: false + failed payment check -> still asks as payment.
+  // Attended submit with confirmSubmit: false + failed payment check -> still refuses with read failure.
   const confirmOffAsked = [];
   const confirmOff = createBrowserActionApproval({
     confirmSubmit: false,
@@ -1928,19 +1938,21 @@ test('attended sending step treats a failed payment inspection as payment and re
       return true;
     },
   });
-  await confirmOff.approve(
-    submitCmd,
-    target,
-    undefined,
-    undefined,
-    undefined,
-    async () => ({ payment: false, failed: true }),
-    inspectSubmit
+  await assert.rejects(
+    confirmOff.approve(
+      submitCmd,
+      target,
+      undefined,
+      undefined,
+      undefined,
+      async () => ({ payment: false, failed: true }),
+      inspectSubmit
+    ),
+    paymentCheckFailedPattern
   );
-  assert.equal(confirmOffAsked.length, 1);
-  assert.equal(confirmOffAsked[0].payment, true);
+  assert.equal(confirmOffAsked.length, 0);
 
-  // Attended pre-dispatch re-check failure after non-payment approval -> refuses dispatch.
+  // Attended pre-dispatch re-check failure after non-payment approval -> refuses dispatch as read failure.
   let probeCalls = 0;
   await assert.rejects(
     approval.approve(
@@ -1955,7 +1967,7 @@ test('attended sending step treats a failed payment inspection as payment and re
       },
       inspectSubmit
     ),
-    /target changed; nothing was dispatched/
+    paymentCheckFailedPattern
   );
 });
 
@@ -2156,17 +2168,20 @@ test('failed payment read fails closed on non-sending button clicks in attended 
       elementKey: 'k-pay-now',
     },
   ];
-  await approval.approve(
-    jsButton,
-    target,
-    undefined,
-    undefined,
-    undefined,
-    async () => ({ payment: false, failed: true }),
-    inspectJsButton
+  const paymentCheckFailedPattern = new RegExp(PAYMENT_CHECK_FAILED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  await assert.rejects(
+    approval.approve(
+      jsButton,
+      target,
+      undefined,
+      undefined,
+      undefined,
+      async () => ({ payment: false, failed: true }),
+      inspectJsButton
+    ),
+    paymentCheckFailedPattern
   );
-  assert.equal(asked.length, 1, 'failed payment read on JS type=button must not dispatch unasked');
-  assert.equal(asked[0].payment, true);
+  assert.equal(asked.length, 0, 'failed payment read on JS type=button must report read failure instead of asking as payment');
 
   await assert.rejects(
     approval.approve(
@@ -2178,7 +2193,7 @@ test('failed payment read fails closed on non-sending button clicks in attended 
       async () => ({ payment: false, failed: true }),
       inspectJsButton
     ),
-    new RegExp(PAYMENT_CHECK_FAILED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    paymentCheckFailedPattern
   );
 });
 
@@ -2222,4 +2237,146 @@ test('right click on a commit or send control does not probe payment or ask', as
     async () => assert.fail('right click must not inspect for activation')
   );
   assert.equal(asked.length, 0);
+});
+
+test('stale ref recovers during payment check for an ordinary toggle button while a recovered payment button still asks as payment', async () => {
+  const runCase = async ({ label, commitLabel }) => {
+    const sessions = new BrowserSessionRegistry();
+    const guest = {
+      id: 1,
+      isDestroyed: () => false,
+      getURL: () => 'http://127.0.0.1:4173/chart',
+    };
+    sessions.registerVisibleGuest(guest);
+    sessions.bindVisibleGuest('sess_home_bot', 1, true);
+    let snapshotSeq = 1;
+    const makePayload = (sid) => ({
+      snapshotId: sid,
+      url: 'http://127.0.0.1:4173/chart',
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      elements: [{ ref: `${sid}-e5`, role: 'button', name: label }],
+      totalElements: 1,
+    });
+    let currentRefSet = createBrowserRefSet(makePayload('p1-s1'));
+    const state = {
+      peek: () => ({ refSet: currentRefSet }),
+      for: () => ({ documentGeneration: 1, pendingDialog: null, cdpSessions: new Map() }),
+      pageId: () => 'p1',
+      redactText: (_guest, text) => text,
+      invalidateInteraction() {},
+    };
+    const asked = [];
+    const dispatched = [];
+    const guardedRefs = [];
+    const { withRefRecovery } = createRefRecovery(
+      {
+        state,
+        captureSnapshotPayload: async () => {
+          snapshotSeq += 1;
+          const payload = makePayload(`p1-s${snapshotSeq}`);
+          currentRefSet = createBrowserRefSet(payload);
+          return payload;
+        },
+      },
+      {
+        dialogResult: () => null,
+        reportSnapshot: () => 'snapshot',
+      }
+    );
+    const run = createBrowserCommandRunner({
+      state,
+      approvals: createBrowserActionApproval({
+        ask: async (request) => {
+          asked.push(request);
+          return false;
+        },
+      }),
+      browserSessions: sessions,
+      lifecycle: {
+        restoreSession: async () => {},
+        ensureGuest: async () => guest,
+        recoverCrashedGuest: async () => {},
+        discardUntouchedBlank() {},
+      },
+      tabs: { resolveTargetGuest: () => null },
+      downloads: {},
+      taskLifecycle: { begin() {}, use() {} },
+      retainGuest() {},
+      drivePage: () => () => {},
+      assertNoTakeover() {},
+      services: {
+        state,
+        cdp: {
+          waitForIdle: async () => {},
+          evaluate: async () => ({ pageCardEvidence: false, resolved: [] }),
+        },
+        reply: {
+          dialogResult: () => null,
+          refRecoveryFor: (g) => refRecoveryFor(state, g),
+          withRefRecovery,
+          decorateRecovery: (result) => result,
+          snapshotResult: async () => ({ text: 'clicked' }),
+        },
+        settle: {},
+        input: {
+          clickAt: async () => {
+            dispatched.push('click');
+          },
+        },
+        refPoints: {
+          resolveRefPoint: async (_g, ref) => ({ x: 40, y: 20, ref }),
+          guardRef: async (_g, ref) => {
+            guardedRefs.push(ref);
+            return async () => {};
+          },
+        },
+        refActions: {
+          prepareRef: async (_g, ref) => ref,
+          callRef: async (_g, ref, declaration) => {
+            if (ref === 'p1-s1-e5') {
+              return declaration.includes('cc-(number|exp')
+                ? { payment: false, pageCardEvidence: false, resolved: [], stale: true }
+                : { resolved: false, stale: true };
+            }
+            if (declaration.includes('cc-(number|exp')) {
+              return {
+                pageCardEvidence: false,
+                resolved: [{ index: 0, commitLabel, payLabel: commitLabel }],
+              };
+            }
+            return {
+              resolved: true,
+              elementKey: 'k-recovered',
+              label,
+              text: label,
+              role: 'button',
+              isSubmitControl: false,
+              isButtonLike: true,
+            };
+          },
+        },
+      },
+    });
+    let error = null;
+    let reply = null;
+    try {
+      reply = await run({ action: 'click', ref: 'p1-s1-e5', session_id: 'sess_home_bot' });
+    } catch (err) {
+      error = err;
+    }
+    return { reply, error, asked, dispatched, guardedRefs };
+  };
+
+  const ordinary = await runCase({ label: '시계열', commitLabel: false });
+  assert.equal(ordinary.error, null);
+  assert.equal(ordinary.asked.length, 0);
+  assert.deepEqual(ordinary.dispatched, ['click']);
+  assert.deepEqual(ordinary.guardedRefs, ['p1-s2-e5']);
+
+  const payment = await runCase({ label: '결제하기', commitLabel: true });
+  assert.ok(payment.error);
+  assert.equal(payment.asked.length, 1);
+  assert.equal(payment.asked[0].payment, true);
+  assert.deepEqual(payment.dispatched, []);
 });

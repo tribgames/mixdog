@@ -6,10 +6,11 @@
 //! "장바구니", "주문서 작성", etc.) is not a payment.
 //!
 //! Certain payments ask every time, are never rememberable, and are refused unattended. A failed payment check sets
-//! `failed: true` so callers fail closed on probed steps (treating it as payment when attended and refusing unattended).
+//! `failed: true` so callers fail closed on probed steps by refusing dispatch and reporting the page-read failure.
 
 use std::sync::LazyLock;
 
+use async_trait::async_trait;
 use mixdog_app_protocol_host::v2::browser_engine::BrowserChildSession;
 use mixdog_app_protocol_host::v2::browser_engine::BrowserEvalWorld;
 use mixdog_app_protocol_host::v2::browser_engine::FrameRef;
@@ -264,6 +265,40 @@ pub(crate) async fn resolve_point_in_child_frame(
     box_fallback
 }
 
+/// Outcome of reading a single ref target for the payment probe.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RefPaymentRead {
+    /// The probe ran on the element and returned its raw JSON value.
+    Value(Value),
+    /// The read failed without a definitive ref-recovery refusal (counts as a failed payment check).
+    Failed,
+    /// Caller aborted the probe early (definitive ref-recovery refusal, blocking dialog, or cancel).
+    Abort,
+}
+
+/// Reads a single ref target for [`probe_page_payment_with`] (directly, or through stale-ref recovery).
+#[async_trait]
+pub trait PaymentRefReader: Send {
+    async fn read_ref(&mut self, ref_id: &str, declaration: &str) -> RefPaymentRead;
+}
+
+struct DirectRefReader<'a> {
+    host: &'a dyn BrowserHost,
+    page_id: &'a str,
+    cancel: &'a CancellationToken,
+}
+
+#[async_trait]
+impl PaymentRefReader for DirectRefReader<'_> {
+    async fn read_ref(&mut self, ref_id: &str, declaration: &str) -> RefPaymentRead {
+        let ref_target = RefTarget { page_id: self.page_id, snapshot_id: snapshot_of_ref(ref_id), ref_id, expect: None };
+        match call_ref(self.host, &ref_target, declaration, Vec::new(), self.cancel).await {
+            Ok(value) => RefPaymentRead::Value(value),
+            Err(_) => RefPaymentRead::Failed,
+        }
+    }
+}
+
 /// Payment probe across frames and targets: every frame is read for its visible card evidence (and, for a key press, the
 /// control that holds focus), every ref target is read on its element, every CSS selector target is read across frames,
 /// and every coordinate click resolves through same-origin and cross-origin frames to its clicked element. Returns
@@ -275,8 +310,24 @@ pub async fn probe_page_payment(
     child_sessions: &[BrowserChildSession],
     cancel: &CancellationToken,
 ) -> PaymentProbe {
+    let mut reader = DirectRefReader { host, page_id, cancel };
+    probe_page_payment_with(host, page_id, targets, child_sessions, cancel, &mut reader)
+        .await
+        .unwrap_or(PaymentProbe { payment: false, failed: true })
+}
+
+/// [`probe_page_payment`] using a caller-supplied [`PaymentRefReader`] so ref targets can run under stale-ref recovery.
+/// Returns `None` when `ref_reader` returned [`RefPaymentRead::Abort`].
+pub async fn probe_page_payment_with(
+    host: &dyn BrowserHost,
+    page_id: &str,
+    targets: &[PaymentTarget],
+    child_sessions: &[BrowserChildSession],
+    cancel: &CancellationToken,
+    ref_reader: &mut dyn PaymentRefReader,
+) -> Option<PaymentProbe> {
     if targets.is_empty() {
-        return PaymentProbe::default();
+        return Some(PaymentProbe::default());
     }
     let has_focused_submit = targets.iter().any(|t| matches!(t, PaymentTarget::Focused { implicit_submit: true }));
     let has_focused_activate = targets.iter().any(|t| matches!(t, PaymentTarget::Focused { implicit_submit: false }));
@@ -341,9 +392,12 @@ pub async fn probe_page_payment(
         match target {
             PaymentTarget::Unresolved => target_failed = true,
             PaymentTarget::Ref { ref_id, implicit_submit } => {
-                let ref_target = RefTarget { page_id, snapshot_id: snapshot_of_ref(ref_id), ref_id, expect: None };
                 let decl = if *implicit_submit { &submit_decl } else { &click_decl };
-                let read = call_ref(host, &ref_target, decl, Vec::new(), cancel).await.ok();
+                let read = match ref_reader.read_ref(ref_id, decl).await {
+                    RefPaymentRead::Value(value) => Some(value),
+                    RefPaymentRead::Failed => None,
+                    RefPaymentRead::Abort => return None,
+                };
                 match parse_probe(read.as_ref()) {
                     Some(probe) if !probe.resolved.is_empty() => {
                         any_page_card |= probe.page_card_evidence;
@@ -408,7 +462,7 @@ pub async fn probe_page_payment(
 
     let payment = items.iter().any(|item| item.commit_label || (item.pay_label && any_page_card));
     let needs_page_card = !payment && !any_page_card && items.iter().any(|item| item.pay_label && !item.commit_label);
-    PaymentProbe { payment, failed: !payment && (target_failed || (page_card_failed && needs_page_card)) }
+    Some(PaymentProbe { payment, failed: !payment && (target_failed || (page_card_failed && needs_page_card)) })
 }
 
 /// Boolean convenience wrapper returning [`probe_page_payment`]'s `.payment`.

@@ -108,13 +108,8 @@ pub async fn verify(
         if probe.payment && !binding.payment {
             return Err(ApprovalError::TargetChanged);
         }
-        if probe.failed && !probe.payment {
-            if binding.unattended {
-                return Err(ApprovalError::PaymentCheckFailed);
-            }
-            if !binding.payment {
-                return Err(ApprovalError::TargetChanged);
-            }
+        if probe.failed && !probe.payment && (binding.unattended || !binding.payment) {
+            return Err(ApprovalError::PaymentCheckFailed);
         }
     }
     let last = rebind.target();
@@ -320,11 +315,11 @@ mod tests {
         *page.payment.lock().unwrap() = Some(PaymentProbe { payment: true, failed: false });
         assert_eq!(verify(&pay_bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::TargetChanged));
 
-        // Failed payment check at dispatch: non-payment attended send step refuses, already-payment allows, unattended refuses with PaymentCheckFailed.
+        // Failed payment check at dispatch: non-payment attended send step and unattended steps refuse with PaymentCheckFailed; already-payment attended allows.
         *page.payment.lock().unwrap() = Some(PaymentProbe { payment: false, failed: true });
         pay_bound.sends = true;
         pay_bound.unattended = false;
-        assert_eq!(verify(&pay_bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::TargetChanged));
+        assert_eq!(verify(&pay_bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::PaymentCheckFailed));
         pay_bound.payment = true;
         assert_eq!(verify(&pay_bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Ok(None));
         pay_bound.payment = false;
@@ -341,7 +336,7 @@ mod tests {
         bound.unattended = false;
         bound.payment = false;
         *page.payment.lock().unwrap() = Some(PaymentProbe { payment: false, failed: true });
-        assert_eq!(verify(&bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::TargetChanged));
+        assert_eq!(verify(&bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::PaymentCheckFailed));
     }
 
     #[tokio::test]
@@ -353,7 +348,7 @@ mod tests {
         bound.unattended = false;
         bound.payment = false;
         *page.payment.lock().unwrap() = Some(PaymentProbe { payment: false, failed: true });
-        assert_eq!(verify(&bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::TargetChanged));
+        assert_eq!(verify(&bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::PaymentCheckFailed));
         bound.unattended = true;
         assert_eq!(verify(&bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::PaymentCheckFailed));
     }
