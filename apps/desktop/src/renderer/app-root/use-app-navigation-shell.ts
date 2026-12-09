@@ -172,7 +172,7 @@ export function useAppNavigationShell(shell: AppWorkspaceShell) {
 /** Unread-session dots and the sidebar session catalog they reconcile against. */
 function useUnreadSessionCatalog(unreadViewedSessionRef: Parameters<typeof useUnreadSessions>[0]['viewedSessionRef']) {
   const unreadScreenSessionIdsRef = useRef<readonly string[]>([]);
-  const { unreadSessionIds, reconcileUnreadSessions, consumeUnread } = useUnreadSessions({
+  const { unreadSessionIds, reconcileUnreadSessions, promoteUnreadSessions, consumeUnread } = useUnreadSessions({
     viewedSessionRef: unreadViewedSessionRef,
     screenSessionIdsRef: unreadScreenSessionIdsRef,
   });
@@ -189,7 +189,7 @@ function useUnreadSessionCatalog(unreadViewedSessionRef: Parameters<typeof useUn
     pendingDeletes: pendingSessionDeletes,
     invalidateInFlight: invalidateSessionListings,
     subscribeRemoved: subscribeSessionsRemoved,
-  } = useSessionCatalog(reconcileUnreadSessions);
+  } = useSessionCatalog(reconcileUnreadSessions, promoteUnreadSessions);
 
   return {
     unreadSessionIds,

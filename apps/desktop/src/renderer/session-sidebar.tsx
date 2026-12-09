@@ -10,9 +10,14 @@ import type { NavigationSelection } from './nav-types';
 import {
   RECENT_SESSION_INITIAL_ROWS,
   nextSessionRowLimit,
-  useHeldDuringUserScroll,
   useSidebarListScroll,
+  useUserScrollHold,
 } from './session-sidebar-scroll';
+import {
+  SidebarMotionCapture,
+  useSidebarCategoryMotionCapture,
+  useSidebarCategoryMotionPlay,
+} from './session-sidebar-motion';
 import {
   useCustomOrderSync,
   useProjectFolderState,
@@ -843,9 +848,10 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   const phone = usePhoneSurfaceMarked();
   useScrollProgress(panelsScrollerRef, ':scope > .session-panel-header');
   useScrollProgress(recentScrollerRef, ':scope > .session-sidebar-top-fade', hasSessionSurface);
-  // The catalog holds still under a reader's scroll: no re-sort or row move
-  // lands until it ends (see useHeldDuringUserScroll).
-  const sessions = useHeldDuringUserScroll(recentScrollerRef, liveSessions);
+  // The catalog and status placement share one scroll hold so no re-sort or
+  // category move lands mid-scroll, and both release together in one commit.
+  const scrollHold = useUserScrollHold(recentScrollerRef);
+  const sessions = scrollHold.hold('sessions', liveSessions);
   const editor = useSessionEditor(sessions, onRenameSession);
   const attentionIndex = useSessionAttentionIndex();
   const { busyPrompt, setBusyPrompt, guardBusy, archiveSession, requestDelete } = useBusyGuardedActions({
@@ -904,7 +910,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     renamingIds
   );
   // Like the catalog: a session changes group once the reader's scroll is over.
-  const statusPlacement = useHeldDuringUserScroll(recentScrollerRef, statusPlacementRef.current);
+  const statusPlacement = scrollHold.hold('placement', statusPlacementRef.current);
   const rowsById = useMemo(() => new Map(allRows.map((session) => [session.id, session])), [allRows]);
   const statusRows = useCallback((ids: readonly string[]) => ids.flatMap((id) => rowsById.get(id) ?? []), [rowsById]);
   const needsRows = useMemo(() => statusRows(statusPlacement.needs), [statusRows, statusPlacement.needs]);
@@ -999,6 +1005,13 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     updateOrderPrefs,
     updateCustomOrders,
   });
+  const categoryMotion = useSidebarCategoryMotionCapture({
+    scrollerRef: recentScrollerRef,
+    open,
+    panelActive,
+    sessionsReady,
+    statusPlacement,
+  });
   const {
     recentSentinelRef,
     hasMoreRecentRows,
@@ -1030,7 +1043,9 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     projectRowLimits: folders.projectRowLimits,
     sectionOrder,
     statusPlacement,
+    cancelMotion: categoryMotion.cancel,
   });
+  useSidebarCategoryMotionPlay(categoryMotion);
   useSidebarBootSurface(open, sessionsReady);
   const requestPrefetch = useSessionPrefetch(onPrefetchSession, open, sessionsReady, likelyRows);
   const {
@@ -1200,15 +1215,25 @@ export const SessionSidebar = React.memo(function SessionSidebar({
         ),
         onNewTask,
       })}
-      {hasSessionSurface &&
-        sessionsSurface({
-          panelActive,
-          scrollerRef: recentScrollerRef,
-          onScroll: handleRecentScroll,
-          sectionIds: sectionOrder.orderedIds,
-          hiddenSections,
-          sectionContext,
-        })}
+      {hasSessionSurface && (
+        <>
+          <SidebarMotionCapture
+            motion={categoryMotion}
+            open={open}
+            panelActive={panelActive}
+            sessionsReady={sessionsReady}
+            statusPlacement={statusPlacement}
+          />
+          {sessionsSurface({
+            panelActive,
+            scrollerRef: recentScrollerRef,
+            onScroll: handleRecentScroll,
+            sectionIds: sectionOrder.orderedIds,
+            hiddenSections,
+            sectionContext,
+          })}
+        </>
+      )}
       {/* Rail destinations render here as compact visible lists; their
           editors open as popup dialogs portaled above the workspace. */}
       <div

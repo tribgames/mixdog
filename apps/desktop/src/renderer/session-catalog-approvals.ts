@@ -20,7 +20,7 @@ export function subscribeCatalogApprovalSessions(listener: () => void): () => vo
 
 export function publishCatalogApprovalSessions(
   sessions: readonly Pick<DesktopSessionSummary, 'id' | 'awaitingApproval' | 'awaitingQuestion'>[]
-): void {
+): boolean {
   const waiting = sessions.filter((session) => session.awaitingApproval === true);
   const next = new Set(waiting.map((session) => session.id));
   const nextQuestions = new Set(
@@ -28,8 +28,9 @@ export function publishCatalogApprovalSessions(
   );
   const sameIds = sameMembers(next, ids);
   const sameQuestions = sameMembers(nextQuestions, questionIds);
-  if (sameIds && sameQuestions) return;
+  if (sameIds && sameQuestions) return false;
   if (!sameIds) ids = next;
   if (!sameQuestions) questionIds = nextQuestions;
   for (const listener of [...listeners]) listener();
+  return true;
 }

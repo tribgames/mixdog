@@ -30,24 +30,59 @@ export function nextSessionRowLimit(current: number, wanted: number, total: numb
  *  event. */
 const USER_SCROLL_IDLE_MS = 200;
 
-/** `value` as it stood when the reader started scrolling the list, until that
- *  scroll is over; the newest value then lands in one commit. iOS WebKit stops
- *  a momentum scroll on a scrollTop write, so anchor compensation must not run
- *  mid-fling. */
-export function useHeldDuringUserScroll<T>(scrollerRef: React.RefObject<HTMLDivElement | null>, value: T): T {
-  const held = useRef({ active: false, value });
-  const latest = useRef(value);
-  latest.current = value;
-  if (!held.current.active) held.current.value = value;
+export interface UserScrollHold {
+  /** Returns `value` as it stood when the reader started scrolling, until that
+   *  scroll is over; every held slot lands together in one commit. */
+  hold<T>(slot: string, value: T): T;
+}
+
+/** Shared hold controller for one scroller: multiple derived values (catalog
+ *  rows and status placement) freeze the last committed values on the same
+ *  gesture and release together in one commit when the scroll settles. */
+export function useUserScrollHold(scrollerRef: React.RefObject<HTMLDivElement | null>): UserScrollHold {
+  const state = useRef({
+    active: false,
+    committed: new Map<string, unknown>(),
+    frozen: new Map<string, unknown>(),
+    latest: new Map<string, unknown>(),
+    rendered: new Map<string, unknown>(),
+    shown: new Map<string, unknown>(),
+  });
   const [, landLatest] = useReducer((count: number) => count + 1, 0);
+  // Promote rendered slots only on actual commit so an abandoned concurrent
+  // render never overwrites what is on screen. If a gesture began after render
+  // returned a live value (V2) and that render still committed, adopt V2 into
+  // `frozen` so subsequent mid-scroll renders never snap backward to V1.
+  useLayoutEffect(() => {
+    const current = state.current;
+    for (const [slot, value] of current.shown) {
+      current.committed.set(slot, value);
+      if (current.active) current.frozen.set(slot, value);
+    }
+    for (const [slot, value] of current.rendered) {
+      current.latest.set(slot, value);
+    }
+  });
   useEffect(() => {
     let touching = false;
     let timer = 0;
+    const activate = () => {
+      const current = state.current;
+      if (current.active) return;
+      current.active = true;
+      current.frozen = new Map(current.committed);
+    };
     const settle = () => {
       timer = 0;
       if (touching) return;
-      held.current.active = false;
-      if (held.current.value !== latest.current) landLatest();
+      const current = state.current;
+      current.active = false;
+      for (const [slot, next] of current.latest) {
+        if (!Object.is(current.frozen.get(slot), next)) {
+          landLatest();
+          return;
+        }
+      }
     };
     const arm = () => {
       window.clearTimeout(timer);
@@ -61,7 +96,7 @@ export function useHeldDuringUserScroll<T>(scrollerRef: React.RefObject<HTMLDivE
     const onTouchStart = (event: Event) => {
       if (!inList(event)) return;
       touching = true;
-      held.current.active = true;
+      activate();
       arm();
     };
     const onTouchEnd = (event: Event) => {
@@ -71,11 +106,11 @@ export function useHeldDuringUserScroll<T>(scrollerRef: React.RefObject<HTMLDivE
     };
     const onWheel = (event: Event) => {
       if (!inList(event)) return;
-      held.current.active = true;
+      activate();
       arm();
     };
     const onScroll = (event: Event) => {
-      if (held.current.active && event.target === scrollerRef.current) arm();
+      if (state.current.active && event.target === scrollerRef.current) arm();
     };
     const options = { capture: true, passive: true };
     document.addEventListener('touchstart', onTouchStart, options);
@@ -92,7 +127,32 @@ export function useHeldDuringUserScroll<T>(scrollerRef: React.RefObject<HTMLDivE
       document.removeEventListener('scroll', onScroll, options);
     };
   }, [scrollerRef]);
-  return held.current.active ? held.current.value : value;
+  const hold = useCallback(<T,>(slot: string, value: T): T => {
+    const current = state.current;
+    current.rendered.set(slot, value);
+    if (!current.active) {
+      current.shown.set(slot, value);
+      return value;
+    }
+    current.latest.set(slot, value);
+    if (!current.frozen.has(slot)) {
+      current.frozen.set(slot, value);
+      current.shown.set(slot, value);
+      return value;
+    }
+    const heldValue = current.frozen.get(slot) as T;
+    current.shown.set(slot, heldValue);
+    return heldValue;
+  }, []);
+  return { hold };
+}
+
+/** `value` as it stood when the reader started scrolling the list, until that
+ *  scroll is over; the newest value then lands in one commit. iOS WebKit stops
+ *  a momentum scroll on a scrollTop write, so anchor compensation must not run
+ *  mid-fling. */
+export function useHeldDuringUserScroll<T>(scrollerRef: React.RefObject<HTMLDivElement | null>, value: T): T {
+  return useUserScrollHold(scrollerRef).hold('value', value);
 }
 
 /** The nearest session row before (-1) or after (1) `row` in its list. */
@@ -105,6 +165,7 @@ function sessionRowNeighbour(row: Element, direction: -1 | 1): Element | null {
 
 interface AnchorRow {
   row: HTMLElement;
+  list: Element | null;
   offset: number;
   previous: Element | null;
   next: Element | null;
@@ -173,6 +234,8 @@ interface SidebarListScrollInput {
   sectionOrder: { orderedIds: readonly string[] };
   /** The status groups' sessions: a session moving between groups keeps the reader's row in place. */
   statusPlacement?: SidebarStatusPlacement;
+  /** Cancels any active category FLIP transforms before measuring layout geometry. */
+  cancelMotion?: () => void;
 }
 
 /** The Sessions scroller: sentinel paging of Recent and Archived, and the
@@ -202,6 +265,7 @@ export function useSidebarListScroll({
   projectRowLimits,
   sectionOrder,
   statusPlacement,
+  cancelMotion,
 }: SidebarListScrollInput) {
   const recentSentinelRef = useRef<HTMLDivElement | null>(null);
   const recentScrollAnchorRef = useRef<{ rows: AnchorRow[]; scrollTop: number } | null>(null);
@@ -236,6 +300,7 @@ export function useSidebarListScroll({
       if (rect.bottom <= scrollerRect.top || rect.top >= scrollerRect.bottom) continue;
       rows.push({
         row,
+        list: row.parentElement,
         offset: rect.top - scrollerRect.top,
         previous: sessionRowNeighbour(row, -1),
         next: sessionRowNeighbour(row, 1),
@@ -258,10 +323,31 @@ export function useSidebarListScroll({
     revealMoreArchivedRows
   );
   const handleRecentScroll = useCallback(() => {
+    const scroller = recentScrollerRef.current;
+    // An async scroll event echoing our own scrollTop compensation while a
+    // category FLIP animation is running must not overwrite the settled layout
+    // anchor with mid-transform coordinates.
+    if (
+      scroller &&
+      scroller.dataset.sidebarMotion === '1' &&
+      recentScrollAnchorRef.current &&
+      Math.abs(scroller.scrollTop - recentScrollAnchorRef.current.scrollTop) <= 0.5
+    ) {
+      revealWhenSentinelNear();
+      revealWhenArchivedSentinelNear();
+      return;
+    }
+    cancelMotion?.();
     captureRecentScrollAnchor();
     revealWhenSentinelNear();
     revealWhenArchivedSentinelNear();
-  }, [captureRecentScrollAnchor, revealWhenSentinelNear, revealWhenArchivedSentinelNear]);
+  }, [
+    cancelMotion,
+    captureRecentScrollAnchor,
+    recentScrollerRef,
+    revealWhenSentinelNear,
+    revealWhenArchivedSentinelNear,
+  ]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: list layout inputs (sections, counts, rows) trigger scroll-anchor compensation
   useLayoutEffect(() => {
     if (!open || panelActive) return;
@@ -280,14 +366,24 @@ export function useSidebarListScroll({
       return;
     }
     if (scroller && scroller.scrollTop > 1) {
-      // The reader's row is the first visible one still beside a neighbour it
-      // had: a row the update re-sorted (a session that just got activity)
-      // left both, and following it threw the list to the row's new place.
+      cancelMotion?.();
+      // The reader's row is the first visible one that stayed in place in its
+      // list (still beside a neighbour, or still the first/last row of that
+      // list): a row re-sorted by activity left both neighbours and its edge,
+      // while a 1–2 row category whose neighbour moved to a status group keeps
+      // its remaining row anchored instead of jumping to the next section.
       const inList = anchor.rows.filter(({ row }) => row.isConnected && scroller.contains(row));
-      const kept = inList.find(
-        ({ row, previous, next }) =>
-          (previous && sessionRowNeighbour(row, -1) === previous) || (next && sessionRowNeighbour(row, 1) === next)
-      );
+      const kept = inList.find(({ row, list, previous, next }) => {
+        if (row.parentElement !== list) return false;
+        const currentPrevious = sessionRowNeighbour(row, -1);
+        const currentNext = sessionRowNeighbour(row, 1);
+        return (
+          (previous !== null && currentPrevious === previous) ||
+          (next !== null && currentNext === next) ||
+          (previous === null && currentPrevious === null) ||
+          (next === null && currentNext === null)
+        );
+      });
       const reader = kept ?? inList[0];
       if (reader) {
         const { row } = reader;
@@ -312,6 +408,7 @@ export function useSidebarListScroll({
     allRows,
     archivedOpen,
     agentsOpen,
+    cancelMotion,
     favoritesOpen,
     needsOpen,
     workingOpen,

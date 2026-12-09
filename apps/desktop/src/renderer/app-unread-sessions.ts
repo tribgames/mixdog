@@ -190,6 +190,12 @@ export function useUnreadSessions({
     setUnreadSessionIds(next);
   }, []);
 
+  /** Promotes any transition-queued unread set to urgent priority alongside a
+   *  matching catalog promotion so sessions and unread commit together. */
+  const promoteUnreadSessions = useCallback(() => {
+    setUnreadSessionIds(() => unreadSessionIdsRef.current);
+  }, []);
+
   const publishRead = useCallback((row: DesktopSessionSummary, messageCount: number, consumedUnread: boolean) => {
     const markSessionRead = window.mixdogDesktop?.markSessionRead;
     if (typeof markSessionRead !== 'function' || !shouldPublishSessionRead(row, messageCount, consumedUnread)) return;
@@ -324,5 +330,5 @@ export function useUnreadSessions({
     [commitUnread, seenStore, publishRead]
   );
 
-  return { unreadSessionIds, reconcileUnreadSessions, consumeUnread };
+  return { unreadSessionIds, reconcileUnreadSessions, promoteUnreadSessions, consumeUnread };
 }

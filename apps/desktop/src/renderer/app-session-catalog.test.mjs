@@ -4,6 +4,12 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { useSessionCatalog } from './app-session-catalog.ts';
+import { useUnreadSessions } from './app-unread-sessions.ts';
+import {
+  catalogApprovalSessionIds,
+  publishCatalogApprovalSessions,
+  subscribeCatalogApprovalSessions,
+} from './session-catalog-approvals.ts';
 import { useSessionGlance } from './session-glance-store.ts';
 import { writeCachedSessionCatalog } from './session-catalog-cache.ts';
 import { markPartialCatalog } from '../shared/session-catalog.ts';
@@ -149,4 +155,215 @@ test('a first page adds and updates rows but never removes the cached ones; the 
   await act(async () => void (await catalog.refreshSessions()));
   assert.deepEqual(catalog.sessions.map((s) => s.id).sort(), ['a', 'b', 'z']);
   assert.deepEqual(removed, []);
+});
+
+test('a catalog push switching approval to running or running to unread commits all signals in one render', async (t) => {
+  window.localStorage.clear();
+  publishCatalogApprovalSessions([]);
+  let push;
+  window.mixdogDesktop = {
+    subscribeSessions(listener) {
+      push = listener;
+      return () => {};
+    },
+  };
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  const observed = [];
+  let catalog;
+  function Harness() {
+    const viewedRef = React.useRef('');
+    const { unreadSessionIds, reconcileUnreadSessions, promoteUnreadSessions } = useUnreadSessions({
+      viewedSessionRef: viewedRef,
+    });
+    catalog = useSessionCatalog(reconcileUnreadSessions, promoteUnreadSessions);
+    const approvalIds = React.useSyncExternalStore(
+      subscribeCatalogApprovalSessions,
+      catalogApprovalSessionIds,
+      catalogApprovalSessionIds
+    );
+    const s1 = catalog.sessions.find((row) => row.id === 's1');
+    const frame = {
+      working: s1?.leadWorking === true,
+      approval: approvalIds.has('s1'),
+      unread: unreadSessionIds.has('s1'),
+    };
+    React.useLayoutEffect(() => {
+      observed.push(frame);
+    });
+    return null;
+  }
+  await act(async () => root.render(React.createElement(Harness)));
+  t.after(async () => {
+    publishCatalogApprovalSessions([]);
+    await act(async () => root.unmount());
+    host.remove();
+    delete window.mixdogDesktop;
+  });
+
+  // Initial push: s1 is awaiting approval in 확인 필요 (existing messages already seen).
+  await act(async () =>
+    push([
+      {
+        id: 's1',
+        title: 's1',
+        preview: '',
+        archived: false,
+        messageCount: 2,
+        readMessageCount: 2,
+        awaitingApproval: true,
+      },
+    ])
+  );
+  observed.length = 0;
+
+  // Approval answered elsewhere -> switches directly to running (작업 중):
+  // must NEVER render an intermediate quiet frame where approval=false and working=false.
+  await act(async () =>
+    push([
+      {
+        id: 's1',
+        title: 's1',
+        preview: '',
+        archived: false,
+        messageCount: 2,
+        readMessageCount: 2,
+        awaitingApproval: false,
+        working: true,
+        leadWorking: true,
+      },
+    ])
+  );
+  assert.equal(
+    observed.some((frame) => !frame.approval && !frame.working && !frame.unread),
+    false,
+    `unexpected quiet bounce frame: ${JSON.stringify(observed)}`
+  );
+  assert.deepEqual(observed.at(-1), { working: true, approval: false, unread: false });
+
+  observed.length = 0;
+  // Turn finishes -> switches directly from running (작업 중) to unread (확인 필요):
+  // sessions and unread must land in the same commit with no quiet bounce frame.
+  await act(async () =>
+    push([
+      {
+        id: 's1',
+        title: 's1',
+        preview: '',
+        archived: false,
+        messageCount: 3,
+        awaitingApproval: false,
+        working: false,
+        leadWorking: false,
+      },
+    ])
+  );
+  assert.equal(
+    observed.some((frame) => !frame.approval && !frame.working && !frame.unread),
+    false,
+    `unexpected quiet bounce frame: ${JSON.stringify(observed)}`
+  );
+  assert.deepEqual(observed.at(-1), { working: false, approval: false, unread: true });
+});
+
+test('an urgent refresh superseded by a running-to-unread push commits sessions and unread together', async (t) => {
+  window.localStorage.clear();
+  publishCatalogApprovalSessions([]);
+  let push;
+  let resolveRefresh;
+  window.mixdogDesktop = {
+    subscribeSessions(listener) {
+      push = listener;
+      return () => {};
+    },
+    listSessions() {
+      return new Promise((resolve) => {
+        resolveRefresh = resolve;
+      });
+    },
+  };
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  const commits = [];
+  let catalog;
+  function Harness() {
+    const viewedRef = React.useRef('');
+    const { unreadSessionIds, reconcileUnreadSessions, promoteUnreadSessions } = useUnreadSessions({
+      viewedSessionRef: viewedRef,
+    });
+    catalog = useSessionCatalog(reconcileUnreadSessions, promoteUnreadSessions);
+    const s1 = catalog.sessions.find((row) => row.id === 's1');
+    const frame = {
+      working: s1?.leadWorking === true,
+      unread: unreadSessionIds.has('s1'),
+    };
+    React.useLayoutEffect(() => {
+      commits.push(frame);
+    });
+    return null;
+  }
+  await act(async () => root.render(React.createElement(Harness)));
+  t.after(async () => {
+    publishCatalogApprovalSessions([]);
+    await act(async () => root.unmount());
+    host.remove();
+    delete window.mixdogDesktop;
+  });
+
+  // Baseline: s1 is running in 작업 중.
+  await act(async () =>
+    push([
+      {
+        id: 's1',
+        title: 's1',
+        preview: '',
+        archived: false,
+        messageCount: 2,
+        readMessageCount: 2,
+        working: true,
+        leadWorking: true,
+      },
+    ])
+  );
+  commits.length = 0;
+
+  // Start an urgent refresh, supersede it with a low-priority running -> unread push,
+  // then resolve the superseded refresh in the same turn so urgent promotion runs.
+  await act(async () => {
+    const inFlight = catalog.refreshSessions();
+    push([
+      {
+        id: 's1',
+        title: 's1',
+        preview: '',
+        archived: false,
+        messageCount: 3,
+        readMessageCount: 2,
+        working: false,
+        leadWorking: false,
+      },
+    ]);
+    resolveRefresh([
+      {
+        id: 's1',
+        title: 's1',
+        preview: '',
+        archived: false,
+        messageCount: 2,
+        readMessageCount: 2,
+        working: true,
+        leadWorking: true,
+      },
+    ]);
+    await inFlight;
+  });
+
+  assert.equal(
+    commits.some((frame) => !frame.working && !frame.unread),
+    false,
+    `unexpected quiet bounce commit: ${JSON.stringify(commits)}`
+  );
+  assert.deepEqual(commits.at(-1), { working: false, unread: true });
 });

@@ -37,7 +37,14 @@ async function mountList(t) {
     const top = index * ROW_PX - scroller.scrollTop;
     return { top, bottom: top + ROW_PX, left: 0, right: 200, height: ROW_PX };
   };
-  function List({ rows, favorites = [], needsOpen = true, favoritesOpen = true, hiddenSections = NO_HIDDEN }) {
+  function List({
+    rows,
+    favorites = [],
+    extraGroups = [],
+    needsOpen = true,
+    favoritesOpen = true,
+    hiddenSections = NO_HIDDEN,
+  }) {
     const scrollerRef = React.useRef(null);
     const { recentScrollerRef, handleRecentScroll } = useSidebarListScroll({
       scrollerRef,
@@ -88,6 +95,7 @@ async function mountList(t) {
     return React.createElement('div', { ref: attach, onScroll: handleRecentScroll }, [
       list('favorites', favorites),
       list('recent', rows),
+      ...extraGroups.map(([groupKey, items]) => list(groupKey, items)),
     ]);
   }
   return {
@@ -237,4 +245,103 @@ test('a wheel burst holds the update too; touches outside the list do not', asyn
   await held.fire('touchstart', held.document.body, { touches: [{}] });
   await held.render('c');
   assert.equal(held.shown(), 'c');
+});
+
+test('a 2-row category keeps its remaining first row anchored when its neighbour moves to a status group', async (t) => {
+  const list = await mountList(t);
+  const above = ids(0, 10);
+  const groupA = [session('a1'), session('a2')];
+  const groupB = ids(20, 35);
+  // Layout: favorites(above: 10 rows = 400px), recent(groupA: 2 rows = 80px), extra(groupB: 15 rows).
+  await list.render(groupA, above, { extraGroups: [['beta', groupB]] });
+  // Reader is scrolled directly onto groupA (a1 at top of viewport = 400px).
+  await list.scrollTo(400, true);
+  // a2 leaves groupA and moves up into above (status group grows by +1 row above reader).
+  // a1 is now the sole row in groupA: it must stay pinned at top of viewport (scrollTop = 440),
+  // rather than falling through to groupB (which would jump scrollTop to 400 and push a1 up by 40px).
+  await list.render([groupA[0]], [...above, groupA[1]], { extraGroups: [['beta', groupB]] });
+  assert.equal(list.scrollTop(), 400 + ROW_PX);
+});
+
+test('useUserScrollHold releases multiple held slots together in a single commit', async (t) => {
+  const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
+  const { useUserScrollHold } = await import('./session-sidebar-scroll.ts');
+  const frames = [];
+  function Probe({ sessions, placement }) {
+    const scrollerRef = React.useRef(null);
+    const scrollHold = useUserScrollHold(scrollerRef);
+    const heldSessions = scrollHold.hold('sessions', sessions);
+    const heldPlacement = scrollHold.hold('placement', placement);
+    frames.push([heldSessions, heldPlacement]);
+    return React.createElement('div', { ref: scrollerRef, className: 'scroller' }, React.createElement('i'));
+  }
+  const render = (sessions, placement) =>
+    act(async () => root.render(React.createElement(Probe, { sessions, placement })));
+  await render('s1', 'p1');
+  await act(async () => {
+    document.querySelector('.scroller > i').dispatchEvent(new window.Event('wheel', { bubbles: true }));
+  });
+  await render('s2', 'p2');
+  assert.deepEqual(frames.at(-1), ['s1', 'p1']);
+  frames.length = 0;
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 260)));
+  // Single commit releases both slots together: never ['s2', 'p1'] followed by ['s2', 'p2'].
+  assert.deepEqual(frames, [['s2', 'p2']]);
+});
+
+test('useUserScrollHold freezes the last committed values even if a gesture starts after an uncommitted render', async (t) => {
+  const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
+  const { useUserScrollHold } = await import('./session-sidebar-scroll.ts');
+  let shown = null;
+  let holdApi = null;
+  function Probe({ value }) {
+    const scrollerRef = React.useRef(null);
+    holdApi = useUserScrollHold(scrollerRef);
+    shown = holdApi.hold('sessions', value);
+    return React.createElement('div', { ref: scrollerRef, className: 'scroller' }, React.createElement('i'));
+  }
+  const render = (value) => act(async () => root.render(React.createElement(Probe, { value })));
+  await render('committed');
+  assert.equal(shown, 'committed');
+
+  // Simulate an abandoned concurrent render calling hold() without committing:
+  // a wheel gesture starting immediately afterward must freeze 'committed', not 'speculative'.
+  holdApi.hold('sessions', 'speculative');
+  await act(async () => {
+    document.querySelector('.scroller > i').dispatchEvent(new window.Event('wheel', { bubbles: true }));
+  });
+  await render('next-during-scroll');
+  assert.equal(shown, 'committed', 'frozen on the last committed value, not the uncommitted render');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 260)));
+  assert.equal(shown, 'next-during-scroll');
+});
+
+test('useUserScrollHold does not snap backward when a gesture starts between render and commit', async (t) => {
+  const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
+  const { useUserScrollHold } = await import('./session-sidebar-scroll.ts');
+  const committedFrames = [];
+  let fireWheelDuringNextRender = false;
+  function Probe({ value }) {
+    const scrollerRef = React.useRef(null);
+    const scrollHold = useUserScrollHold(scrollerRef);
+    const held = scrollHold.hold('sessions', value);
+    if (fireWheelDuringNextRender) {
+      fireWheelDuringNextRender = false;
+      document.querySelector('.scroller > i').dispatchEvent(new window.Event('wheel', { bubbles: true }));
+    }
+    React.useLayoutEffect(() => {
+      committedFrames.push(held);
+    });
+    return React.createElement('div', { ref: scrollerRef, className: 'scroller' }, React.createElement('i'));
+  }
+  const render = (value) => act(async () => root.render(React.createElement(Probe, { value })));
+  await render('V1');
+  // Gesture fires after hold() returned live V2 but before React commits V2.
+  fireWheelDuringNextRender = true;
+  await render('V2');
+  // Next push while the scroll gesture is still active must hold V2, not snap back to V1.
+  await render('V3');
+  assert.deepEqual(committedFrames, ['V1', 'V2', 'V2']);
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 260)));
+  assert.deepEqual(committedFrames, ['V1', 'V2', 'V2', 'V3']);
 });

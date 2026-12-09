@@ -7,6 +7,7 @@ import {
 } from '@tanstack/react-virtual';
 import type React from 'react';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { SIDEBAR_MOTION_SETTLED_EVENT } from './session-sidebar-motion';
 
 /** Lists up to this many rows render whole; a longer one mounts only the rows
  *  near the scroller viewport. */
@@ -192,29 +193,40 @@ export function VirtualSessionRows<T extends VirtualRowItem>({
     const container = markerRef.current?.parentElement;
     if (!scroller || !container) return;
     if (scroller.closest('[hidden]')) return;
-    const rows = ownRows(container, indexById);
-    // Unwindowed, every item is mounted in order.
-    const indexes = windowed ? renderedRef.current : rows.length > 1 ? [0, 1] : [0];
-    const first = rows[0];
-    if (!first || indexes.length === 0) return;
-    const firstRect = first.getBoundingClientRect();
-    // No box (hidden panel, test DOM): keep the last geometry.
-    if (firstRect.height <= 0) return;
-    const height = firstRect.height;
-    const gap =
-      rows[1] && indexes[1] === indexes[0] + 1
-        ? Math.max(0, rows[1].getBoundingClientRect().top - firstRect.bottom)
-        : geometry.gap;
-    const origin =
-      firstRect.top - scroller.getBoundingClientRect().top + scroller.scrollTop - indexes[0] * (height + gap);
-    learnedRow.height = height;
-    learnedRow.gap = gap;
-    if (
-      Math.abs(origin - geometry.origin) > 0.5 ||
-      Math.abs(height - geometry.height) > 0.1 ||
-      Math.abs(gap - geometry.gap) > 0.1
-    )
-      setGeometry({ origin, height, gap });
+    const measureNow = () => {
+      if (scroller.closest('[hidden]') || scroller.dataset.sidebarMotion === '1') return false;
+      const rows = ownRows(container, indexById);
+      // Unwindowed, every item is mounted in order.
+      const indexes = windowed ? renderedRef.current : rows.length > 1 ? [0, 1] : [0];
+      const first = rows[0];
+      if (!first || indexes.length === 0) return true;
+      const firstRect = first.getBoundingClientRect();
+      // No box (hidden panel, test DOM): keep the last geometry.
+      if (firstRect.height <= 0) return true;
+      const height = firstRect.height;
+      const gap =
+        rows[1] && indexes[1] === indexes[0] + 1
+          ? Math.max(0, rows[1].getBoundingClientRect().top - firstRect.bottom)
+          : learnedRow.gap;
+      const origin =
+        firstRect.top - scroller.getBoundingClientRect().top + scroller.scrollTop - indexes[0] * (height + gap);
+      learnedRow.height = height;
+      learnedRow.gap = gap;
+      setGeometry((current) =>
+        Math.abs(origin - current.origin) > 0.5 ||
+        Math.abs(height - current.height) > 0.1 ||
+        Math.abs(gap - current.gap) > 0.1
+          ? { origin, height, gap }
+          : current
+      );
+      return true;
+    };
+    if (measureNow()) return;
+    const onSettled = () => {
+      measureNow();
+    };
+    scroller.addEventListener(SIDEBAR_MOTION_SETTLED_EVENT, onSettled, { once: true });
+    return () => scroller.removeEventListener(SIDEBAR_MOTION_SETTLED_EVENT, onSettled);
   }, [items, indexById, windowed, measured, scrollerRef]);
   const live = useRef({ items, indexById, windowed, origin: geometry.origin, pitch });
   live.current = { items, indexById, windowed, origin: geometry.origin, pitch };

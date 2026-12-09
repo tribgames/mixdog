@@ -41,7 +41,10 @@ interface SessionCatalog {
   subscribeRemoved: (listener: (sessionIds: string[]) => void) => () => void;
 }
 
-export function useSessionCatalog(reconcileUnreadSessions: (rows: DesktopSessionSummary[]) => void): SessionCatalog {
+export function useSessionCatalog(
+  reconcileUnreadSessions: (rows: DesktopSessionSummary[]) => void,
+  promoteUnreadSessions?: () => void
+): SessionCatalog {
   // Paint the durable presentation cache on the first render. It never makes
   // a session addressable: pane/session reads still validate the exact record,
   // and the incremental host catalog replaces stale rows in the background.
@@ -137,14 +140,19 @@ export function useSessionCatalog(reconcileUnreadSessions: (rows: DesktopSession
       publishSessionGlances(merged);
       if (merged === current) return current;
       sessionsRef.current = merged;
-      publishCatalogApprovalSessions(merged);
+      const approvalsChanged = publishCatalogApprovalSessions(merged);
       // A renderer-staged create is presentation state, not durable startup
       // truth. It enters the cache only after a host catalog confirms the id.
       scheduleCachedSessionCatalogWrite(merged.filter((session) => !pendingCreates.current.has(session.id)));
-      const publish = () => setSessionsState(() => sessionsRef.current);
-      if (lowPriority) startTransition(publish);
+      const publish = () => {
+        setSessionsState(() => sessionsRef.current);
+        reconcileUnreadSessions(merged);
+      };
+      // Approval changes notify useSyncExternalStore synchronously: commit
+      // sessions and unread in the same batch so a row never bounces between
+      // categories across two commits.
+      if (lowPriority && !approvalsChanged) startTransition(publish);
       else publish();
-      reconcileUnreadSessions(merged);
       // Only a host catalog reaches here (never the cache seed or an
       // optimistic local edit), and an empty one is not evidence that every
       // session was deleted: it never reports removals.
@@ -187,11 +195,15 @@ export function useSessionCatalog(reconcileUnreadSessions: (rows: DesktopSession
       const rows = projectSessionRows(next);
       const answered = version === refreshVersion.current ? commitProjectedRows(rows, lowPriority) : rows;
       // A push may already hold this list in a transition that has not rendered (a late subscriber's replay, one
-      // that superseded this read): whatever the caller renders on this answer, it renders with that list.
-      if (!lowPriority) setSessionsState(() => sessionsRef.current);
+      // that superseded this read): whatever the caller renders on this answer, it renders with that list and its
+      // matching unread revision in the same commit.
+      if (!lowPriority) {
+        setSessionsState(() => sessionsRef.current);
+        promoteUnreadSessions?.();
+      }
       return answered;
     },
-    [commitProjectedRows, projectSessionRows]
+    [commitProjectedRows, projectSessionRows, promoteUnreadSessions]
   );
 
   useEffect(() => {

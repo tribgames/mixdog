@@ -368,3 +368,88 @@ test('a long later branch of a split project windows against its own first row',
   assert.ok(!ids.includes('f-0'), 'rows far above are released');
   assert.ok(ids.filter((id) => id.startsWith('m-')).length === MAIN, 'the short main list stays whole');
 });
+
+test('a windowed list replays measurement after category motion settles with no subsequent catalog update', async (t) => {
+  const { root, document, window } = installTestDom(t, {
+    rootId: 'root',
+    expose: ['navigator', 'HTMLElement'],
+  });
+  const { VirtualSessionRows } = await import('./session-sidebar-virtual-rows.tsx');
+  const { SIDEBAR_MOTION_SETTLED_EVENT } = await import('./session-sidebar-motion.ts');
+  const items = Array.from({ length: 120 }, (_, index) => ({ key: `r-${index}`, sessionId: `r-${index}` }));
+  let listOrigin = 0;
+  let scrollTop = 0;
+  let scroller = null;
+  const nativeRect = window.HTMLElement.prototype.getBoundingClientRect;
+  window.HTMLElement.prototype.getBoundingClientRect = function rect() {
+    if (this === scroller) return { top: 0, bottom: 320, left: 0, right: 200, height: 320 };
+    const id = this.dataset?.sessionId;
+    if (id?.startsWith('r-')) {
+      const index = Number(id.slice(2));
+      const top = listOrigin + index * 32 - scrollTop;
+      return { top, bottom: top + 31, left: 0, right: 200, height: 31 };
+    }
+    return nativeRect.call(this);
+  };
+  function Harness({ version }) {
+    const scrollerRef = React.useRef(null);
+    return React.createElement(
+      'div',
+      { ref: scrollerRef, className: 'session-sidebar-scroll', 'data-version': version },
+      React.createElement(
+        'nav',
+        { className: 'session-list' },
+        React.createElement(VirtualSessionRows, {
+          items: [...items],
+          scrollerRef,
+          pinnedIds: new Set(),
+          renderItem: (item) =>
+            React.createElement(
+              'div',
+              { key: item.key, className: 'session-row', 'data-session-id': item.sessionId },
+              item.sessionId
+            ),
+        })
+      )
+    );
+  }
+  const render = (version) => act(async () => root.render(React.createElement(Harness, { version })));
+  await render(1);
+  scroller = document.querySelector('.session-sidebar-scroll');
+  Object.defineProperty(scroller, 'scrollTop', {
+    configurable: true,
+    get: () => scrollTop,
+    set: (value) => {
+      scrollTop = value;
+    },
+  });
+  Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 320 });
+
+  // Shift the list downward (as if status groups appeared above it) while
+  // category FLIP motion is active: measurement defers instead of reading
+  // mid-glide transforms, then replays automatically when motion settles with
+  // NO subsequent render.
+  listOrigin = 960;
+  scroller.dataset.sidebarMotion = '1';
+  await render(2);
+
+  // Scroll to row 40 of the shifted list (960 + 40 * 32 = 2240):
+  // before motion settles, origin is still 0 (so row 70 is mounted, not row 40).
+  scrollTop = 960 + 40 * 32;
+  await act(async () => {
+    scroller.dispatchEvent(new window.Event('scroll'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const mountedBeforeSettle = () =>
+    [...document.querySelectorAll('.session-row[data-session-id]')].map((el) => el.dataset.sessionId);
+  assert.ok(!mountedBeforeSettle().includes('r-40'), 'deferred while motion is active');
+
+  // Motion ends: VirtualSessionRows replays measurement with no new catalog update.
+  delete scroller.dataset.sidebarMotion;
+  await act(async () => {
+    scroller.dispatchEvent(new window.Event(SIDEBAR_MOTION_SETTLED_EVENT));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const mountedAfterSettle = mountedBeforeSettle();
+  assert.ok(mountedAfterSettle.includes('r-40'), `expected r-40 mounted at updated origin, got ${mountedAfterSettle.slice(0, 6)}`);
+});
