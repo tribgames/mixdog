@@ -2555,7 +2555,7 @@ mod tests {
         assert_eq!(processes.spawns.load(Ordering::SeqCst), 1);
 
         let (step_tx, _step_rx) = tokio::sync::watch::channel(crate::upkeep::Step::Checking);
-        let (_done_tx, done_rx) = tokio::sync::watch::channel(false);
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
         lock(&agents.slots).get_mut(&preset.id).expect("slot").running = Some(crate::upkeep::Running::for_test(step_tx, CancellationToken::new(), done_rx));
 
         // While a `Starting` program guard is held, `begin_update` must refuse.
@@ -2572,6 +2572,8 @@ mod tests {
         agents.warm_standby(&preset);
         assert!(!agents.has_own_server_of(&preset.id));
         assert_eq!(processes.spawns.load(Ordering::SeqCst), 1);
+        // The stand-in check ends as a cancelled one does: shutdown waits each running check out.
+        drop(done_tx);
         agents.shutdown().await;
     }
 
