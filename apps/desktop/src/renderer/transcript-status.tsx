@@ -40,6 +40,7 @@ import {
   TextShimmer,
 } from './transcript-primitives';
 import { defaultSessionLaneStore } from './session-lane-store';
+import { onSessionCompactEpochAdvance, sessionCompactEpoch } from './session-glance-store';
 import { localizedTurnFailureReason } from './transcript-failure-text';
 import { activityVerb, thinkingEffortLabel } from './activity-verbs';
 import { QuietCue, useLaneSpinnerQuiet } from './quiet-cue';
@@ -155,7 +156,27 @@ const LIVE_ACTIVITY_ARC_STRIP = (() => {
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 })();
 const LIVE_ACTIVITY_ARC_STRIP_STYLE = { maskImage: LIVE_ACTIVITY_ARC_STRIP, WebkitMaskImage: LIVE_ACTIVITY_ARC_STRIP };
-const rememberedContextUsage = new Map<string, ReturnType<typeof resolveContextDisplayUsage>>();
+type RememberedContextUsageEntry = {
+  sessionId: string;
+  usage: ReturnType<typeof resolveContextDisplayUsage>;
+  signature: string;
+  compactEpoch: number | null;
+  invalidated: boolean;
+};
+
+const rememberedContextUsage = new Map<string, RememberedContextUsageEntry>();
+
+function contextUsageSignature(usage: ReturnType<typeof resolveContextDisplayUsage>): string {
+  return `${usage.used ?? 'null'}\0${usage.source}\0${usage.updatedAt ?? 'null'}\0${usage.limit}`;
+}
+
+onSessionCompactEpochAdvance((sessionId, epoch) => {
+  for (const [key, entry] of rememberedContextUsage) {
+    if (entry.sessionId === sessionId && (entry.compactEpoch === null ? epoch > 0 : entry.compactEpoch < epoch)) {
+      rememberedContextUsage.set(key, { ...entry, compactEpoch: epoch, invalidated: true });
+    }
+  }
+});
 
 type ContextUsageMetrics = NonNullable<ReturnType<typeof resolveContextDisplayUsage>>;
 
@@ -172,24 +193,42 @@ function contextUsageText(context: ContextUsageMetrics): string {
   return context.limit > 0 ? `${used} / ${formatTokenCount(context.limit)}` : used;
 }
 
-function contextMetrics(snapshot: Snapshot) {
+export function contextMetrics(snapshot: Snapshot) {
   const usage = resolveContextDisplayUsage(snapshot);
   const sessionId = String(snapshot.sessionId || '').trim();
   if (!sessionId) return usage;
-  const cacheKey = `${sessionId}:${snapshot.provider || ''}:${snapshot.model || ''}`;
+  const provider = String(snapshot.sessionProvider ?? snapshot.provider ?? '');
+  const model = String(snapshot.sessionModel ?? snapshot.model ?? '');
+  const cacheKey = `${sessionId}:${provider}:${model}`;
+  const compactEpoch = sessionCompactEpoch(sessionId);
   const stats = asRecord(snapshot.stats) ?? {};
   const hasContextReading =
     Object.hasOwn(stats, 'currentContextTokens') ||
     Object.hasOwn(stats, 'currentEstimatedContextTokens') ||
     Object.hasOwn(stats, 'currentContextSource');
-  if (!hasContextReading) return rememberedContextUsage.get(cacheKey) ?? usage;
+  if (!hasContextReading) {
+    const remembered = rememberedContextUsage.get(cacheKey);
+    if (
+      remembered &&
+      !remembered.invalidated &&
+      (compactEpoch === null ||
+        (remembered.compactEpoch !== null ? remembered.compactEpoch >= compactEpoch : compactEpoch === 0))
+    ) {
+      return remembered.usage;
+    }
+    return usage;
+  }
   if (usage.limit > 0) {
-    rememberedContextUsage.delete(cacheKey);
-    rememberedContextUsage.set(cacheKey, usage);
-    while (rememberedContextUsage.size > CONTEXT_USAGE_MEMORY_LIMIT) {
-      const oldest = rememberedContextUsage.keys().next().value;
-      if (typeof oldest !== 'string') break;
-      rememberedContextUsage.delete(oldest);
+    const signature = contextUsageSignature(usage);
+    const previous = rememberedContextUsage.get(cacheKey);
+    if (!(previous?.invalidated && previous.signature === signature)) {
+      rememberedContextUsage.delete(cacheKey);
+      rememberedContextUsage.set(cacheKey, { sessionId, usage, signature, compactEpoch, invalidated: false });
+      while (rememberedContextUsage.size > CONTEXT_USAGE_MEMORY_LIMIT) {
+        const oldest = rememberedContextUsage.keys().next().value;
+        if (typeof oldest !== 'string') break;
+        rememberedContextUsage.delete(oldest);
+      }
     }
   }
   // Complete backend readings always win. The cache only bridges frames that
@@ -244,6 +283,8 @@ export function useContextUsage(snapshot: Snapshot) {
     percent: context?.percent ?? null,
     used: context?.used ?? null,
     limit: context?.limit ?? 0,
+    source: context?.source ?? 'pending',
+    updatedAt: context?.updatedAt ?? null,
     tone: contextTone(context?.percent),
     text: context && context.used != null ? contextUsageText(context) : '',
     title: context ? contextUsageTitle(context) : undefined,

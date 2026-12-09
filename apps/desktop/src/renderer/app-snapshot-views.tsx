@@ -47,12 +47,20 @@ import {
   conversationLaneIsEmpty,
 } from './first-submit-stability';
 import { readTranscriptVirtualSnapshot } from './transcript-virtual-cache';
-import { ContextUsageIndicator } from './transcript-status';
+import { contextMetrics, ContextUsageIndicator } from './transcript-status';
 import { agentIdOfHomeSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import { ComposerRoutineReadout } from './composer-routine-readout';
 import { ComposerUsageReadout, liveTokensPerSecond } from './composer-usage-readout';
-import { prefetchContextStatus } from './session-rail-info';
+import { isSessionRailCategoryOpen } from './session-rail-folds';
+import { useSessionCompactEpoch } from './session-glance-store';
+import {
+  contextRouteKey,
+  hasDrawableContextStatus,
+  isContextStatusPrefetchSettled,
+  onContextStatusPrefetchSettled,
+  prefetchContextStatus,
+} from './session-rail-info';
 import { useSessionRailOpen } from './session-rail-layout';
 import { TranscriptAssistantRow, type TranscriptAssistantRowProps } from './TranscriptAssistantRow';
 
@@ -209,6 +217,10 @@ function useWarmDraftHandoff(bootKey: string, surfaceReady: boolean): boolean {
   return warmDraftHandoff;
 }
 
+// Hold handover briefly while a cold session's prefetched context breakdown finishes so the
+// side panel paints its bar and category rows on the first frame instead of flashing them in.
+const CONTEXT_PREFETCH_HANDOVER_CAP_MS = 250;
+
 export const PaneConversation = memo(function PaneConversation({
   focused,
   sessionId,
@@ -245,10 +257,69 @@ export const PaneConversation = memo(function PaneConversation({
   });
   const mobileSurface = useMobileRemoteSurface();
   const railOpen = useSessionRailOpen(props.paneLeafId ?? '');
+  const surfaceVisible = props.surfaceVisible !== false;
+  const wantsContextPrefetch =
+    !hidden && surfaceVisible && !mobileSurface && railOpen && Boolean(sessionId) && !roomIdOfSession(sessionId);
+  const laneContext = lane && wantsContextPrefetch ? contextMetrics(lane) : null;
+  const laneRouteKey = lane
+    ? contextRouteKey(lane.sessionProvider ?? lane.provider, lane.sessionModel ?? lane.model)
+    : '';
+  const laneCompactEpoch = useSessionCompactEpoch(wantsContextPrefetch ? sessionId : '');
+  const laneReading = laneContext && laneContext.limit > 0 ? laneContext.used : undefined;
+  const targetedPrefetchKey =
+    wantsContextPrefetch && laneReading !== undefined
+      ? `${sessionId}\0${laneReading ?? 'null'}\0${laneContext?.source ?? ''}\0${laneContext?.updatedAt ?? ''}\0${laneRouteKey}\0${laneCompactEpoch ?? ''}`
+      : '';
+  const armedTargetedKeyRef = useRef('');
+  if (!targetedPrefetchKey) armedTargetedKeyRef.current = '';
+  else if (
+    presentation.preparing &&
+    !hasDrawableContextStatus(sessionId, laneReading, {
+      source: laneContext?.source,
+      updatedAt: laneContext?.updatedAt ?? null,
+      routeKey: laneRouteKey,
+      compactEpoch: laneCompactEpoch,
+    })
+  ) {
+    armedTargetedKeyRef.current = targetedPrefetchKey;
+  }
+  const runTargetedPrefetch = Boolean(targetedPrefetchKey && armedTargetedKeyRef.current === targetedPrefetchKey);
+  const prefetchOwnerRef = useRef<object>({});
+  const handoverWaitCancelRef = useRef<(() => void) | null>(null);
+  const handoverDeadlineRef = useRef(0);
+  const handoverTargetRef = useRef('');
   useLayoutEffect(() => {
-    if (hidden || mobileSurface || !railOpen || !sessionId || roomIdOfSession(sessionId)) return undefined;
-    return prefetchContextStatus(sessionId);
-  }, [hidden, mobileSurface, railOpen, sessionId]);
+    if (!wantsContextPrefetch) return undefined;
+    const release = prefetchContextStatus(sessionId, undefined, { owner: prefetchOwnerRef.current });
+    return () => {
+      // Disarm this pane's own handover waiter before releasing the prefetch lease so
+      // unmounting or switching sessions cannot synchronously fire ready() during cleanup.
+      handoverDeadlineRef.current = 0;
+      handoverWaitCancelRef.current?.();
+      release();
+    };
+  }, [wantsContextPrefetch, sessionId]);
+  // Re-entering a cached session after background compaction or a route change cannot reuse stale
+  // proportions: arm a targeted prefetch while preparing and hold its lease across the handover
+  // commit so ContextSection adopts it in useEffect without racing an in-mount compaction.
+  useLayoutEffect(() => {
+    if (!runTargetedPrefetch || laneReading === undefined) return undefined;
+    return prefetchContextStatus(sessionId, laneReading, {
+      source: laneContext?.source,
+      updatedAt: laneContext?.updatedAt ?? null,
+      routeKey: laneRouteKey,
+      compactEpoch: laneCompactEpoch,
+      owner: prefetchOwnerRef.current,
+    });
+  }, [
+    runTargetedPrefetch,
+    sessionId,
+    laneReading,
+    laneRouteKey,
+    laneCompactEpoch,
+    laneContext?.source,
+    laneContext?.updatedAt,
+  ]);
   const holdsList = mobileSurface && !presentation.preparing && !hidden && sessionId !== '' && lane === null;
   const listHeld = useTranscriptListGate(sessionId, holdsList);
   const coverIdRef = useRef(sessionId || 'draft');
@@ -419,9 +490,51 @@ export const PaneConversation = memo(function PaneConversation({
   // What the pane hands over to: a draft, a session whose rows are revealed where its reader is (or that has none),
   // or the notice that it cannot be read.
   const presentable = !sessionId || unavailable || (surfaceReady && lane !== null && showingIncoming);
+  const waitContextPrefetch =
+    presentation.preparing &&
+    wantsContextPrefetch &&
+    !unavailable &&
+    Boolean(laneContext && laneContext.limit > 0) &&
+    (isSessionRailCategoryOpen(sessionId, 'context') || laneContext?.used === null);
   useLayoutEffect(() => {
-    if (presentation.preparing && presentable) presentation.ready();
-  }, [presentable, presentation]);
+    handoverTargetRef.current = targetedPrefetchKey;
+    if (!presentation.preparing || !presentable) {
+      handoverDeadlineRef.current = 0;
+      return undefined;
+    }
+    if (!waitContextPrefetch || isContextStatusPrefetchSettled(sessionId)) {
+      handoverDeadlineRef.current = 0;
+      presentation.ready();
+      return undefined;
+    }
+    const now = Date.now();
+    if (handoverDeadlineRef.current <= 0) {
+      handoverDeadlineRef.current = now + CONTEXT_PREFETCH_HANDOVER_CAP_MS;
+    }
+    const remainingMs = Math.max(0, handoverDeadlineRef.current - now);
+    let done = false;
+    const cancel = () => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      unsub();
+      if (handoverWaitCancelRef.current === cancel) handoverWaitCancelRef.current = null;
+    };
+    const finish = () => {
+      if (done) return;
+      handoverDeadlineRef.current = 0;
+      cancel();
+      presentation.ready();
+    };
+    // Only a genuine settlement releases handover; cancellation/invalidation retargets on
+    // the replacement prefetch while preserving the original handover cap deadline.
+    const unsub = onContextStatusPrefetchSettled(sessionId, (reason) => {
+      if (reason === 'settled') finish();
+    });
+    const timer = window.setTimeout(finish, remainingMs);
+    handoverWaitCancelRef.current = cancel;
+    return cancel;
+  }, [presentable, presentation, sessionId, waitContextPrefetch, targetedPrefetchKey]);
   return (
     <>
       <Conversation

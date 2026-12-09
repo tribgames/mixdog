@@ -27,6 +27,7 @@ import { projectIdentity } from './project-catalog-cache';
 import { RendererLruCache } from './renderer-lru-cache';
 import type { RouteSessionChoice } from './route-editor-panes';
 import { openOnArrow, RailPickMark, RailSection } from './session-rail-parts';
+import { onSessionCompactEpochAdvance, sessionCompactEpoch, useSessionCompactEpoch } from './session-glance-store';
 import { groupProjectSessions } from './session-sidebar-sections';
 import { sessionProjectMove } from './session-project-move';
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
@@ -449,14 +450,97 @@ function RailUsageRow({ snapshot, sessionId, onOpen }: { snapshot: Snapshot; ses
   );
 }
 
+type ContextMeasurementSource = 'last_api_request' | 'pending' | 'unavailable';
+
+type ContextMeasurementTarget = {
+  reading: number | null;
+  source: ContextMeasurementSource;
+  updatedAt: number | null;
+  routeKey: string;
+  compactEpoch: number | null;
+};
+
+type ContextStatusOptions = {
+  source?: ContextMeasurementSource;
+  updatedAt?: number | null;
+  routeKey?: string;
+  compactEpoch?: number | null;
+  owner?: object;
+};
+
+type DrawableContextMeta = {
+  reading: number | null;
+  routeKey: string;
+  statusRouteKey: string;
+  compactEpoch: number | null;
+  statusCompactEpoch: number | null;
+};
+
+type RetainedContextStatus = DrawableContextMeta & {
+  sessionId: string;
+  value: unknown;
+  updatedAt: number | null;
+};
+
 type CachedContextStatus = {
   value: unknown;
   reading: number | null;
+  source: ContextMeasurementSource;
+  updatedAt: number | null;
+  routeKey: string;
+  statusRouteKey: string;
+  compactEpoch: number | null;
+  statusCompactEpoch: number | null;
   prefetched?: boolean;
+  prefetchGen?: number;
+  dispatchedReading?: number | null;
 };
 
-/** The last context status read of each session, tied to the reading it describes
- *  so mismatched category proportions are never paired with a newer window total. */
+type PrefetchOutcome = {
+  ok: boolean;
+  value: unknown;
+};
+
+type PrefetchSettleReason = 'settled' | 'cancelled';
+
+type SettledPrefetchPayload = {
+  value: unknown;
+  reading: number | null;
+  source: ContextMeasurementSource;
+  updatedAt: number | null;
+  statusRouteKey: string;
+  statusCompactEpoch: number | null;
+};
+
+type DispatchedTargetMeta = {
+  reading?: number | null;
+  source?: ContextMeasurementSource;
+  updatedAt?: number | null;
+  routeKey?: string;
+  compactEpoch: number | null;
+};
+
+type PrefetchEntry = {
+  sessionId: string;
+  gen: number;
+  dispatchedReading: number | null | undefined;
+  dispatchedSource: ContextMeasurementSource | undefined;
+  dispatchedUpdatedAt: number | null | undefined;
+  dispatchedRouteKey: string;
+  compactEpoch: number | null;
+  request: Promise<PrefetchOutcome>;
+  settled: SettledPrefetchPayload | null;
+  ownerRefs: Map<object, number>;
+  consumedCount: number;
+  adopted: boolean;
+  cancelled: boolean;
+  waiters: Set<(reason: PrefetchSettleReason) => void>;
+};
+
+/** The last context status read of each session, tied to the reading, route,
+ *  and compaction epoch it describes: another mount takes it directly for a
+ *  matching measurement, or keeps compatible proportions drawn while a newer
+ *  reading's status is in flight. */
 const contextStatuses = new RendererLruCache<string, CachedContextStatus>({
   name: 'session-rail-context',
   maxEntries: 64,
@@ -464,12 +548,337 @@ const contextStatuses = new RendererLruCache<string, CachedContextStatus>({
   measure: (entry, key) => key.length + JSON.stringify(entry.value ?? null).length,
 });
 
-const contextStatusInFlight = new Map<string, Promise<unknown>>();
-const contextStatusPrefetched = new Set<string>();
-const contextStatusIgnoredPrefetch = new WeakSet<Promise<unknown>>();
+const contextStatusInFlight = new Map<string, PrefetchEntry>();
+const contextStatusPrefetched = new Map<string, PrefetchEntry>();
 const contextStatusLatestGen = new Map<string, number>();
+const observedCompactEpochs = new Map<string, number>();
 let contextStatusGenSeq = 0;
 const contextPartCounts = new Map<string, number>();
+
+function recordObservedCompactEpoch(sessionId: string, epoch: number | null): void {
+  if (!sessionId || epoch === null) return;
+  const previous = observedCompactEpochs.get(sessionId);
+  if (previous !== undefined && previous >= epoch) return;
+  observedCompactEpochs.delete(sessionId);
+  observedCompactEpochs.set(sessionId, epoch);
+  if (observedCompactEpochs.size > 128) {
+    const oldest = observedCompactEpochs.keys().next().value;
+    if (oldest !== undefined) observedCompactEpochs.delete(oldest);
+  }
+}
+
+function effectiveCompactEpoch(sessionId: string, catalogEpoch: number | null): number | null {
+  const observed = sessionId ? (observedCompactEpochs.get(sessionId) ?? null) : null;
+  if (catalogEpoch === null) return observed;
+  if (observed === null) return catalogEpoch;
+  return Math.max(catalogEpoch, observed);
+}
+
+function positiveFiniteOrNull(value: unknown): number | null {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+export function contextRouteKey(provider: unknown, model: unknown): string {
+  const p = typeof provider === 'string' ? provider.trim() : '';
+  const m = typeof model === 'string' ? model.trim() : '';
+  return p || m ? `${p}\0${m}` : '';
+}
+
+function statusRouteKey(status: unknown): string {
+  if (!status || typeof status !== 'object') return '';
+  const record = status as Record<string, unknown>;
+  return contextRouteKey(record.provider, record.model);
+}
+
+function statusCompactCount(status: unknown): number | null {
+  if (!status || typeof status !== 'object') return null;
+  const compaction = (status as Record<string, unknown>).compaction;
+  if (!compaction || typeof compaction !== 'object') return null;
+  const count = (compaction as Record<string, unknown>).compactCount;
+  return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : null;
+}
+
+function statusMeasurementInfo(status: unknown): {
+  reading: number | null | undefined;
+  source: ContextMeasurementSource | undefined;
+  updatedAt: number | null | undefined;
+} {
+  if (!status || typeof status !== 'object') {
+    return { reading: undefined, source: undefined, updatedAt: undefined };
+  }
+  const record = status as Record<string, unknown>;
+  const measurement =
+    record.measurement && typeof record.measurement === 'object'
+      ? (record.measurement as Record<string, unknown>)
+      : null;
+  if (measurement) {
+    const rawSource = typeof measurement.source === 'string' ? measurement.source : '';
+    const source: ContextMeasurementSource | undefined =
+      rawSource === 'last_api_request' || rawSource === 'pending' || rawSource === 'unavailable'
+        ? rawSource
+        : undefined;
+    const tokens = positiveFiniteOrNull(measurement.tokens);
+    const updatedAt = positiveFiniteOrNull(measurement.updatedAt);
+    return {
+      reading: source === 'last_api_request' ? tokens : source ? null : undefined,
+      source,
+      updatedAt: measurement.updatedAt === null ? null : updatedAt,
+    };
+  }
+  const usedSource = typeof record.usedSource === 'string' ? record.usedSource : '';
+  if (usedSource === 'last_api_request') {
+    return { reading: positiveFiniteOrNull(record.usedTokens), source: 'last_api_request', updatedAt: undefined };
+  }
+  if (usedSource === 'post_compact') {
+    return { reading: null, source: 'pending', updatedAt: undefined };
+  }
+  return { reading: undefined, source: undefined, updatedAt: undefined };
+}
+
+function isBehindCompactEpoch(
+  statusEpoch: number | null,
+  requestedEpoch: number | null,
+  targetEpoch: number | null
+): boolean {
+  if (targetEpoch === null) return false;
+  if (statusEpoch !== null) return statusEpoch < targetEpoch;
+  if (requestedEpoch !== null) return requestedEpoch < targetEpoch;
+  return targetEpoch > 0;
+}
+
+function routesCompatible(recordedStatusRoute: string, recordedRequestedRoute: string, targetRoute: string): boolean {
+  if (!targetRoute) return true;
+  const effective = recordedStatusRoute || recordedRequestedRoute;
+  return !effective || effective === targetRoute;
+}
+
+function statusMatchesTarget(
+  sessionId: string,
+  status: unknown,
+  dispatched: DispatchedTargetMeta,
+  target: ContextMeasurementTarget
+): boolean {
+  if (dispatched.reading !== undefined && dispatched.reading !== target.reading) return false;
+  if (dispatched.source !== undefined && dispatched.source !== target.source) return false;
+  if (
+    dispatched.updatedAt !== undefined &&
+    dispatched.updatedAt !== null &&
+    target.updatedAt !== null &&
+    dispatched.updatedAt !== target.updatedAt
+  ) {
+    return false;
+  }
+  const statusCompact = statusCompactCount(status);
+  if (isBehindCompactEpoch(statusCompact, dispatched.compactEpoch, target.compactEpoch)) return false;
+  if (!routesCompatible(statusRouteKey(status), dispatched.routeKey ?? '', target.routeKey)) return false;
+  if (status && typeof status === 'object') {
+    const record = status as Record<string, unknown>;
+    if (typeof record.sessionId === 'string' && record.sessionId && record.sessionId !== sessionId) return false;
+    const measurement =
+      record.measurement && typeof record.measurement === 'object'
+        ? (record.measurement as Record<string, unknown>)
+        : null;
+    if (measurement) {
+      const mSource = typeof measurement.source === 'string' ? measurement.source : '';
+      const mTokens = positiveFiniteOrNull(measurement.tokens);
+      const mUpdatedAt = positiveFiniteOrNull(measurement.updatedAt);
+      if (target.reading === null) {
+        if (mSource === 'last_api_request') return false;
+        if (mSource && mSource !== target.source) return false;
+        if (target.updatedAt !== null && mUpdatedAt !== null && mUpdatedAt !== target.updatedAt) return false;
+      } else {
+        if (mSource === 'pending' || mSource === 'unavailable') return false;
+        if (mSource === 'last_api_request' && mTokens !== null && mTokens !== target.reading) return false;
+        if (target.updatedAt !== null && mUpdatedAt !== null && mUpdatedAt !== target.updatedAt) return false;
+      }
+    }
+    const statusSource = typeof record.usedSource === 'string' ? record.usedSource : '';
+    const statusTokens = positiveFiniteOrNull(record.usedTokens);
+    if (target.reading === null) {
+      if (statusSource === 'last_api_request') return false;
+    } else if (statusSource === 'post_compact') {
+      return false;
+    } else if (statusSource === 'last_api_request' && statusTokens !== null && statusTokens !== target.reading) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function prefetchDispatchedMeta(entry: PrefetchEntry): DispatchedTargetMeta {
+  return {
+    reading: entry.dispatchedReading,
+    source: entry.dispatchedSource,
+    updatedAt: entry.dispatchedUpdatedAt,
+    routeKey: entry.dispatchedRouteKey,
+    compactEpoch: entry.compactEpoch,
+  };
+}
+
+function statusCompatibleAsFallback(
+  sessionId: string,
+  status: unknown,
+  meta: DrawableContextMeta,
+  target: ContextMeasurementTarget
+): boolean {
+  if (status === null || status === undefined) return false;
+  if (target.reading === null) {
+    // Crossing from a numeric reading into null (compaction / route reset) never reuses
+    // pre-compaction proportions; refreshing within an existing null-reading regime
+    // (e.g. an unavailable-usage provider whose updatedAt advances) stays drawn.
+    if (meta.reading !== null) return false;
+    const info = statusMeasurementInfo(status);
+    if (info.source === 'last_api_request') return false;
+  }
+  if (typeof status === 'object') {
+    const record = status as Record<string, unknown>;
+    if (typeof record.sessionId === 'string' && record.sessionId && record.sessionId !== sessionId) return false;
+  }
+  if (!routesCompatible(meta.statusRouteKey, meta.routeKey, target.routeKey)) return false;
+  if (isBehindCompactEpoch(meta.statusCompactEpoch, meta.compactEpoch, target.compactEpoch)) return false;
+  return true;
+}
+
+function cachedMatchesExact(cached: CachedContextStatus, target: ContextMeasurementTarget): boolean {
+  return (
+    !cached.prefetched &&
+    cached.reading === target.reading &&
+    cached.source === target.source &&
+    cached.updatedAt === target.updatedAt &&
+    routesCompatible(cached.statusRouteKey, cached.routeKey, target.routeKey) &&
+    !isBehindCompactEpoch(cached.statusCompactEpoch, cached.compactEpoch, target.compactEpoch)
+  );
+}
+
+function drainPrefetchWaiters(entry: PrefetchEntry, reason: PrefetchSettleReason): void {
+  if (entry.waiters.size === 0) return;
+  const waiters = [...entry.waiters];
+  entry.waiters.clear();
+  for (const notify of waiters) notify(reason);
+}
+
+function cancelPrefetchEntry(entry: PrefetchEntry): void {
+  if (entry.cancelled) return;
+  entry.cancelled = true;
+  if (contextStatusInFlight.get(entry.sessionId) === entry) {
+    contextStatusInFlight.delete(entry.sessionId);
+  }
+  if (contextStatusPrefetched.get(entry.sessionId) === entry) {
+    contextStatusPrefetched.delete(entry.sessionId);
+    const cached = contextStatuses.peek(entry.sessionId);
+    if (cached?.prefetched && cached.prefetchGen === entry.gen) contextStatuses.delete(entry.sessionId);
+  }
+  drainPrefetchWaiters(entry, 'cancelled');
+}
+
+onSessionCompactEpochAdvance((sessionId, epoch) => {
+  recordObservedCompactEpoch(sessionId, epoch);
+  const cached = contextStatuses.peek(sessionId);
+  if (cached && isBehindCompactEpoch(cached.statusCompactEpoch, cached.compactEpoch, epoch)) {
+    contextStatuses.delete(sessionId);
+  }
+  const prefetched = contextStatusPrefetched.get(sessionId);
+  if (
+    prefetched &&
+    isBehindCompactEpoch(prefetched.settled?.statusCompactEpoch ?? null, prefetched.compactEpoch, epoch)
+  ) {
+    cancelPrefetchEntry(prefetched);
+  }
+  const inflight = contextStatusInFlight.get(sessionId);
+  if (inflight && !inflight.adopted && isBehindCompactEpoch(null, inflight.compactEpoch, epoch)) {
+    cancelPrefetchEntry(inflight);
+  }
+});
+
+function leasePrefetchEntry(entry: PrefetchEntry, owner?: object): () => void {
+  const token = owner ?? {};
+  entry.ownerRefs.set(token, (entry.ownerRefs.get(token) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = (entry.ownerRefs.get(token) ?? 0) - 1;
+    if (remaining > 0) {
+      entry.ownerRefs.set(token, remaining);
+      return;
+    }
+    entry.ownerRefs.delete(token);
+    if (entry.ownerRefs.size > 0) return;
+    if (entry.adopted) {
+      if (contextStatusPrefetched.get(entry.sessionId) === entry) {
+        contextStatusPrefetched.delete(entry.sessionId);
+      }
+      return;
+    }
+    cancelPrefetchEntry(entry);
+  };
+}
+
+/** Whether ContextSection can draw `sessionId` at `reading` right now without waiting for a fresh fetch. */
+export function hasDrawableContextStatus(
+  sessionId: string,
+  reading?: number | null,
+  options?: ContextStatusOptions
+): boolean {
+  if (!sessionId) return false;
+  const catalogEpoch = options?.compactEpoch !== undefined ? options.compactEpoch : sessionCompactEpoch(sessionId);
+  const compactEpoch = effectiveCompactEpoch(sessionId, catalogEpoch);
+  const routeKey = options?.routeKey ?? '';
+  const target: ContextMeasurementTarget | null =
+    reading !== undefined
+      ? {
+          reading,
+          source: options?.source ?? (reading === null ? 'pending' : 'last_api_request'),
+          updatedAt: options?.updatedAt ?? null,
+          routeKey,
+          compactEpoch,
+        }
+      : null;
+  const prefetchedEntry = contextStatusPrefetched.get(sessionId);
+  if (prefetchedEntry && !prefetchedEntry.cancelled && prefetchedEntry.settled) {
+    const settled = prefetchedEntry.settled;
+    if (
+      !isBehindCompactEpoch(settled.statusCompactEpoch, prefetchedEntry.compactEpoch, compactEpoch) &&
+      routesCompatible(settled.statusRouteKey, prefetchedEntry.dispatchedRouteKey, routeKey)
+    ) {
+      if (target === null) return true;
+      if (statusMatchesTarget(sessionId, settled.value, prefetchDispatchedMeta(prefetchedEntry), target)) {
+        return true;
+      }
+    }
+  }
+  const cached = contextStatuses.peek(sessionId);
+  if (cached === undefined || cached.prefetched) return false;
+  if (isBehindCompactEpoch(cached.statusCompactEpoch, cached.compactEpoch, compactEpoch)) return false;
+  if (!routesCompatible(cached.statusRouteKey, cached.routeKey, routeKey)) return false;
+  if (target === null) return true;
+  if (cachedMatchesExact(cached, target)) return true;
+  if (cached.reading === reading && reading === null && cached.value === null && cached.source === target.source) {
+    return true;
+  }
+  return statusCompatibleAsFallback(sessionId, cached.value, cached, target);
+}
+
+/** True once no active entry prefetch is still in flight for `sessionId`. */
+export function isContextStatusPrefetchSettled(sessionId: string): boolean {
+  if (!sessionId) return true;
+  const entry = contextStatusInFlight.get(sessionId);
+  return !entry || entry.cancelled;
+}
+
+/** Invokes `onSettled` once the active entry prefetch for `sessionId` settles or is cancelled. */
+export function onContextStatusPrefetchSettled(
+  sessionId: string,
+  onSettled: (reason: PrefetchSettleReason) => void
+): () => void {
+  const entry = sessionId ? contextStatusInFlight.get(sessionId) : undefined;
+  if (!entry || entry.cancelled) return () => {};
+  entry.waiters.add(onSettled);
+  return () => {
+    entry.waiters.delete(onSettled);
+  };
+}
 
 function nextContextStatusGen(sessionId: string): number {
   const next = ++contextStatusGenSeq;
@@ -492,141 +901,669 @@ function rememberContextPartCount(sessionId: string, count: number): void {
   }
 }
 
-/** Warms the session's context breakdown in parallel with session read without
- *  blocking handover. Returns a cleanup that discards an unconsumed prefetch if
- *  the pane leaves this session before ContextSection mounts. */
-export function prefetchContextStatus(sessionId: string): () => void {
+/** Warms the session's context breakdown in parallel with session read.
+ *  Returns a lease cleanup that discards an unconsumed prefetch only once every
+ *  pane leasing it has left before ContextSection mounts. */
+export function prefetchContextStatus(
+  sessionId: string,
+  reading?: number | null,
+  options?: ContextStatusOptions
+): () => void {
   if (!sessionId) return () => {};
-  if (contextStatuses.peek(sessionId) !== undefined || contextStatusInFlight.has(sessionId)) return () => {};
+  // Entering a null reading (compaction or route reset) fences out any prior non-prefetched
+  // numeric breakdown immediately so a numeric reading arriving mid-wait before ContextSection
+  // mounts cannot resurrect pre-compaction proportions.
+  if (reading === null) {
+    const existing = contextStatuses.peek(sessionId);
+    if (existing && !existing.prefetched && existing.reading !== null) {
+      contextStatuses.delete(sessionId);
+    }
+  }
+  const catalogEpoch = options?.compactEpoch !== undefined ? options.compactEpoch : sessionCompactEpoch(sessionId);
+  const compactEpoch = effectiveCompactEpoch(sessionId, catalogEpoch);
+  const routeKey = options?.routeKey ?? '';
+  const existingInFlight = contextStatusInFlight.get(sessionId);
+  if (
+    existingInFlight &&
+    !existingInFlight.cancelled &&
+    !isBehindCompactEpoch(null, existingInFlight.compactEpoch, compactEpoch) &&
+    (reading === undefined ||
+      existingInFlight.dispatchedReading === undefined ||
+      existingInFlight.dispatchedReading === reading) &&
+    (options?.source === undefined ||
+      existingInFlight.dispatchedSource === undefined ||
+      existingInFlight.dispatchedSource === options.source) &&
+    (options?.updatedAt === undefined ||
+      options.updatedAt === null ||
+      existingInFlight.dispatchedUpdatedAt === undefined ||
+      existingInFlight.dispatchedUpdatedAt === null ||
+      existingInFlight.dispatchedUpdatedAt === options.updatedAt) &&
+    (!routeKey || !existingInFlight.dispatchedRouteKey || existingInFlight.dispatchedRouteKey === routeKey)
+  ) {
+    return leasePrefetchEntry(existingInFlight, options?.owner);
+  }
+  const existingPrefetched = contextStatusPrefetched.get(sessionId);
+  if (existingPrefetched && hasDrawableContextStatus(sessionId, reading, options)) {
+    return leasePrefetchEntry(existingPrefetched, options?.owner);
+  }
+  if (hasDrawableContextStatus(sessionId, reading, options)) {
+    return () => {};
+  }
   const invoke = window.mixdogDesktop?.invokeCapability;
   if (typeof invoke !== 'function') return () => {};
+  if (existingInFlight && !existingInFlight.adopted && existingInFlight.ownerRefs.size === 0) {
+    cancelPrefetchEntry(existingInFlight);
+  }
   const gen = nextContextStatusGen(sessionId);
-  const request = Promise.resolve(invoke({ capability: 'contextStatus', sessionId }))
-    .then((result) => {
-      if (contextStatusLatestGen.get(sessionId) === gen && !contextStatusIgnoredPrefetch.has(request)) {
-        contextStatuses.set(sessionId, { value: result.value, reading: null, prefetched: true });
-        contextStatusPrefetched.add(sessionId);
-        if (contextStatusPrefetched.size > 64) {
-          const oldest = contextStatusPrefetched.values().next().value;
-          if (oldest !== undefined) contextStatusPrefetched.delete(oldest);
+  const entry: PrefetchEntry = {
+    sessionId,
+    gen,
+    dispatchedReading: reading,
+    dispatchedSource: options?.source,
+    dispatchedUpdatedAt: options?.updatedAt,
+    dispatchedRouteKey: routeKey,
+    compactEpoch,
+    request: Promise.resolve({ ok: false, value: null }),
+    settled: null,
+    ownerRefs: new Map(),
+    consumedCount: 0,
+    adopted: false,
+    cancelled: false,
+    waiters: new Set(),
+  };
+  entry.request = Promise.resolve(invoke({ capability: 'contextStatus', sessionId }))
+    .then(
+      (result): PrefetchOutcome => ({ ok: true, value: result?.value ?? null }),
+      (): PrefetchOutcome => ({ ok: false, value: null })
+    )
+    .then((outcome) => {
+      if (outcome.ok && contextStatusLatestGen.get(sessionId) === gen && !entry.cancelled && !entry.adopted) {
+        const statusCompact = statusCompactCount(outcome.value);
+        const liveEpoch = effectiveCompactEpoch(sessionId, sessionCompactEpoch(sessionId));
+        if (!isBehindCompactEpoch(statusCompact, entry.compactEpoch, liveEpoch)) {
+          recordObservedCompactEpoch(sessionId, statusCompact);
+          const info = statusMeasurementInfo(outcome.value);
+          const sRoute = statusRouteKey(outcome.value);
+          const settledReading = info.reading !== undefined ? info.reading : (reading ?? null);
+          const settledSource = info.source ?? options?.source ?? 'pending';
+          const settledUpdatedAt = info.updatedAt !== undefined ? info.updatedAt : (options?.updatedAt ?? null);
+          entry.settled = {
+            value: outcome.value,
+            reading: settledReading,
+            source: settledSource,
+            updatedAt: settledUpdatedAt,
+            statusRouteKey: sRoute,
+            statusCompactEpoch: statusCompact,
+          };
+          contextStatuses.set(sessionId, {
+            value: outcome.value,
+            reading: settledReading,
+            source: settledSource,
+            updatedAt: settledUpdatedAt,
+            routeKey,
+            statusRouteKey: sRoute,
+            compactEpoch: entry.compactEpoch,
+            statusCompactEpoch: statusCompact,
+            prefetched: true,
+            prefetchGen: gen,
+            dispatchedReading: reading,
+          });
+          contextStatusPrefetched.delete(sessionId);
+          contextStatusPrefetched.set(sessionId, entry);
+          if (contextStatusPrefetched.size > 64) {
+            const oldest = contextStatusPrefetched.keys().next().value;
+            if (oldest !== undefined) {
+              const evicted = contextStatusPrefetched.get(oldest);
+              if (evicted) cancelPrefetchEntry(evicted);
+            }
+          }
         }
       }
-      return result.value;
+      return outcome;
     })
-    .catch(() => null)
     .finally(() => {
-      if (contextStatusInFlight.get(sessionId) === request) contextStatusInFlight.delete(sessionId);
+      if (contextStatusInFlight.get(sessionId) === entry) {
+        contextStatusInFlight.delete(sessionId);
+      }
+      drainPrefetchWaiters(entry, entry.cancelled ? 'cancelled' : 'settled');
     });
-  contextStatusInFlight.set(sessionId, request);
-  return () => {
-    if (contextStatusPrefetched.delete(sessionId)) {
-      const entry = contextStatuses.peek(sessionId);
-      if (entry?.prefetched) contextStatuses.delete(sessionId);
-    }
-    if (contextStatusInFlight.get(sessionId) === request) {
-      contextStatusIgnoredPrefetch.add(request);
-    }
-  };
+  contextStatusInFlight.set(sessionId, entry);
+  return leasePrefetchEntry(entry, options?.owner);
 }
 
 /** The session's context status (what its window holds, by kind), read while
  *  the category is open or its head has no reading to show: for the session
- *  shown and again for each `reading` the head shows, so the rows describe
- *  the window the head measures. */
+ *  shown and again for each measurement, route, or compaction boundary, so the
+ *  rows describe the window the head measures. */
 function useContextStatus(
   sessionId: string,
   open: boolean,
-  reading: number | null
+  reading: number | null,
+  shown = true,
+  source: ContextMeasurementSource = reading === null ? 'pending' : 'last_api_request',
+  updatedAt: number | null = null,
+  routeKey = ''
 ): { status: unknown; loading: boolean } {
-  const [read, setRead] = useState<{
+  const catalogEpoch = useSessionCompactEpoch(sessionId);
+  const compactEpoch = effectiveCompactEpoch(sessionId, catalogEpoch);
+  const target: ContextMeasurementTarget = { reading, source, updatedAt, routeKey, compactEpoch };
+  const [state, setState] = useState<{
+    read: {
+      sessionId: string;
+      reading: number | null;
+      source: ContextMeasurementSource;
+      updatedAt: number | null;
+      routeKey: string;
+      compactEpoch: number | null;
+      statusCompactEpoch: number | null;
+      status: unknown;
+      settled: boolean;
+    } | null;
+    retained: RetainedContextStatus | null;
+  }>({ read: null, retained: null });
+  const lastEffectRef = useRef<{
     sessionId: string;
+    open: boolean;
+    shown: boolean;
     reading: number | null;
-    status: unknown;
-    settled: boolean;
+    source: ContextMeasurementSource;
+    updatedAt: number | null;
+    routeKey: string;
+    catalogEpoch: number | null;
   } | null>(null);
-  const lastEffectRef = useRef<{ sessionId: string; reading: number | null } | null>(null);
   useEffect(() => {
+    if (!sessionId || !shown) return undefined;
     const prev = lastEffectRef.current;
     const initialForSession = prev?.sessionId !== sessionId;
-    lastEffectRef.current = { sessionId, reading };
-    if (!sessionId) return undefined;
+    const onlyCompactEpochChanged =
+      !initialForSession &&
+      prev?.open === open &&
+      prev?.shown === shown &&
+      prev?.reading === reading &&
+      prev?.source === source &&
+      prev?.updatedAt === updatedAt &&
+      prev?.routeKey === routeKey &&
+      prev?.catalogEpoch !== catalogEpoch;
+    const crossedNumericToNull =
+      reading === null && prev !== null && !initialForSession && prev.reading !== null;
+    lastEffectRef.current = { sessionId, open, shown, reading, source, updatedAt, routeKey, catalogEpoch };
     if (!open) {
       const pendingPrefetch = contextStatusInFlight.get(sessionId);
-      if (pendingPrefetch) contextStatusIgnoredPrefetch.add(pendingPrefetch);
-      if (contextStatusPrefetched.delete(sessionId)) {
-        const entry = contextStatuses.peek(sessionId);
-        if (entry?.prefetched) contextStatuses.delete(sessionId);
+      if (pendingPrefetch && !pendingPrefetch.adopted && pendingPrefetch.ownerRefs.size === 0) {
+        cancelPrefetchEntry(pendingPrefetch);
+      }
+      const unconsumedPrefetch = contextStatusPrefetched.get(sessionId);
+      if (unconsumedPrefetch && unconsumedPrefetch.ownerRefs.size === 0) {
+        cancelPrefetchEntry(unconsumedPrefetch);
       }
       return undefined;
     }
-    const consumedPrefetch = initialForSession && contextStatusPrefetched.delete(sessionId);
-    if (consumedPrefetch) {
-      const prefetched = contextStatuses.peek(sessionId);
-      if (prefetched !== undefined) {
-        contextStatuses.set(sessionId, { value: prefetched.value, reading, prefetched: false });
-        setRead({ sessionId, reading, status: prefetched.value, settled: true });
+    const effectEpoch = effectiveCompactEpoch(sessionId, catalogEpoch);
+    const targetSnapshot: ContextMeasurementTarget = {
+      reading,
+      source,
+      updatedAt,
+      routeKey,
+      compactEpoch: effectEpoch,
+    };
+    if (onlyCompactEpochChanged) {
+      const existing = contextStatuses.peek(sessionId);
+      if (existing && cachedMatchesExact(existing, targetSnapshot)) {
+        setState({
+          read: {
+            sessionId,
+            reading,
+            source,
+            updatedAt,
+            routeKey,
+            compactEpoch: effectEpoch,
+            statusCompactEpoch: existing.statusCompactEpoch,
+            status: existing.value,
+            settled: true,
+          },
+          retained:
+            existing.value !== null
+              ? {
+                  sessionId,
+                  value: existing.value,
+                  reading,
+                  updatedAt,
+                  routeKey,
+                  statusRouteKey: existing.statusRouteKey,
+                  compactEpoch: effectEpoch,
+                  statusCompactEpoch: existing.statusCompactEpoch,
+                }
+              : null,
+        });
         return undefined;
       }
     }
-    if (contextStatusPrefetched.delete(sessionId)) {
-      const entry = contextStatuses.peek(sessionId);
-      if (entry?.prefetched) contextStatuses.delete(sessionId);
+    // Crossing from a numeric reading into null (compaction or route reset) fences out any prior
+    // breakdown (including an earlier post-compaction estimate from before the numeric turn) so
+    // stale proportions cannot resurrect. Null-to-null refreshes (e.g. unavailable usage) stay intact.
+    if (reading === null) {
+      const existing = contextStatuses.peek(sessionId);
+      if (existing && !existing.prefetched && (crossedNumericToNull || existing.reading !== null)) {
+        contextStatuses.delete(sessionId);
+      }
+      setState((currentState) => {
+        const dropRead =
+          currentState.read?.sessionId === sessionId && (crossedNumericToNull || currentState.read.reading !== null);
+        const dropRetained =
+          currentState.retained?.sessionId === sessionId &&
+          (crossedNumericToNull || currentState.retained.reading !== null);
+        if (!dropRead && !dropRetained) return currentState;
+        return {
+          read: dropRead ? null : currentState.read,
+          retained: dropRetained ? null : currentState.retained,
+        };
+      });
+    }
+    const prefetchedEntry = initialForSession ? contextStatusPrefetched.get(sessionId) : undefined;
+    if (prefetchedEntry) {
+      const prefetched = prefetchedEntry.settled;
+      if (prefetched !== null) {
+        if (
+          statusMatchesTarget(
+            sessionId,
+            prefetched.value,
+            prefetchDispatchedMeta(prefetchedEntry),
+            targetSnapshot
+          )
+        ) {
+          prefetchedEntry.adopted = true;
+          prefetchedEntry.consumedCount += 1;
+          if (prefetchedEntry.consumedCount >= Math.max(1, prefetchedEntry.ownerRefs.size)) {
+            contextStatusPrefetched.delete(sessionId);
+          }
+          const sRoute = prefetched.statusRouteKey;
+          const sCompact = prefetched.statusCompactEpoch;
+          recordObservedCompactEpoch(sessionId, sCompact);
+          contextStatuses.set(sessionId, {
+            value: prefetched.value,
+            reading,
+            source,
+            updatedAt,
+            routeKey,
+            statusRouteKey: sRoute,
+            compactEpoch: effectEpoch,
+            statusCompactEpoch: sCompact,
+            prefetched: false,
+          });
+          setState({
+            read: {
+              sessionId,
+              reading,
+              source,
+              updatedAt,
+              routeKey,
+              compactEpoch: effectEpoch,
+              statusCompactEpoch: sCompact,
+              status: prefetched.value,
+              settled: true,
+            },
+            retained:
+              prefetched.value !== null
+                ? {
+                    sessionId,
+                    value: prefetched.value,
+                    reading,
+                    updatedAt,
+                    routeKey,
+                    statusRouteKey: sRoute,
+                    compactEpoch: effectEpoch,
+                    statusCompactEpoch: sCompact,
+                  }
+                : null,
+          });
+          return undefined;
+        }
+        // The reading, timestamp, route, or compaction epoch moved between prefetch and mount:
+        // drop only an unshared stale prefetch entry (never a newer non-prefetched cache entry)
+        // and fetch fresh; keep compatible proportions drawn meanwhile.
+        if (prefetchedEntry.ownerRefs.size <= 1) {
+          contextStatusPrefetched.delete(sessionId);
+          const cached = contextStatuses.peek(sessionId);
+          if (cached?.prefetched && cached.prefetchGen === prefetchedEntry.gen) {
+            contextStatuses.delete(sessionId);
+          }
+        }
+        const prefetchedMeta: DrawableContextMeta = {
+          reading: prefetched.reading,
+          routeKey: prefetchedEntry.dispatchedRouteKey,
+          statusRouteKey: prefetched.statusRouteKey,
+          compactEpoch: prefetchedEntry.compactEpoch,
+          statusCompactEpoch: prefetched.statusCompactEpoch,
+        };
+        if (statusCompatibleAsFallback(sessionId, prefetched.value, prefetchedMeta, targetSnapshot)) {
+          setState({
+            read: {
+              sessionId,
+              reading,
+              source,
+              updatedAt,
+              routeKey,
+              compactEpoch: prefetchedEntry.compactEpoch,
+              statusCompactEpoch: prefetched.statusCompactEpoch,
+              status: prefetched.value,
+              settled: false,
+            },
+            retained: {
+              sessionId,
+              value: prefetched.value,
+              reading: prefetched.reading,
+              updatedAt: prefetched.updatedAt,
+              routeKey: prefetchedEntry.dispatchedRouteKey,
+              statusRouteKey: prefetched.statusRouteKey,
+              compactEpoch: prefetchedEntry.compactEpoch,
+              statusCompactEpoch: prefetched.statusCompactEpoch,
+            },
+          });
+        }
+      } else if (prefetchedEntry.ownerRefs.size === 0) {
+        contextStatusPrefetched.delete(sessionId);
+      }
+    } else {
+      const stalePrefetchedEntry = contextStatusPrefetched.get(sessionId);
+      if (stalePrefetchedEntry && stalePrefetchedEntry.ownerRefs.size === 0) {
+        cancelPrefetchEntry(stalePrefetchedEntry);
+      }
     }
     let current = true;
-    const candidateInflight =
-      initialForSession && contextStatuses.peek(sessionId) === undefined
-        ? contextStatusInFlight.get(sessionId)
-        : undefined;
+    const cachedNow = contextStatuses.peek(sessionId);
+    const hasExactCached = cachedNow !== undefined && cachedMatchesExact(cachedNow, targetSnapshot);
+    const candidateInflight = initialForSession && !hasExactCached ? contextStatusInFlight.get(sessionId) : undefined;
     const inflight =
-      candidateInflight && !contextStatusIgnoredPrefetch.has(candidateInflight) ? candidateInflight : undefined;
+      candidateInflight &&
+      !candidateInflight.cancelled &&
+      !isBehindCompactEpoch(null, candidateInflight.compactEpoch, effectEpoch) &&
+      (candidateInflight.dispatchedReading === undefined || candidateInflight.dispatchedReading === reading) &&
+      (candidateInflight.dispatchedSource === undefined || candidateInflight.dispatchedSource === source) &&
+      (candidateInflight.dispatchedUpdatedAt === undefined ||
+        candidateInflight.dispatchedUpdatedAt === null ||
+        updatedAt === null ||
+        candidateInflight.dispatchedUpdatedAt === updatedAt) &&
+      (!routeKey || !candidateInflight.dispatchedRouteKey || candidateInflight.dispatchedRouteKey === routeKey)
+        ? candidateInflight
+        : undefined;
     if (inflight) {
-      contextStatusIgnoredPrefetch.add(inflight);
+      inflight.adopted = true;
+      inflight.consumedCount += 1;
     } else {
       const stalePrefetch = contextStatusInFlight.get(sessionId);
-      if (stalePrefetch) contextStatusIgnoredPrefetch.add(stalePrefetch);
+      if (stalePrefetch && !stalePrefetch.adopted && stalePrefetch.ownerRefs.size === 0) {
+        cancelPrefetchEntry(stalePrefetch);
+      }
     }
-    const gen = inflight ? (contextStatusLatestGen.get(sessionId) ?? 0) : nextContextStatusGen(sessionId);
-    const request = inflight
-      ? inflight.then((value) => {
-          if (contextStatusLatestGen.get(sessionId) === gen) {
-            if (value !== null && value !== undefined) {
-              contextStatuses.set(sessionId, { value, reading, prefetched: false });
+    const liveTarget = (): ContextMeasurementTarget => ({
+      ...targetSnapshot,
+      compactEpoch: effectiveCompactEpoch(sessionId, catalogEpoch),
+    });
+    const fetchFresh = (): Promise<PrefetchOutcome> => {
+      const freshGen = nextContextStatusGen(sessionId);
+      return Promise.resolve(window.mixdogDesktop.invokeCapability({ capability: 'contextStatus', sessionId }))
+        .then(
+          (result): PrefetchOutcome => ({ ok: true, value: result?.value ?? null }),
+          (): PrefetchOutcome => ({ ok: false, value: null })
+        )
+        .then((outcome) => {
+          if (contextStatusLatestGen.get(sessionId) !== freshGen) return outcome;
+          if (!outcome.ok) {
+            contextStatuses.delete(sessionId);
+            return outcome;
+          }
+          const value = outcome.value;
+          const sRoute = statusRouteKey(value);
+          const sCompact = statusCompactCount(value);
+          const checkTarget = liveTarget();
+          if (statusMatchesTarget(sessionId, value, { compactEpoch: effectEpoch }, checkTarget)) {
+            recordObservedCompactEpoch(sessionId, sCompact);
+            contextStatuses.set(sessionId, {
+              value,
+              reading,
+              source,
+              updatedAt,
+              routeKey,
+              statusRouteKey: sRoute,
+              compactEpoch: checkTarget.compactEpoch,
+              statusCompactEpoch: sCompact,
+              prefetched: false,
+            });
+          } else {
+            const info = statusMeasurementInfo(value);
+            const replyMeta: DrawableContextMeta = {
+              reading: info.reading !== undefined ? info.reading : reading,
+              routeKey: '',
+              statusRouteKey: sRoute,
+              compactEpoch: effectEpoch,
+              statusCompactEpoch: sCompact,
+            };
+            if (statusCompatibleAsFallback(sessionId, value, replyMeta, checkTarget)) {
+              recordObservedCompactEpoch(sessionId, sCompact);
+              contextStatuses.set(sessionId, {
+                value,
+                reading: replyMeta.reading,
+                source: info.source ?? source,
+                updatedAt: info.updatedAt !== undefined ? info.updatedAt : null,
+                routeKey: sRoute || routeKey,
+                statusRouteKey: sRoute,
+                compactEpoch: checkTarget.compactEpoch,
+                statusCompactEpoch: sCompact,
+                prefetched: false,
+              });
             } else {
               contextStatuses.delete(sessionId);
             }
           }
-          return value;
+          return outcome;
+        });
+    };
+    const request: Promise<PrefetchOutcome> = inflight
+      ? inflight.request.then((outcome) => {
+          if (!outcome.ok) {
+            if (contextStatusLatestGen.get(sessionId) === inflight.gen) contextStatuses.delete(sessionId);
+            return outcome;
+          }
+          const checkTarget = liveTarget();
+          if (statusMatchesTarget(sessionId, outcome.value, prefetchDispatchedMeta(inflight), checkTarget)) {
+            const sCompact = statusCompactCount(outcome.value);
+            recordObservedCompactEpoch(sessionId, sCompact);
+            if (contextStatusLatestGen.get(sessionId) === inflight.gen) {
+              contextStatuses.set(sessionId, {
+                value: outcome.value,
+                reading,
+                source,
+                updatedAt,
+                routeKey,
+                statusRouteKey: statusRouteKey(outcome.value),
+                compactEpoch: checkTarget.compactEpoch,
+                statusCompactEpoch: sCompact,
+                prefetched: false,
+              });
+            }
+            return outcome;
+          }
+          if (!current) return outcome;
+          const info = statusMeasurementInfo(outcome.value);
+          const sCompact = statusCompactCount(outcome.value);
+          const outcomeMeta: DrawableContextMeta = {
+            reading: info.reading !== undefined ? info.reading : (inflight.dispatchedReading ?? null),
+            routeKey: inflight.dispatchedRouteKey,
+            statusRouteKey: statusRouteKey(outcome.value),
+            compactEpoch: inflight.compactEpoch,
+            statusCompactEpoch: sCompact,
+          };
+          if (statusCompatibleAsFallback(sessionId, outcome.value, outcomeMeta, checkTarget)) {
+            recordObservedCompactEpoch(sessionId, sCompact);
+            setState({
+              read: {
+                sessionId,
+                reading,
+                source,
+                updatedAt,
+                routeKey,
+                compactEpoch: outcomeMeta.compactEpoch,
+                statusCompactEpoch: outcomeMeta.statusCompactEpoch,
+                status: outcome.value,
+                settled: false,
+              },
+              retained: {
+                sessionId,
+                value: outcome.value,
+                reading: outcomeMeta.reading,
+                updatedAt: info.updatedAt ?? null,
+                routeKey: outcomeMeta.routeKey,
+                statusRouteKey: outcomeMeta.statusRouteKey,
+                compactEpoch: outcomeMeta.compactEpoch,
+                statusCompactEpoch: outcomeMeta.statusCompactEpoch,
+              },
+            });
+          }
+          return fetchFresh();
         })
-      : Promise.resolve(window.mixdogDesktop.invokeCapability({ capability: 'contextStatus', sessionId }))
-          .then((result) => {
-            if (contextStatusLatestGen.get(sessionId) === gen) {
-              contextStatuses.set(sessionId, { value: result.value, reading, prefetched: false });
-            }
-            return result.value;
-          })
-          .catch(() => {
-            if (contextStatusLatestGen.get(sessionId) === gen) {
-              contextStatuses.delete(sessionId);
-            }
-            return null;
-          });
-    void request.then((value) => {
-      if (current) setRead({ sessionId, reading, status: value, settled: true });
+      : fetchFresh();
+    void request.then((outcome) => {
+      if (!current) return;
+      const checkTarget = liveTarget();
+      if (!outcome.ok) {
+        setState({
+          read: {
+            sessionId,
+            reading,
+            source,
+            updatedAt,
+            routeKey,
+            compactEpoch: checkTarget.compactEpoch,
+            statusCompactEpoch: null,
+            status: null,
+            settled: true,
+          },
+          retained: null,
+        });
+        return;
+      }
+      const value = outcome.value;
+      const sRoute = statusRouteKey(value);
+      const sCompact = statusCompactCount(value);
+      const exact = statusMatchesTarget(sessionId, value, { compactEpoch: effectEpoch }, checkTarget);
+      const info = statusMeasurementInfo(value);
+      const replyMeta: DrawableContextMeta = {
+        reading: info.reading !== undefined ? info.reading : reading,
+        routeKey: exact ? routeKey : '',
+        statusRouteKey: sRoute,
+        compactEpoch: effectEpoch,
+        statusCompactEpoch: sCompact,
+      };
+      const usable = exact || statusCompatibleAsFallback(sessionId, value, replyMeta, checkTarget);
+      if (usable) recordObservedCompactEpoch(sessionId, sCompact);
+      const shownValue = usable ? value : null;
+      setState({
+        read: {
+          sessionId,
+          reading,
+          source,
+          updatedAt,
+          routeKey,
+          compactEpoch: checkTarget.compactEpoch,
+          statusCompactEpoch: usable ? sCompact : null,
+          status: shownValue,
+          settled: true,
+        },
+        retained:
+          shownValue !== null
+            ? {
+                sessionId,
+                value: shownValue,
+                reading: exact ? reading : replyMeta.reading,
+                updatedAt: exact ? updatedAt : (info.updatedAt ?? null),
+                routeKey: exact ? routeKey : sRoute || routeKey,
+                statusRouteKey: sRoute,
+                compactEpoch: checkTarget.compactEpoch,
+                statusCompactEpoch: sCompact,
+              }
+            : null,
+      });
     });
     return () => {
       current = false;
     };
-  }, [open, sessionId, reading]);
-  if (read?.sessionId === sessionId && read.reading === reading) {
-    return { status: read.status ?? null, loading: !read.settled };
+  }, [open, sessionId, reading, source, updatedAt, routeKey, catalogEpoch, shown]);
+  if (!shown) return { status: null, loading: false };
+  const crossingNumericToNull =
+    reading === null && lastEffectRef.current?.sessionId === sessionId && lastEffectRef.current.reading !== null;
+  if (crossingNumericToNull) {
+    return { status: null, loading: Boolean(open && sessionId) };
+  }
+  const { read, retained } = state;
+  const readMatches =
+    read?.sessionId === sessionId &&
+    read.reading === reading &&
+    read.source === source &&
+    read.updatedAt === updatedAt &&
+    read.routeKey === routeKey &&
+    !isBehindCompactEpoch(read.statusCompactEpoch, read.compactEpoch, compactEpoch);
+  if (readMatches && read.settled) {
+    return { status: read.status ?? null, loading: false };
+  }
+  const initialMountRender = lastEffectRef.current?.sessionId !== sessionId;
+  const prefetchedEntry = initialMountRender && sessionId ? contextStatusPrefetched.get(sessionId) : undefined;
+  const prefetchedSettled = prefetchedEntry && !prefetchedEntry.cancelled ? prefetchedEntry.settled : null;
+  if (
+    prefetchedEntry &&
+    prefetchedSettled !== null &&
+    statusMatchesTarget(sessionId, prefetchedSettled.value, prefetchDispatchedMeta(prefetchedEntry), target)
+  ) {
+    return { status: prefetchedSettled.value ?? null, loading: false };
   }
   const cached = sessionId ? contextStatuses.peek(sessionId) : undefined;
-  const cachedMatches =
-    cached !== undefined &&
-    (cached.reading === reading ||
-      (cached.prefetched === true && lastEffectRef.current?.sessionId !== sessionId && contextStatusPrefetched.has(sessionId)));
-  if (cachedMatches) {
+  if (cached !== undefined && cachedMatchesExact(cached, target)) {
     return { status: cached.value ?? null, loading: false };
+  }
+  if (readMatches) {
+    return { status: read.status ?? null, loading: true };
+  }
+  // While the fresh status is in flight, keep compatible proportions drawn over the new target
+  // so the bar and rows do not blink with every request or across warm remounts. Incompatible
+  // compaction or route boundaries draw nothing of the old window.
+  if (open) {
+    const retainedCandidate =
+      retained?.sessionId === sessionId && statusCompatibleAsFallback(sessionId, retained.value, retained, target)
+        ? retained
+        : null;
+    const prefetchedFallback =
+      prefetchedEntry &&
+      prefetchedSettled?.value &&
+      statusCompatibleAsFallback(
+        sessionId,
+        prefetchedSettled.value,
+        {
+          reading: prefetchedSettled.reading,
+          routeKey: prefetchedEntry.dispatchedRouteKey,
+          statusRouteKey: prefetchedSettled.statusRouteKey,
+          compactEpoch: prefetchedEntry.compactEpoch,
+          statusCompactEpoch: prefetchedSettled.statusCompactEpoch,
+        },
+        target
+      )
+        ? { value: prefetchedSettled.value, updatedAt: prefetchedSettled.updatedAt }
+        : null;
+    const cachedCandidate =
+      cached?.value && !cached.prefetched && statusCompatibleAsFallback(sessionId, cached.value, cached, target)
+        ? cached
+        : null;
+    const bestCached =
+      prefetchedFallback && cachedCandidate
+        ? (cachedCandidate.updatedAt ?? -1) > (prefetchedFallback.updatedAt ?? -1)
+          ? cachedCandidate
+          : prefetchedFallback
+        : (prefetchedFallback ?? cachedCandidate);
+    const fallback =
+      retainedCandidate && bestCached
+        ? (bestCached.updatedAt ?? -1) > (retainedCandidate.updatedAt ?? -1)
+          ? bestCached.value
+          : retainedCandidate.value
+        : (retainedCandidate?.value ?? bestCached?.value ?? null);
+    if (fallback) return { status: fallback, loading: true };
   }
   return { status: null, loading: Boolean(open && sessionId) };
 }
@@ -655,7 +1592,16 @@ export function ContextSection({
   const usage = useContextUsage(snapshot);
   const sessionId = String(snapshot.sessionId || '');
   const shown = usage.limit > 0;
-  const { status, loading: statusLoading } = useContextStatus(sessionId, (open || usage.used === null) && shown, usage.used);
+  const routeKey = contextRouteKey(snapshot.sessionProvider ?? snapshot.provider, snapshot.sessionModel ?? snapshot.model);
+  const { status, loading: statusLoading } = useContextStatus(
+    sessionId,
+    open || usage.used === null,
+    usage.used,
+    shown,
+    usage.source,
+    usage.updatedAt,
+    routeKey
+  );
   if (!shown) return null;
   // After a compaction, until the next request, the status states what the window holds in the provider's tokens: the
   // kinds divide that figure, as they divide a reading.
@@ -719,6 +1665,8 @@ export function ContextSection({
     >
       <div
         className="session-rail-context"
+        aria-busy={statusLoading || undefined}
+        data-refreshing={statusLoading && parts.length > 0 ? 'true' : undefined}
         style={reservedContextHeight ? { minHeight: `${reservedContextHeight}px` } : undefined}
       >
         {/* biome-ignore lint/a11y/useSemanticElements: multi-segment stacked bar; native <meter> cannot render child category segments. */}

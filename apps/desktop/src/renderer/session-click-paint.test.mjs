@@ -210,3 +210,557 @@ test('a reused pane lets the outgoing full snapshot go once its cold handoff end
   }
   assert.equal(outgoing.deref(), undefined, 'the finished handoff no longer holds the outgoing snapshot');
 });
+
+test('PC: cold handover waits for contextStatus into the real rail portal, handles split leases, compaction revisit, cap, and no-wait cases', async (t) => {
+  const pane = await installPhonePaneDom(t, { mobile: false });
+  const { flushSync } = await import('react-dom');
+  const { PanePresentationContext } = await import('./pane-presentation.ts');
+  const { SurfaceActiveContext } = await import('./surface-activity.ts');
+  const { PaneHandOverContext, publishSessionRailSlot } = await import('./session-rail-layout.ts');
+  const { SESSION_RAIL_FOLDS_KEY } = await import('./session-rail-folds.ts');
+  const { SessionRailCard } = await import('./SessionRailCard.tsx');
+  await import('./SessionRail.tsx');
+  await (await import('./markdown-body-loader.ts')).preloadMarkdownBody();
+
+  const noop = () => {};
+  const win = pane.dom.window;
+  win.HTMLElement.prototype.scrollIntoView ??= noop;
+  win.HTMLElement.prototype.attachEvent ??= noop;
+  win.HTMLElement.prototype.detachEvent ??= noop;
+  const origComputedStyle = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = win.getComputedStyle.bind(win);
+  t.after(() => {
+    globalThis.getComputedStyle = origComputedStyle;
+  });
+
+  const contextRequests = [];
+  const resolversBySession = new Map();
+  win.mixdogDesktop = {
+    rendererDiagnostic: noop,
+    listProviderModels: async () => [],
+    sessionStreamPosition: async () => ({ epoch: 'unfed', seq: 1, order: 1 }),
+    prefetchSession: () => new Promise(() => {}),
+    invokeCapability: (request) => {
+      if (request.capability === 'contextStatus') {
+        contextRequests.push(request.sessionId);
+        return new Promise((resolve) => {
+          const queue = resolversBySession.get(request.sessionId) ?? [];
+          queue.push(resolve);
+          resolversBySession.set(request.sessionId, queue);
+        });
+      }
+      return Promise.resolve({
+        value: { supported: true, authoritative: true, snapshotKind: 'worktree', patch: '', files: [], agents: [] },
+      });
+    },
+  };
+  t.after(() => {
+    delete win.mixdogDesktop;
+  });
+
+  const resolveNextContext = async (sessionId, value) => {
+    const queue = resolversBySession.get(sessionId);
+    assert.ok(queue?.length, `expected pending contextStatus IPC for ${sessionId}`);
+    await act(async () => {
+      queue.shift()({ value });
+      await Promise.resolve();
+    });
+  };
+
+  const runFrames = () =>
+    act(async () => {
+      for (let round = 0; round < 6 && pane.frames.size; round += 1) {
+        const due = [...pane.frames.values()];
+        pane.frames.clear();
+        for (const cb of due) cb(performance.now());
+      }
+    });
+
+  const laneOf = (sessionId, tokens = 40000, source = 'last_api_request', extra = {}) => ({
+    sessionId,
+    frameSource: 'live',
+    snapshot: {
+      sessionId,
+      contextTokens: 200000,
+      stats: { currentContextTokens: tokens, currentContextSource: source },
+      items: [
+        { kind: 'user', id: 'u', text: `question ${sessionId}` },
+        { kind: 'assistant', id: 'r', text: `answer ${sessionId}` },
+      ],
+      ...extra,
+    },
+  });
+
+  // 1. Real portal handover: PaneConversation stays mounted beside SessionRailCard; handover commit paints filled Context with 1 IPC.
+  const leafA = 'pane-ctx-real-a';
+  const sidA = 'cold-ctx-portal-a';
+  pane.defaultSessionLaneStore.setShownSessionIds([sidA]);
+  t.after(() => pane.defaultSessionLaneStore.setShownSessionIds([]));
+  pane.defaultSessionLaneStore.apply(laneOf(sidA, 40000));
+  let readyA = 0;
+  const renderPortalPane = (leafId, sessionId, preparing, onReady, visit = 1) =>
+    React.createElement(
+      'div',
+      { key: leafId, 'data-pane': leafId },
+      React.createElement(SessionRailCard, { leafId, sessionId, draftId: '', width: 400, reserve: 0 }),
+      React.createElement(
+        SurfaceActiveContext.Provider,
+        { value: true },
+        React.createElement(
+          PanePresentationContext.Provider,
+          { value: { preparing, visit, ready: onReady, keep: noop } },
+          React.createElement(
+            PaneHandOverContext.Provider,
+            { value: preparing ? 'incoming' : null },
+            React.createElement(pane.PaneConversation, { ...pane.props(sessionId), paneLeafId: leafId, surfaceVisible: true })
+          )
+        )
+      )
+    );
+
+  await act(async () => pane.root.render(renderPortalPane(leafA, sidA, true, () => (readyA += 1))));
+  await runFrames();
+  assert.equal(contextRequests.filter((id) => id === sidA).length, 1, 'prefetch fired once');
+  assert.equal(readyA, 0, 'handover holds while cold contextStatus prefetch is in flight');
+  assert.equal(
+    win.document.querySelector(`[data-pane="${leafA}"] .session-rail-body [data-category="context"]`),
+    null,
+    'rail stays unmounted while incoming pane is preparing'
+  );
+
+  await resolveNextContext(sidA, {
+    usedTokens: 40000,
+    usedSource: 'last_api_request',
+    messages: { semantic: { system: { tokens: 10000 }, chat: { tokens: 30000 } } },
+  });
+  assert.equal(readyA, 1, 'handover releases as soon as contextStatus settles');
+
+  // Handover commit flips preparing -> false and incoming -> null in place: inspect immediately after flushSync.
+  let firstCommitParts = 0;
+  let firstCommitHeldBar = false;
+  await act(async () => {
+    flushSync(() => {
+      pane.root.render(renderPortalPane(leafA, sidA, false, () => (readyA += 1)));
+    });
+    const rail = win.document.querySelector(`[data-pane="${leafA}"] .session-rail-body`);
+    firstCommitParts = rail?.querySelectorAll('[data-category="context"] .session-rail-part').length ?? 0;
+    firstCommitHeldBar = Boolean(rail?.querySelector('[data-category="context"] .session-rail-meter-held'));
+  });
+  assert.equal(firstCommitParts, 2, 'first visible handover commit paints all breakdown rows');
+  assert.equal(firstCommitHeldBar, true, 'first visible handover commit paints colored meter segments');
+  assert.equal(
+    contextRequests.filter((id) => id === sidA).length,
+    1,
+    'real rail mount consumes prefetched breakdown with 1 IPC total'
+  );
+
+  // 2. Warm revisit after background compaction (reading -> null): old cache cannot draw null reading, so handover waits for fresh post-compaction IPC.
+  await act(async () => pane.root.render(null));
+  pane.defaultSessionLaneStore.apply(laneOf(sidA, null, 'pending'));
+  let compactReady = 0;
+  await act(async () => pane.root.render(renderPortalPane(leafA, sidA, true, () => (compactReady += 1), 2)));
+  await runFrames();
+  assert.equal(contextRequests.filter((id) => id === sidA).length, 2, 'compaction revisit dispatches fresh prefetch');
+  assert.equal(compactReady, 0, 'handover holds for post-compaction contextStatus');
+  await resolveNextContext(sidA, {
+    usedTokens: 12000,
+    usedSource: 'post_compact',
+    messages: { semantic: { chat: { tokens: 12000 } } },
+  });
+  assert.equal(compactReady, 1);
+  let postCompactText = '';
+  await act(async () => {
+    flushSync(() => {
+      pane.root.render(renderPortalPane(leafA, sidA, false, () => (compactReady += 1), 2));
+    });
+    postCompactText =
+      win.document.querySelector(
+        `[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part[data-context-key="messages"] .session-rail-num`
+      )?.textContent ?? '';
+  });
+  assert.equal(postCompactText, '12k', 'first commit after compaction revisit paints post-compaction estimate');
+
+  // 2b. Compaction revisit where a live numeric reading arrives mid-wait: handover retargets to the
+  // replacement 25k prefetch (never releasing early on cancellation or resurrecting pre-compaction 60k).
+  await act(async () => pane.root.render(null));
+  pane.defaultSessionLaneStore.apply(laneOf(sidA, 60000));
+  await act(async () => pane.root.render(renderPortalPane(leafA, sidA, false, noop, 3)));
+  await resolveNextContext(sidA, {
+    usedTokens: 60000,
+    usedSource: 'last_api_request',
+    messages: { semantic: { chat: { tokens: 60000 } } },
+  });
+  await act(async () => pane.root.render(null));
+  pane.defaultSessionLaneStore.apply(laneOf(sidA, null, 'pending'));
+  let midWaitReady = 0;
+  await act(async () => pane.root.render(renderPortalPane(leafA, sidA, true, () => (midWaitReady += 1), 4)));
+  await runFrames();
+  assert.equal(midWaitReady, 0, 'compaction revisit initially waits on null-reading prefetch');
+  // A live turn update (new item + numeric reading) arrives while waiting: old null prefetch is cancelled
+  // and handover retargets onto the replacement 25k prefetch instead of releasing prematurely.
+  await act(async () => {
+    const base = laneOf(sidA, 25000, 'last_api_request');
+    pane.defaultSessionLaneStore.apply({
+      ...base,
+      snapshot: {
+        ...base.snapshot,
+        items: [...base.snapshot.items, { kind: 'assistant', id: 'r2', text: 'post-compact reply' }],
+      },
+    });
+  });
+  await runFrames();
+  assert.equal(midWaitReady, 0, 'cancelling the old null prefetch retargets handover instead of releasing early');
+  // First pending IPC is the abandoned null-reading prefetch; resolving it late must NOT release handover.
+  await resolveNextContext(sidA, {
+    usedTokens: 12000,
+    usedSource: 'post_compact',
+    messages: { semantic: { chat: { tokens: 12000 } } },
+  });
+  assert.equal(midWaitReady, 0, 'abandoned null-reading IPC settling late does not release handover');
+  // Second pending IPC is the replacement 25k prefetch; settling it releases handover and paints filled on first commit.
+  await resolveNextContext(sidA, {
+    usedTokens: 25000,
+    usedSource: 'last_api_request',
+    messages: { semantic: { system: { tokens: 5000 }, chat: { tokens: 20000 } } },
+  });
+  assert.equal(midWaitReady, 1, 'replacement 25k prefetch settling releases handover');
+  let midWaitFirstParts = -1;
+  await act(async () => {
+    flushSync(() => {
+      pane.root.render(renderPortalPane(leafA, sidA, false, noop, 4));
+    });
+    midWaitFirstParts =
+      win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`)
+        .length;
+  });
+  assert.equal(
+    midWaitFirstParts,
+    2,
+    'first visible commit after retargeted handover paints fresh 25k rows without blanking or resurrecting 60k'
+  );
+
+  // 2d. Catalog compaction epoch advancing mid-wait cancels the stale prefetch and retargets handover
+  // onto the new-epoch prefetch instead of releasing before the replacement IPC completes.
+  const { publishSessionGlances } = await import('./session-glance-store.ts');
+  t.after(() => publishSessionGlances([]));
+  const sidEpochWait = 'handover-epoch-retarget';
+  pane.defaultSessionLaneStore.setShownSessionIds([sidA, sidEpochWait]);
+  publishSessionGlances([{ id: sidEpochWait, title: 'E', preview: '', working: false, compactCount: 0 }]);
+  pane.defaultSessionLaneStore.apply(laneOf(sidEpochWait, 40000));
+  let epochReady = 0;
+  await act(async () => pane.root.render(renderPortalPane(leafA, sidEpochWait, true, () => (epochReady += 1), 7)));
+  await runFrames();
+  assert.equal(epochReady, 0, 'cold entry holds handover for epoch-0 prefetch');
+  // Catalog advances compactCount while epoch-0 prefetch is still in flight.
+  await act(async () => {
+    publishSessionGlances([{ id: sidEpochWait, title: 'E', preview: '', working: false, compactCount: 1 }]);
+  });
+  await runFrames();
+  assert.equal(epochReady, 0, 'catalog epoch invalidation does not release handover before replacement IPC completes');
+  // Resolve abandoned epoch-0 IPC (ignored), then resolve replacement epoch-1 IPC (releases handover).
+  await resolveNextContext(sidEpochWait, {
+    usedTokens: 40000,
+    usedSource: 'last_api_request',
+    compaction: { compactCount: 0 },
+    messages: { semantic: { system: { tokens: 40000 } } },
+  });
+  assert.equal(epochReady, 0, 'abandoned epoch-0 IPC does not release retargeted handover');
+  await resolveNextContext(sidEpochWait, {
+    usedTokens: 40000,
+    usedSource: 'last_api_request',
+    compaction: { compactCount: 1 },
+    messages: { semantic: { chat: { tokens: 40000 } } },
+  });
+  assert.equal(epochReady, 1, 'replacement epoch-1 IPC settling releases handover');
+  let epochCommitKeys = [];
+  await act(async () => {
+    flushSync(() => {
+      pane.root.render(renderPortalPane(leafA, sidEpochWait, false, noop, 7));
+    });
+    epochCommitKeys = [
+      ...win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`),
+    ].map((row) => row.getAttribute('data-context-key'));
+  });
+  assert.deepEqual(epochCommitKeys, ['messages'], 'first commit after epoch retarget paints epoch-1 breakdown');
+
+  // 2c. Warm revisit after a route change at the same reading: handover waits for targeted route prefetch
+  // instead of releasing immediately on the old route's cache entry.
+  const sidRoute = 'warm-route-change-handover';
+  pane.defaultSessionLaneStore.setShownSessionIds([sidA, sidRoute]);
+  const laneWithRoute = (sessionId, tokens, provider, model) => ({
+    ...laneOf(sessionId, tokens),
+    snapshot: {
+      ...laneOf(sessionId, tokens).snapshot,
+      sessionProvider: provider,
+      sessionModel: model,
+    },
+  });
+  pane.defaultSessionLaneStore.apply(laneWithRoute(sidRoute, 40000, 'openai', 'gpt-5'));
+  await act(async () => pane.root.render(renderPortalPane(leafA, sidRoute, false, noop, 5)));
+  await resolveNextContext(sidRoute, {
+    sessionId: sidRoute,
+    provider: 'openai',
+    model: 'gpt-5',
+    usedTokens: 40000,
+    usedSource: 'last_api_request',
+    messages: { semantic: { system: { tokens: 10000 }, chat: { tokens: 30000 } } },
+  });
+  await act(async () => pane.root.render(null));
+  pane.defaultSessionLaneStore.apply(laneWithRoute(sidRoute, 40000, 'anthropic', 'claude-4'));
+  let routeReady = 0;
+  const routeRequestsBefore = contextRequests.filter((id) => id === sidRoute).length;
+  await act(async () => pane.root.render(renderPortalPane(leafA, sidRoute, true, () => (routeReady += 1), 6)));
+  await runFrames();
+  assert.equal(
+    contextRequests.filter((id) => id === sidRoute).length,
+    routeRequestsBefore + 1,
+    'warm route change dispatches a targeted prefetch for the new route'
+  );
+  assert.equal(routeReady, 0, 'handover waits for the new route prefetch instead of releasing on the old route cache');
+  await resolveNextContext(sidRoute, {
+    sessionId: sidRoute,
+    provider: 'anthropic',
+    model: 'claude-4',
+    usedTokens: 40000,
+    usedSource: 'last_api_request',
+    messages: { semantic: { chat: { tokens: 40000 } } },
+  });
+  assert.equal(routeReady, 1, 'handover releases once the new route prefetch settles');
+  let newRouteParts = 0;
+  await act(async () => {
+    flushSync(() => {
+      pane.root.render(renderPortalPane(leafA, sidRoute, false, () => (routeReady += 1), 6));
+    });
+    newRouteParts =
+      win.document.querySelectorAll(`[data-pane="${leafA}"] .session-rail-body [data-category="context"] .session-rail-part`)
+        .length;
+  });
+  assert.equal(newRouteParts, 1, 'first visible commit after warm route change paints the new route breakdown');
+  assert.equal(
+    contextRequests.filter((id) => id === sidRoute).length,
+    routeRequestsBefore + 1,
+    'warm route change mounts with 1 IPC for the new route'
+  );
+
+  // 3. Split-pane lease isolation: two keyed panes open the same cold session; pane 1 leaves while IPC is in flight, pane 2 stays mounted, held, and paints filled on first commit.
+  const sidSplit = 'cold-ctx-split';
+  pane.defaultSessionLaneStore.setShownSessionIds([sidSplit]);
+  pane.defaultSessionLaneStore.apply(laneOf(sidSplit, 50000));
+  let splitReady1 = 0;
+  let splitReady2 = 0;
+  await act(async () =>
+    pane.root.render(
+      React.createElement(
+        React.Fragment,
+        null,
+        renderPortalPane('pane-split-1', sidSplit, true, () => (splitReady1 += 1)),
+        renderPortalPane('pane-split-2', sidSplit, true, () => (splitReady2 += 1))
+      )
+    )
+  );
+  await runFrames();
+  assert.equal(contextRequests.filter((id) => id === sidSplit).length, 1, 'two panes share one contextStatus IPC');
+  assert.deepEqual([splitReady1, splitReady2], [0, 0]);
+  // Pane 1 unmounts while pane 2 stays mounted under the same Fragment and key.
+  await act(async () =>
+    pane.root.render(
+      React.createElement(
+        React.Fragment,
+        null,
+        null,
+        renderPortalPane('pane-split-2', sidSplit, true, () => (splitReady2 += 1))
+      )
+    )
+  );
+  assert.equal(splitReady2, 0, 'pane 1 leaving must not prematurely release pane 2 handover');
+  assert.equal(contextRequests.filter((id) => id === sidSplit).length, 1, 'keeping pane 2 mounted does not re-fire IPC');
+  await resolveNextContext(sidSplit, {
+    usedTokens: 50000,
+    usedSource: 'last_api_request',
+    messages: { semantic: { system: { tokens: 10000 }, chat: { tokens: 40000 } } },
+  });
+  assert.equal(splitReady2, 1, 'pane 2 releases once shared prefetch resolves');
+  let split2FirstParts = 0;
+  let split2FirstHeld = false;
+  await act(async () => {
+    flushSync(() => {
+      pane.root.render(
+        React.createElement(
+          React.Fragment,
+          null,
+          null,
+          renderPortalPane('pane-split-2', sidSplit, false, () => (splitReady2 += 1))
+        )
+      );
+    });
+    const rail = win.document.querySelector('[data-pane="pane-split-2"] .session-rail-body');
+    split2FirstParts = rail?.querySelectorAll('[data-category="context"] .session-rail-part').length ?? 0;
+    split2FirstHeld = Boolean(rail?.querySelector('[data-category="context"] .session-rail-meter-held'));
+  });
+  assert.equal(split2FirstParts, 2, 'pane 2 first commit paints prefetched rows');
+  assert.equal(split2FirstHeld, true, 'pane 2 first commit paints colored meter segments');
+  assert.equal(contextRequests.filter((id) => id === sidSplit).length, 1, 'pane 2 consumes shared prefetch with 1 IPC total');
+
+  // 3b. Both split panes stay open and commit handover together: both paint filled on first commit with 1 IPC total.
+  const sidSplitBoth = 'cold-ctx-split-both';
+  pane.defaultSessionLaneStore.setShownSessionIds([sidSplitBoth]);
+  pane.defaultSessionLaneStore.apply(laneOf(sidSplitBoth, 55000));
+  let bothReady1 = 0;
+  let bothReady2 = 0;
+  await act(async () =>
+    pane.root.render(
+      React.createElement(
+        React.Fragment,
+        null,
+        renderPortalPane('pane-both-1', sidSplitBoth, true, () => (bothReady1 += 1)),
+        renderPortalPane('pane-both-2', sidSplitBoth, true, () => (bothReady2 += 1))
+      )
+    )
+  );
+  await runFrames();
+  assert.equal(contextRequests.filter((id) => id === sidSplitBoth).length, 1);
+  assert.deepEqual([bothReady1, bothReady2], [0, 0]);
+  await resolveNextContext(sidSplitBoth, {
+    usedTokens: 55000,
+    usedSource: 'last_api_request',
+    messages: { semantic: { system: { tokens: 15000 }, chat: { tokens: 40000 } } },
+  });
+  assert.deepEqual([bothReady1, bothReady2], [1, 1]);
+  let bothParts1 = 0;
+  let bothParts2 = 0;
+  await act(async () => {
+    flushSync(() => {
+      pane.root.render(
+        React.createElement(
+          React.Fragment,
+          null,
+          renderPortalPane('pane-both-1', sidSplitBoth, false, () => (bothReady1 += 1)),
+          renderPortalPane('pane-both-2', sidSplitBoth, false, () => (bothReady2 += 1))
+        )
+      );
+    });
+    bothParts1 =
+      win.document.querySelectorAll('[data-pane="pane-both-1"] .session-rail-body [data-category="context"] .session-rail-part')
+        .length;
+    bothParts2 =
+      win.document.querySelectorAll('[data-pane="pane-both-2"] .session-rail-body [data-category="context"] .session-rail-part')
+        .length;
+  });
+  assert.deepEqual([bothParts1, bothParts2], [2, 2], 'both split panes paint rows on first commit');
+  assert.equal(
+    contextRequests.filter((id) => id === sidSplitBoth).length,
+    1,
+    'both split panes adopt shared prefetched status without a duplicate IPC'
+  );
+
+  // 4. No-wait cases: closed rail, covered rail, room session, and folded Context with a reading release immediately.
+  const closedSid = 'cold-ctx-closed-rail';
+  pane.defaultSessionLaneStore.setShownSessionIds([closedSid]);
+  pane.defaultSessionLaneStore.apply(laneOf(closedSid, 40000));
+  let closedReady = 0;
+  await act(async () =>
+    pane.root.render(
+      React.createElement(
+        PanePresentationContext.Provider,
+        { value: { preparing: true, visit: 1, ready: () => (closedReady += 1), keep: noop } },
+        React.createElement(
+          PaneHandOverContext.Provider,
+          { value: 'incoming' },
+          React.createElement(pane.PaneConversation, { ...pane.props(closedSid), paneLeafId: 'pane-no-rail', surfaceVisible: true })
+        )
+      )
+    )
+  );
+  await runFrames();
+  assert.equal(closedReady, 1, 'closed rail releases handover immediately');
+  assert.equal(contextRequests.filter((id) => id === closedSid).length, 0);
+
+  const coveredLeaf = 'pane-covered-rail';
+  const coveredSid = 'cold-ctx-covered';
+  publishSessionRailSlot(coveredLeaf, { element: win.document.createElement('div'), sessionId: coveredSid, draftId: '', covered: true });
+  t.after(() => publishSessionRailSlot(coveredLeaf, null));
+  pane.defaultSessionLaneStore.setShownSessionIds([coveredSid]);
+  pane.defaultSessionLaneStore.apply(laneOf(coveredSid, 40000));
+  let coveredReady = 0;
+  await act(async () =>
+    pane.root.render(
+      React.createElement(
+        PanePresentationContext.Provider,
+        { value: { preparing: true, visit: 1, ready: () => (coveredReady += 1), keep: noop } },
+        React.createElement(
+          PaneHandOverContext.Provider,
+          { value: 'incoming' },
+          React.createElement(pane.PaneConversation, { ...pane.props(coveredSid), paneLeafId: coveredLeaf, surfaceVisible: true })
+        )
+      )
+    )
+  );
+  await runFrames();
+  assert.equal(coveredReady, 1, 'covered rail releases handover immediately');
+  assert.equal(contextRequests.filter((id) => id === coveredSid).length, 0);
+
+  const roomSid = 'sess_room_alpha1';
+  pane.defaultSessionLaneStore.setShownSessionIds([roomSid]);
+  pane.defaultSessionLaneStore.apply(laneOf(roomSid, 40000));
+  let roomReady = 0;
+  await act(async () => pane.root.render(renderPortalPane('pane-room', roomSid, true, () => (roomReady += 1))));
+  await runFrames();
+  assert.equal(roomReady, 1, 'room session releases handover immediately');
+  assert.equal(contextRequests.filter((id) => id === roomSid).length, 0);
+
+  const foldedSid = 'cold-ctx-folded';
+  win.localStorage.setItem(
+    SESSION_RAIL_FOLDS_KEY,
+    JSON.stringify({ [foldedSid]: { opened: [], closed: ['context'], groups: {} } })
+  );
+  pane.defaultSessionLaneStore.setShownSessionIds([foldedSid]);
+  pane.defaultSessionLaneStore.apply(laneOf(foldedSid, 40000));
+  let foldedReady = 0;
+  await act(async () => pane.root.render(renderPortalPane('pane-folded', foldedSid, true, () => (foldedReady += 1))));
+  await runFrames();
+  win.localStorage.removeItem(SESSION_RAIL_FOLDS_KEY);
+  assert.equal(foldedReady, 1, 'folded Context with a known reading does not delay handover');
+
+  // 5. Stalled IPC releases at the 250ms cap, and unmounting while waiting clears timer and waiter without late ready().
+  const scheduled = [];
+  const origSetTimeout = win.setTimeout;
+  const origClearTimeout = win.clearTimeout;
+  win.setTimeout = (fn, delay) => {
+    const id = scheduled.length + 1;
+    scheduled.push({ id, fn, delay, cleared: false });
+    return id;
+  };
+  win.clearTimeout = (id) => {
+    const entry = scheduled.find((item) => item.id === id);
+    if (entry) entry.cleared = true;
+  };
+  t.after(() => {
+    win.setTimeout = origSetTimeout;
+    win.clearTimeout = origClearTimeout;
+  });
+
+  const capSid = 'cold-ctx-cap';
+  pane.defaultSessionLaneStore.setShownSessionIds([capSid]);
+  pane.defaultSessionLaneStore.apply(laneOf(capSid, 40000));
+  let capReady = 0;
+  await act(async () => pane.root.render(renderPortalPane('pane-cap', capSid, true, () => (capReady += 1))));
+  await runFrames();
+  assert.equal(capReady, 0, 'stalled prefetch initially holds handover');
+  const capTimer = scheduled.find((entry) => !entry.cleared && entry.delay === 250);
+  assert.ok(capTimer, '250ms handover cap timer is armed');
+  await act(async () => capTimer.fn());
+  assert.equal(capReady, 1, 'handover releases when the 250ms cap fires');
+
+  const unmountSid = 'cold-ctx-unmount';
+  pane.defaultSessionLaneStore.setShownSessionIds([unmountSid]);
+  pane.defaultSessionLaneStore.apply(laneOf(unmountSid, 40000));
+  let unmountReady = 0;
+  await act(async () => pane.root.render(renderPortalPane('pane-unmount', unmountSid, true, () => (unmountReady += 1))));
+  await runFrames();
+  const unmountTimer = scheduled.findLast((entry) => !entry.cleared && entry.delay === 250);
+  assert.ok(unmountTimer, 'unmount case armed 250ms timer');
+  await act(async () => pane.root.render(null));
+  assert.equal(unmountTimer.cleared, true, 'unmounting clears the 250ms handover timer');
+  await resolveNextContext(unmountSid, { usedTokens: 40000, usedSource: 'last_api_request' });
+  assert.equal(unmountReady, 0, 'unmounting clears waiter so late settlement never calls ready()');
+});

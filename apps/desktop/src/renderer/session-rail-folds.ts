@@ -225,6 +225,15 @@ export function releasePointerFocus(event: MouseEvent<HTMLElement>): void {
   if (event.detail > 0) event.currentTarget.blur();
 }
 
+function isCategoryOpen(folds: SessionFolds, category: SessionRailCategory): boolean {
+  return FOLDED_BY_DEFAULT.includes(category) ? folds.opened.includes(category) : !folds.closed.includes(category);
+}
+
+/** Whether a category is open for `sessionId` according to stored folds and defaults. */
+export function isSessionRailCategoryOpen(sessionId: string, category: SessionRailCategory): boolean {
+  return isCategoryOpen(foldsOf(sessionId), category);
+}
+
 export function useSessionRailFolds(sessionId: string) {
   const folds = useSyncExternalStore(
     subscribeFolds,
@@ -253,8 +262,7 @@ export function useSessionRailFolds(sessionId: string) {
     [update]
   );
   return {
-    isOpen: (category: SessionRailCategory) =>
-      FOLDED_BY_DEFAULT.includes(category) ? folds.opened.includes(category) : !folds.closed.includes(category),
+    isOpen: (category: SessionRailCategory) => isCategoryOpen(folds, category),
     toggle,
     /** A to-do fold as the user left it, `byDefault` until they set it. */
     groupOpen: (key: string, byDefault: boolean) => folds.groups[key] ?? byDefault,
