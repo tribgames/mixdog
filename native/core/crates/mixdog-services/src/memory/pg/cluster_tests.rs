@@ -74,12 +74,65 @@ fn pgdata(dir: &Path) -> PathBuf {
 /// listener on 127.0.0.1, `pg/process.mjs:59,101`; `allocatePort`, `pg/supervisor.mjs:75,84`).
 #[tokio::test]
 async fn a_held_port_is_skipped_for_the_next_one() {
-    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = held.local_addr().unwrap().port();
-    let chosen = free_port(port).await.expect("a free port above the held one");
-    assert_ne!(chosen, port, "the held port is not chosen");
-    assert!(chosen > port && chosen <= port.saturating_add(PORT_SPAN), "{chosen} lies in the scanned span above {port}");
+    let mut skipped = Vec::new();
+    let (held, port) = loop {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        if port < u16::MAX {
+            break (listener, port);
+        }
+        skipped.push(listener);
+    };
+    drop(skipped);
+    let chosen = free_port_with(
+        port,
+        |candidate| async move { if candidate == port { probe_port(candidate).await } else { PortProbe::Free } },
+        || async { panic!("fallback must not run when held + 1 is free") },
+    )
+    .await
+    .expect("a free port above the held one");
+    assert_eq!(chosen, port + 1, "the held port {port} is skipped for the next one");
     drop(held);
+}
+
+#[tokio::test]
+async fn an_excluded_port_span_falls_back_to_an_os_assigned_port() {
+    const FALLBACK_PORT: u16 = 61_234;
+    let chosen = free_port_with(
+        DEFAULT_PORT,
+        |_| async { PortProbe::Unavailable(std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string()) },
+        || async { Ok(FALLBACK_PORT) },
+    )
+    .await
+    .expect("OS-assigned fallback port when preferred span is excluded");
+    assert_eq!(chosen, FALLBACK_PORT);
+}
+
+#[tokio::test]
+async fn a_non_port_bind_error_is_surfaced_without_misreporting_no_free_port() {
+    let err = free_port_with(
+        DEFAULT_PORT,
+        |_| async { PortProbe::Error(std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "loopback down")) },
+        || async { panic!("fallback must not run after a non-port bind error") },
+    )
+    .await
+    .expect_err("non-port bind error fails immediately");
+    assert!(err.message().contains("loopback down"), "OS error must be preserved: {}", err.message());
+    assert!(err.message().contains(&DEFAULT_PORT.to_string()), "failing port must be named: {}", err.message());
+}
+
+#[tokio::test]
+async fn an_exhausted_span_with_failed_fallback_reports_both_causes() {
+    let err = free_port_with(
+        DEFAULT_PORT,
+        |_| async { PortProbe::Unavailable("permission denied (os error 10013)".to_owned()) },
+        || async { Err(std::io::Error::new(std::io::ErrorKind::OutOfMemory, "no buffer space")) },
+    )
+    .await
+    .expect_err("exhausted span and failed fallback returns an error");
+    assert!(err.message().contains("55432-55632"), "{}", err.message());
+    assert!(err.message().contains("os error 10013"), "{}", err.message());
+    assert!(err.message().contains("no buffer space"), "{}", err.message());
 }
 
 #[tokio::test]
@@ -727,7 +780,7 @@ async fn a_port_taken_before_the_bind_moves_the_start_on_in_any_log_language() {
         .expect("the stand-in pg_ctl fails on a free port too");
     let ports: Vec<u16> = tried.lock().unwrap().iter().map(|(port, _)| *port).collect();
     assert_eq!(ports.len(), 2, "one more attempt, on another port: {ports:?} ({})", failed.message());
-    assert!(ports[1] > ports[0], "{ports:?}");
+    assert_ne!(ports[1], ports[0], "{ports:?}");
     assert!(failed.message().contains("pg_ctl start failed"), "{}", failed.message());
 }
 /// A postmaster this start spawned that is still in its redo after an unclean shutdown when `pg_ctl` exits and the start's 30 s pass (here 45 s)

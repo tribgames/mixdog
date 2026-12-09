@@ -1012,7 +1012,7 @@ async fn a_port_taken_between_the_choice_and_the_bind_moves_the_start_to_the_nex
     .await
     .expect("the start moves on to the next port");
     let first = taken.lock().expect("holder").as_ref().expect("the start reached its spawn").0;
-    assert!(cluster.port() > first, "the start used the port that was taken ({first}): {}", cluster.port());
+    assert_ne!(cluster.port(), first, "the start used the port that was taken ({first}): {}", cluster.port());
     cluster.stop(std::time::Duration::from_secs(15)).await.expect("stops");
 }
 /// A start ended while its `initdb` runs (a quit during the first memory start; a killed core's job ends `initdb` the same way) leaves no `pgdata`, so

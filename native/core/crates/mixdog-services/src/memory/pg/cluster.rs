@@ -890,20 +890,60 @@ fn assigned_port() -> Option<u16> {
     None
 }
 
+enum PortProbe {
+    Free,
+    Unavailable(String),
+    Error(std::io::Error),
+}
+
 /// Whether nothing holds `port` on 127.0.0.1: it can be bound and nothing answers on it. The bind is tried first: Windows takes two seconds to
 /// refuse a loopback connection, and a port it reserved (a Hyper-V or WinNAT block) refuses the bind at once.
-async fn port_free(port: u16) -> bool {
-    tokio::net::TcpListener::bind(("127.0.0.1", port)).await.is_ok() && tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err()
+async fn probe_port(port: u16) -> PortProbe {
+    match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(listener) => drop(listener),
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied) => {
+            return PortProbe::Unavailable(error.to_string());
+        }
+        Err(error) => return PortProbe::Error(error),
+    }
+    if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+        PortProbe::Free
+    } else {
+        PortProbe::Unavailable("listener answered on 127.0.0.1".to_owned())
+    }
+}
+
+async fn ephemeral_port() -> std::io::Result<u16> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    Ok(listener.local_addr()?.port())
+}
+
+async fn free_port_with<P, PFut, F, FFut>(preferred: u16, mut probe: P, fallback: F) -> Result<u16>
+where
+    P: FnMut(u16) -> PFut,
+    PFut: Future<Output = PortProbe>,
+    F: FnOnce() -> FFut,
+    FFut: Future<Output = std::io::Result<u16>>,
+{
+    let last = preferred.saturating_add(PORT_SPAN);
+    let mut last_unavailable: Option<String> = None;
+    for port in preferred..=last {
+        match probe(port).await {
+            PortProbe::Free => return Ok(port),
+            PortProbe::Unavailable(reason) => last_unavailable = Some(reason),
+            PortProbe::Error(error) => {
+                return Err(MemoryError::Runtime(format!("cannot probe port {port} in {preferred}-{last}: {error}")));
+            }
+        }
+    }
+    fallback().await.map_err(|error| {
+        let detail = last_unavailable.as_deref().unwrap_or("unknown");
+        MemoryError::Runtime(format!("no free port in {preferred}-{last} ({detail}); OS fallback failed: {error}"))
+    })
 }
 
 async fn free_port(preferred: u16) -> Result<u16> {
-    let last = preferred.saturating_add(PORT_SPAN);
-    for port in preferred..=last {
-        if port_free(port).await {
-            return Ok(port);
-        }
-    }
-    Err(MemoryError::Runtime(format!("no free port in {preferred}-{last}")))
+    free_port_with(preferred, probe_port, ephemeral_port).await
 }
 
 /// `initdb -L` input directory. On Windows initdb embeds its share path in
@@ -1512,7 +1552,8 @@ impl PgCluster {
         // cluster starting on this machine): the start then fails while that process holds the port, and goes on from the next free port. The
         // held port is the evidence, not the failure's text, and it does not prove the bind failed: an attempt that failed for another cause on a
         // port another program took meanwhile is tried again on the next free port, and the first attempt whose port is free afterwards ends the
-        // start with its own failure.
+        // start with its own failure. A fallback port outside the preferred span is not retried: if another process takes it before the postmaster
+        // binds, the start fails with `pg_ctl`'s error and the next start picks again.
         let mut from = preferred_port;
         'attempt: loop {
             let assigned = assigned_port();
@@ -1583,7 +1624,12 @@ impl PgCluster {
                     let written = logged.get(logged_before..).unwrap_or_default();
                     // With no postmaster of this directory alive, a port another process holds is the attempt's failure, in whatever language the
                     // server logged it. A port the replay assigned is the only one it may take: its bind failure is the start's.
-                    if assigned.is_none() && !alive && !port_free(port).await && port < preferred_port.saturating_add(PORT_SPAN) {
+                    if assigned.is_none()
+                        && !alive
+                        && matches!(probe_port(port).await, PortProbe::Unavailable(_))
+                        && port >= from
+                        && port < preferred_port.saturating_add(PORT_SPAN)
+                    {
                         from = port + 1;
                         continue 'attempt;
                     }
