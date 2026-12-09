@@ -1,3 +1,5 @@
+import { sessionIdFromLink } from '../shared/session-link';
+
 const safeProtocol = /^(?:https?|ircs?|mailto|xmpp)$/i;
 const windowsPath = /^[a-z]:(?:[/\\]|%2f|%5c)/i;
 
@@ -60,7 +62,7 @@ export function projectRelativeFilePath(projectPath: string, path: string): stri
 export function safeMarkdownUrl(value: string, key = 'href'): string {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting C0 control characters and DEL in URLs is the point.
   if (/[\u0000-\u001f\u007f]/.test(value)) return '';
-  if (key === 'href' && (/^file:/i.test(value) || windowsPath.test(value))) {
+  if (key === 'href' && (/^file:/i.test(value) || windowsPath.test(value) || sessionIdFromLink(value))) {
     return value;
   }
   const colon = value.indexOf(':');

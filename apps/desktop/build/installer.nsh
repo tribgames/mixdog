@@ -215,6 +215,16 @@ Var MixdogSecureDesktopUnattended
   Push $0
   Push $1
   Push $2
+  # The mixdog:// handler the app registers for this user at launch
+  # (session-link-scheme.ts) goes with the app, unless it now opens another program.
+  ${IfNot} ${isUpdated}
+    ReadRegStr $0 HKCU "Software\Classes\mixdog\shell\open\command" ""
+    StrLen $1 '"$INSTDIR\'
+    StrCpy $2 $0 $1
+    ${If} $2 == '"$INSTDIR\'
+      DeleteRegKey HKCU "Software\Classes\mixdog"
+    ${EndIf}
+  ${EndIf}
   ${If} ${isUpdated}
     # Update or reinstall: keep the service.
   ${ElseIf} $MixdogSecureDesktopUnattended == "1"

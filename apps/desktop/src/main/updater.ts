@@ -11,6 +11,7 @@ import {
   type UpdaterReadyRecord,
 } from './updater-controller';
 import { flushEditorBackups } from './editor-backup-flush';
+import { relaunchWithoutSessionLink } from './session-link-scheme';
 import { createCoreUpdateGate, ctlWaitExit } from './updater-core';
 import { normalizeUpdaterDevFeed } from './updater-feed';
 
@@ -135,7 +136,7 @@ export function startAutoUpdater(
       stop,
       flushEditorBackups,
       restartApp() {
-        app.relaunch();
+        relaunchWithoutSessionLink(app, process.argv);
         app.exit(0);
       },
       automaticAllowed,

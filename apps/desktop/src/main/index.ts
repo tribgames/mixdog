@@ -78,6 +78,7 @@ import {
   openDesktopNotificationSession,
   retainNotification,
 } from './notification-window';
+import { openLinkedSession, registerSessionLinkScheme, relaunchWithoutSessionLink } from './session-link-scheme';
 import { createDesktopPet, type DesktopPet, type PetWindow } from './desktop-pet-window';
 import { hostDeviceName } from './session-device';
 import { endSessionRuntime } from './session-runtime-end';
@@ -2064,7 +2065,7 @@ const quitSequence = createDesktopQuitSequence({
     quitAfterDispose = true;
     app.quit();
   },
-  relaunch: () => app.relaunch(),
+  relaunch: () => relaunchWithoutSessionLink(app, process.argv),
   onError: (error) => console.error('Mixdog desktop quit step failed:', error),
 });
 
@@ -2124,7 +2125,7 @@ function handleGpuChildCrash(reason: string, exitCode: number): void {
       diagnostics?.write('gpu-fallback-restart');
       noteQuitCause('gpu-fallback-restart');
       quitApproved = true;
-      app.relaunch();
+      relaunchWithoutSessionLink(app, process.argv);
       app.quit();
     })
     .catch((error: unknown) => {
@@ -3537,15 +3538,23 @@ function watchPowerAndNetwork(): void {
 }
 
 if (holdsSingleInstanceLock) {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
     // During a quit's teardown this instance still holds the lock: the new
     // launch exits, and this one relaunches the app on its way out.
     if (quitSequence.secondInstance()) {
       diagnostics?.write('second-instance-during-quit-relaunch', {});
       return;
     }
-    activatePrimaryWindow();
+    // Windows and Linux start a second process for a clicked session link.
+    if (!openLinkedSession(primaryActivation, argv)) activatePrimaryWindow();
   });
+  // macOS hands a link to the running app, and one that launched it before it was ready.
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    openLinkedSession(primaryActivation, url);
+  });
+  // A link that launched the app waits for the first window (flushed once it is up).
+  openLinkedSession(primaryActivation, process.argv);
 
   loginShellEnvironmentReady = adoptLoginShellEnvironment();
   startDaemonService();
@@ -3559,6 +3568,7 @@ if (holdsSingleInstanceLock) {
       if (process.platform === 'win32') {
         app.setAppUserModelId(desktopBrand.appId);
       }
+      registerSessionLinkScheme(app, { platform: process.platform, env: process.env, execPath: process.execPath });
       startDesktopDiagnostics(appReadyAt);
       subscribeSessionLanes();
       void settingsStore

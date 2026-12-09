@@ -158,11 +158,11 @@ test('the desktop package ships no node-pty: terminals run in the core', async (
   for (const source of sources) assert.doesNotMatch(await text(source), /node-pty/, source);
 });
 
-test('Windows installer is one-click, per-user, and registers the mixdog deep link', async () => {
+// The mixdog:// registration per OS: session-link-scheme.test.mjs.
+test('Windows installer is one-click and per-user', async () => {
   const builder = await text('../../electron-builder.yml');
   assert.match(builder, /oneClick:\s*true/);
   assert.match(builder, /perMachine:\s*false/);
-  assert.match(builder, /protocols:\s+name:\s*Mixdog\s+schemes:\s+-\s*mixdog/);
 });
 
 test('the capture harness stays out of the production entry and the package', async () => {

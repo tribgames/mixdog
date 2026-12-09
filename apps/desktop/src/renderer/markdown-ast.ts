@@ -9,6 +9,7 @@ import { rehypeSharedHighlight } from './shared-lowlight';
 import {
   htmlLineBreaksToBreaks,
   linkifyLocalPaths,
+  linkifySessionLinks,
   repairAdjacentStrongPunctuation,
   sourceOffsets,
   stripHtmlComments,
@@ -194,6 +195,7 @@ function buildProcessor(mathPlugins?: typeof import('./markdown-math-plugins')):
     .use(rehypeSharedHighlight)
     .use(trimTrailingCodeNewline)
     .use(markTableColumns)
+    .use(linkifySessionLinks)
     .use(linkifyLocalPaths);
   processor.freeze();
   return processor as unknown as MarkdownProcessor;

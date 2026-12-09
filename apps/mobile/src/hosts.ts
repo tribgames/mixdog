@@ -32,6 +32,19 @@ export function parsePairingLink(text: unknown): { url: string; deviceId: string
   return { url: `${url.origin}/d/${deviceId}/`, deviceId };
 }
 
+/** The pairing text a URL the app was opened with carries: `mixdog://pair?link=<pairing link>`,
+ *  or a plain https pairing link. Null for every other `mixdog://` link (a desktop session
+ *  link), which is not for pairing. */
+export function pairingTextFromAppUrl(url: string): string | null {
+  // By text: an older WebView parses a custom scheme's URL with no host.
+  if (/^mixdog:/iu.test(url) && !/^mixdog:\/\/pair(?=[/?#]|$)/iu.test(url)) return null;
+  try {
+    return new URL(url).searchParams.get('link') ?? url;
+  } catch {
+    return url;
+  }
+}
+
 function defaultHostName(link: { url: string; deviceId: string }): string {
   return `${new URL(link.url).host} · ${link.deviceId.slice(0, 8)}`;
 }

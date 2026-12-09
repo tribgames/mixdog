@@ -5,6 +5,7 @@ import type {
   DesktopWorkspaceTransitionState,
 } from './contract';
 import { cleanIncomingTail } from './incoming-tail';
+import { MAX_SESSION_ID_LENGTH, SESSION_ID_PATTERN } from './session-link';
 import { isTaskWorkspaceFolder } from './task-workspace';
 import { compactedSessionTitle, generatedSessionTitle, normalizeSessionTitle } from './session-title.mjs';
 import { agentHomeSessionId, agentIdOfHomeSession } from './core-src/runtime/agent/orchestrator/session/agent-home.mjs';
@@ -44,8 +45,6 @@ function sessionWorkspace(value: unknown): DesktopSessionWorkspace | null {
   };
 }
 
-export const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
-const MAX_SESSION_ID_LENGTH = 256;
 const MAX_VISIBLE_SESSION_IDS = 256;
 
 export function isSessionId(value: unknown): value is string {

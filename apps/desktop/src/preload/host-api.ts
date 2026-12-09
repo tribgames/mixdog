@@ -42,6 +42,8 @@ export function createHostApi({
   ipcRenderer.on(DESKTOP_IPC.notificationOpenSession, (_event, sessionId: string) =>
     notificationOpenSessions.push(sessionId)
   );
+  const sessionLinkOpens = createHeldChannel<string>();
+  ipcRenderer.on(DESKTOP_IPC.sessionLinkOpen, (_event, sessionId: string) => sessionLinkOpens.push(sessionId));
   // A quit asks before its teardown: the answer waits for the renderer's
   // editor-backup flush, and is immediate while no editor ever registered one.
   let editorBackupFlush: (() => Promise<void>) | null = null;
@@ -190,6 +192,7 @@ export function createHostApi({
     setTitleBarDim: (dim) => invokeIpc(DESKTOP_IPC.setTitleBarDim, dim),
     onZoomFactorChanged: (listener) => subscribeIpc(DESKTOP_IPC.zoomFactorChanged, listener),
     onNotificationOpenSession: (listener) => notificationOpenSessions.subscribe(listener),
+    onSessionLinkOpen: (listener) => sessionLinkOpens.subscribe(listener),
     onBrowserOpenRequested: (listener) => subscribeIpc(DESKTOP_IPC.browserOpenRequested, listener),
     onVisualizeChanged: (listener) => subscribeIpc(DESKTOP_IPC.visualizeChanged, listener),
     visualizeState: () => invokeIpc(DESKTOP_IPC.visualizeState),

@@ -8,6 +8,7 @@ import {
   emptyHostBook,
   extractPairingLink,
   fetchHostPresence,
+  pairingTextFromAppUrl,
   launchTarget,
   parseCodeInput,
   redeemCode,
@@ -500,15 +501,6 @@ const hooks = {
   },
 };
 
-/** `mixdog://pair?link=<pairing link>` (and plain https pairing links). */
-function linkFromAppUrl(url: string): string {
-  try {
-    return new URL(url).searchParams.get('link') ?? url;
-  } catch {
-    return url;
-  }
-}
-
 async function boot(): Promise<void> {
   // Screenshot switch: `?mxPairingPreview=<state>` renders one step with no
   // network, only when localStorage `mixdog.debug.pairingPreview` is "1".
@@ -524,7 +516,10 @@ async function boot(): Promise<void> {
   // the origins sync and the page loads: draw it only if something needs it.
   if (manage || !book.last) render();
   await syncOrigins();
-  void App.addListener('appUrlOpen', ({ url }) => void connectFrom(linkFromAppUrl(url)));
+  void App.addListener('appUrlOpen', ({ url }) => {
+    const text = pairingTextFromAppUrl(url);
+    if (text !== null) void connectFrom(text);
+  });
 
   // Only Android sideloads: iOS updates arrive through TestFlight. The native
   // side owns the release lookup; the launch only reads its cached state (a

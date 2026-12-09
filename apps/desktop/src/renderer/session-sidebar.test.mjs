@@ -1072,23 +1072,34 @@ test('the session menu copies the session name, its id and its project name', as
         })
       )
     );
-    // A project session: its name, id and the project's sidebar name.
-    assert.deepEqual(await copyFrom('live', 'Session name'), ['Session name', 'Session ID', 'Project name']);
+    // A project session: its name, id, link and the project's sidebar name.
+    assert.deepEqual(await copyFrom('live', 'Session name'), [
+      'Session name',
+      'Session ID',
+      'Session link',
+      'Project name',
+    ]);
     await copyFrom('live', 'Session ID');
+    await copyFrom('live', 'Session link');
     await copyFrom('live', 'Project name');
-    assert.deepEqual(writes, ['live title', 'live', 'Alpha App']);
+    assert.deepEqual(writes, ['live title', 'live', 'mixdog://session/live', 'Alpha App']);
     assert.deepEqual(
       toasts.map((toast) => [toast.tone, toast.text]),
-      Array(3).fill(['success', 'Copied'])
+      Array(4).fill(['success', 'Copied'])
     );
     // A session outside every project has no project name to copy.
-    assert.deepEqual(await copyFrom('loose', 'Session ID'), ['Session name', 'Session ID']);
+    assert.deepEqual(await copyFrom('loose', 'Session ID'), ['Session name', 'Session ID', 'Session link']);
     assert.equal(writes.at(-1), 'loose');
     // An archived session still belongs to its project.
     await act(async () => {
       document.querySelector('section[aria-label="Archived sessions"] .sidebar-heading-toggle').click();
     });
-    assert.deepEqual(await copyFrom('parked', 'Project name'), ['Session name', 'Session ID', 'Project name']);
+    assert.deepEqual(await copyFrom('parked', 'Project name'), [
+      'Session name',
+      'Session ID',
+      'Session link',
+      'Project name',
+    ]);
     assert.equal(writes.at(-1), 'Alpha App');
     // A refused clipboard write reports the failure, not "Copied".
     toasts.length = 0;

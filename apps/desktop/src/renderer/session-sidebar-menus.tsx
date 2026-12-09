@@ -3,6 +3,7 @@ import { useCallback, useRef, useState } from 'react';
 import { agentIdOfHomeSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import type { DesktopSessionSummary } from '../shared/contract';
+import { sessionDeepLink } from '../shared/session-link';
 import { showDesktopToast, showErrorToast } from './desktop-toasts';
 import { t } from './i18n';
 import { notificationMenuItems } from './notification-controls';
@@ -109,8 +110,8 @@ export function copyMenuItem(id: string, label: string, value: string): Omit<Scm
   };
 }
 
-/** "Copy ›": the session's name as its row shows it, its id, and its project's
- *  sidebar name when it belongs to one (archived sessions included). */
+/** "Copy ›": the session's name as its row shows it, its id, its link, and its
+ *  project's sidebar name when it belongs to one (archived sessions included). */
 function sessionCopyItem(
   session: DesktopSessionSummary,
   shownTitle: string,
@@ -125,6 +126,7 @@ function sessionCopyItem(
   const children = [
     copyMenuItem('copy-session-name', t('Session name'), shownTitle),
     copyMenuItem('copy-session-id', t('Session ID'), session.id),
+    copyMenuItem('copy-session-link', t('Session link'), sessionDeepLink(session.id)),
   ];
   if (project) children.push(copyMenuItem('copy-project-name', t('Project name'), project.name));
   return { id: 'copy', label: t('Copy'), separatorBefore, children };

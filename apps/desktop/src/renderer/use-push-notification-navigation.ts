@@ -1,10 +1,12 @@
 // Navigation that arrives from OUTSIDE the running app: a tapped push
-// notification. The service worker focuses an existing window and names the
-// session over postMessage, launches one at <scope>?session=… when nothing was
+// notification, or a `mixdog://session/<id>` link. The service worker focuses
+// an existing window and names the session over postMessage, launches one at <scope>?session=… when nothing was
 // running, and parks the tap either way. All three land here, and each is
 // consumed exactly once.
 import { useEffect, useRef } from 'react';
 
+import { showDesktopToast } from './desktop-toasts';
+import { t } from './i18n';
 import { subscribeNativeNotificationActions } from './native-push-bridge';
 import {
   claimNotificationClick,
@@ -13,6 +15,7 @@ import {
   type NotificationTap,
   type PushHostEnvironment,
 } from './push-notification-bridge';
+import { OPEN_SESSION_LINK_EVENT } from './session-link-events';
 
 const PUSH_OPEN_SESSION_MESSAGE = 'mixdog:open-session';
 /** A tapped notification is about the newest reply: the pane showing that
@@ -49,23 +52,27 @@ export function usePushNotificationNavigation({
   routeRef.current = { switchHost, hostEnvironment };
   const hasSessionRef = useRef(hasSession);
   hasSessionRef.current = hasSession;
-  const openRef = useRef((sessionId: string) => openSession(sessionId));
-  openRef.current = (sessionId: string) => {
+  const openRef = useRef((sessionId: string, _link?: boolean) => openSession(sessionId));
+  openRef.current = (sessionId: string, link = false) => {
     // A session the loaded catalog no longer has (deleted since the
     // notification) is consumed here: the window is already forward, and
-    // opening it would only make an empty "Untitled session" tab.
-    if (hasSessionRef.current && !hasSessionRef.current(sessionId)) return;
+    // opening it would only make an empty "Untitled session" tab. A link may
+    // name another PC's session, so the user is told why nothing opened.
+    if (hasSessionRef.current && !hasSessionRef.current(sessionId)) {
+      if (link) showDesktopToast(t('Session not found on this PC.'), 'warn');
+      return;
+    }
     openSession(sessionId);
-    requestJumpToLatest(sessionId);
+    if (!link) requestJumpToLatest(sessionId);
   };
   const readyRef = useRef(ready);
   readyRef.current = ready;
   // A session for this PC that lands before the catalog exists waits here
   // instead of being dropped on the floor.
-  const deferred = useRef('');
-  const openHere = (sessionId: string): void => {
-    if (readyRef.current) openRef.current(sessionId);
-    else deferred.current = sessionId;
+  const deferred = useRef<{ sessionId: string; link: boolean } | null>(null);
+  const openHere = (sessionId: string, link = false): void => {
+    if (readyRef.current) openRef.current(sessionId, link);
+    else deferred.current = { sessionId, link };
   };
   const deliver = (tap: NotificationTap): void => {
     const route = routeNotificationTap(tap, routeRef.current.hostEnvironment);
@@ -77,12 +84,13 @@ export function usePushNotificationNavigation({
   // A conversation whose tab is not open (a bot chat or room never opened this
   // run, a closed task or sub-agent session) is opened like any other tap, once
   // the catalog can resolve it.
-  const focusDesktop = (sessionId: string): void => {
+  const focusDesktop = (sessionId: string, link = false): void => {
     // The newest accepted click wins: an older one still waiting for the
     // catalog must not open over it later.
-    deferred.current = '';
-    if (focusDesktopSession(sessionId)) requestJumpToLatest(sessionId);
-    else openHere(sessionId);
+    deferred.current = null;
+    if (focusDesktopSession(sessionId)) {
+      if (!link) requestJumpToLatest(sessionId);
+    } else openHere(sessionId, link);
   };
   const focusDesktopRef = useRef(focusDesktop);
   focusDesktopRef.current = focusDesktop;
@@ -130,6 +138,24 @@ export function usePushNotificationNavigation({
     });
   }, []);
 
+  // A `mixdog://session/<id>` link, handed over by the OS or clicked in a
+  // transcript, takes the same path. It only navigates: nothing is created,
+  // sent or resumed.
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const follow = (sessionId: string) => {
+      if (sessionId) focusDesktopRef.current(sessionId, true);
+    };
+    const followClicked = (event: Event) =>
+      follow(String((event as CustomEvent<{ sessionId?: unknown }>).detail?.sessionId || ''));
+    window.addEventListener(OPEN_SESSION_LINK_EVENT, followClicked);
+    const unsubscribe = window.mixdogDesktop?.onSessionLinkOpen?.(follow);
+    return () => {
+      window.removeEventListener(OPEN_SESSION_LINK_EVENT, followClicked);
+      unsubscribe?.();
+    };
+  }, []);
+
   // A launch from a tap (the URL) or a tap only the worker remembers (parked)
   // is routed at once, before this PC's catalog exists.
   useEffect(() => {
@@ -157,7 +183,7 @@ export function usePushNotificationNavigation({
   useEffect(() => {
     if (!ready) return;
     const held = deferred.current;
-    deferred.current = '';
-    if (held) openRef.current(held);
+    deferred.current = null;
+    if (held) openRef.current(held.sessionId, held.link);
   }, [ready]);
 }

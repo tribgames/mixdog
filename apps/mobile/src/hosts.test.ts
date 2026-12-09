@@ -6,7 +6,9 @@ import {
   DEFAULT_RELAY_ORIGIN,
   emptyHostBook,
   fetchHostPresence,
+  extractPairingLink,
   launchTarget,
+  pairingTextFromAppUrl,
   parseCodeInput,
   redeemCode,
   rememberHost,
@@ -16,6 +18,20 @@ const DEVICE = '0123456789abcdef0123456789abcdef';
 const json = (status: number, body: unknown): typeof fetch =>
   (async () =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })) as typeof fetch;
+
+test('a pairing deep link still pairs, and a desktop session link is not taken for one', () => {
+  const pairing = `https://relay.mixdog.test/d/${DEVICE}/`;
+  const opened = (url: string) => {
+    const text = pairingTextFromAppUrl(url);
+    return text === null ? null : extractPairingLink(text);
+  };
+  const paired = { url: pairing, deviceId: DEVICE };
+  assert.deepEqual(opened(`mixdog://pair?link=${encodeURIComponent(pairing)}`), paired);
+  assert.deepEqual(opened(pairing), paired);
+  // Null: the app ignores the URL instead of showing the "not a pairing link" error.
+  assert.equal(pairingTextFromAppUrl('mixdog://session/sess_1_2_3_abc'), null);
+  assert.equal(pairingTextFromAppUrl(`mixdog://session/x?link=${encodeURIComponent(pairing)}`), null);
+});
 
 test('a code is six digits however it is typed', () => {
   assert.equal(parseCodeInput('482917'), '482917');

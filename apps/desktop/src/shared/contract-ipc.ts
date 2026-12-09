@@ -139,6 +139,7 @@ export const DESKTOP_IPC = {
   setZoomFactor: 'mixdog:set-zoom-factor',
   zoomFactorChanged: 'mixdog:zoom-factor-changed',
   notificationOpenSession: 'mixdog:notification-open-session',
+  sessionLinkOpen: 'mixdog:session-link-open',
   browserOpenRequested: 'mixdog:browser-open-requested',
   terminalRunClaim: 'mixdog:terminal-run-claim',
   browserSessionReleased: 'mixdog:browser-session-released',

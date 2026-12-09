@@ -33,6 +33,8 @@ import { startFolderDownload } from './project-file-download';
 import { visualizeKindForPath } from '../shared/visualize';
 import { reopenVisualizeTargets } from './visualize-store';
 import { openWebLink, openWebLinkInSystemBrowser, reportOpenFailure, webLinkMenu } from './web-link-open';
+import { sessionIdFromLink } from '../shared/session-link';
+import { followSessionLink } from './session-link-events';
 
 export { openWebLinkInSystemBrowser, webLinkMenu };
 
@@ -777,18 +779,26 @@ export function MarkdownLink({
     // A mail address opens the system mail app; left to the anchor, the click
     // was a renderer navigation the window blocks, so nothing happened.
     const mail = /^mailto:/i.test(target);
+    // A session link opens the session here, never through the OS.
+    const linkedSession = sessionIdFromLink(target);
     return (
       <a
         href={href}
         className={className}
         title={title}
+        onAuxClick={linkedSession ? (event) => event.preventDefault() : undefined}
         onClick={
-          mail
+          linkedSession
             ? (event) => {
                 event.preventDefault();
-                openWebLinkInSystemBrowser(sessionId, target);
+                if (event.button === 0) followSessionLink(linkedSession);
               }
-            : undefined
+            : mail
+              ? (event) => {
+                  event.preventDefault();
+                  openWebLinkInSystemBrowser(sessionId, target);
+                }
+              : undefined
         }
       >
         {children}

@@ -391,6 +391,7 @@ export const HOST_KEYS = {
     'stageAttachmentFile',
     'saveFileAs',
     'onNotificationOpenSession',
+    'onSessionLinkOpen',
   ] as const,
   otherArea: [
     'listServerDirectories',
