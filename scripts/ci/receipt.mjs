@@ -84,6 +84,7 @@ export function finishReceipt(path, exitCode, extra = {}) {
   receipt.records = events.map((event, seq) => makeRecord(seq, event));
   receipt.trailer = { recordCount: receipt.records.length, contentHash: contentHash(receipt.records) };
   if (extra.listing !== undefined) receipt.listing = extra.listing;
+  if (extra.error !== undefined) receipt.error = extra.error;
   receipt.exitCode = exitCode;
   receipt.complete = true;
   writeFileSync(path, `${JSON.stringify(receipt)}\n`);

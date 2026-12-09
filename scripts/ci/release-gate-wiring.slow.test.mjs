@@ -2384,6 +2384,32 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   assert.ok(winTestTargetStep, 'core-tests-windows keeps its target folder under MIXDOG_BUILD_ROOT on self-hosted runners');
   assert.equal(winTestTargetStep.if, "runner.environment == 'self-hosted'");
   assert.match(winTestTargetStep.run, /\$MIXDOG_BUILD_ROOT\/mixdog-core-tests-build\/target-/);
+  const winProfileStep = stepsOf(gate.jobs['core-tests-windows']).find((s) =>
+    /MIXDOG_ISOLATED_FROM_USERPROFILE=/.test(s.run ?? '')
+  );
+  assert.ok(winProfileStep, 'core-tests-windows records the isolated host USERPROFILE for run-nextest PATH compaction');
+  assert.equal(winProfileStep.if, "runner.environment == 'self-hosted'");
+  assert.match(winProfileStep.run, /MIXDOG_ISOLATED_FROM_USERPROFILE=%s.*cygpath -w "\$USERPROFILE"/);
+  const winRunTestsStep = stepsOf(gate.jobs['core-tests-windows']).find((s) => s.id === 'ci');
+  assert.ok(winRunTestsStep, 'core-tests-windows has the ci Run the tests step');
+  assert.equal(winRunTestsStep.env?.RUNNER_ENV, '${{ runner.environment }}');
+  assert.match(
+    winRunTestsStep.run,
+    /if \[\[ "\$RUNNER_ENV" == "self-hosted" \]\]; then parallel=\(--parallel-partitions 4\); fi/
+  );
+  assert.match(
+    winRunTestsStep.run,
+    /run-nextest\.mjs --junit native\/core\/target\/nextest\/ci\/junit\.xml "\$\{parallel\[@\]\}" --/
+  );
+  for (const unchangedJob of ['core-tests-linux', 'core-tests-macos']) {
+    assert.doesNotMatch(
+      JSON.stringify(gate.jobs[unchangedJob]),
+      /--parallel-partitions/,
+      `${unchangedJob} stays on single-process nextest`
+    );
+  }
+  const winHandoffStep = stepsOf(gate.jobs['core-tests-windows']).find((s) => s.id === 'handoff');
+  assert.doesNotMatch(winHandoffStep?.run ?? '', /--parallel-partitions/, 'Windows handoff stays single-process');
   const linuxContainerStep = stepsOf(mixdogdBuild.jobs.build).find((s) =>
     /linux-build-core-old-glibc\.sh/.test(s.run ?? '')
   );

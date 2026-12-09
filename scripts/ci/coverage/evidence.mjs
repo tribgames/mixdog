@@ -78,7 +78,8 @@ export function integrityProblems(receipt) {
   if (receipt?.v !== EVIDENCE_VERSION) return [`is not version ${EVIDENCE_VERSION} evidence`];
   if (typeof receipt.id !== 'string' || !receipt.id) problems.push('has no invocation id');
   if (receipt.complete !== true) return [...problems, 'is not complete: the invocation did not finish'];
-  if (receipt.exitCode !== 0) problems.push(`ended with exit status ${receipt.exitCode}`);
+  if (receipt.exitCode !== 0)
+    problems.push(`ended with exit status ${receipt.exitCode}${receipt.error ? ` (${receipt.error})` : ''}`);
   if (!Array.isArray(receipt.records)) return [...problems, 'has no records'];
   if (receipt.trailer?.recordCount !== receipt.records.length)
     problems.push(`trailer counts ${receipt.trailer?.recordCount} records, the file holds ${receipt.records.length}`);
