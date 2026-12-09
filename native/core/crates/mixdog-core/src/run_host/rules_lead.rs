@@ -381,6 +381,7 @@ fn build_language_section(paths: &LeadPaths, shared_format_active: bool, system_
     if language.prompt != "English" {
         let preserve = if shared_format_active { "" } else { "Preserve identifiers, paths, commands, API names, and exact errors. " };
         lines.push(format!("- {preserve}Keep technical terms in their established form, usually the original English (blocker, cache, commit); add a short plain explanation only when the reader may not know it. Never invent a literal translation."));
+        lines.push("- Use the loanwords this language's speakers commonly use and never replace them with native words.".to_owned());
     }
     format!("# Language\n\n{}", lines.join("\n"))
 }
