@@ -57,6 +57,8 @@ pub enum Source {
     CompactSkillWindow,
     CompactSkillReload,
     CompactSkillRestore,
+    /// Deterministic exploration index and bounded fresh disk excerpts restored at compaction.
+    CompactFileRestore,
     /// A skill the user named or the model selected (skill-context, skill-selection), the
     /// skill-update notice, a held request and a room line.
     SkillContext,

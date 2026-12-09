@@ -84,6 +84,7 @@ fn should_exclude(m: &AgentMessage) -> bool {
         Some(Source::CompactSummary) => "compact-summary",
         Some(Source::ActiveTurnContinuation) => "compact-active-turn-continuation",
         Some(Source::CompactExecutionRecovery) => "compact-execution-recovery",
+        Some(Source::CompactFileRestore) => "compact-file-restore",
         _ => "",
     };
     should_exclude_ingest_message(&IngestView {
@@ -261,7 +262,9 @@ fn project_tool_call_record(call: &ToolCall, result: Option<&AgentMessage>) -> P
                     } else {
                         head_tail_bounded(&redacted, SUMMARY_TOOL_MAX_CHARS, SUMMARY_TOOL_HEAD_CHARS, SUMMARY_TOOL_TAIL_CHARS)
                     };
-                    let eligible = !failed && matches!(call.name.as_str(), "read" | "grep") && !is_error_or_absent_result_body(&shown);
+                    let eligible = !failed
+                        && matches!(call.name.as_str(), "read" | "grep" | "code_graph" | "glob" | "find" | "list")
+                        && !is_error_or_absent_result_body(&shown);
                     let first_line = shown.split('\n').next().unwrap_or_default();
                     let batch = call.name == "read"
                         && (call.arguments.get("file_path").is_some_and(serde_json::Value::is_array)
@@ -1120,5 +1123,34 @@ mod tests {
         assert!(out.after_tokens > 1_000);
         assert_eq!(text_of(&out.messages[1]), text_of(&head[1]));
         assert_eq!(text_of(&out.messages[2]), text_of(&head[2]));
+    }
+
+    /// Defect caught: read-only IO inspection tools beyond `read`/`grep` (`code_graph`, `glob`, `find`, `list`)
+    /// must also be eligible for summary-history trimming, and `Source::CompactFileRestore` must never be re-ingested.
+    #[test]
+    fn summary_trimming_covers_all_readonly_io_tools_and_excludes_compact_file_restore() {
+        let owner = ProviderId::from("anthropic");
+        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+        let big = "symbol_ref_line 0123456789abcdef\n".repeat(1_200);
+        let mut raw = vec![
+            AgentMessage::user("investigate"),
+            AgentMessage::sourced(
+                Source::CompactFileRestore,
+                "<system-reminder>\n<compacted-exploration-index>\n- `a.rs`\n</compacted-exploration-index>\n</system-reminder>",
+            ),
+        ];
+        push_tool(&mut raw, "code_graph", "cg1", serde_json::json!({ "mode": "symbols", "files": "a.rs" }), &big, false);
+        push_tool(&mut raw, "glob", "gl1", serde_json::json!({ "pattern": "**/*.rs" }), &big, false);
+        push_tool(&mut raw, "find", "fn1", serde_json::json!({ "query": "compact" }), &big, false);
+        push_tool(&mut raw, "list", "ls1", serde_json::json!({ "path": "src" }), &big, false);
+
+        let (head, plan) = conversation_rows_with_trim_plan(&raw, true);
+        assert!(
+            !head.iter().any(|m| text_of(m).contains("compacted-exploration-index")),
+            "CompactFileRestore must be excluded from summary conversation input"
+        );
+        let out = trim_summary_history_to_target(&meter, &head, None, None, 1_000, None, Some(&plan));
+        // 4 IO records total; the 2 newest are protected, so the 2 older ones (`code_graph`, `glob`) are trimmed.
+        assert_eq!(out.trimmed_records, 2);
     }
 }

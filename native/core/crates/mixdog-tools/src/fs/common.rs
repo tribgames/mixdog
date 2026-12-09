@@ -418,7 +418,7 @@ fn refused_link_target(roots: &[String], path: &Path, refusal: &str, shown: &str
 /// own resolver as Node's `fsPromises.realpath` does: a file on a mapped drive is then the share it lives on. The
 /// refusal names the link and its target.
 #[allow(clippy::disallowed_methods, reason = "runs only as an interactive-lane job body (symlink_refusal)")]
-fn symlink_target_refusal(roots: &[String], full: &Path, shown: &str) -> Option<String> {
+pub(super) fn symlink_target_refusal(roots: &[String], full: &Path, shown: &str) -> Option<String> {
     symlink_target_refusal_with(roots, full, shown, None)
 }
 

@@ -294,6 +294,7 @@ fn is_synthetic_source(source: Option<Source>) -> bool {
                 | Source::CompactContext
                 | Source::ActiveTurnContinuation
                 | Source::CompactExecutionRecovery
+                | Source::CompactFileRestore
                 | Source::MaxOutputRecovery
                 | Source::RefusalRecovery
                 | Source::StreamCutRecovery

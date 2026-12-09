@@ -967,3 +967,123 @@ fn reference_files_manifest_states_what_remains_and_reads_only_when_exact_text_i
     assert!(body.contains("only when its exact current text is needed for the next step"), "{body}");
     assert!(!body.contains("Re-read a path"), "must not invite blanket re-reads: {body}");
 }
+
+// ---- IO read and search observation superseding -----------------------------------------------------------
+
+#[test]
+fn repeated_text_reads_supersede_older_exact_or_partial_reads_without_collapsing_disjoint_ranges() {
+    let long_a = "line_a ".repeat(60);
+    let long_b = "line_b ".repeat(60);
+    let truncated = format!("{}\n[lines 1-50 of 400; offset:51 for more]", "line_t ".repeat(60));
+
+    // Disjoint ranges of the same file are distinct observations and must both stay verbatim.
+    let mut disjoint = vec![AgentMessage::user("inspect")];
+    disjoint.extend([
+        asks(vec![call("r1", "read", json!({ "file_path": "src/app.rs", "offset": 1, "limit": 50 }))]),
+        AgentMessage::tool_text("r1", long_a.clone(), ToolKind::Normal),
+    ]);
+    disjoint.extend([
+        asks(vec![call("r2", "read", json!({ "file_path": "src/app.rs", "offset": 100, "limit": 50 }))]),
+        AgentMessage::tool_text("r2", long_b.clone(), ToolKind::Normal),
+    ]);
+    disjoint.extend(plain_read("tail"));
+    assert!(stale_indices(&disjoint).is_empty(), "disjoint ranges must not supersede each other");
+
+    // A truncated default read does not count as a complete read and must not supersede an earlier range.
+    let mut partial_then_truncated = vec![AgentMessage::user("inspect")];
+    partial_then_truncated.extend([
+        asks(vec![call("r1", "read", json!({ "file_path": "src/app.rs", "offset": 100, "limit": 50 }))]),
+        AgentMessage::tool_text("r1", long_a.clone(), ToolKind::Normal),
+    ]);
+    partial_then_truncated
+        .extend([asks(vec![call("r2", "read", json!({ "file_path": "src/app.rs" }))]), AgentMessage::tool_text("r2", truncated, ToolKind::Normal)]);
+    partial_then_truncated.extend(plain_read("tail"));
+    assert!(stale_indices(&partial_then_truncated).is_empty(), "truncated read must not supersede a different range");
+
+    // A complete (non-truncated, non-ranged) read supersedes an earlier ranged read of the same file,
+    // including across Windows/POSIX slash variants.
+    let mut partial_then_complete = vec![AgentMessage::user("inspect")];
+    partial_then_complete.extend([
+        asks(vec![call("r1", "read", json!({ "file_path": "src\\app.rs", "offset": 10, "limit": 40 }))]),
+        AgentMessage::tool_text("r1", long_a.clone(), ToolKind::Normal),
+    ]);
+    partial_then_complete
+        .extend([asks(vec![call("r2", "read", json!({ "file_path": "src/app.rs" }))]), AgentMessage::tool_text("r2", long_b.clone(), ToolKind::Normal)]);
+    partial_then_complete.extend(plain_read("tail"));
+    let stale = stale_observations(&partial_then_complete);
+    assert_eq!(stale_indices(&partial_then_complete), [2]);
+    let replaced = supersede_observation(&partial_then_complete[2], &stale[&2], "ORIGIN");
+    assert_eq!(replaced.text(), "[File read of src\\app.rs superseded: a newer read of this file follows. ORIGIN]");
+}
+
+#[test]
+fn repeated_readonly_io_queries_supersede_identical_calls_but_preserve_distinct_pagination_and_short_hits() {
+    let body = "# src/lib.rs:10 [lines 9-11]\n".repeat(15);
+
+    let mut messages = vec![AgentMessage::user("search")];
+    // Identical grep except toolSummary + slash normalization -> earlier call (idx 2) is superseded.
+    messages.extend([
+        asks(vec![call("g1", "grep", json!({ "pattern": "foo", "path": "src\\core", "toolSummary": "First" }))]),
+        AgentMessage::tool_text("g1", body.clone(), ToolKind::Normal),
+    ]);
+    messages.extend([
+        asks(vec![call("g2", "grep", json!({ "pattern": "foo", "path": "src/core", "toolSummary": "Second" }))]),
+        AgentMessage::tool_text("g2", body.clone(), ToolKind::Normal),
+    ]);
+    // Different pagination offset -> distinct query, must not supersede or be superseded.
+    messages.extend([
+        asks(vec![call("g3", "grep", json!({ "pattern": "foo", "path": "src/core", "offset": 20 }))]),
+        AgentMessage::tool_text("g3", body.clone(), ToolKind::Normal),
+    ]);
+    // Repeated identical code_graph -> earlier call (idx 8) is superseded.
+    messages.extend([
+        asks(vec![call("cg1", "code_graph", json!({ "mode": "callers", "symbols": "run" }))]),
+        AgentMessage::tool_text("cg1", body.clone(), ToolKind::Normal),
+    ]);
+    messages.extend([
+        asks(vec![call("cg2", "code_graph", json!({ "mode": "callers", "symbols": "run" }))]),
+        AgentMessage::tool_text("cg2", body.clone(), ToolKind::Normal),
+    ]);
+    // Short (<240 chars) repeated list results are left untouched.
+    messages.extend([asks(vec![call("l1", "list", json!({ "path": "src" }))]), AgentMessage::tool_text("l1", "a.rs\nb.rs", ToolKind::Normal)]);
+    messages.extend([asks(vec![call("l2", "list", json!({ "path": "src" }))]), AgentMessage::tool_text("l2", "a.rs\nb.rs", ToolKind::Normal)]);
+    messages.extend(plain_read("tail"));
+
+    let stale = stale_observations(&messages);
+    assert_eq!(stale_indices(&messages), [2, 8]);
+    let replaced_grep = supersede_observation(&messages[2], &stale[&2], "ORIGIN");
+    assert_eq!(replaced_grep.text(), "[Repeated grep result superseded: a newer identical grep call follows. ORIGIN]");
+    let replaced_cg = supersede_observation(&messages[8], &stale[&8], "ORIGIN");
+    assert_eq!(replaced_cg.text(), "[Repeated code_graph result superseded: a newer identical code_graph call follows. ORIGIN]");
+}
+
+#[test]
+fn offloaded_preview_and_partial_batch_failures_never_supersede_earlier_complete_reads() {
+    let full = "full_file_evidence_line ".repeat(40);
+    let offloaded_preview = format!(
+        "[Tool output offloaded: read → /tmp/offload.txt (12 KB, 400 lines)]\n\n{}\n[preview truncated; full output preserved at the artifact path above]",
+        "preview_line ".repeat(30)
+    );
+    let partial_batch = format!("read 2 (1 failed)\n\nsrc/a.rs [ok]\n{}\n\nsrc/b.rs [error]\nError: not found", "ok_body ".repeat(40));
+
+    // An offloaded truncated preview must NOT supersede an earlier full read of the same path.
+    let mut offloaded = vec![AgentMessage::user("inspect")];
+    offloaded.extend([asks(vec![call("r1", "read", json!({ "file_path": "src/big.rs" }))]), AgentMessage::tool_text("r1", full.clone(), ToolKind::Normal)]);
+    offloaded
+        .extend([asks(vec![call("r2", "read", json!({ "file_path": "src/big.rs" }))]), AgentMessage::tool_text("r2", offloaded_preview, ToolKind::Normal)]);
+    offloaded.extend(plain_read("tail"));
+    assert!(stale_indices(&offloaded).is_empty(), "offloaded truncated preview must not supersede earlier complete read");
+
+    // A partially failed batch read must NOT supersede an earlier successful batch with identical args.
+    let mut batch = vec![AgentMessage::user("inspect")];
+    batch.extend([
+        asks(vec![call("b1", "read", json!({ "file_path": ["src/a.rs", "src/b.rs"] }))]),
+        AgentMessage::tool_text("b1", format!("read 2\n\nsrc/a.rs [ok]\n{full}\n\nsrc/b.rs [ok]\n{full}"), ToolKind::Normal),
+    ]);
+    batch.extend([
+        asks(vec![call("b2", "read", json!({ "file_path": ["src/a.rs", "src/b.rs"] }))]),
+        AgentMessage::tool_text("b2", partial_batch, ToolKind::Normal),
+    ]);
+    batch.extend(plain_read("tail"));
+    assert!(stale_indices(&batch).is_empty(), "partially failed batch read must not supersede earlier successful batch");
+}

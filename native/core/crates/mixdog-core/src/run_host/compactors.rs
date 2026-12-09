@@ -132,6 +132,11 @@ impl SessionCompactors {
                     cwd: super::resume_tools::header_cwd(header),
                 }) as Arc<dyn mixdog_agent::compact::skills::CurrentSkills>
             }),
+            file_restore: {
+                let cwd = super::resume_tools::header_cwd(header);
+                Some(Arc::new(mixdog_agent::compact::file_restore::DiskFileRestorer::new((!cwd.as_os_str().is_empty()).then_some(cwd)))
+                    as Arc<dyn mixdog_agent::compact::file_restore::FileRestorer>)
+            },
         });
         SessionCompactor {
             settings: input.settings,

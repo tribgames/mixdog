@@ -132,6 +132,7 @@ fn session(settings: CompactSettings, threshold: Option<u64>, resolver: Arc<Aske
             redactor: Arc::new(NoRedaction),
             blobs: Arc::new(NoBlobs),
             skills: None,
+            file_restore: None,
         }),
         triggers: TriggerSeams { tool_media: Arc::new(HeavyMedia), native_pdf: false },
         fork: Arc::new(Cold),

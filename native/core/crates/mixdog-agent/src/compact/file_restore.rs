@@ -1,0 +1,1367 @@
+//! Deterministic post-compaction exploration index and bounded fresh disk file
+//! restoration. Tracks the 6 read-only filesystem IO tools (`read`, `grep`,
+//! `code_graph`, `glob`, `find`, `list`), read-only `git` inspection, and file
+//! mutations (`edit`, `apply_patch`, `write`) so compaction preserves a bounded
+//! working-set index and fresh disk excerpts without duplicating files already
+//! visible in the kept execution tail.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use async_trait::async_trait;
+use mixdog_core_api::domain::provider::{Content, ContentPart, Role};
+use mixdog_js::js_trim;
+use serde_json::{Map, Value, json};
+
+use super::dropped::Redactor;
+use super::estimate::MessageMeter;
+use super::messages::call_arguments;
+use super::redact::redact_raw_secret_string;
+use crate::message::{AgentMessage, ToolKind};
+
+/// Total bullet lines allowed across the deterministic exploration index.
+pub const MAX_INDEX_LINES: usize = 20;
+/// Maximum file lines (modified + read/referenced) inside the exploration index.
+const MAX_INDEX_FILES: usize = 10;
+/// Maximum files restored with fresh disk excerpts per compaction.
+pub const MAX_RESTORED_FILES: usize = 3;
+/// Maximum disk read attempts per compaction (bounds latency when many files are missing/unavailable).
+const MAX_DISK_READ_ATTEMPTS: usize = 8;
+/// Window share ceiling for post-compaction file restoration (4% -> ~10k at 256k).
+const RESTORE_BUDGET_CONTEXT_RATIO: f64 = 0.04;
+/// Hard token ceiling for post-compaction file restoration across all window sizes.
+pub const RESTORE_BUDGET_MAX_TOKENS: u64 = 10_000;
+/// Per-file token ceiling for a restored excerpt.
+pub const PER_FILE_MAX_TOKENS: u64 = 2_500;
+/// Character cap aligned with [`PER_FILE_MAX_TOKENS`] (~4 chars/token).
+const PER_FILE_MAX_CHARS: usize = 10_000;
+/// Do not read files larger than 2 MiB into memory during compaction restore.
+const MAX_DISK_READ_BYTES: u64 = 2 * 1024 * 1024;
+/// Maximum grep result headers scanned per tool call to surface active files.
+const MAX_GREP_FILES_PER_CALL: usize = 6;
+/// Maximum characters for a single query summary line in the exploration index.
+const MAX_QUERY_LABEL_CHARS: usize = 120;
+
+const NON_TEXT_EXTENSIONS: [&str; 29] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "pdf", "zip", "gz", "tar", "7z", "rar", "exe", "dll", "so", "dylib", "wasm", "bin", "mp4", "mp3",
+    "wav", "woff", "woff2", "ttf", "otf", "sqlite", "db",
+];
+
+const READONLY_GIT_SUBCOMMANDS: [&str; 8] = ["status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "blame"];
+
+/// Line window observed when a file was last read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineWindow {
+    pub offset: Option<u64>,
+    pub limit: Option<u64>,
+    pub tail: Option<u64>,
+}
+
+impl LineWindow {
+    fn is_empty(self) -> bool {
+        self.offset.is_none() && self.limit.is_none() && self.tail.is_none()
+    }
+
+    fn format_range(self) -> Option<String> {
+        if let Some(tail) = self.tail {
+            return Some(format!("tail {tail}"));
+        }
+        match (self.offset, self.limit) {
+            (Some(start), Some(limit)) if limit > 0 => Some(format!("L{start}-{}", start.saturating_add(limit.saturating_sub(1)))),
+            (Some(start), None | Some(0)) if start > 1 => Some(format!("L{start}+")),
+            (None, Some(limit)) if limit > 0 => Some(format!("L1-{limit}")),
+            _ => None,
+        }
+    }
+
+    fn to_json(self) -> Value {
+        let mut o = Map::new();
+        if let Some(v) = self.offset {
+            o.insert("offset".into(), json!(v));
+        }
+        if let Some(v) = self.limit {
+            o.insert("limit".into(), json!(v));
+        }
+        if let Some(v) = self.tail {
+            o.insert("tail".into(), json!(v));
+        }
+        Value::Object(o)
+    }
+
+    fn from_json(v: Option<&Value>) -> Option<Self> {
+        let obj = v?.as_object()?;
+        let w = Self {
+            offset: obj.get("offset").and_then(Value::as_u64),
+            limit: obj.get("limit").and_then(Value::as_u64),
+            tail: obj.get("tail").and_then(Value::as_u64),
+        };
+        (!w.is_empty()).then_some(w)
+    }
+}
+
+/// A fresh slice read from disk at compaction time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskFileSlice {
+    pub start_line: u64,
+    pub end_line: u64,
+    pub total_lines: u64,
+    pub body: String,
+    pub truncated: bool,
+}
+
+/// Outcome of reading a candidate file freshly from disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiskReadOutcome {
+    Content(DiskFileSlice),
+    TooLarge {
+        total_lines: Option<u64>,
+        bytes: u64,
+    },
+    /// Confirmed absent on disk (`ErrorKind::NotFound`); safe to prune from the index.
+    Deleted,
+    /// Could not be restored (binary, non-text, unresolvable path, glob, permission error); keep in index.
+    Unavailable,
+}
+
+/// Supplies fresh disk slices for post-compaction restoration.
+#[async_trait]
+pub trait FileRestorer: Send + Sync {
+    /// Working directory used to canonicalize relative and absolute paths into one key space.
+    fn cwd(&self) -> Option<&Path> {
+        None
+    }
+
+    async fn read_slice(&self, path: &str, window: Option<LineWindow>, max_chars: usize) -> DiskReadOutcome;
+}
+
+/// Reads current file slices directly from disk relative to the session's `cwd`.
+#[derive(Clone, Debug)]
+pub struct DiskFileRestorer {
+    cwd: Option<PathBuf>,
+}
+
+impl DiskFileRestorer {
+    pub fn new(cwd: Option<PathBuf>) -> Self {
+        Self { cwd }
+    }
+}
+
+#[async_trait]
+impl FileRestorer for DiskFileRestorer {
+    fn cwd(&self) -> Option<&Path> {
+        self.cwd.as_deref()
+    }
+
+    async fn read_slice(&self, path: &str, window: Option<LineWindow>, max_chars: usize) -> DiskReadOutcome {
+        let trimmed = path.trim();
+        if trimmed.is_empty() || trimmed.contains("://") || has_wildcard_glob(trimmed) || is_non_text_path(trimmed) {
+            return DiskReadOutcome::Unavailable;
+        }
+        let Some(cwd) = self.cwd.clone() else {
+            return DiskReadOutcome::Unavailable;
+        };
+        let owned = trimmed.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let Some(resolved) = mixdog_tools::fs::admit_read_path_sync(&cwd, &owned) else {
+                return DiskReadOutcome::Unavailable;
+            };
+            read_disk_slice_sync(&resolved, window, max_chars)
+        })
+        .await
+        .unwrap_or(DiskReadOutcome::Unavailable)
+    }
+}
+
+fn read_disk_slice_sync(path: &Path, window: Option<LineWindow>, max_chars: usize) -> DiskReadOutcome {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return DiskReadOutcome::Deleted,
+        Err(_) => return DiskReadOutcome::Unavailable,
+    };
+    if !meta.is_file() {
+        return DiskReadOutcome::Unavailable;
+    }
+    let bytes_len = meta.len();
+    if bytes_len > MAX_DISK_READ_BYTES {
+        return DiskReadOutcome::TooLarge { total_lines: None, bytes: bytes_len };
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return DiskReadOutcome::Unavailable;
+    };
+    if bytes.iter().take(8192).any(|&b| b == 0) {
+        return DiskReadOutcome::Unavailable;
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        return DiskReadOutcome::Unavailable;
+    };
+    slice_text_lines(&text, window, max_chars, bytes_len)
+}
+
+/// Slices `text` by `window` and caps cleanly at line boundaries within `max_chars`.
+pub(crate) fn slice_text_lines(text: &str, window: Option<LineWindow>, max_chars: usize, bytes_len: u64) -> DiskReadOutcome {
+    let lines: Vec<&str> = text.lines().collect();
+    let total_lines = lines.len() as u64;
+    if total_lines == 0 {
+        return DiskReadOutcome::Content(DiskFileSlice { start_line: 1, end_line: 0, total_lines: 0, body: String::new(), truncated: false });
+    }
+    let (mut start_1, mut end_1) = match window {
+        Some(LineWindow { tail: Some(n), .. }) if n > 0 => (total_lines.saturating_sub(n).saturating_add(1).max(1), total_lines),
+        Some(LineWindow { offset, limit, .. }) => {
+            let s = offset.unwrap_or(1).max(1);
+            let e = limit.filter(|&l| l > 0).map_or(total_lines, |l| s.saturating_add(l.saturating_sub(1)).min(total_lines));
+            (s, e)
+        }
+        None => (1, total_lines),
+    };
+    if start_1 > total_lines {
+        start_1 = total_lines.saturating_sub(50).max(1);
+        end_1 = total_lines;
+    }
+    end_1 = end_1.max(start_1).min(total_lines);
+
+    let start_idx = (start_1 - 1) as usize;
+    let end_idx = (end_1 - 1) as usize;
+    let mut body = String::new();
+    let mut last_included = start_idx;
+    let mut included = 0usize;
+    let mut truncated = false;
+    for (idx, line) in lines.iter().enumerate().take(end_idx + 1).skip(start_idx) {
+        let extra = usize::from(!body.is_empty()) + line.len();
+        if body.len() + extra > max_chars {
+            truncated = true;
+            break;
+        }
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push_str(line);
+        last_included = idx;
+        included += 1;
+    }
+    if included == 0 {
+        return DiskReadOutcome::TooLarge { total_lines: Some(total_lines), bytes: bytes_len };
+    }
+    let actual_end = (last_included + 1) as u64;
+    if actual_end < end_1 {
+        truncated = true;
+    }
+    DiskReadOutcome::Content(DiskFileSlice { start_line: start_1, end_line: actual_end, total_lines, body, truncated })
+}
+
+fn strip_win_device_prefix(path: &str) -> &str {
+    path.strip_prefix(r"\\?\").or_else(|| path.strip_prefix("//?/")).unwrap_or(path)
+}
+
+fn has_wildcard_glob(path: &str) -> bool {
+    strip_win_device_prefix(path).contains(['*', '?'])
+}
+
+fn has_glob_magic(path: &str) -> bool {
+    strip_win_device_prefix(path).contains(['*', '?', '[', '{'])
+}
+
+/// Follows `read`'s literal-first rule for paths containing `[` or `{` (e.g. `app/[id]/page.tsx`
+/// vs `app/{a,b}.ts`): a path with brace/bracket magic is treated as a literal file when it
+/// actually exists on disk under `cwd`.
+fn literal_magic_path_exists(path: &str, cwd: Option<&Path>) -> bool {
+    let Some(cwd) = cwd else { return false };
+    mixdog_tools::fs::admit_read_path_sync(cwd, path).is_some_and(|p| p.is_file())
+}
+
+fn is_non_text_path(path: &str) -> bool {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    ext.as_deref().is_some_and(|e| NON_TEXT_EXTENSIONS.contains(&e))
+}
+
+fn normalize_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains("://") {
+        return None;
+    }
+    let slashed = trimmed.replace('\\', "/");
+    let stripped = slashed.strip_prefix("./").unwrap_or(&slashed);
+    if stripped.is_empty() {
+        return None;
+    }
+    Some(stripped.to_owned())
+}
+
+fn path_to_slash(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn canonical_path_key(path: &str, cwd: Option<&Path>) -> String {
+    let resolved = cwd
+        .and_then(|base| mixdog_tools::fs::result_root(base, path))
+        .map(|p| path_to_slash(&p))
+        .unwrap_or_else(|| normalize_path(path).unwrap_or_else(|| path.replace('\\', "/")));
+    if cfg!(windows) { resolved.to_ascii_lowercase() } else { resolved }
+}
+
+/// Normalizes a path for display in the index and restored headers, preferring
+/// cwd-relative form when the path resolves inside `cwd`.
+fn display_path_for(raw: &str, cwd: Option<&Path>) -> Option<String> {
+    let norm = normalize_path(raw)?;
+    if let Some(base) = cwd
+        && let Some(resolved) = mixdog_tools::fs::result_root(base, &norm)
+    {
+        let res_s = path_to_slash(&resolved);
+        let base_s = path_to_slash(base);
+        let base_trimmed = base_s.trim_end_matches('/');
+        if !base_trimmed.is_empty() {
+            let prefix_matches = if cfg!(windows) {
+                res_s.len() > base_trimmed.len()
+                    && res_s.as_bytes().get(base_trimmed.len()) == Some(&b'/')
+                    && res_s[..base_trimmed.len()].eq_ignore_ascii_case(base_trimmed)
+            } else {
+                res_s.len() > base_trimmed.len() && res_s.as_bytes().get(base_trimmed.len()) == Some(&b'/') && &res_s[..base_trimmed.len()] == base_trimmed
+            };
+            if prefix_matches {
+                let rel = &res_s[base_trimmed.len() + 1..];
+                if !rel.is_empty() {
+                    return Some(rel.to_owned());
+                }
+            }
+        }
+    }
+    Some(norm)
+}
+
+/// Parses Mixdog's `read` line-coordinate suffixes (`path:100-140`, `path:50`,
+/// `path:50:`, `path#L10-L30`, `path#L5`) into `(base_path, optional_window)`.
+/// Single-line coordinates (`:50`, `#L5`) yield a 1-line window (`limit: Some(1)`),
+/// matching `read`'s `apply_public_coordinate`.
+fn parse_path_and_coordinate(raw: &str) -> (String, Option<LineWindow>) {
+    let trimmed = raw.trim();
+    // `#Lstart` or `#Lstart-Lend` / `#Lstart-end`
+    if let Some(hash_idx) = trimmed.rfind('#')
+        && hash_idx > 0
+    {
+        let after = &trimmed[hash_idx + 1..];
+        if let Some(rest) = after.strip_prefix('L').or_else(|| after.strip_prefix('l'))
+            && let Some(window) = parse_line_range_digits(rest, true)
+        {
+            return (trimmed[..hash_idx].to_owned(), Some(window));
+        }
+    }
+    // `:start`, `:start:`, or `:start-end` (never splitting Windows drive letter `C:`)
+    let no_trailing_colon = trimmed.strip_suffix(':').unwrap_or(trimmed);
+    if let Some(colon_idx) = no_trailing_colon.rfind(':')
+        && colon_idx > 1
+    {
+        let after = &no_trailing_colon[colon_idx + 1..];
+        if let Some(window) = parse_line_range_digits(after, false) {
+            return (no_trailing_colon[..colon_idx].to_owned(), Some(window));
+        }
+    }
+    (trimmed.to_owned(), None)
+}
+
+fn parse_line_range_digits(spec: &str, allow_l_prefix_on_end: bool) -> Option<LineWindow> {
+    if spec.is_empty() {
+        return None;
+    }
+    if let Some((a, b)) = spec.split_once('-') {
+        let b_digits = if allow_l_prefix_on_end { b.strip_prefix('L').or_else(|| b.strip_prefix('l')).unwrap_or(b) } else { b };
+        if a.is_empty() || b_digits.is_empty() || !a.chars().all(|c| c.is_ascii_digit()) || !b_digits.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let start = a.parse::<u64>().ok().filter(|&n| n > 0)?;
+        let end = b_digits.parse::<u64>().ok().filter(|&n| n >= start)?;
+        return Some(LineWindow { offset: Some(start), limit: Some(end.saturating_sub(start).saturating_add(1)), tail: None });
+    }
+    if !spec.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let start = spec.parse::<u64>().ok().filter(|&n| n > 0)?;
+    Some(LineWindow { offset: Some(start), limit: Some(1), tail: None })
+}
+
+fn join_base_path(base: Option<&str>, raw_path: &str) -> String {
+    let trimmed = raw_path.trim();
+    let Some(base) = base.map(str::trim).filter(|s| !s.is_empty()) else {
+        return trimmed.to_owned();
+    };
+    let p = Path::new(trimmed);
+    if p.is_absolute() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return trimmed.to_owned();
+    }
+    format!("{}/{}", base.trim_end_matches(['/', '\\']), trimmed.trim_start_matches("./"))
+}
+
+struct BatchReadHeaders {
+    has_failures: bool,
+    all_keys: HashSet<String>,
+    ok_keys: HashSet<String>,
+}
+
+/// Parses per-entry headers from a Mixdog batch `read` result (`read N...` followed by
+/// `\n\n{path}{tag} [{status}]{suffix}` blocks as formatted by `read_batch`).
+fn parse_batch_read_headers(result_text: &str, cwd: Option<&Path>) -> Option<BatchReadHeaders> {
+    let first_line = result_text.lines().next()?;
+    if !first_line.starts_with("read ") {
+        return None;
+    }
+    let has_failures = first_line.contains(" failed)");
+    let mut all_keys = HashSet::new();
+    let mut ok_keys = HashSet::new();
+    for section in result_text.split("\n\n").skip(1) {
+        let Some(header) = section.lines().next() else { continue };
+        let Some((path, is_ok)) = parse_batch_entry_header(header) else { continue };
+        let (clean_path, _) = parse_path_and_coordinate(path);
+        if clean_path.is_empty() {
+            continue;
+        }
+        let key = canonical_path_key(&clean_path, cwd);
+        all_keys.insert(key.clone());
+        if is_ok {
+            ok_keys.insert(key);
+        }
+    }
+    Some(BatchReadHeaders { has_failures, all_keys, ok_keys })
+}
+
+/// Parses `{path}{tag} [{status}]{suffix}` emitted by `read_batch::render_text` / `render_rich`.
+fn parse_batch_entry_header(header: &str) -> Option<(&str, bool)> {
+    for (marker, is_ok) in [(" [ok]", true), (" [error]", false), (" [absent]", false)] {
+        if let Some((before, after)) = header.rsplit_once(marker) {
+            let valid_suffix =
+                after.is_empty() || (after.starts_with(" (truncated ") && after.ends_with(')')) || (after.starts_with(" [= entry #") && after.ends_with(']'));
+            if !valid_suffix {
+                continue;
+            }
+            let path = strip_batch_mode_tag(before).trim();
+            if !path.is_empty() {
+                return Some((path, is_ok));
+            }
+        }
+    }
+    None
+}
+
+/// Strips an optional trailing ` [{mode}]` or ` [{mode} n={val}]` tag added by `Resolved::tag()`.
+fn strip_batch_mode_tag(before_status: &str) -> &str {
+    let trimmed = before_status.trim_end();
+    if let Some(without_close) = trimmed.strip_suffix(']')
+        && let Some((head, tag)) = without_close.rsplit_once(" [")
+    {
+        let mode_word = tag.split_whitespace().next().unwrap_or("");
+        if matches!(mode_word, "tail" | "head" | "count" | "summary" | "pages" | "lines") {
+            return head;
+        }
+    }
+    trimmed
+}
+
+/// Parses bare `path:line:text` lines emitted by `grep` with `context: 0`.
+fn parse_bare_grep_line_path(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('[') || trimmed.starts_with('#') {
+        return None;
+    }
+    // Search for `:<digits>:` after byte 2 (skipping Windows drive colon `C:`).
+    let bytes = trimmed.as_bytes();
+    let mut i = 2usize;
+    while i < bytes.len() {
+        if bytes[i] == b':' {
+            let rest = &trimmed[i + 1..];
+            if let Some(next_colon) = rest.find(':')
+                && next_colon > 0
+                && rest[..next_colon].chars().all(|c| c.is_ascii_digit())
+            {
+                let path = &trimmed[..i];
+                if !path.contains(' ') && (path.contains('/') || path.contains('\\') || path.contains('.')) {
+                    return normalize_path(path);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn looks_truncated_tail_read(text: &str) -> bool {
+    text.contains("; offset:")
+        || text.contains("for more]")
+        || text.contains("[truncated")
+        || text.contains("[preview truncated;")
+        || text.contains("[preview of ")
+        || text.contains("output capped")
+}
+
+/// Extracts `[lines start-end]` when a single-file read header is present on line 1.
+fn parse_delivered_lines_header(text: &str) -> Option<LineWindow> {
+    let first = text.lines().next()?.trim();
+    let inner = first.strip_prefix("[lines ")?.split([']', ' ', ';']).next()?;
+    let (a, b) = inner.split_once('-')?;
+    let start = a.parse::<u64>().ok().filter(|&n| n > 0)?;
+    let end = b.parse::<u64>().ok().filter(|&n| n >= start)?;
+    Some(LineWindow { offset: Some(start), limit: Some(end.saturating_sub(start).saturating_add(1)), tail: None })
+}
+
+fn window_covers(tail_win: Option<LineWindow>, cand_win: Option<LineWindow>) -> bool {
+    let Some(tw) = tail_win else {
+        return true;
+    };
+    if tw.tail.is_none() && tw.offset.unwrap_or(1) <= 1 && tw.limit.is_none_or(|l| l == 0) {
+        return true;
+    }
+    if let Some(cn) = cand_win.and_then(|cw| cw.tail) {
+        return tw.tail.is_some_and(|tn| tn >= cn);
+    }
+    if tw.tail.is_some() {
+        return false;
+    }
+    let t_start = tw.offset.unwrap_or(1).max(1);
+    let c_start = cand_win.and_then(|cw| cw.offset).unwrap_or(1).max(1);
+    if t_start > c_start {
+        return false;
+    }
+    let t_end = tw.limit.filter(|&l| l > 0).map(|l| t_start.saturating_add(l.saturating_sub(1)));
+    let c_end = cand_win.and_then(|cw| cw.limit).filter(|&l| l > 0).map(|l| c_start.saturating_add(l.saturating_sub(1)));
+    match (t_end, c_end) {
+        (None, _) => true,
+        (Some(te), Some(ce)) => te >= ce,
+        // An unbounded candidate (including `None`, which restores from line 1) would start at
+        // `c_start`, duplicating the head lines already visible verbatim in `tail_volatile`.
+        (Some(te), None) => te >= c_start,
+    }
+}
+
+fn is_compacted_stub_result(msg: &AgentMessage, text: &str) -> bool {
+    if msg.compact_stub.is_some() {
+        return true;
+    }
+    let trimmed = js_trim(text);
+    trimmed.starts_with("[File read of ")
+        || trimmed.starts_with("[Image read of ")
+        || trimmed.starts_with("[Repeated ")
+        || trimmed.starts_with("[Tool result body omitted")
+        || trimmed.starts_with("[duplicate-of")
+}
+
+fn message_text(content: &Content) -> String {
+    match content {
+        Content::Text(t) => t.to_string(),
+        Content::Parts(parts) => parts
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text(t, _) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+fn single_line_bounded(text: &str, max_chars: usize) -> String {
+    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let prefix: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{prefix}…")
+}
+
+#[derive(Clone, Debug)]
+struct FileEntry {
+    path: String,
+    modified: bool,
+    direct_read: bool,
+    window: Option<LineWindow>,
+    last_seen: usize,
+    touch_count: usize,
+}
+
+#[derive(Clone, Debug)]
+struct QueryEntry {
+    key: String,
+    label: String,
+    last_seen: usize,
+}
+
+/// Deterministic working-set state extracted from a transcript and any prior
+/// [`Source::CompactFileRestore`] row.
+#[derive(Clone, Debug, Default)]
+pub(super) struct FileRestoreState {
+    cwd: Option<PathBuf>,
+    files: HashMap<String, FileEntry>,
+    queries: HashMap<String, QueryEntry>,
+    next_seq: usize,
+    had_previous: bool,
+}
+
+impl FileRestoreState {
+    pub(super) fn extract(live: &[AgentMessage], previous: Option<&AgentMessage>, tail_volatile: &[AgentMessage], cwd: Option<&Path>) -> Self {
+        let mut state = Self { cwd: cwd.map(Path::to_path_buf), next_seq: 1, ..Self::default() };
+        if let Some(prev) = previous {
+            state.seed_from_previous(prev);
+        }
+        // Start live sequence numbers cleanly above any seeded entries.
+        state.next_seq = state.next_seq.max(10_000);
+        let kept_ids = tail_verbatim_tool_call_ids(tail_volatile);
+        let mut calls: HashMap<&str, (&str, &Value)> = HashMap::new();
+        for msg in live {
+            if msg.role() == Role::Assistant {
+                for call in msg.tool_calls() {
+                    if !call.id.is_empty() {
+                        calls.insert(call.id.as_str(), (call.name.as_str(), &call.arguments));
+                    }
+                }
+                continue;
+            }
+            if msg.role() != Role::Tool || msg.tool_kind == Some(ToolKind::Error) || msg.message.is_error {
+                continue;
+            }
+            let Some(id) = msg.tool_call_id() else { continue };
+            if kept_ids.contains(id) {
+                continue;
+            }
+            let Some(&(tool_name, raw_args)) = calls.get(id) else { continue };
+            let result_text = message_text(&msg.message.content);
+            // Archived/superseded stubs from an earlier compaction were already recorded into
+            // `previous` when they were excluded from `kept_ids`; do not re-count them.
+            if state.had_previous && is_compacted_stub_result(msg, &result_text) {
+                continue;
+            }
+            let args = call_arguments(raw_args);
+            state.record_tool(tool_name, &args, &result_text);
+        }
+        state
+    }
+
+    fn bump_seq(&mut self) -> usize {
+        let s = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        s
+    }
+
+    pub(super) fn should_emit(&self, replace_conversation: bool, omitted_groups: usize) -> bool {
+        let has_content = !self.files.is_empty() || !self.queries.is_empty();
+        has_content && (replace_conversation || omitted_groups > 0 || self.had_previous)
+    }
+
+    fn seed_from_previous(&mut self, prev: &AgentMessage) {
+        let Some(meta) = prev.stored.as_ref().and_then(|s| s.get("meta")).and_then(|m| m.get("fileRestore")) else {
+            return;
+        };
+        let Some(obj) = meta.as_object() else { return };
+        if let Some(files) = obj.get("files").and_then(Value::as_array) {
+            for item in files {
+                let Some(raw) = item.get("path").and_then(Value::as_str) else { continue };
+                let Some(path) = display_path_for(raw, self.cwd.as_deref()) else { continue };
+                if has_wildcard_glob(&path) || is_non_text_path(&path) {
+                    continue;
+                }
+                let key = canonical_path_key(&path, self.cwd.as_deref());
+                let seq = self.bump_seq();
+                self.files.insert(
+                    key,
+                    FileEntry {
+                        path,
+                        modified: item.get("modified").and_then(Value::as_bool).unwrap_or(false),
+                        direct_read: item.get("directRead").and_then(Value::as_bool).unwrap_or(false),
+                        window: LineWindow::from_json(item.get("window")),
+                        last_seen: seq,
+                        touch_count: 1,
+                    },
+                );
+            }
+        }
+        if let Some(queries) = obj.get("queries").and_then(Value::as_array) {
+            for item in queries {
+                let Some(key) = item.get("key").and_then(Value::as_str) else { continue };
+                let Some(label) = item.get("label").and_then(Value::as_str) else { continue };
+                let seq = self.bump_seq();
+                self.queries.insert(key.to_owned(), QueryEntry { key: key.to_owned(), label: label.to_owned(), last_seen: seq });
+            }
+        }
+        if !self.files.is_empty() || !self.queries.is_empty() {
+            self.had_previous = true;
+        }
+    }
+
+    fn touch_file(&mut self, raw_path: &str, modified: bool, direct_read: bool, window: Option<LineWindow>) {
+        let Some(path) = display_path_for(raw_path, self.cwd.as_deref()) else { return };
+        if has_wildcard_glob(&path) || is_non_text_path(&path) {
+            return;
+        }
+        let key = canonical_path_key(&path, self.cwd.as_deref());
+        let seq = self.bump_seq();
+        self.files
+            .entry(key)
+            .and_modify(|e| {
+                e.path = path.clone();
+                e.modified |= modified;
+                e.direct_read |= direct_read;
+                if window.is_some() {
+                    e.window = window;
+                } else if direct_read {
+                    e.window = None;
+                }
+                e.last_seen = e.last_seen.max(seq);
+                e.touch_count += 1;
+            })
+            .or_insert(FileEntry { path, modified, direct_read, window, last_seen: seq, touch_count: 1 });
+    }
+
+    fn record_query(&mut self, key: String, label: String) {
+        let seq = self.bump_seq();
+        let label = single_line_bounded(&label, MAX_QUERY_LABEL_CHARS);
+        self.queries.insert(key.clone(), QueryEntry { key, label, last_seen: seq });
+    }
+
+    fn record_tool(&mut self, tool: &str, args: &Value, result_text: &str) {
+        match tool {
+            "edit" | "write" => {
+                if let Some(path) = args.get("file_path").or_else(|| args.get("path")).and_then(Value::as_str) {
+                    self.touch_file(path, true, false, None);
+                }
+            }
+            "apply_patch" => {
+                let base_path = args.get("base_path").and_then(Value::as_str);
+                let patch = args.get("patch").or_else(|| args.get("input")).and_then(Value::as_str).unwrap_or_default();
+                for line in patch.lines() {
+                    if let Some(p) = line.strip_prefix("*** Update File: ").or_else(|| line.strip_prefix("*** Add File: ")) {
+                        let full = join_base_path(base_path, p);
+                        self.touch_file(&full, true, false, None);
+                    } else if let Some(p) = line.strip_prefix("*** Delete File: ") {
+                        let full = join_base_path(base_path, p);
+                        if let Some(norm) = normalize_path(&full) {
+                            self.files.remove(&canonical_path_key(&norm, self.cwd.as_deref()));
+                        }
+                    } else if let Some(p) = line.strip_prefix("+++ b/") {
+                        let full = join_base_path(base_path, p);
+                        self.touch_file(&full, true, false, None);
+                    }
+                }
+            }
+            "read" => self.record_read(args, result_text),
+            "grep" => self.record_grep(args, result_text),
+            "code_graph" => self.record_code_graph(args, result_text),
+            "glob" => self.record_path_scan("glob", args, "pattern", result_text),
+            "find" => self.record_path_scan("find", args, "query", result_text),
+            "list" => self.record_list(args, result_text),
+            "git" => self.record_readonly_git(args),
+            _ => {}
+        }
+    }
+
+    fn record_single_read(&mut self, raw: &str, explicit_window: Option<LineWindow>, result_text: &str, batch_headers: Option<&BatchReadHeaders>) {
+        let (clean_path, coord_window) = parse_path_and_coordinate(raw);
+        let key = canonical_path_key(&clean_path, self.cwd.as_deref());
+        let is_glob_query = if has_wildcard_glob(&clean_path) {
+            true
+        } else if has_glob_magic(&clean_path) {
+            match batch_headers {
+                Some(headers) => {
+                    if self.cwd.is_some() {
+                        !literal_magic_path_exists(&clean_path, self.cwd.as_deref())
+                    } else {
+                        !headers.all_keys.contains(&key)
+                    }
+                }
+                None => result_text.starts_with("read ") && !literal_magic_path_exists(&clean_path, self.cwd.as_deref()),
+            }
+        } else {
+            false
+        };
+        if is_glob_query {
+            let label = format!("[read] '{clean_path}'");
+            self.record_query(format!("read-glob:{clean_path}"), label);
+            return;
+        }
+        if let Some(headers) = batch_headers
+            && headers.has_failures
+            && !headers.ok_keys.contains(&key)
+        {
+            return;
+        }
+        let window = explicit_window.or(coord_window);
+        self.touch_file(&clean_path, false, true, window);
+    }
+
+    fn record_read(&mut self, args: &Value, result_text: &str) {
+        let base_window = line_window_from_args(args);
+        if let Some(arr) = args.get("file_path").and_then(Value::as_array) {
+            let batch_headers = parse_batch_read_headers(result_text, self.cwd.as_deref());
+            for entry in arr {
+                match entry {
+                    Value::String(path) => self.record_single_read(path, base_window, result_text, batch_headers.as_ref()),
+                    Value::Object(obj) => {
+                        if let Some(path) = obj.get("file_path").or_else(|| obj.get("path")).and_then(Value::as_str) {
+                            let w = line_window_from_args(entry).or(base_window);
+                            self.record_single_read(path, w, result_text, batch_headers.as_ref());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if let Some(path) = args.get("file_path").or_else(|| args.get("path")).and_then(Value::as_str) {
+            self.record_single_read(path, base_window, result_text, None);
+        }
+    }
+
+    fn record_grep(&mut self, args: &Value, result_text: &str) {
+        let pattern = stringify_arg(args.get("pattern")).unwrap_or_default();
+        if pattern.is_empty() {
+            return;
+        }
+        let scope = stringify_arg(args.get("path")).unwrap_or_else(|| ".".to_owned());
+        let glob = args.get("glob").and_then(Value::as_str).unwrap_or_default();
+        let mode = args.get("mode").and_then(Value::as_str).unwrap_or("content");
+
+        let scope_part = if glob.is_empty() { scope.clone() } else { format!("{scope} ({glob})") };
+        let key = format!("grep:{mode}:{pattern}:{scope_part}");
+
+        let mut matched_files: Vec<String> = Vec::new();
+        let mut match_headers = 0usize;
+        for line in result_text.lines() {
+            if let Some(path) = parse_grep_header_path(line) {
+                match_headers += 1;
+                if matched_files.len() < MAX_GREP_FILES_PER_CALL && !matched_files.iter().any(|p| p == &path) {
+                    matched_files.push(path);
+                }
+            } else if mode == "files" {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() && !trimmed.starts_with('[') && !trimmed.starts_with('#') && !trimmed.starts_with("No matches") {
+                    match_headers += 1;
+                    if let Some(norm) = normalize_path(trimmed)
+                        && matched_files.len() < MAX_GREP_FILES_PER_CALL
+                        && !matched_files.iter().any(|p| p == &norm)
+                    {
+                        matched_files.push(norm);
+                    }
+                }
+            } else if let Some(path) = parse_bare_grep_line_path(line) {
+                match_headers += 1;
+                if matched_files.len() < MAX_GREP_FILES_PER_CALL && !matched_files.iter().any(|p| p == &path) {
+                    matched_files.push(path);
+                }
+            }
+        }
+        for path in &matched_files {
+            self.touch_file(path, false, false, None);
+        }
+        if let Some(path_arg) = args.get("path").and_then(Value::as_str)
+            && Path::new(path_arg).extension().is_some()
+        {
+            self.touch_file(path_arg, false, false, None);
+        }
+
+        let top = if matched_files.is_empty() {
+            String::new()
+        } else {
+            let preview: Vec<&str> = matched_files.iter().take(2).map(String::as_str).collect();
+            format!(" [{}]", preview.join(", "))
+        };
+        let trimmed_result = js_trim(result_text);
+        let outcome = if match_headers > 0 {
+            format!("{match_headers} hits{top}")
+        } else if trimmed_result.is_empty() || trimmed_result.starts_with("No matches") {
+            "0 hits".to_owned()
+        } else {
+            "completed".to_owned()
+        };
+        let label = format!("[grep] '{pattern}' in {scope_part} -> {outcome}");
+        self.record_query(key, label);
+    }
+
+    fn record_code_graph(&mut self, args: &Value, result_text: &str) {
+        let mode = args.get("mode").and_then(Value::as_str).unwrap_or("overview");
+        let symbols = stringify_arg(args.get("symbols")).unwrap_or_default();
+        let files_arg = stringify_arg(args.get("files")).unwrap_or_default();
+
+        let target = match (symbols.is_empty(), files_arg.is_empty()) {
+            (false, false) => format!("{symbols} in {files_arg}"),
+            (false, true) => symbols,
+            (true, false) => files_arg,
+            (true, true) => "project".to_owned(),
+        };
+        let key = format!("code_graph:{mode}:{target}");
+
+        let mut target_files: Vec<String> = Vec::new();
+        match args.get("files") {
+            Some(Value::String(s)) => {
+                if let Some(norm) = normalize_path(s) {
+                    target_files.push(norm);
+                }
+            }
+            Some(Value::Array(items)) => {
+                for item in items {
+                    if let Some(norm) = item.as_str().and_then(normalize_path) {
+                        target_files.push(norm);
+                    }
+                }
+            }
+            _ => {}
+        }
+        for path in &target_files {
+            self.touch_file(path, false, false, None);
+        }
+        for line in result_text.lines().take(60) {
+            if let Some(path) = parse_grep_header_path(line) {
+                self.touch_file(&path, false, false, None);
+            }
+        }
+        let label = format!("[code_graph] {mode} {target}");
+        self.record_query(key, label);
+    }
+
+    fn record_path_scan(&mut self, tool: &str, args: &Value, query_field: &str, result_text: &str) {
+        let query = stringify_arg(args.get(query_field)).unwrap_or_default();
+        if query.is_empty() {
+            return;
+        }
+        let scope = args.get("path").and_then(Value::as_str).unwrap_or(".");
+        let count = result_text
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                !t.is_empty() && !t.starts_with('[')
+            })
+            .count();
+        let key = format!("{tool}:{query}:{scope}");
+        let label = format!("[{tool}] '{query}' in {scope} -> {count} paths");
+        self.record_query(key, label);
+    }
+
+    fn record_list(&mut self, args: &Value, result_text: &str) {
+        let scope = args.get("path").and_then(Value::as_str).unwrap_or(".");
+        let count = result_text.lines().filter(|l| !l.trim().is_empty() && !l.trim().starts_with('[')).count();
+        let key = format!("list:{scope}");
+        let label = format!("[list] {scope} -> {count} entries");
+        self.record_query(key, label);
+    }
+
+    fn record_readonly_git(&mut self, args: &Value) {
+        let action = args.get("action").and_then(Value::as_str).unwrap_or("command");
+        if action != "command" {
+            return;
+        }
+        let cmds: Vec<&str> = match args.get("command") {
+            Some(Value::String(s)) => vec![s.as_str()],
+            Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
+            _ => return,
+        };
+        for cmd in cmds {
+            let trimmed = cmd.trim();
+            let sub = trimmed.strip_prefix("git ").unwrap_or(trimmed).split_whitespace().next().unwrap_or_default();
+            if READONLY_GIT_SUBCOMMANDS.contains(&sub) {
+                let key = format!("git:{trimmed}");
+                let label = format!("[git] {trimmed}");
+                self.record_query(key, label);
+            }
+        }
+    }
+
+    /// Builds a single synthetic [`Source::CompactFileRestore`] message carrying
+    /// the bounded exploration index and, when `restorer` is available and budget
+    /// allows, up to [`MAX_RESTORED_FILES`] fresh disk excerpts excluded from
+    /// `tail_volatile`.
+    pub(super) async fn build(
+        mut self,
+        tail_volatile: &[AgentMessage],
+        restorer: Option<&dyn FileRestorer>,
+        redactor: &dyn Redactor,
+        meter: &MessageMeter<'_>,
+        context_window: u64,
+        available_budget: u64,
+        reclaimed_cap: u64,
+        preview: bool,
+    ) -> Option<AgentMessage> {
+        if available_budget == 0 {
+            return None;
+        }
+        let excerpt_cap = available_budget.min(reclaimed_cap);
+        let window_cap = if context_window > 0 {
+            ((context_window as f64 * RESTORE_BUDGET_CONTEXT_RATIO).floor() as u64).min(RESTORE_BUDGET_MAX_TOKENS)
+        } else {
+            RESTORE_BUDGET_MAX_TOKENS
+        };
+        let restore_budget = window_cap.min(excerpt_cap);
+
+        let visible_in_tail = tail_visible_read_windows(tail_volatile, self.cwd.as_deref());
+        let mut excerpts: Vec<String> = Vec::new();
+        let mut missing_keys: Vec<String> = Vec::new();
+
+        if !preview
+            && let Some(restorer) = restorer
+            && restore_budget > 128
+        {
+            // Only files with trusted per-file read or edit provenance are eligible for fresh disk excerpts;
+            // search-only hits (`grep` / `code_graph` without direct read/edit) stay index-only.
+            let mut candidates: Vec<(String, FileEntry)> = self
+                .files
+                .iter()
+                .filter(|(key, entry)| {
+                    (entry.modified || entry.direct_read)
+                        && !visible_in_tail.get(*key).is_some_and(|windows| windows.iter().any(|tw| window_covers(*tw, entry.window)))
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            candidates.sort_by(|(_, a), (_, b)| {
+                let tier = |e: &FileEntry| u8::from(e.modified);
+                tier(b)
+                    .cmp(&tier(a))
+                    .then_with(|| b.last_seen.cmp(&a.last_seen))
+                    .then_with(|| b.touch_count.cmp(&a.touch_count))
+                    .then_with(|| a.path.cmp(&b.path))
+            });
+
+            let mut used_excerpt_tokens = 0u64;
+            let mut restored_files = 0usize;
+            let mut read_attempts = 0usize;
+            for (key, entry) in candidates {
+                if restored_files >= MAX_RESTORED_FILES || read_attempts >= MAX_DISK_READ_ATTEMPTS {
+                    break;
+                }
+                let remaining_tokens = restore_budget.saturating_sub(used_excerpt_tokens);
+                if remaining_tokens < 64 {
+                    break;
+                }
+                read_attempts += 1;
+                let file_token_cap = remaining_tokens.min(PER_FILE_MAX_TOKENS);
+                let char_cap = ((file_token_cap as usize).saturating_mul(4)).min(PER_FILE_MAX_CHARS);
+                match restorer.read_slice(&entry.path, entry.window, char_cap).await {
+                    DiskReadOutcome::Deleted => {
+                        missing_keys.push(key);
+                    }
+                    DiskReadOutcome::Unavailable => {}
+                    DiskReadOutcome::TooLarge { total_lines, .. } => {
+                        let lines_note = total_lines.map_or_else(String::new, |n| format!(" ({n} lines)"));
+                        let pointer = format!("- [omitted: `{}`{lines_note} — exceeds restore cap; use `read` with `offset`/`limit` if needed]", entry.path);
+                        let cost = meter.text_tokens_of(&pointer);
+                        if used_excerpt_tokens + cost <= restore_budget {
+                            used_excerpt_tokens += cost;
+                            excerpts.push(pointer);
+                            restored_files += 1;
+                        }
+                    }
+                    DiskReadOutcome::Content(mut slice) => {
+                        slice.body = redact_raw_secret_string(&slice.body);
+                        let rendered = format_excerpt(&entry.path, &slice);
+                        let cost = meter.text_tokens_of(&rendered);
+                        if cost <= file_token_cap && used_excerpt_tokens + cost <= restore_budget {
+                            used_excerpt_tokens += cost;
+                            excerpts.push(rendered);
+                            restored_files += 1;
+                        } else if let Some(shrunk) = shrink_excerpt_to_budget(&entry.path, &slice, meter, file_token_cap.min(remaining_tokens)) {
+                            let cost = meter.text_tokens_of(&shrunk);
+                            used_excerpt_tokens += cost;
+                            excerpts.push(shrunk);
+                            restored_files += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        for key in missing_keys {
+            self.files.remove(&key);
+        }
+        if self.files.is_empty() && self.queries.is_empty() && excerpts.is_empty() {
+            return None;
+        }
+
+        let (index_text, persisted_meta) = self.render_index();
+        let index_text = redact_raw_secret_string(&index_text);
+        // Shed disk excerpts until the message fits within `excerpt_cap` (which enforces
+        // `reclaimed_cap` so short rollovers never inflate with disk excerpts). Once excerpts
+        // are empty, let the bounded exploration index itself survive within `available_budget`.
+        loop {
+            let msg = assemble_restore_message(&index_text, &excerpts, &persisted_meta, redactor);
+            let limit = if excerpts.is_empty() { available_budget } else { excerpt_cap };
+            if meter.compact_message(&msg) <= limit {
+                return Some(msg);
+            }
+            if excerpts.pop().is_none() {
+                return None;
+            }
+        }
+    }
+
+    fn render_index(&self) -> (String, Value) {
+        let mut modified: Vec<&FileEntry> = self.files.values().filter(|f| f.modified).collect();
+        modified.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then_with(|| a.path.cmp(&b.path)));
+        modified.truncate(6);
+
+        let mut read_files: Vec<&FileEntry> = self.files.values().filter(|f| !f.modified).collect();
+        read_files.sort_by(|a, b| {
+            b.direct_read
+                .cmp(&a.direct_read)
+                .then_with(|| b.last_seen.cmp(&a.last_seen))
+                .then_with(|| b.touch_count.cmp(&a.touch_count))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        let read_cap = MAX_INDEX_FILES.saturating_sub(modified.len());
+        read_files.truncate(read_cap);
+
+        let used_file_lines = modified.len() + read_files.len();
+        let query_cap = MAX_INDEX_LINES.saturating_sub(used_file_lines);
+        let mut queries: Vec<&QueryEntry> = self.queries.values().collect();
+        queries.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then_with(|| a.key.cmp(&b.key)));
+        queries.truncate(query_cap);
+
+        let mut lines: Vec<String> = Vec::new();
+        if !modified.is_empty() {
+            lines.push("Modified files:".to_owned());
+            for f in &modified {
+                lines.push(format!("- `{}`", f.path));
+            }
+        }
+        if !read_files.is_empty() {
+            lines.push("Read / referenced files:".to_owned());
+            for f in &read_files {
+                match f.window.and_then(LineWindow::format_range) {
+                    Some(range) => lines.push(format!("- `{}` ({range})", f.path)),
+                    None => lines.push(format!("- `{}`", f.path)),
+                }
+            }
+        }
+        if !queries.is_empty() {
+            lines.push("Completed searches & queries:".to_owned());
+            for q in &queries {
+                lines.push(format!("- {}", q.label));
+            }
+        }
+
+        // Persist oldest-first so re-seeding preserves relative recency order cleanly.
+        let mut persisted_files: Vec<&FileEntry> = modified.into_iter().chain(read_files).collect();
+        persisted_files.sort_by_key(|f| f.last_seen);
+        let files_json: Vec<Value> = persisted_files
+            .into_iter()
+            .map(|f| {
+                let mut o = Map::new();
+                o.insert("path".into(), json!(f.path));
+                o.insert("modified".into(), json!(f.modified));
+                o.insert("directRead".into(), json!(f.direct_read));
+                if let Some(w) = f.window {
+                    o.insert("window".into(), w.to_json());
+                }
+                Value::Object(o)
+            })
+            .collect();
+
+        queries.sort_by_key(|q| q.last_seen);
+        let queries_json: Vec<Value> = queries.into_iter().map(|q| json!({ "key": q.key, "label": q.label })).collect();
+
+        (lines.join("\n"), json!({ "files": files_json, "queries": queries_json }))
+    }
+}
+
+fn format_excerpt(path: &str, slice: &DiskFileSlice) -> String {
+    let header = if slice.total_lines == 0 {
+        format!("### {path} [empty file]")
+    } else {
+        format!("### {path} [lines {}-{} of {}]", slice.start_line, slice.end_line, slice.total_lines)
+    };
+    if slice.body.is_empty() {
+        return header;
+    }
+    if slice.truncated {
+        let next = slice.end_line.saturating_add(1);
+        format!("{header}\n{}\n[truncated at restore cap; use `read` with offset:{next} if needed]", slice.body)
+    } else {
+        format!("{header}\n{}", slice.body)
+    }
+}
+
+fn shrink_excerpt_to_budget(path: &str, slice: &DiskFileSlice, meter: &MessageMeter<'_>, token_cap: u64) -> Option<String> {
+    let lines: Vec<&str> = slice.body.lines().collect();
+    if lines.is_empty() {
+        return None;
+    }
+    // Binary search largest prefix of lines that fits `token_cap`.
+    let mut lo = 1usize;
+    let mut hi = lines.len();
+    let mut best: Option<String> = None;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate = DiskFileSlice {
+            start_line: slice.start_line,
+            end_line: slice.start_line.saturating_add((mid - 1) as u64),
+            total_lines: slice.total_lines,
+            body: lines[..mid].join("\n"),
+            truncated: true,
+        };
+        let rendered = format_excerpt(path, &candidate);
+        if meter.text_tokens_of(&rendered) <= token_cap {
+            best = Some(rendered);
+            lo = mid + 1;
+        } else if mid == 1 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best
+}
+
+fn assemble_restore_message(index_text: &str, excerpts: &[String], persisted_meta: &Value, redactor: &dyn Redactor) -> AgentMessage {
+    let mut sections: Vec<String> = Vec::new();
+    if !index_text.is_empty() {
+        sections.push(format!("<compacted-exploration-index>\n{index_text}\n</compacted-exploration-index>"));
+    }
+    if !excerpts.is_empty() {
+        sections.push(format!(
+            "<restored-files>\nFresh disk excerpts of recently active files omitted from the kept tail (current on disk at compaction time):\n\n{}\n</restored-files>",
+            excerpts.join("\n\n")
+        ));
+    }
+    let text = format!("<system-reminder>\n{}\n</system-reminder>", sections.join("\n\n"));
+    let meta = json!({
+        "source": "compact-file-restore",
+        "synthetic": true,
+        "fileRestore": persisted_meta,
+    });
+    let row = json!({ "role": "user", "content": text, "meta": meta });
+    let redacted = redactor.redact(vec![row]).into_iter().next().expect("redactor preserves row");
+    crate::message_row::message_of(&redacted).expect("compact file restore row")
+}
+
+/// Tool-call ids whose results survived verbatim (not superseded or archived) in `tail_volatile`.
+fn tail_verbatim_tool_call_ids(tail: &[AgentMessage]) -> HashSet<&str> {
+    tail.iter()
+        .filter(|msg| msg.role() == Role::Tool && msg.tool_kind != Some(ToolKind::Error) && !msg.message.is_error && msg.compact_stub.is_none())
+        .filter_map(|msg| {
+            let text = message_text(&msg.message.content);
+            let trimmed = js_trim(&text);
+            if is_compacted_stub_result(msg, trimmed) {
+                return None;
+            }
+            msg.tool_call_id()
+        })
+        .collect()
+}
+
+/// Collects canonical file keys and their delivered line windows whose content is
+/// already present verbatim in `tail_volatile` via a non-error, non-superseded,
+/// non-archived `read` result.
+fn tail_visible_read_windows(tail: &[AgentMessage], cwd: Option<&Path>) -> HashMap<String, Vec<Option<LineWindow>>> {
+    let mut calls: HashMap<&str, (&str, &Value)> = HashMap::new();
+    for msg in tail {
+        if msg.role() == Role::Assistant {
+            for call in msg.tool_calls() {
+                if !call.id.is_empty() {
+                    calls.insert(call.id.as_str(), (call.name.as_str(), &call.arguments));
+                }
+            }
+        }
+    }
+    let mut visible: HashMap<String, Vec<Option<LineWindow>>> = HashMap::new();
+    let mut mark_visible = |raw: &str, explicit_window: Option<LineWindow>, result_text: &str, is_batch_arg: bool, batch_headers: Option<&BatchReadHeaders>| {
+        let (clean, coord_window) = parse_path_and_coordinate(raw);
+        let Some(norm) = normalize_path(&clean) else { return };
+        let key = canonical_path_key(&norm, cwd);
+        let is_glob = has_wildcard_glob(&clean)
+            || (has_glob_magic(&clean)
+                && match batch_headers {
+                    Some(headers) => {
+                        if cwd.is_some() {
+                            !literal_magic_path_exists(&clean, cwd)
+                        } else {
+                            !headers.all_keys.contains(&key)
+                        }
+                    }
+                    None => !is_batch_arg && result_text.starts_with("read ") && !literal_magic_path_exists(&clean, cwd),
+                });
+        if is_glob {
+            return;
+        }
+        if let Some(headers) = batch_headers
+            && headers.has_failures
+            && !headers.ok_keys.contains(&key)
+        {
+            return;
+        }
+        let mut win = explicit_window.or(coord_window);
+        if !is_batch_arg && looks_truncated_tail_read(result_text) {
+            if let Some(delivered) = parse_delivered_lines_header(result_text) {
+                win = Some(delivered);
+            } else if win.is_some_and(|w| w.tail.is_some()) {
+                return;
+            } else {
+                // Truncated forward read without a parseable `[lines a-b]` header still shows
+                // its delivered prefix starting at `start`, preventing duplicate unbounded restore.
+                let start = win.and_then(|w| w.offset).unwrap_or(1).max(1);
+                win = Some(LineWindow { offset: Some(start), limit: Some(1), tail: None });
+            }
+        }
+        visible.entry(key).or_default().push(win);
+    };
+    for msg in tail {
+        if msg.role() != Role::Tool || msg.tool_kind == Some(ToolKind::Error) || msg.message.is_error || msg.compact_stub.is_some() {
+            continue;
+        }
+        let Some(id) = msg.tool_call_id() else { continue };
+        let Some(&(tool, raw_args)) = calls.get(id) else { continue };
+        if tool != "read" {
+            continue;
+        }
+        let text = message_text(&msg.message.content);
+        let trimmed = js_trim(&text);
+        if trimmed.is_empty() || is_compacted_stub_result(msg, trimmed) {
+            continue;
+        }
+        let args = call_arguments(raw_args);
+        let base_window = line_window_from_args(&args);
+        if let Some(arr) = args.get("file_path").and_then(Value::as_array) {
+            let batch_headers = parse_batch_read_headers(&text, cwd);
+            for entry in arr {
+                match entry {
+                    Value::String(raw) => mark_visible(raw, base_window, &text, true, batch_headers.as_ref()),
+                    Value::Object(o) => {
+                        if let Some(raw) = o.get("file_path").or_else(|| o.get("path")).and_then(Value::as_str) {
+                            let w = line_window_from_args(entry).or(base_window);
+                            mark_visible(raw, w, &text, true, batch_headers.as_ref());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else if let Some(raw) = args.get("file_path").or_else(|| args.get("path")).and_then(Value::as_str) {
+            mark_visible(raw, base_window, &text, false, None);
+        }
+    }
+    visible
+}
+
+fn line_window_from_args(args: &Value) -> Option<LineWindow> {
+    let w = LineWindow {
+        offset: args.get("offset").and_then(Value::as_u64),
+        limit: args.get("limit").and_then(Value::as_u64),
+        tail: args.get("tail").and_then(Value::as_u64),
+    };
+    (!w.is_empty()).then_some(w)
+}
+
+fn stringify_arg(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        Value::Array(items) => {
+            let joined: Vec<&str> = items.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).collect();
+            (!joined.is_empty()).then(|| joined.join(", "))
+        }
+        _ => None,
+    }
+}
+
+/// Parses `# path/to/file.rs:42 [lines 41-43]` headers emitted by Mixdog's `grep` / `code_graph`.
+fn parse_grep_header_path(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("# ")?;
+    let before_bracket = rest.split(" [").next().unwrap_or(rest).trim();
+    // Strip trailing `:line` (preserving Windows drive colons like `C:/...`).
+    let path_part = match before_bracket.rfind(':') {
+        Some(idx) if idx > 2 && before_bracket[idx + 1..].chars().all(|c| c.is_ascii_digit()) && !before_bracket[idx + 1..].is_empty() => {
+            &before_bracket[..idx]
+        }
+        _ => before_bracket,
+    };
+    if path_part.contains(' ') || (!path_part.contains('/') && !path_part.contains('\\') && !path_part.contains('.')) {
+        return None;
+    }
+    normalize_path(path_part)
+}

@@ -67,6 +67,7 @@ fn source_of(name: &str) -> Option<Source> {
         "compact-context" => Source::CompactContext,
         "compact-active-turn-continuation" => Source::ActiveTurnContinuation,
         "compact-execution-recovery" => Source::CompactExecutionRecovery,
+        "compact-file-restore" => Source::CompactFileRestore,
         "compact-execution-text" => Source::CompactExecutionText,
         "goal-continuation" => Source::GoalContinuation,
         "goal-closeout" => Source::GoalCloseout,
@@ -161,6 +162,7 @@ fn source_name(source: Source) -> &'static str {
         Source::CompactContext => "compact-context",
         Source::ActiveTurnContinuation => "compact-active-turn-continuation",
         Source::CompactExecutionRecovery => "compact-execution-recovery",
+        Source::CompactFileRestore => "compact-file-restore",
         Source::CompactExecutionText => "compact-execution-text",
         Source::GoalContinuation => "goal-continuation",
         Source::GoalCloseout => "goal-closeout",
@@ -199,7 +201,7 @@ pub fn node_row(m: &AgentMessage) -> Value {
     let meta = m.source.map(|s| {
         let mut meta = serde_json::Map::new();
         meta.insert("source".into(), source_name(s).into());
-        if matches!(s, Source::CompactExecutionRecovery | Source::ActiveTurnContinuation) {
+        if matches!(s, Source::CompactExecutionRecovery | Source::CompactFileRestore | Source::ActiveTurnContinuation) {
             meta.insert("synthetic".into(), true.into());
         }
         Value::Object(meta)

@@ -28,7 +28,7 @@ type Row = Map<String, Value>;
 
 pub use mixdog_protocol::message_class::TYPED;
 
-const SOURCES: [(&str, Source); 27] = [
+const SOURCES: [(&str, Source); 28] = [
     ("steering", Source::Steering),
     ("task-notification", Source::TaskNotification),
     ("turn-limit", Source::TurnLimit),
@@ -46,6 +46,7 @@ const SOURCES: [(&str, Source); 27] = [
     ("compact-skill-window", Source::CompactSkillWindow),
     ("compact-skill-reload", Source::CompactSkillReload),
     ("compact-skill-restore", Source::CompactSkillRestore),
+    ("compact-file-restore", Source::CompactFileRestore),
     ("skill-context", Source::SkillContext),
     ("skill-selection", Source::SkillSelection),
     ("skill-update-notice", Source::SkillUpdateNotice),
@@ -510,6 +511,7 @@ fn meta_row(m: &AgentMessage, base: Option<&Value>, was: Option<&AgentMessage>) 
                     | Source::CompactSkillWindow
                     | Source::CompactSkillReload
                     | Source::CompactSkillRestore
+                    | Source::CompactFileRestore
             )
         ) {
             meta.insert("synthetic".into(), json!(true));
@@ -688,8 +690,16 @@ pub fn row_of(message: &AgentMessage) -> Value {
     if message.agent_task_ids != was.agent_task_ids {
         set_or_remove(&mut row, "agentTaskIds", message.agent_task_ids.as_ref().map(|ids| json!(ids)));
     }
-    if (message.source, message.attempt, &message.submission_ids, &message.message_id, message.originals_missing, &message.transcript_meta, &message.effort)
-        != (was.source, was.attempt, &was.submission_ids, &was.message_id, was.originals_missing, &was.transcript_meta, &was.effort)
+    if (
+        message.source,
+        message.attempt,
+        &message.submission_ids,
+        &message.message_id,
+        message.originals_missing,
+        &message.transcript_meta,
+        &message.effort,
+        &message.compact_stub,
+    ) != (was.source, was.attempt, &was.submission_ids, &was.message_id, was.originals_missing, &was.transcript_meta, &was.effort, &was.compact_stub)
     {
         set_or_remove(&mut row, "meta", meta_row(message, base.get("meta"), Some(&was)));
     }

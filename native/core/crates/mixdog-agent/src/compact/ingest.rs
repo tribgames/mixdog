@@ -33,8 +33,10 @@ pub struct IngestView<'a> {
 fn excluded_user_text(view: &IngestView<'_>) -> bool {
     let text = view.first_text;
     let start = js_trim_start(text);
-    matches!(view.meta_source, "task-notification" | "compact-summary" | "compact-active-turn-continuation" | "compact-execution-recovery")
-        || REFERENCE_FILES.is_match(start)
+    matches!(
+        view.meta_source,
+        "task-notification" | "compact-summary" | "compact-active-turn-continuation" | "compact-execution-recovery" | "compact-file-restore"
+    ) || REFERENCE_FILES.is_match(start)
         || js_trim(text) == "(attachment)"
         || (text.starts_with(SUMMARY_PREFIX_ANCHOR) && SUMMARY_HEADER.is_match(text))
         || view.skill_body

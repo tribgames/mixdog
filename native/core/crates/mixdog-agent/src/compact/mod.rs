@@ -11,6 +11,7 @@ pub mod conversation;
 pub mod dropped;
 pub mod estimate;
 pub mod execution_tail;
+pub mod file_restore;
 pub mod fresh;
 pub mod image;
 pub mod ingest;

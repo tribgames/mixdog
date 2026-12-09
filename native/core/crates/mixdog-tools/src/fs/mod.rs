@@ -77,6 +77,27 @@ pub fn result_root(cwd: &std::path::Path, path: &str) -> Option<std::path::PathB
     Some(common::resolve_path(&cwd, path).ok()?.as_path().to_path_buf())
 }
 
+/// Resolves and admits `raw` for reading against `cwd` using the same spelling,
+/// lexical, and symlink-target guards as the `read` tool. Intended for blocking
+/// worker threads outside a live `ToolContext`.
+pub fn admit_read_path_sync(cwd: &std::path::Path, raw: &str) -> Option<std::path::PathBuf> {
+    let base = mixdog_core_api::domain::common::AbsPath::new(cwd.to_path_buf())?;
+    let roots = path_admit::roots_of(base.as_path());
+    if path_admit::string_refusal(&roots, raw, path_admit::Access::Read).is_some() {
+        return None;
+    }
+    let abs = common::lexical_path(&base, raw).ok()?;
+    let full = abs.as_path().to_path_buf();
+    if path_admit::string_refusal(&roots, &full.to_string_lossy(), path_admit::Access::Read).is_some() {
+        return None;
+    }
+    let lane = path_admit::lane_roots(base.as_path());
+    if common::symlink_target_refusal(&lane, &full, raw).is_some() {
+        return None;
+    }
+    Some(full)
+}
+
 /// A read locator that names a file without the executor's coordinate or glob expansion.
 pub fn read_result_file(cwd: &std::path::Path, path: &str) -> Option<std::path::PathBuf> {
     let path = read::normalize_input_path(path);

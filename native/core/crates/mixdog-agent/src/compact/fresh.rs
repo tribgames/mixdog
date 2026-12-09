@@ -19,6 +19,8 @@ use super::execution_tail::MessageRows;
 use super::execution_tail::TailContext;
 use super::execution_tail::TailOptions;
 use super::execution_tail::build_execution_tail;
+use super::file_restore::FileRestoreState;
+use super::file_restore::FileRestorer;
 use super::messages::context_ack_message;
 use super::messages::is_protected_context_ack;
 use super::messages::latest_actual_user_instruction_index;
@@ -301,6 +303,9 @@ pub struct FreshOptions {
     pub force: bool,
     pub preview: bool,
     pub preview_summary: bool,
+    /// When true, post-compact file restoration is capped at half of reclaimed tokens so compaction
+    /// always reduces the transcript size.
+    pub require_reduction: bool,
     /// Node `latestUserPrefix`: the current Goal snapshot the kept latest request carries ahead of
     /// its text, or the standalone context row when no real request is left.
     pub latest_user_prefix: String,
@@ -390,6 +395,7 @@ pub(super) struct Source_ {
     pub(super) protected_prefix: Vec<AgentMessage>,
     pub(super) previous_summary: Option<AgentMessage>,
     pub(super) previous_ack: Option<AgentMessage>,
+    pub(super) previous_file_restore: Option<AgentMessage>,
     pub(super) live: Vec<AgentMessage>,
     /// Original index in the `messages` slice for each entry of `live`, present when `sanitized`
     /// preserved 1:1 input indices (no tool messages or tool calls in `messages`).
@@ -402,9 +408,9 @@ pub(super) async fn split_fresh_source(ctx: &FreshContext<'_>, messages: &[Agent
     let redacted = super::redact::redact_tool_call_secrets(&sanitized(messages));
     let preserves_indices = preserves_indices && redacted.len() == messages.len();
     let split = split_protected_context_indexed(&redacted);
-    // A recovery reminder right after the system prompt reads as protected
+    // A recovery or file-restore reminder right after the system prompt reads as protected
     // prefix and would outlive every pass; it belongs to the conversation.
-    let is_recovery = |m: &AgentMessage| m.source == Some(Source::CompactExecutionRecovery);
+    let is_recovery = |m: &AgentMessage| matches!(m.source, Some(Source::CompactExecutionRecovery | Source::CompactFileRestore));
     let mut protected_prefix = Vec::new();
     let mut conversation = Vec::new();
     let mut conversation_indices = Vec::new();
@@ -423,12 +429,18 @@ pub(super) async fn split_fresh_source(ctx: &FreshContext<'_>, messages: &[Agent
     let skill_window_start = window_start(&conversation);
     let mut previous_summary = None;
     let mut previous_ack = None;
+    let mut previous_file_restore = None;
     for index in (0..conversation.len()).rev() {
-        if is_summary_message(&conversation[index]) {
+        if previous_file_restore.is_none() && conversation[index].source == Some(Source::CompactFileRestore) {
+            previous_file_restore = Some(conversation[index].clone());
+        }
+        if previous_summary.is_none() && is_summary_message(&conversation[index]) {
             previous_summary = Some(conversation[index].clone());
             if conversation.get(index + 1).is_some_and(is_protected_context_ack) {
                 previous_ack = Some(conversation[index + 1].clone());
             }
+        }
+        if previous_summary.is_some() && previous_file_restore.is_some() {
             break;
         }
     }
@@ -438,14 +450,14 @@ pub(super) async fn split_fresh_source(ctx: &FreshContext<'_>, messages: &[Agent
     let mut live_input_indices = preserves_indices.then(|| Vec::with_capacity(conversation.len()));
     for (index, (m, orig_idx)) in conversation.into_iter().zip(conversation_indices).enumerate() {
         let kept = if Some(index) == latest_user { m } else { ctx.attachments.reference_media(&strip_runtime_user_context(&m)).await };
-        if !is_summary_message(&kept) && kept.source != Some(Source::CompactSkillWindow) {
+        if !is_summary_message(&kept) && !matches!(kept.source, Some(Source::CompactSkillWindow | Source::CompactFileRestore)) {
             live.push(kept);
             if let Some(indices) = &mut live_input_indices {
                 indices.push(orig_idx);
             }
         }
     }
-    Source_ { protected_prefix, previous_summary, previous_ack, live, live_input_indices, skill_window_start }
+    Source_ { protected_prefix, previous_summary, previous_ack, previous_file_restore, live, live_input_indices, skill_window_start }
 }
 
 fn sha16(text: &str) -> String {
@@ -550,6 +562,7 @@ struct Tail {
     latest_user: Option<AgentMessage>,
     turn_input: bool,
     volatile: Vec<AgentMessage>,
+    omitted_groups: usize,
 }
 
 struct Layout {
@@ -578,6 +591,7 @@ async fn fresh_tail(
     let latest_user = latest_actual_user_instruction_index(&source.live).map(|i| source.live[i].clone());
     let turn_input = latest_user.is_some() || !pending_task_notification_indexes(&source.live).is_empty();
     let continuation = if turn_input && opts.active_turn { active_turn_continuation(&source.live) } else { None };
+    let omitted_groups = execution.omitted_groups;
     let mut volatile = execution.messages;
     skills.reconcile_tail(&mut volatile);
     if let Some(latest) = &latest_user
@@ -592,7 +606,7 @@ async fn fresh_tail(
     if latest_user.is_none() && !prefix.is_empty() {
         volatile.push(AgentMessage::sourced(Source::CompactContext, prefix));
     }
-    Ok(Tail { latest_user, turn_input, volatile })
+    Ok(Tail { latest_user, turn_input, volatile, omitted_groups })
 }
 
 static GOAL_STATE_REMINDER: LazyLock<JsRegex> =
@@ -837,7 +851,17 @@ pub async fn fresh_context_compact_messages(
     budget_tokens: u64,
     opts: &FreshOptions,
 ) -> Result<FreshResult, FreshError> {
-    fresh_context_compact_messages_with_skills(ctx, messages, budget_tokens, opts, None).await
+    fresh_context_compact_messages_with_skills(ctx, messages, budget_tokens, opts, None, None).await
+}
+
+pub async fn fresh_context_compact_messages_with_file_restore(
+    ctx: &FreshContext<'_>,
+    messages: &[AgentMessage],
+    budget_tokens: u64,
+    opts: &FreshOptions,
+    file_restorer: Option<&dyn FileRestorer>,
+) -> Result<FreshResult, FreshError> {
+    fresh_context_compact_messages_with_skills(ctx, messages, budget_tokens, opts, None, file_restorer).await
 }
 
 pub(super) async fn fresh_context_compact_messages_with_skills(
@@ -846,10 +870,12 @@ pub(super) async fn fresh_context_compact_messages_with_skills(
     budget_tokens: u64,
     opts: &FreshOptions,
     resolver: Option<&dyn CurrentSkills>,
+    file_restorer: Option<&dyn FileRestorer>,
 ) -> Result<FreshResult, FreshError> {
     let target = effective_budget(budget_tokens, opts.reserve_tokens)?;
     let base = sanitized(messages);
-    if !opts.force && ctx.tail.meter.compact_messages(&base) <= target {
+    let before_tokens = ctx.tail.meter.compact_messages(&base);
+    if !opts.force && before_tokens <= target {
         return Ok(FreshResult { messages: base, fresh_context: false });
     }
     let mut source = split_fresh_source(ctx, &base).await;
@@ -903,14 +929,45 @@ pub(super) async fn fresh_context_compact_messages_with_skills(
     } else {
         Vec::new()
     };
-    let result = if restored.is_empty() {
+    let after_skills = if restored.is_empty() {
         layout.finalized
     } else {
-        let mut stable = layout.stable_head;
-        stable.push(marker);
-        stable.extend(restored);
-        stable.extend(layout.tail.volatile);
+        let mut stable = layout.stable_head.clone();
+        stable.push(marker.clone());
+        stable.extend(restored.iter().cloned());
+        stable.extend(layout.tail.volatile.iter().cloned());
         finalize_assembled(messages, &base, &stable)
+    };
+    let replace_conversation = !mixdog_js::js_trim(&opts.handoff_text).is_empty() || (opts.preview && opts.preview_summary);
+    let file_state =
+        FileRestoreState::extract(&source.live, source.previous_file_restore.as_ref(), &layout.tail.volatile, file_restorer.and_then(FileRestorer::cwd));
+    let result = if file_state.should_emit(replace_conversation, layout.tail.omitted_groups) {
+        let after_skills_tokens = meter.compact_messages(&after_skills);
+        let available_budget = budget.saturating_sub(after_skills_tokens);
+        // Cap disk excerpts to half the tokens reclaimed by compaction (including forced ACP
+        // rollovers where `require_reduction: false`) so short traces never inflate with excerpts,
+        // while allowing the bounded exploration index itself to survive within `available_budget`.
+        let reclaimed_cap = before_tokens.saturating_sub(after_skills_tokens) / 2;
+        if let Some(file_msg) = file_state
+            .build(&layout.tail.volatile, file_restorer, ctx.tail.redactor, meter, opts.context_window, available_budget, reclaimed_cap, opts.preview)
+            .await
+        {
+            let mut stable = layout.stable_head;
+            if !restored.is_empty() {
+                stable.push(marker);
+                stable.extend(restored);
+            }
+            stable.push(file_msg);
+            stable.extend(layout.tail.volatile);
+            let candidate = finalize_assembled(messages, &base, &stable);
+            let candidate_tokens = meter.compact_messages(&candidate);
+            let within_reduction = !opts.require_reduction || candidate_tokens < before_tokens;
+            if candidate_tokens <= budget && within_reduction { candidate } else { after_skills }
+        } else {
+            after_skills
+        }
+    } else {
+        after_skills
     };
     let final_tokens = meter.compact_messages(&result);
     if final_tokens > budget {

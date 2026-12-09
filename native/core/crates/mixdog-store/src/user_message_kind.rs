@@ -33,7 +33,7 @@ static RESULT_SPLIT: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"
 static QUOTED: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^> ", ""));
 
 const ANCHOR: &str = "A previous model worked on this task and produced the compacted handoff summary below.";
-const SYNTHETIC_SOURCES: [&str; 10] = [
+const SYNTHETIC_SOURCES: [&str; 11] = [
     "schedule-result",
     "task-notification",
     "goal-continuation",
@@ -41,6 +41,7 @@ const SYNTHETIC_SOURCES: [&str; 10] = [
     "compact-context",
     "compact-active-turn-continuation",
     "compact-execution-recovery",
+    "compact-file-restore",
     "max-output-recovery",
     "refusal-recovery",
     "stream-cut-recovery",
@@ -262,5 +263,16 @@ mod tests {
             }
         }
         assert!(is_actual_user_instruction_message(&json!({ "role": "user", "content": "Steps." })));
+    }
+
+    #[test]
+    fn compact_file_restore_is_synthetic_and_not_a_user_turn() {
+        let row = json!({
+            "role": "user",
+            "content": "<system-reminder>\n<compacted-exploration-index>\n- `src/lib.rs`\n</compacted-exploration-index>\n</system-reminder>",
+            "meta": { "source": "compact-file-restore", "synthetic": true }
+        });
+        assert!(!is_actual_user_instruction_message(&row));
+        assert!(!super::is_real_turn_message(&row));
     }
 }

@@ -18,6 +18,7 @@ use super::estimate::MediaMeter;
 use super::estimate::MessageMeter;
 use super::execution_tail::MessageRows;
 use super::execution_tail::TailContext;
+use super::file_restore::FileRestorer;
 use super::fresh::AttachmentSeam;
 use super::fresh::FreshContext;
 use super::fresh::FreshError;
@@ -121,6 +122,7 @@ pub struct FreshParts {
     /// The attachment store the transcript reads user text from.
     pub blobs: Arc<dyn BlobReads>,
     pub skills: Option<Arc<dyn CurrentSkills>>,
+    pub file_restore: Option<Arc<dyn FileRestorer>>,
 }
 
 impl FreshParts {
@@ -205,6 +207,7 @@ impl FreshCompactor {
             force: true,
             preview,
             preview_summary,
+            require_reduction: request.require_reduction,
             latest_user_prefix: request.latest_user_prefix.to_owned(),
         }
     }
@@ -263,7 +266,16 @@ impl Compactor for FreshCompactor {
         };
         let ctx = self.parts.context(&meter, true);
         let options = self.options(request, String::new(), true, summary_triggered);
-        match fresh_context_compact_messages_with_skills(&ctx, request.messages, request.budget_tokens, &options, self.parts.skills.as_deref()).await {
+        match fresh_context_compact_messages_with_skills(
+            &ctx,
+            request.messages,
+            request.budget_tokens,
+            &options,
+            self.parts.skills.as_deref(),
+            self.parts.file_restore.as_deref(),
+        )
+        .await
+        {
             Ok(result) => {
                 let after = meter.compact_messages(&result.messages) + if summary_triggered { SUMMARY_OUTPUT_TOKENS } else { 0 };
                 let reduces = after < meter.compact_messages(request.messages);
@@ -307,9 +319,16 @@ impl Compactor for FreshCompactor {
         let meter = self.parts.meter();
         let ctx = self.parts.context(&meter, false);
         let options = self.options(&request, handoff_text, false, false);
-        let result = fresh_context_compact_messages_with_skills(&ctx, request.messages, request.budget_tokens, &options, self.parts.skills.as_deref())
-            .await
-            .map_err(failure)?;
+        let result = fresh_context_compact_messages_with_skills(
+            &ctx,
+            request.messages,
+            request.budget_tokens,
+            &options,
+            self.parts.skills.as_deref(),
+            self.parts.file_restore.as_deref(),
+        )
+        .await
+        .map_err(failure)?;
         // A generated summary can differ from its prediction: an automatic
         // result is never equal-sized or larger than the original.
         let reduces = !request.require_reduction || meter.compact_messages(&result.messages) < meter.compact_messages(request.messages);
