@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from 'react';
 import { t } from './i18n';
-import type { StudioOptionRow, StudioSliderRow } from './StudioRouteMenu';
+import type { StudioOptionRow, StudioSliderRow } from './studio-route-menu-model';
 import { runStudioThumbnailTask } from './studio-thumbnail-task';
 import { type posterFromVideo, thumbFromImage } from './studio-media-decode';
 import {

@@ -1,7 +1,7 @@
 import type { Dispatch, DragEvent, MutableRefObject, RefObject, SetStateAction } from 'react';
 
 import type { ScmContextMenuItem } from './ScmContextMenu';
-import type { StudioModelEntry } from './StudioRouteMenu';
+import type { StudioModelEntry } from './studio-route-menu-model';
 import { t } from './i18n';
 import {
   type StudioDragSource,

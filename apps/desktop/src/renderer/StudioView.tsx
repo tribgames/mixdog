@@ -24,7 +24,7 @@ import type { AttachmentOpenFile } from './attachment-context-menu';
 import { useStudioPrice } from './studio-price';
 import { useDreaminaConnector } from './dreamina-connector';
 import { useSessionRailSlot } from './session-rail-layout';
-import type { StudioModelEntry } from './StudioRouteMenu';
+import type { StudioModelEntry } from './studio-route-menu-model';
 import { useStudioDetailView, useStudioDraft, useStudioGridMotion } from './studio-pane-state';
 import { StudioGallery } from './studio-gallery';
 import { useStudioAssetGallery } from './studio-asset-gallery';

@@ -1,9 +1,17 @@
-import type { StudioModelEntry } from './StudioRouteMenu';
+import { t } from './i18n';
+import type { StudioModelEntry } from './studio-route-menu-model';
 import { laneCatalogStatus, laneSpec, type MediaKind, type MediaLane } from './studio-support';
 
-/** The anchored model picker's rows: every authenticated lane's models for the
- *  active kind, grouped by provider, then each signed-in lane whose catalog is
- *  still loading or failed, listed with that state. */
+/** Why a lane is listed without models: its catalog is loading or failed, or it makes the kind but cannot be
+ *  used (signed out, or the cause it names); '' when it is not listed that way. */
+function unlistedStatus(lane: MediaLane, kind: MediaKind): string {
+  if (lane.authenticated) return laneCatalogStatus(lane, kind);
+  return lane.supportedKinds?.includes(kind) ? lane.unavailableReason || t('Sign-in required') : '';
+}
+
+/** The model picker's rows (Studio and Settings): every authenticated lane's models for the
+ *  active kind, grouped by provider, then each lane whose catalog is still loading or failed,
+ *  or that is signed out, listed with that state and not choosable. */
 export function studioModelEntries(
   available: readonly MediaLane[],
   kind: MediaKind,
@@ -22,10 +30,8 @@ export function studioModelEntries(
         brand: option.brand,
       }));
     }),
-    // A signed-in lane whose catalog is still loading or failed is listed
-    // with that state, never silently dropped from the picker.
     ...lanes.flatMap((entry) => {
-      const status = laneCatalogStatus(entry, kind);
+      const status = unlistedStatus(entry, kind);
       return status
         ? [
             {

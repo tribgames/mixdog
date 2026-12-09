@@ -1598,6 +1598,7 @@
   "Cultivating": "育成中",
   "Current": "現在",
   "Current account": "現在のアカウント",
+  "Account not found": "アカウントが見つかりません",
   "Current branch": "現在のブランチ",
   "Current destination matches an exception (direct).": "現在の接続先は例外に一致するため直接接続します。",
   "Current period": "現在の期間",

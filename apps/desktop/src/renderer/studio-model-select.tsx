@@ -1,6 +1,7 @@
 // The Studio's model picker: the model catalog opened straight from its trigger. In the session panel the
 // trigger reads like the panel's other selects and the catalog stands on the row's own edges (onAnchorEdges);
-// under the composer it is the model button and the catalog opens over it. A phone shows it as a sheet.
+// under the composer it is the model button and the catalog opens over it; in Settings it is a settings select
+// and the catalog opens under it. A phone shows it as a sheet.
 import { ChevronDown, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -14,7 +15,7 @@ import { MxIcon } from './MxIcon';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { type RoutePanelBox, routePanelStyle, routeSheetBox } from './route-editor-logic';
 import { currentViewport, preferredFlyoutWidth, ROUTE_MODEL_FLYOUT_MAX_HEIGHT } from './route-editor-panes';
-import type { StudioModelEntry } from './studio-route-menu-model';
+import type { StudioAutoChoice, StudioModelEntry } from './studio-route-menu-model';
 import { StudioModelPane } from './studio-route-menu-panes';
 import { useSurfaceActive } from './surface-activity';
 import { useStudioViewportRelayout } from './use-studio-route-menu-panels';
@@ -26,14 +27,24 @@ export function StudioModelSelect({
   onSelect,
   place = 'rail',
   emptyText,
+  auto,
+  disabled = false,
+  ariaLabel,
+  placeholder,
 }: {
   entries: StudioModelEntry[];
   lane: string;
   model: string;
   onSelect(entry: StudioModelEntry): void;
-  place?: 'rail' | 'composer';
+  place?: 'rail' | 'composer' | 'settings';
   /** Why the catalog is empty before any search. */
   emptyText?: string;
+  /** Listed first in the catalog; the trigger names it while it is chosen. */
+  auto?: StudioAutoChoice;
+  disabled?: boolean;
+  ariaLabel?: string;
+  /** The trigger's text while no listed model is chosen. */
+  placeholder?: string;
 }) {
   const composer = place === 'composer';
   const trigger = useRef<HTMLButtonElement>(null);
@@ -50,9 +61,10 @@ export function StudioModelSelect({
     const node = trigger.current;
     if (!node) return;
     const rect = node.getBoundingClientRect();
-    if (composer) {
+    if (place !== 'rail') {
       const width = preferredFlyoutWidth('model');
-      setBox(routeSheetBox(rect, ROUTE_MODEL_FLYOUT_MAX_HEIGHT, currentViewport(node), width, 'above', 'end'));
+      const placement = composer ? 'above' : 'below';
+      setBox(routeSheetBox(rect, ROUTE_MODEL_FLYOUT_MAX_HEIGHT, currentViewport(node), width, placement, 'end'));
       return;
     }
     const row = { left: rect.left, width: rect.width };
@@ -62,7 +74,7 @@ export function StudioModelSelect({
         row
       )
     );
-  }, [composer]);
+  }, [composer, place]);
   const close = useCallback(() => {
     setBox(null);
     setModelQuery('');
@@ -78,17 +90,17 @@ export function StudioModelSelect({
       else layout();
     });
 
-  // Escape steps out of an open brand first, then closes the catalog onto its row.
+  // Escape steps out of an open brand first, then closes the catalog onto its row. The key stops here either
+  // way, so a dialog holding the picker stays open.
   useMenuDismiss({
     open,
     close,
     trigger,
     panels: () => [panel.current, brandPanel.current],
     onEscape: (event) => {
-      if (!brandEscape.current?.()) return false;
       event.preventDefault();
       event.stopPropagation();
-      return true;
+      return Boolean(brandEscape.current?.());
     },
   });
   useMobileBack(open, close);
@@ -105,17 +117,18 @@ export function StudioModelSelect({
     if (open && !sheet) panel.current?.querySelector('input')?.focus({ preventScroll: true });
   }, [open, sheet]);
 
-  const label = current?.label || model || t('Select model');
+  const label = auto?.selected ? auto.label : current?.label || model || placeholder || t('Select model');
+  let rootClass = 'mx-select-root session-rail-select studio-rail-model';
+  if (composer) rootClass = 'studio-model-menu';
+  else if (place === 'settings') rootClass = 'mx-select-root extensions-select studio-settings-model';
   return (
-    <div
-      className={composer ? 'studio-model-menu' : 'mx-select-root session-rail-select studio-rail-model'}
-      data-trigger-style={composer ? undefined : 'default'}
-    >
+    <div className={rootClass} data-trigger-style={composer ? undefined : 'default'}>
       <button
         ref={trigger}
         type="button"
         className={composer ? 'studio-model-trigger' : 'mx-select-trigger'}
-        aria-label={t('Generation model')}
+        disabled={disabled}
+        aria-label={ariaLabel || t('Generation model')}
         aria-haspopup="menu"
         aria-expanded={open}
         onPointerDown={(event) => {
@@ -141,7 +154,9 @@ export function StudioModelSelect({
               <Sparkles size={14} aria-hidden="true" />
             </span>
             <span className="mx-select-value">{label}</span>
-            {current && <span className="studio-rail-value">{current.laneLabel}</span>}
+            {current && !current.unavailable && !auto?.selected && (
+              <span className="studio-rail-value">{current.laneLabel}</span>
+            )}
             <MxIcon name="chevron-down" size={16} />
           </>
         )}
@@ -163,6 +178,7 @@ export function StudioModelSelect({
               entries={entries}
               lane={lane}
               model={model}
+              auto={auto}
               emptyText={emptyText}
               modelQuery={modelQuery}
               setModelQuery={setModelQuery}
@@ -172,7 +188,6 @@ export function StudioModelSelect({
               trigger={trigger}
               brandPanel={brandPanel}
               brandEscape={brandEscape}
-              closing={false}
             />
           </div>,
           document.body

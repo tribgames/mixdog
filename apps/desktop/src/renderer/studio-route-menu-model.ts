@@ -1,6 +1,4 @@
 import { t } from './i18n';
-import { ROUTE_SHEET_ROW_HEIGHT } from './route-editor-logic';
-import { preferredFlyoutWidth, ROUTE_MODEL_FLYOUT_MAX_HEIGHT } from './route-editor-panes';
 
 export interface StudioModelEntry {
   lane: string;
@@ -19,6 +17,14 @@ export interface StudioModelEntry {
 export interface StudioModelBrand {
   name: string;
   items: StudioModelEntry[];
+}
+
+/** A first, model-less choice at the top of the catalog. */
+export interface StudioAutoChoice {
+  label: string;
+  description?: string;
+  selected: boolean;
+  onSelect(): void;
 }
 
 /** One lane option (aspect, resolution, …) surfaced as a sheet row. */
@@ -53,19 +59,6 @@ export function authTypeLabel(authType: unknown): string {
   if (authType === 'oauth') return t('Account');
   if (authType === 'acp') return t('Agent');
   return authType === 'api-key' ? t('API key') : '';
-}
-
-/** Height caps; a side flyout sizes to its content below them. */
-export function studioFlyoutSize(
-  id: string,
-  rows: StudioOptionRow[]
-): { maxHeight: number; width?: number; catalog?: boolean } {
-  if (id === 'model') {
-    return { maxHeight: ROUTE_MODEL_FLYOUT_MAX_HEIGHT, width: preferredFlyoutWidth('model'), catalog: true };
-  }
-  if (id === 'slider') return { maxHeight: 76 };
-  const count = rows.find((row) => row.id === id)?.options.length || 0;
-  return { maxHeight: Math.min(300, Math.max(44, count * ROUTE_SHEET_ROW_HEIGHT + 34)) };
 }
 
 /** The model list as shown for a search: entries grouped by lane in first-seen

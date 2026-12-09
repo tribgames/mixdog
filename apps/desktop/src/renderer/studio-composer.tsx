@@ -13,7 +13,7 @@ import {
 import { t } from './i18n';
 import { isMobileRemoteSurface, usePhoneSurfaceMarked } from './mobile-surface';
 import { isComposerNewlineChord } from './renderer-logic.mjs';
-import type { StudioModelEntry, StudioOptionRow, StudioSliderRow } from './StudioRouteMenu';
+import type { StudioModelEntry, StudioOptionRow, StudioSliderRow } from './studio-route-menu-model';
 import { StudioModelSelect } from './studio-model-select';
 import { StudioDurationChip, StudioPriceCheck, StudioPriceSlot } from './studio-composer-popovers';
 import { type StudioNotice, StudioNoticeLine } from './studio-composer-notice';

@@ -59,12 +59,17 @@ const LANES = [
   },
 ];
 
+const READS = ['listMediaLanes', 'getMediaPins', 'getProviderAccounts'];
+
 function fakeApi({ pins = { image: null, video: null }, accounts = {}, lanes = LANES } = {}) {
   const saved = [];
+  const writes = [];
   const state = { ...pins };
   return {
     saved,
+    writes,
     async invokeCapability({ capability, args }) {
+      if (!READS.includes(capability)) writes.push(capability);
       if (capability === 'listMediaLanes') return { value: lanes };
       if (capability === 'getMediaPins') return { value: { ...state } };
       if (capability === 'getProviderAccounts') return { value: { accounts: accounts[args[0]] ?? [] } };
@@ -106,11 +111,18 @@ async function mount(api) {
 }
 
 const click = (node) => act(async () => node.click());
-const trigger = (kind) => document.querySelector(`[data-media-kind="${kind}"] .model-trigger`);
-const sheetRow = (label) =>
-  [...document.querySelectorAll('.route-sheet-row')].find((row) => row.textContent.startsWith(label));
+const KIND_LABEL = { image: 'Image', video: 'Video', audio: 'Audio' };
+const trigger = (kind) => document.querySelector(`button[aria-label="${KIND_LABEL[kind]} · Default generator"]`);
+const accountSelect = (kind) => document.querySelector(`button[aria-label="${KIND_LABEL[kind]} · Account"]`);
 const optionRows = () => [...document.querySelectorAll('.model-option-row')];
 const name = (row) => row.querySelector('strong').textContent;
+const pressEscape = () =>
+  act(async () =>
+    (document.activeElement ?? document.body).dispatchEvent(
+      new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+    )
+  );
+const dialog = () => document.querySelector('[role="dialog"]');
 
 test('media is listed after Office, and its dialog offers an image and a video default on Auto', async () => {
   const host = document.createElement('main');
@@ -135,7 +147,7 @@ test('media is listed after Office, and its dialog offers an image and a video d
   host.remove();
 });
 
-test('the model sheet lists Auto first, groups by provider, and mutes a provider that is signed out', async () => {
+test('the button opens the catalog itself: Auto first, grouped by provider, a signed-out provider muted', async () => {
   const api = fakeApi();
   const view = await mount(api);
   try {
@@ -143,10 +155,13 @@ test('the model sheet lists Auto first, groups by provider, and mutes a provider
       ['image', 'video'].map((kind) => trigger(kind).textContent),
       ['Auto (last used)', 'Auto (last used)']
     );
+    assert.equal(accountSelect('image'), null, 'no account select while the generator is Auto');
     await click(trigger('image'));
-    assert.ok(sheetRow('Model'), 'model row');
-    assert.equal(sheetRow('Account'), undefined, 'no account row while the generator is Auto');
-    await click(sheetRow('Model'));
+    assert.equal(
+      document.activeElement,
+      document.querySelector('.model-catalog-panel .model-search input'),
+      'the catalog opens on its search'
+    );
     const rows = optionRows();
     assert.equal(name(rows[0]), 'Auto (last used)');
     assert.match(rows[0].textContent, /Uses the generator last used\./);
@@ -186,7 +201,6 @@ test('gateway image lanes group under their provider name and icon and can be pi
   const view = await mount(api);
   try {
     await click(trigger('image'));
-    await click(sheetRow('Model'));
     const groups = [...document.querySelectorAll('.model-group--provider h3')].map((heading) => [
       heading.querySelector('svg').getAttribute('data-provider-icon'),
       heading.textContent,
@@ -238,13 +252,9 @@ test('a slow gateway catalog lists as loading, re-polls until its models land, a
     laneCalls.push(request.args);
     return { value: [LANES[1], nanoState] };
   };
-  const pressEscape = () =>
-    act(async () => document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
   const imageRows = async () => {
     await click(trigger('image'));
-    await click(sheetRow('Model'));
     const rows = optionRows().map((row) => ({ name: name(row), text: row.textContent, disabled: row.disabled }));
-    await pressEscape();
     await pressEscape();
     return rows;
   };
@@ -307,21 +317,24 @@ test('a slow gateway catalog lists as loading, re-polls until its models land, a
   }
 });
 
-test('choosing a model persists the pin and Auto clears it', async () => {
+test('choosing a model writes only the Settings pin, shown as Studio shows it, and Auto clears it', async () => {
   const api = fakeApi();
   const view = await mount(api);
   try {
     await click(trigger('image'));
-    await click(sheetRow('Model'));
     await click(optionRows().find((row) => name(row) === 'GPT Image 2'));
     assert.deepEqual(api.saved, [{ kind: 'image', lane: 'openai-oauth', model: 'gpt-image-2', account: '' }]);
-    assert.equal(trigger('image').textContent, 'GPT Image 2');
+    assert.deepEqual(api.writes, ['setMediaPin'], 'the pin is the only thing written, never the last-used generator');
+    assert.equal(document.querySelector('.model-catalog-panel'), null, 'a pick closes the catalog');
+    assert.equal(trigger('image').textContent, 'GPT Image 2OpenAI Images', 'the model, then its provider');
     assert.equal(trigger('video').textContent, 'Auto (last used)', 'the other kind is untouched');
 
     await click(trigger('image'));
-    await click(sheetRow('Model'));
+    const checked = optionRows().filter((row) => row.getAttribute('aria-checked') === 'true');
+    assert.deepEqual(checked.map(name), ['GPT Image 2']);
     await click(optionRows()[0]);
     assert.deepEqual(api.saved.at(-1), { kind: 'image', lane: '', model: '', account: '' });
+    assert.deepEqual(api.writes, ['setMediaPin', 'setMediaPin']);
     assert.equal(trigger('image').textContent, 'Auto (last used)');
   } finally {
     await view.dispose();
@@ -345,9 +358,16 @@ test('Retry recovers a failed Media settings read without clearing saved default
     };
     const view = await mount(api);
     try {
-      assert.equal(trigger('image').disabled, true, failedRead);
-      assert.equal(trigger('video').disabled, true, failedRead);
-      assert.notEqual(trigger('image').textContent, 'Auto (last used)', failedRead);
+      if (failedRead === 'getMediaPins') {
+        assert.equal(trigger('image').disabled, true, 'an unknown default cannot be changed');
+        assert.equal(trigger('image').textContent, 'Unavailable');
+      } else {
+        assert.equal(trigger('image').disabled, false, 'the known default can be changed while the catalog is out');
+        assert.equal(trigger('image').textContent, 'gpt-image-2');
+        await click(trigger('image'));
+        assert.match(document.querySelector('.model-catalog-panel').textContent, /Couldn't load models/);
+        await pressEscape();
+      }
       const retry = [...document.querySelectorAll('[data-media-generation] button')].find(
         (button) => button.textContent === 'Retry'
       );
@@ -356,8 +376,8 @@ test('Retry recovers a failed Media settings read without clearing saved default
       await click(retry);
       assert.equal(trigger('image').disabled, false, failedRead);
       assert.equal(trigger('video').disabled, false, failedRead);
-      assert.match(trigger('image').textContent, /GPT Image 2\s*Work/);
-      assert.equal(trigger('video').textContent, 'Grok Imagine Video');
+      assert.equal(trigger('image').textContent, 'GPT Image 2OpenAI Images', failedRead);
+      assert.equal(trigger('video').textContent, 'Grok Imagine VideoGrok Imagine', failedRead);
       assert.deepEqual(api.saved, []);
     } finally {
       await view.dispose();
@@ -369,13 +389,13 @@ test('saved defaults load into the triggers', async () => {
   const api = fakeApi({ pins: { image: null, video: { kind: 'video', lane: 'grok-oauth', model: '', account: '' } } });
   const view = await mount(api);
   try {
-    assert.equal(trigger('video').textContent, 'Grok Imagine Video', 'an empty model shows the lane default');
+    assert.equal(trigger('video').textContent, 'Grok Imagine VideoGrok Imagine', 'an empty model shows the lane default');
   } finally {
     await view.dispose();
   }
 });
 
-test('the account row appears only for a provider with two or more accounts', async () => {
+test('a provider with two or more accounts adds an account select beside the button, which writes the pin', async () => {
   const two = [
     { id: 'acc-1', label: 'Personal' },
     { id: 'acc-2', label: 'Work' },
@@ -383,8 +403,7 @@ test('the account row appears only for a provider with two or more accounts', as
   const pinned = { kind: 'image', lane: 'openai-oauth', model: 'gpt-image-2', account: '' };
   const single = await mount(fakeApi({ pins: { image: pinned, video: null }, accounts: { 'openai-oauth': [two[0]] } }));
   try {
-    await click(trigger('image'));
-    assert.equal(sheetRow('Account'), undefined, 'one account → no account row');
+    assert.equal(accountSelect('image'), null, 'one account → no account select');
   } finally {
     await single.dispose();
   }
@@ -392,46 +411,111 @@ test('the account row appears only for a provider with two or more accounts', as
   const api = fakeApi({ pins: { image: pinned, video: null }, accounts: { 'openai-oauth': two } });
   const view = await mount(api);
   try {
-    await click(trigger('image'));
-    assert.match(sheetRow('Account').textContent, /Current account/);
-    await click(sheetRow('Account'));
-    const options = [...document.querySelectorAll('.route-sheet-option')].map((row) => row.textContent);
-    assert.deepEqual(options, ['Current account', 'Personal', 'Work']);
-    await click([...document.querySelectorAll('.route-sheet-option')][2]);
+    assert.equal(accountSelect('image').textContent, 'Current account');
+    assert.equal(accountSelect('video'), null, 'only the kind pinned to that provider offers it');
+    await click(accountSelect('image'));
+    const options = () => [...document.querySelectorAll('[role="option"]')];
+    assert.deepEqual(
+      options().map((row) => row.textContent),
+      ['Current account', 'Personal', 'Work']
+    );
+    await click(options()[2]);
     assert.deepEqual(api.saved.at(-1), { kind: 'image', lane: 'openai-oauth', model: 'gpt-image-2', account: 'acc-2' });
-    assert.match(trigger('image').textContent, /GPT Image 2\s*Work/);
+    assert.deepEqual(api.writes, ['setMediaPin']);
+    assert.equal(accountSelect('image').textContent, 'Work');
+    assert.equal(trigger('image').textContent, 'GPT Image 2OpenAI Images');
   } finally {
     await view.dispose();
   }
 });
 
-test('the model field sheet opens below its trigger with the right edges aligned; its flyout hangs from the row', async () => {
+test('a pinned account that no longer exists is shown as such, can be cleared, and is not carried to a new model', async () => {
+  const personal = { id: 'acc-1', label: 'Personal' };
+  const pinned = (account) => ({ kind: 'image', lane: 'openai-oauth', model: 'gpt-image-2', account });
+  const sole = await mount(fakeApi({ pins: { image: pinned('acc-1'), video: null }, accounts: { 'openai-oauth': [personal] } }));
+  try {
+    assert.equal(accountSelect('image'), null, 'a pin naming the sole account needs no select');
+  } finally {
+    await sole.dispose();
+  }
+
+  const api = fakeApi({ pins: { image: pinned('acc-gone'), video: null }, accounts: { 'openai-oauth': [personal] } });
+  const view = await mount(api);
+  try {
+    assert.equal(accountSelect('image').textContent, 'Account not found');
+    await click(trigger('image'));
+    await click(optionRows().find((row) => name(row) === 'GPT Image 2'));
+    assert.deepEqual(api.saved, [{ kind: 'image', lane: 'openai-oauth', model: 'gpt-image-2', account: '' }]);
+    assert.equal(accountSelect('image'), null, 'with the stale account dropped, the sole account needs no select');
+  } finally {
+    await view.dispose();
+  }
+
+  const clearing = fakeApi({ pins: { image: pinned('acc-gone'), video: null }, accounts: { 'openai-oauth': [personal] } });
+  const again = await mount(clearing);
+  try {
+    await click(accountSelect('image'));
+    const options = [...document.querySelectorAll('[role="option"]')];
+    assert.deepEqual(
+      options.map((row) => row.textContent),
+      ['Current account', 'Personal']
+    );
+    await click(options[0]);
+    assert.deepEqual(clearing.saved, [{ kind: 'image', lane: 'openai-oauth', model: 'gpt-image-2', account: '' }]);
+  } finally {
+    await again.dispose();
+  }
+});
+
+test('a lane-default pin on a signed-out or still-loading lane names the lane once', async () => {
+  const signedOut = await mount(
+    fakeApi({ pins: { image: { kind: 'image', lane: 'antigravity-oauth', model: '', account: '' }, video: null } })
+  );
+  try {
+    assert.equal(trigger('image').textContent, 'Google Antigravity');
+  } finally {
+    await signedOut.dispose();
+  }
+
+  const loadingLane = { ...LANES[1], kinds: [], image: null, catalogPending: true };
+  const loading = await mount(
+    fakeApi({
+      lanes: [LANES[0], loadingLane],
+      pins: { image: { kind: 'image', lane: 'openai-oauth', model: '', account: '' }, video: null },
+    })
+  );
+  try {
+    assert.equal(trigger('image').textContent, 'OpenAI Images');
+  } finally {
+    await loading.dispose();
+  }
+});
+
+test('Escape with the catalog open closes only the catalog, back on its button; the next Escape closes the dialog', async () => {
+  const view = await mount(fakeApi());
+  try {
+    await click(trigger('image'));
+    await pressEscape();
+    assert.equal(document.querySelector('.model-catalog-panel'), null, 'the catalog closes');
+    assert.ok(dialog(), 'the Media dialog stays open');
+    assert.equal(document.activeElement, trigger('image'), 'focus is back on the button');
+    await pressEscape();
+    assert.equal(dialog(), null, 'a second Escape closes the dialog');
+  } finally {
+    await view.dispose();
+  }
+});
+
+test('the catalog opens under its button, its right edge on the button’s', async () => {
   const view = await mount(fakeApi());
   try {
     const field = trigger('image');
     field.getBoundingClientRect = () => ({ left: 700, right: 860, top: 200, bottom: 232, width: 160, height: 32 });
     await click(field);
-    const sheet = document.querySelector('.route-sheet');
-    // One Model row (Auto): 36px + 4px padding on each side, 6px under the field.
-    assert.equal(sheet.dataset.placement, 'below');
-    assert.equal(sheet.style.top, '238px');
-    assert.equal(parseFloat(sheet.style.left) + parseFloat(sheet.style.width), 860);
-    const row = sheetRow('Model');
-    row.getBoundingClientRect = () => ({ left: 640, right: 856, top: 242, bottom: 278, width: 216, height: 36 });
-    // The flyout hangs from the row's settled (layout) top, not its transformed rectangle.
-    Object.defineProperties(row, {
-      offsetTop: { configurable: true, value: 242 },
-      offsetParent: { configurable: true, value: null },
-    });
-    await click(row);
-    const flyout = document.querySelector('.route-sheet-flyout');
-    // No room for a 280px column on the right of the sheet: it opens on the left.
-    assert.equal(flyout.dataset.placement, 'left');
-    assert.equal(parseFloat(flyout.style.left) + parseFloat(flyout.style.width), parseFloat(sheet.style.left) - 6);
-    assert.equal(flyout.style.top, '242px');
-    // Its height follows its content up to the model list cap.
-    assert.equal(flyout.style.height, '');
-    assert.equal(flyout.style.maxHeight, '360px');
+    const panel = document.querySelector('.model-catalog-panel');
+    assert.equal(panel.dataset.placement, 'below');
+    assert.ok(Number.parseFloat(panel.style.top) >= 232, 'below the button');
+    assert.equal(Number.parseFloat(panel.style.left) + Number.parseFloat(panel.style.width), 860);
   } finally {
     await view.dispose();
   }
@@ -620,7 +704,6 @@ test('an unavailable ACP lane names its actual cause instead of Sign-in required
   const view = await mount(api);
   try {
     await click(trigger('image'));
-    await click(sheetRow('Model'));
     const row = optionRows().find((entry) => name(entry) === 'Antigravity');
     assert.ok(row, 'Antigravity row is listed');
     assert.equal(row.disabled, true);

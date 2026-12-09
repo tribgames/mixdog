@@ -15,65 +15,17 @@ import {
 } from './route-editor-panes';
 import {
   authTypeLabel,
+  type StudioAutoChoice,
   type StudioLaneRow,
   type StudioModelBrand,
   type StudioModelEntry,
   type StudioModelLane,
-  type StudioOptionRow,
   type StudioSliderRow,
   studioLaneRows,
   studioModelLanes,
 } from './studio-route-menu-model';
 import { emptyStateHost } from './empty-state-host';
-import { type Submenu, type SubmenuItemProps, useSubmenu } from './submenu';
-
-/** One sheet row: its label and current value, opening its pane beside (or
- *  inside) the sheet as a submenu (useSubmenu). */
-export function StudioSheetRow({
-  id,
-  label,
-  value,
-  disabled = false,
-  rowButtons,
-  submenu,
-}: {
-  id: string;
-  label: string;
-  value: string;
-  disabled?: boolean;
-  rowButtons: RefObject<Record<string, HTMLButtonElement | null>>;
-  submenu: Submenu<string>;
-}) {
-  return (
-    <button
-      ref={(node) => {
-        rowButtons.current[id] = node;
-      }}
-      type="button"
-      className="route-sheet-row"
-      role="menuitem"
-      disabled={disabled}
-      {...submenu.trigger(id, disabled)}
-    >
-      <span className="route-sheet-label">{label}</span>
-      <span className="route-sheet-value">{value}</span>
-      <ChevronRight size={14} aria-hidden="true" />
-    </button>
-  );
-}
-
-/** A drilled pane replaced the sheet, so its first row walks back up one
- *  level; a flyout that opened beside the sheet keeps the plain title. */
-export function StudioPaneHeader({ drill, label, onBack }: { drill: boolean; label: string; onBack(): void }) {
-  return drill ? (
-    <button type="button" className="route-sheet-back" aria-label={t('Back')} onClick={onBack}>
-      <ChevronLeft size={14} aria-hidden="true" />
-      <span>{label}</span>
-    </button>
-  ) : (
-    <div className="route-sheet-flyout-title">{label}</div>
-  );
-}
+import { type SubmenuItemProps, useSubmenu } from './submenu';
 
 type RouteViewport = { left: number; top: number; width: number; height: number };
 
@@ -109,27 +61,25 @@ export function StudioModelPane({
   trigger,
   brandPanel,
   brandEscape,
-  closing,
   emptyText,
 }: {
   entries: StudioModelEntry[];
   lane: string;
   model: string;
-  auto?: { label: string; description?: string; selected: boolean; onSelect(): void };
+  auto?: StudioAutoChoice;
   /** Why the list is empty before any search: the models are loading, or no provider makes this kind. */
   emptyText?: string;
   modelQuery: string;
   setModelQuery(value: string): void;
   onSelect(entry: StudioModelEntry): void;
   closeAll(): void;
-  /** The catalog's flyout beside the sheet; null where the catalog took the sheet's place. */
+  /** The catalog's box; null where it shows as a phone sheet. */
   catalogBox: RoutePanelBox | null;
   /** The menu's trigger: the menu stays within its pane. */
   trigger: RefObject<HTMLElement | null>;
   brandPanel: RefObject<HTMLDivElement | null>;
   /** Set to this pane's Escape: steps out of an open brand, false where none is open. */
   brandEscape: RefObject<(() => boolean) | null>;
-  closing: boolean;
 }) {
   const modelSearch = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -163,7 +113,7 @@ export function StudioModelPane({
     closeBrand();
   };
   const submenu = useSubmenu<string>({
-    menuOpen: !closing,
+    menuOpen: true,
     openKey: brandBox ? opened : null,
     open: (key) => {
       setBrandBox(besideBox(key));
@@ -365,7 +315,7 @@ export function StudioModelPane({
                 </div>
               </section>
             ))}
-            {visibleLanes.length === 0 && !autoVisible && (
+            {visibleLanes.length === 0 && (!autoVisible || (!searching && Boolean(emptyText))) && (
               <p className="model-empty mx-empty-state" ref={emptyStateHost}>
                 {searching || !emptyText ? t('No matching models.') : emptyText}
               </p>
@@ -384,7 +334,7 @@ export function StudioModelPane({
             aria-label={openedAt.brand.name}
             style={routePanelStyle(brandBox)}
             data-placement={brandBox.placement}
-            data-state={closing ? 'closing' : 'open'}
+            data-state="open"
           >
             <div className="model-catalog-list">
               <div className="model-list">{brandModels(openedAt.brand)}</div>
@@ -394,29 +344,6 @@ export function StudioModelPane({
         )}
     </div>
   );
-}
-
-/** A lane option pane: one radio row per value; picking the current value is a no-op. */
-export function StudioOptionPane({ row }: { row: StudioOptionRow }) {
-  return row.options.map((option) => {
-    const selected = option.value === row.value;
-    return (
-      <button
-        type="button"
-        key={option.value}
-        className="route-sheet-option"
-        role="menuitemradio"
-        aria-checked={selected}
-        disabled={row.disabled}
-        onClick={() => {
-          if (!selected) row.onPick(option.value);
-        }}
-      >
-        <span>{option.label}</span>
-        {selected && <RouteSelectionCheck />}
-      </button>
-    );
-  });
 }
 
 /** The duration pane: a range input with its value in seconds. */

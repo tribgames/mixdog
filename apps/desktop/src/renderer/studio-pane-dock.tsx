@@ -1,6 +1,6 @@
 import type { RefObject } from 'react';
 
-import type { StudioModelEntry, StudioOptionRow, StudioSliderRow } from './StudioRouteMenu';
+import type { StudioModelEntry, StudioOptionRow, StudioSliderRow } from './studio-route-menu-model';
 import { t } from './i18n';
 import type { StudioSlotTarget } from './studio-attachments';
 import type { StudioBoard } from './studio-boards';

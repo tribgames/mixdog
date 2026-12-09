@@ -3,9 +3,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CapabilityIcon } from '../CapabilityIcon';
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
+import { OpenSelect } from '../OpenSelect';
 import { providerDisplayName } from '../provider-display';
 import { record } from '../record-utils';
-import { StudioRouteMenu, type StudioModelEntry, type StudioOptionRow } from '../StudioRouteMenu';
+import { studioNoProviderText } from '../studio-composer-notice';
+import { StudioModelSelect } from '../studio-model-select';
+import { studioModelEntries } from '../studio-pane-models';
 import {
   callCapability,
   laneCatalogStatus,
@@ -214,61 +217,36 @@ export function useMediaGeneration(api: StudioApi | undefined, active: boolean):
   return { lanes, pins, pinsReady, accounts, laneError, pinError, error, save, retry };
 }
 
-/** Every generator for the kind in catalog order; a provider that is not
- *  signed in is listed but cannot be chosen. */
-function modelEntries(lanes: MediaLane[], kind: MediaKind): StudioModelEntry[] {
-  return lanes.flatMap<StudioModelEntry>((lane) => {
-    const base = { lane: lane.id, laneLabel: providerDisplayName(lane.authProvider), authType: lane.authType };
-    if (!lane.authenticated) {
-      return lane.supportedKinds?.includes(kind)
-        ? [{ ...base, model: '', label: lane.label, unavailable: lane.unavailableReason || t('Sign-in required') }]
-        : [];
-    }
-    // Still loading or failed: listed with that state, never silently dropped.
-    const status = laneCatalogStatus(lane, kind);
-    if (status) return [{ ...base, model: '', label: lane.label, unavailable: status }];
-    return (lane[kind]?.models ?? []).map((model) => ({
-      ...base,
-      model: model.id,
-      label: model.label,
-      description: model.description,
-    }));
-  });
+/** Why the catalog is empty before any search, worded as Studio words it. */
+function catalogEmptyText(data: MediaGenerationData, kind: MediaKind): string {
+  if (data.lanes) return studioNoProviderText(kind);
+  return data.laneError ? t("Couldn't load models") : t('Loading models…');
 }
 
+/** The Studio's model picker, choosing the Settings pin; a provider with several accounts, or a pin naming an
+ *  account other than the sole one, adds an account select beside it. */
 function GeneratorRow({ kind, data }: { kind: MediaKind; data: MediaGenerationData }) {
   const lanes = data.lanes ?? [];
   const pin = data.pins[kind];
-  const entries = modelEntries(lanes, kind);
+  const entries = studioModelEntries(
+    lanes.filter((lane) => lane.authenticated && lane.kinds.includes(kind)),
+    kind,
+    lanes
+  );
   const pinnedLane = pin ? lanes.find((lane) => lane.id === pin.lane) : undefined;
   const pinnedModel = pin ? pin.model || pinnedLane?.[kind]?.defaultModel || '' : '';
-  const pinnedLabel = entries.find((entry) => entry.lane === pin?.lane && entry.model === pinnedModel)?.label;
-  const accounts =
-    (pinnedLane?.authenticated && pinnedLane.authType === 'oauth' && data.accounts[pinnedLane.authProvider]) || [];
-  const account = accounts.find((row) => row.id === pin?.account);
-  const accountLabel = account?.label ?? pin?.account ?? '';
-  const accountRow: StudioOptionRow[] =
-    pin && accounts.length >= 2
-      ? [
-          {
-            id: 'account',
-            label: t('Account'),
-            options: [
-              { value: '', label: t('Current account') },
-              ...accounts.map((row) => ({ value: row.id, label: row.label })),
-            ],
-            value: pin.account,
-            valueLabel: accountLabel || t('Current account'),
-            onPick: (value) => void data.save(kind, { ...pin, account: value }),
-          },
-        ]
-      : [];
+  // Undefined while the provider's accounts are unknown (not read, or not an account provider).
+  const knownAccounts =
+    pinnedLane?.authenticated && pinnedLane.authType === 'oauth' ? data.accounts[pinnedLane.authProvider] : undefined;
+  const accounts = knownAccounts ?? [];
+  const pinnedAccount = pin?.account ? accounts.find((row) => row.id === pin.account) : undefined;
+  const missingAccount = Boolean(pin?.account && knownAccounts && !pinnedAccount);
+  // A pin naming anything but the sole account keeps that account in view, where it can be changed or cleared.
+  const showAccounts = Boolean(pin && (accounts.length >= 2 || (pin.account && !(accounts.length === 1 && pinnedAccount))));
   const title = mediaKindLabel(kind);
-  const canPick = data.lanes !== null && data.pinsReady;
-  const autoLabel = t('Auto (last used)');
-  let triggerLabel = autoLabel;
-  if (pin) triggerLabel = pinnedLabel || pinnedModel || pinnedLane?.label || pin.lane;
-  else if (!data.pinsReady) triggerLabel = data.pinError ? t('Unavailable') : t('Loading…');
+  let placeholder: string | undefined;
+  if (pin) placeholder = pinnedLane?.label || pin.lane;
+  else if (!data.pinsReady) placeholder = data.pinError ? t('Unavailable') : t('Loading…');
   return (
     <ExtensionItemRow
       icon={<CapabilityIcon name={kind} size={16} />}
@@ -276,34 +254,50 @@ function GeneratorRow({ kind, data }: { kind: MediaKind; data: MediaGenerationDa
       description={t('Used when the chat does not name a generator.')}
       dataAttributes={{ 'data-media-kind': kind }}
       control={
-        <StudioRouteMenu
-          variant="field"
-          ariaLabel={`${title} · ${t('Default generator')}`}
-          entries={entries}
-          lane={pin?.lane ?? ''}
-          model={pinnedModel}
-          disabled={!canPick}
-          triggerLabel={triggerLabel}
-          suffix={accountLabel}
-          rows={accountRow}
-          auto={
-            canPick
-              ? {
-                  label: autoLabel,
-                  description: t('Uses the generator last used.'),
-                  selected: !pin,
-                  onSelect: () => void data.save(kind, null),
-                }
-              : undefined
-          }
-          onSelect={(entry) =>
-            void data.save(kind, {
-              lane: entry.lane,
-              model: entry.model,
-              account: entry.lane === pin?.lane ? pin.account : '',
-            })
-          }
-        />
+        <>
+          <StudioModelSelect
+            place="settings"
+            ariaLabel={`${title} · ${t('Default generator')}`}
+            entries={entries}
+            lane={pin?.lane ?? ''}
+            model={pinnedModel}
+            placeholder={placeholder}
+            emptyText={catalogEmptyText(data, kind)}
+            disabled={!data.pinsReady}
+            auto={
+              data.pinsReady
+                ? {
+                    label: t('Auto (last used)'),
+                    description: t('Uses the generator last used.'),
+                    selected: !pin,
+                    onSelect: () => void data.save(kind, null),
+                  }
+                : undefined
+            }
+            onSelect={(entry) =>
+              void data.save(kind, {
+                lane: entry.lane,
+                model: entry.model,
+                account: entry.lane === pin?.lane && !missingAccount ? pin.account : '',
+              })
+            }
+          />
+          {pin && showAccounts ? (
+            <OpenSelect
+              className="extensions-select"
+              ariaLabel={`${title} · ${t('Account')}`}
+              value={pin.account}
+              displayValue={
+                missingAccount ? t('Account not found') : pin.account && !pinnedAccount ? pin.account : undefined
+              }
+              options={[
+                { value: '', label: t('Current account') },
+                ...accounts.map((row) => ({ value: row.id, label: row.label })),
+              ]}
+              onChange={(value) => void data.save(kind, { ...pin, account: value })}
+            />
+          ) : null}
+        </>
       }
     />
   );

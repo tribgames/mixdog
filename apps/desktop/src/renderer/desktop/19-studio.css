@@ -2004,6 +2004,11 @@ html[data-mixdog-mobile-tabs] .studio-composer[data-layout="stacked"] textarea {
 .studio-rail .studio-rail-value[data-tone="danger"] {
   color: var(--mx-danger);
 }
+/* Settings' default generator (studio-model-select.tsx): the provider follows the model in muted ink. */
+.studio-settings-model .studio-rail-value {
+  flex: none;
+  color: var(--mx-text-muted);
+}
 /* A row's value is its pick mark: every value ends on the panel's right line. */
 .studio-rail .session-rail-select > .mx-select-trigger > .studio-rail-value + svg {
   display: none;
