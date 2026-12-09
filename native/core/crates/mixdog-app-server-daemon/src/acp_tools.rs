@@ -537,7 +537,22 @@ impl OutsideAgents for AgentTurns {
     }
 
     async fn run(&self, turn: OutsideTurn) -> RunOutcome {
-        let OutsideTurn { thread, turn, header, input, port, cancel, progress, transcript, calls, history, on_tool_result, prompt_permit, report } = turn;
+        let OutsideTurn {
+            thread,
+            turn,
+            header,
+            input,
+            port,
+            cancel,
+            progress,
+            transcript,
+            calls,
+            history,
+            on_tool_result,
+            prompt_permit,
+            compaction_guard,
+            report,
+        } = turn;
         let Some(preset) = self.preset_of(&header).cloned() else {
             return RunOutcome::Failed(TurnError { message: "The session's route names no agent.".to_owned(), data: Value::Null, provider_error: None });
         };
@@ -575,6 +590,7 @@ impl OutsideAgents for AgentTurns {
             send_now,
             output_produced: Some(output_produced),
             defer_final,
+            compaction_guard,
         };
         mixdog_acp::runs::drive(&self.agents, &preset, self.now_ms.clone(), begun).await
     }

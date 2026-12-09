@@ -14,6 +14,8 @@ use mixdog_agent::env::StopVerdict;
 use mixdog_agent::env::Tone;
 use mixdog_agent::handed::HandedCalls;
 use mixdog_agent::handed::HandedParts;
+use mixdog_agent::limits::CompactionGuard;
+use mixdog_agent::limits::STOP_CONTINUATION_LIMIT;
 use mixdog_agent::limits::TurnLimits;
 use mixdog_agent::message::Source;
 use mixdog_core_run::run_host::progress::RunProgress;
@@ -32,9 +34,6 @@ use super::super::reactions::ReactionScope;
 use super::super::reactions::ReactionTargets;
 use super::*;
 
-/// Maximum Stop-hook continuations within a single turn, matching `mixdog-agent/src/no_tool.rs`.
-const STOP_CONTINUATION_LIMIT: u32 = 8;
-
 fn final_reply_save_failed(err: &RunError) -> RunOutcome {
     let (cause, message) = match err {
         RunError::Closed => ("closed", "The turn's final reply could not be saved because the session closed."),
@@ -46,9 +45,6 @@ fn final_reply_save_failed(err: &RunError) -> RunOutcome {
     mixdog_core_session::session::failure_record::attach_failure_notice(&mut data, &payload);
     failed(message, data)
 }
-/// Matches `HEARTBEAT_MAX_TOOL_CALLS` and `HEARTBEAT_WRAP_UP_MS` in `run_host/settings.rs`.
-const HEARTBEAT_MAX_TOOL_CALLS: u64 = 8;
-const HEARTBEAT_WRAP_UP_MS: i64 = 60_000;
 
 /// Available skill names extracted from the session header's `<available_skills>` prompt block and optional
 /// `availableSkills` list, allowing `ExplicitSkillSelector` to resolve `$name` / `Skill: "name"` without extra seams.
@@ -136,24 +132,6 @@ impl ModelVision for OutsideSessionVision {
         }
         self.fallback.sees_images(provider, model)
     }
-}
-
-fn limits_from_header(header: &Header, now_ms: i64) -> Option<TurnLimits> {
-    let obj = header.get("turnLimits").and_then(Value::as_object);
-    let max_tool_calls = obj.and_then(|o| o.get("maxToolCalls")).or_else(|| header.get("maxToolCalls")).and_then(Value::as_u64).filter(|n| *n > 0);
-    let max_tool_rounds = obj.and_then(|o| o.get("maxToolRounds")).or_else(|| header.get("maxToolRounds")).and_then(Value::as_u64).filter(|n| *n > 0);
-    let wrap_up_at_ms = obj.and_then(|o| o.get("wrapUpAtMs")).or_else(|| header.get("wrapUpAtMs")).and_then(Value::as_i64);
-    if max_tool_calls.is_some() || max_tool_rounds.is_some() || wrap_up_at_ms.is_some() {
-        return Some(TurnLimits { max_tool_calls, wrap_up_at_ms, max_tool_rounds });
-    }
-    let is_heartbeat = header.get("heartbeat") == Some(&Value::Bool(true))
-        || header.get("isHeartbeat") == Some(&Value::Bool(true))
-        || header.get("routineKind").and_then(Value::as_str) == Some("heartbeat");
-    is_heartbeat.then_some(TurnLimits {
-        max_tool_calls: Some(HEARTBEAT_MAX_TOOL_CALLS),
-        wrap_up_at_ms: Some(now_ms + HEARTBEAT_WRAP_UP_MS),
-        max_tool_rounds: None,
-    })
 }
 
 fn append_text_to_input(input: &Value, extra: &str) -> Value {
@@ -451,6 +429,8 @@ pub struct OutsideTurn {
     pub on_tool_result: Option<Arc<ToldResult>>,
     /// Reserved terminal-steer permit handed directly to the outside agent's prompt writer.
     pub prompt_permit: Option<OutsidePromptPermit>,
+    /// Shared logical-turn compaction/rollover circuit breaker across outer continuation rounds.
+    pub compaction_guard: CompactionGuard,
     /// What the agent tells of its turn for the turn's end.
     pub report: Arc<OutsideReport>,
 }
@@ -1157,6 +1137,7 @@ struct PreparedOutside {
     preloaded_ids: std::collections::HashSet<ItemId>,
     turn_input: (ItemId, Value),
     compaction_failed: Arc<std::sync::atomic::AtomicBool>,
+    compaction_guard: CompactionGuard,
     initial_history: Option<History>,
     round_header: Header,
     current_input: Value,
@@ -1505,7 +1486,13 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
             initial_outgoing_input = append_text_to_input(&initial_outgoing_input, &extra);
         }
     }
-    let limits = limits.or_else(|| limits_from_header(&header, clock.now_ms()));
+    let limits = super::super::settings::resolve_turn_limits(
+        limits,
+        &header,
+        false,
+        super::super::compaction_world::is_agent_owner(&header),
+        clock.now_ms(),
+    );
     let fallback_vision: Arc<dyn ModelVision> = match vision {
         Some(inner) => Arc::new(BoundVision {
             inner,
@@ -1649,6 +1636,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
         preloaded_ids,
         turn_input,
         compaction_failed,
+        compaction_guard: CompactionGuard::default(),
         initial_history,
         round_header: header,
         current_input: initial_outgoing_input,
@@ -1777,6 +1765,7 @@ async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, 
         history,
         on_tool_result: state.on_tool_result.clone(),
         prompt_permit,
+        compaction_guard: state.compaction_guard.clone(),
         report: state.report.clone(),
     };
     if state.cancel.is_cancelled() || state.signal.is_aborted() {
@@ -1868,11 +1857,12 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                 return OutsideRoundStep::Finish(state, RunOutcome::Interrupted);
             }
             // 2. Turn-completion Todo and Goal reminder audit.
+            let compaction_exhausted = state.compaction_guard.is_exhausted();
             if !state.hidden_agent {
                 let completion = tokio::select! {
                     biased;
                     () = state.cancel.cancelled() => None,
-                    reminder = state.guards.completion_reminder(state.calls.turn_limit_noticed()) => reminder,
+                    reminder = state.guards.completion_reminder(state.calls.turn_limit_noticed() || compaction_exhausted) => reminder,
                 };
                 if let Some(reminder) = completion {
                     match flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
@@ -1910,7 +1900,7 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                     let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
                     return OutsideRoundStep::Finish(state, RunOutcome::Interrupted);
                 };
-                let continued = matches!(verdict, StopVerdict::Continue(_)) && state.stop_continuations < STOP_CONTINUATION_LIMIT;
+                let continued = !compaction_exhausted && matches!(verdict, StopVerdict::Continue(_)) && state.stop_continuations < STOP_CONTINUATION_LIMIT;
                 hooks.stop_settled(continued);
                 match verdict {
                     StopVerdict::Proceed => {}
@@ -1923,6 +1913,23 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                             }
                         }
                         let _ = state.port.coded_notice(message, Tone::Warn, notice).await;
+                    }
+                    StopVerdict::Continue(reason) if compaction_exhausted => {
+                        match flush_pending_final(&state.port, &state.end_port, &state.report, false).await {
+                            Ok(()) => {}
+                            Err(RunError::Cancelled) => return OutsideRoundStep::Finish(state, RunOutcome::Interrupted),
+                            Err(err) => {
+                                return OutsideRoundStep::Finish(state, final_reply_save_failed(&err));
+                            }
+                        }
+                        let _ = state
+                            .port
+                            .coded_notice(
+                                format!("A Stop hook blocked the stop of a turn that cannot go on; it is ignored: {reason}"),
+                                Tone::Warn,
+                                mixdog_agent::env::NoticePayload::new("stop-hook-cannot-continue").detail(reason),
+                            )
+                            .await;
                     }
                     StopVerdict::Continue(_) if state.stop_continuations >= STOP_CONTINUATION_LIMIT => {
                         match flush_pending_final(&state.port, &state.end_port, &state.report, false).await {

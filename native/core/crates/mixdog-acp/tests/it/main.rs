@@ -1125,6 +1125,7 @@ impl World {
             transcript: None,
             output_produced: None,
             mid_turn_compaction: None,
+            compaction_guard: mixdog_agent::limits::CompactionGuard::default(),
             defer_final: None,
             defer_cut_short_notice: false,
             tail_reminder: None,

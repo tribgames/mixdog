@@ -199,6 +199,8 @@ pub struct TurnContext {
     pub output_produced: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Live automatic compaction policy for mid-turn `usage_update` readings; `None` when mid-turn compaction is off.
     pub mid_turn_compaction: Option<MidTurnCompaction>,
+    /// Shared logical-turn compaction/rollover circuit breaker across segments and outer continuation rounds.
+    pub compaction_guard: mixdog_agent::limits::CompactionGuard,
     /// Slot for an outer turn loop that may continue after this round (steers, completion reminder, Stop hook):
     /// a normal completion hands its trailing assistant commit here instead of committing before the outer loop decides.
     pub defer_final: Option<Arc<std::sync::Mutex<Option<ItemCommit>>>>,
@@ -990,15 +992,20 @@ impl Reply<'_> {
                 .flatten();
             if let Some((trigger, after_rollover)) = auto_config {
                 let projected = context.used.saturating_add(self.pending_appended()).saturating_add(self.withheld_tokens());
-                if first_live && after_rollover && context.used >= trigger {
-                    self.mid_turn_disabled = true;
-                    if matches!(
-                        self.mid_turn_compact,
-                        Some(
-                            MidTurnCompact::Armed { .. } | MidTurnCompact::Observing { .. } | MidTurnCompact::Confirmed { .. } | MidTurnCompact::Trigger { .. }
-                        )
-                    ) {
-                        self.mid_turn_compact = None;
+                if first_live && after_rollover {
+                    if context.used >= trigger {
+                        self.context.compaction_guard.finish_rollover_check(false);
+                        self.mid_turn_disabled = true;
+                        if matches!(
+                            self.mid_turn_compact,
+                            Some(
+                                MidTurnCompact::Armed { .. } | MidTurnCompact::Observing { .. } | MidTurnCompact::Confirmed { .. } | MidTurnCompact::Trigger { .. }
+                            )
+                        ) {
+                            self.mid_turn_compact = None;
+                        }
+                    } else if context.used > 0 {
+                        self.context.compaction_guard.finish_rollover_check(true);
                     }
                 }
                 if is_live && !self.mid_turn_disabled && context.used >= trigger {
@@ -3860,6 +3867,7 @@ mod tests {
             transcript: None,
             output_produced: None,
             mid_turn_compaction: None,
+            compaction_guard: mixdog_agent::limits::CompactionGuard::default(),
             defer_final: None,
             defer_cut_short_notice: false,
             tail_reminder: None,
@@ -5118,6 +5126,89 @@ mod tests {
             reply.mid_turn_compact,
             Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.trigger == 256_000 && due.used == 256_300
         ));
+    }
+
+    #[tokio::test]
+    async fn first_live_usage_after_rollover_records_effectiveness_in_compaction_guard() {
+        let gated = gated_session().await;
+        let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+        let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ctx = test_context(CancellationToken::new());
+        ctx.mid_turn_compaction =
+            Some(MidTurnCompaction { trigger: Arc::new(Some), after_rollover: true, left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)) });
+        ctx.compaction_guard.record_cycle();
+        ctx.compaction_guard.begin_rollover_check();
+
+        let mut reply = Reply {
+            session: &gated.session,
+            surface: surface.clone(),
+            context: &ctx,
+            replying: false,
+            cwd: String::new(),
+            epoch: 0,
+            text: None,
+            blank: String::new(),
+            reasoning: None,
+            calls: HashMap::new(),
+            order: Vec::new(),
+            late: 0,
+            last_text: String::new(),
+            marked: None,
+            model_time: ModelTime::starting(0),
+            plans: 0,
+            handed: 0,
+            running: 0,
+            planning: 0,
+            launches: Vec::new(),
+            launched: launched.clone(),
+            stop: CancellationToken::new(),
+            release: CancellationToken::new(),
+            pictures: 0,
+            shown: HashSet::new(),
+            reports: HashSet::new(),
+            listed: None,
+            tools_digest: None,
+            said: String::new(),
+            differ: LineDiffer::new(),
+            seen_context: None,
+            window: Some(256_000),
+            occupancy: None,
+            step_usage: StepUsage::Idle,
+            appended: 0,
+            batch_inline_chars: 0,
+            mid_turn_compact: None,
+            saw_live_usage: false,
+            mid_turn_disabled: false,
+            withheld_tool_results: Vec::new(),
+            cost: None,
+            held: None,
+            draft: Draft::default(),
+            turn_end: CancellationToken::new(),
+        };
+
+        // First live usage still at/over the trigger means rollover freed no usable headroom.
+        reply.context_reported(&Value::Null, Some((1, ContextUse { used: 256_000, size: 256_000 })), true).await.expect("context_reported");
+        assert!(reply.mid_turn_disabled);
+        let snap = ctx.compaction_guard.snapshot();
+        assert_eq!(snap.cycles, 1);
+        assert_eq!(snap.consecutive_ineffective, 1);
+
+        // A same-session recovery segment (e.g. max_tokens/refusal) resets saw_live_usage without a new rollover:
+        // it must not double-count consecutive_ineffective for the same rollover.
+        reply.saw_live_usage = false;
+        reply.mid_turn_disabled = false;
+        reply.context_reported(&Value::Null, Some((2, ContextUse { used: 256_000, size: 256_000 })), true).await.expect("context_reported");
+        assert_eq!(ctx.compaction_guard.snapshot().consecutive_ineffective, 1);
+
+        // A subsequent fresh session whose first live usage drops below trigger clears the ineffective streak
+        // without resetting the non-resetting turn cycle count.
+        ctx.compaction_guard.begin_rollover_check();
+        reply.saw_live_usage = false;
+        reply.mid_turn_disabled = false;
+        reply.context_reported(&Value::Null, Some((3, ContextUse { used: 120_000, size: 256_000 })), true).await.expect("context_reported");
+        let snap = ctx.compaction_guard.snapshot();
+        assert_eq!(snap.cycles, 1);
+        assert_eq!(snap.consecutive_ineffective, 0);
     }
 
     #[tokio::test]
