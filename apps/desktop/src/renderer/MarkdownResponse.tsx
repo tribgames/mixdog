@@ -1,10 +1,11 @@
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { memo, useContext, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 
 import type { MarkdownAstRoot } from './markdown-ast';
 import { createBlockParking, MarkdownBlockParkingContext } from './markdown-block-parking';
 import { finishDocument, LiveMarkdownDocument, type MarkdownPage } from './markdown-document';
 import type { StreamFadeTimeline } from './markdown-stream-fade';
 import { containsMarkdownMath } from './markdown-math-detect';
+import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import {
   canSyncParseMarkdown,
   parseSettledMarkdownAstNow,
@@ -21,15 +22,7 @@ import { noteStreamCommit } from './transcript-stream-metrics';
 
 const EMPTY_AST: MarkdownAstRoot = { type: 'root', children: [] };
 
-/** Offscreen parse mode for mounted overscan rows:
- *  - `false`: visible row (uses sync parse budget and immediate `'high'` worker priority).
- *  - `'blocking'`: mounted above the viewport while entering (skips sync parse budget so
- *    visible rows keep it, then queues at `'high'` after one microtask so reveal-blocking
- *    work is never starved behind other panes while still running behind same-flush visible rows).
- *  - `true`: non-blocking offscreen row (cache-only sync read, `'normal'` worker priority). */
-export type MarkdownParseOffscreenMode = boolean | 'blocking';
-
-export const MarkdownParseOffscreenContext = createContext<MarkdownParseOffscreenMode>(false);
+export { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode };
 
 /** The parse of a finished reply's whole `text`, if it can be had now. One
  *  that `ended` here parses synchronously up to SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS

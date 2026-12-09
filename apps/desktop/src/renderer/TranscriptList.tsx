@@ -20,7 +20,7 @@ import {
   TranscriptFlowModel,
 } from './transcript-flow-virtualizer';
 import { dockInsetMatches, useDockInset } from './transcript-list-dock-inset';
-import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './MarkdownResponse';
+import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import { transcriptRowVariant, useTranscriptRowEstimates } from './transcript-list-estimates';
 import {
   ceilRowHeight,
