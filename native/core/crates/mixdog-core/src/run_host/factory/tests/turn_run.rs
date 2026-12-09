@@ -295,7 +295,7 @@ async fn a_turn_runs_from_the_factory_through_the_loop_and_a_tool_to_settle() {
             .records(&id)
             .into_iter()
             .filter_map(|(_, record)| match record {
-                Record::Item(item) => match item.body {
+                Record::Item(item) if item.model => match item.body {
                     Slot::Inline(body) => Some((body["role"].as_str().unwrap_or_default().to_owned(), body)),
                     _ => None,
                 },
@@ -427,7 +427,7 @@ async fn a_held_disk_holds_back_nothing_the_turn_shows() {
             .records(&id)
             .into_iter()
             .filter_map(|(_, record)| match record {
-                Record::Item(item) => match item.body {
+                Record::Item(item) if item.model => match item.body {
                     Slot::Inline(body) => Some(body["role"].as_str().unwrap_or_default().to_owned()),
                     _ => None,
                 },

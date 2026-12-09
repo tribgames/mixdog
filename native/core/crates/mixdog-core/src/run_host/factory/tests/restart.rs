@@ -629,17 +629,35 @@ async fn a_result_drafted_for_a_call_whose_provider_repeated_an_id_is_recovered_
     let handle = directory.handle(&id).expect("loaded");
     handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "go" } }), "op-1")).await.expect("turn/start");
     tokio::time::timeout(Duration::from_secs(30), blocked.notified()).await.expect("the second round's held call started within 30 s");
-    let drafted = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            let files = draft_files(data.path());
-            if files.contains("quick-2") {
-                break files;
+    // Wait for both round 2's calls and `quick-2`'s early result to reach the draft file before cutting writes: eager
+    // execution can land `quick-2` ahead of `RunEvent::ToolCalls`, and a crash before the calls land has no call to pair it with.
+    let round2_drafted = |files: &str| {
+        let mut has_calls = false;
+        let mut has_result = false;
+        for line in files.lines() {
+            let Ok(body) = serde_json::from_str::<Value>(line) else { continue };
+            if body
+                .get("calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| calls.iter().any(|c| c["name"] == "holder") && calls.iter().any(|c| c["name"] == "quick"))
+            {
+                has_calls = true;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            if body.get("results").and_then(Value::as_array).is_some_and(|results| results.iter().any(|r| r.to_string().contains("quick-2"))) {
+                has_result = true;
+            }
         }
-    })
-    .await
-    .expect("the second result reached the draft file within 30 s");
+        has_calls && has_result
+    };
+    let drafted = eventually_on_awaiting(
+        || format!("the second round's calls and result in the draft file: {}", draft_files(data.path())),
+        &[handle.stepped()],
+        || {
+            let files = draft_files(data.path());
+            round2_drafted(&files).then_some(files)
+        },
+    )
+    .await;
     assert!(drafted.contains("quick-1"), "the file was only appended to and holds the first result still: {drafted}");
     let second_request = format!("{:?}", lock(&first.requests)[1].messages);
     assert!(second_request.contains("[summary]") && !second_request.contains("quick-1"), "the first call left the model context: {second_request}");
