@@ -43,7 +43,6 @@ import {
   syncMarkdownParserLoad,
 } from './markdown-worker-client';
 import { CopyControl } from './transcript-primitives';
-import { announceStatus } from './status-announcer';
 import { REVEAL_JOIN_CHARS, useTranscriptTextReveal } from './use-transcript-text-reveal';
 import { type BackgroundWorkCounts, CompletionStatus, ModelSwitchDivider } from './transcript-status';
 import { ToolCard } from './transcript-tool-ui';
@@ -59,10 +58,9 @@ import { RoomAddressChip, RoomTranscriptRow } from './agent-room-transcript';
 import { HeldRequestCard } from './ApprovalCard';
 import { AgentTaskLine } from './agent-task-line';
 import { MessageReactions, messageReactionsOf } from './message-reactions';
-import { asRecord, copyTextToClipboard } from './text-format';
+import { asRecord } from './text-format';
 import { draftWithReplyQuotes, splitLeadingQuotes } from './reply-quotes';
-import { isUndoTarget, noHoverPointer, useMessageUndo } from './message-undo';
-import { RowOverflowMenu } from './RowOverflowMenu';
+import { isUndoTarget, useMessageUndo } from './message-undo';
 
 export { routineNoticeText };
 export { loadAttachmentThumbnail, ReturnedAttachments } from './transcript-attachments';
@@ -523,60 +521,15 @@ function userCopyText(
   return draftWithReplyQuotes(sent.quotes, [...parts, ...tweaksLines].join('\n'));
 }
 
-/** The actions under a user row, in its one foot line (.message-user-foot) before the steer line. Without hover
- *  (touch, the phone) a row with more than copy shows one visible ⋯ that holds them all. */
+/** The actions under a user row, in its one foot line (.message-user-foot) before the steer line: each its own
+ *  icon, with or without hover. */
 function UserMessageActions({ item, copyText }: { item?: TranscriptItem; copyText: string }) {
   const undo = useMessageUndo();
-  const bar = useRef<HTMLDivElement>(null);
-  const [copied, setCopied] = useState<'' | 'Copied' | 'Copy failed'>('');
-  useEffect(() => {
-    if (copied !== 'Copied') return undefined;
-    const timer = window.setTimeout(() => setCopied(''), 1_600);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
   const position = item && undo?.available && isUndoTarget(item) ? historyPositionOf(item) : undefined;
   if (!copyText && !position) return null;
   const openUndo = (anchor: HTMLElement | null) => {
     if (position) undo?.open({ position, text: copyText }, anchor);
   };
-  if (position && noHoverPointer()) {
-    const items = [
-      ...(copyText
-        ? [
-            {
-              id: 'copy',
-              label: t('Copy message'),
-              onSelect: () =>
-                void copyTextToClipboard(copyText).then(
-                  () => {
-                    setCopied('Copied');
-                    announceStatus(t('Copied'));
-                  },
-                  () => {
-                    setCopied('Copy failed');
-                    announceStatus(t('Copy failed'));
-                  }
-                ),
-            },
-          ]
-        : []),
-      {
-        id: 'undo',
-        label: t('Action: Undo'),
-        onSelect: () => openUndo(bar.current?.querySelector<HTMLElement>('.row-overflow-trigger') ?? null),
-      },
-    ];
-    return (
-      <div className="message-user-actions" data-touch="" data-undo-position={position} ref={bar}>
-        {copied && (
-          <span className="message-user-actions-feedback" aria-hidden="true">
-            {t(copied)}
-          </span>
-        )}
-        <RowOverflowMenu label={t('Message actions')} tooltip={t('Message actions')} items={items} />
-      </div>
-    );
-  }
   return (
     <div className="message-user-actions">
       {copyText && <CopyControl value={copyText} label="Copy message" className="message-actions" />}

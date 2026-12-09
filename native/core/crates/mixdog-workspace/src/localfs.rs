@@ -4637,6 +4637,14 @@ mod tests {
         };
         tokio::time::timeout(Duration::from_secs(60), all).await.expect("every search answered or given up within 60 s")
     }
+    /// The given-up threads once only those in their reads are counted. A search answered with its volume's refusal is
+    /// closed while its threads still end, so it is given up and counted until they are gone; one given up as it was
+    /// admitted reaches its read a moment after it is counted.
+    async fn stranded_in_their_reads(producers: &Producers, reads: &StuckReads) -> usize {
+        let settled = || producers.counts() == ProducerCounts { stalled: reads.in_read.load(Ordering::SeqCst), ..Default::default() };
+        assert!(eventually(settled).await, "each given-up thread is in its read: {} in read, {:?}", reads.in_read.load(Ordering::SeqCst), producers.counts());
+        producers.counts().stalled
+    }
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn ten_thousand_searches_queued_on_a_volume_whose_reads_never_return_strand_at_most_the_stated_bound() {
         const SEARCHES: usize = 10_000;
@@ -4655,9 +4663,7 @@ mod tests {
             .collect();
         assert_eq!(producers.counts(), ProducerCounts { live: AT_ONCE, waiting: SEARCHES - AT_ONCE, ..Default::default() }, "all queued");
         let refused = answer_or_give_up(streams).await;
-        let stranded = producers.counts().stalled;
-        assert_eq!(producers.counts(), ProducerCounts { stalled: stranded, ..Default::default() });
-        assert!(eventually(|| reads.in_read.load(Ordering::SeqCst) == stranded).await, "each given-up thread is in its read");
+        let stranded = stranded_in_their_reads(&producers, &reads).await;
         assert!((MAX_STUCK_PER_VOLUME..=MAX_STUCK_PER_VOLUME - 1 + AT_ONCE).contains(&stranded), "{stranded} stranded");
         assert!(stranded <= config.max_stranded_per_volume());
         assert_eq!(refused, SEARCHES - stranded);
@@ -4693,10 +4699,7 @@ mod tests {
         drop(running);
         let refused = answer_or_give_up(queued).await;
         until(&producers, "the nine given up", |c| c.live == 0).await;
-        let stranded = producers.counts().stalled;
-        assert_eq!(producers.counts(), ProducerCounts { stalled: stranded, ..Default::default() });
-        // A thread given up as it was admitted reaches its read a moment after it is counted.
-        assert!(eventually(|| reads.in_read.load(Ordering::SeqCst) == stranded).await, "each given-up thread is in its read");
+        let stranded = stranded_in_their_reads(&producers, &reads).await;
         assert!((AT_ONCE..=MAX_STUCK_PER_VOLUME - 1 + AT_ONCE).contains(&stranded), "{stranded} stranded");
         assert!(stranded <= config.max_stranded_per_volume());
         assert_eq!(refused, QUEUED - (stranded - AT_ONCE));

@@ -17,6 +17,7 @@ Questa versione aggiunge la revisione di Goal in chat, rende più stabile lo sco
 - Modificata la compattazione affinché tagli prima i risultati meno recenti di `read` e `grep` solo per le conversazioni che non rientrano nel contesto di alcun modello.
 - Modificata la sezione Impostazioni › Gestione modelli affinché mostri uno stato di caricamento o di errore invece di zero mentre vengono caricati gli elenchi dei modelli.
 - Regolati ricerca, esploratore, streaming e monitoraggio dello spazio di lavoro affinché utilizzino meno CPU e memoria.
+- Modificati gli schermi touch affinché mostrino Copia e Annulla sotto il tuo messaggio come icone separate invece di un menu ⋯.
 
 ### Correzioni di bug
 

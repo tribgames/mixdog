@@ -18,6 +18,7 @@ This release adds Goal revision in chat, steadies transcript scrolling, and fixe
 - Changed compaction to trim older `read` and `grep` results first only for conversations that fit no model's context.
 - Changed Settings › Model management to show a loading or failed status instead of zero while model lists load.
 - Adjusted search, the explorer, streaming, and workspace watching to use less CPU and memory.
+- Changed touch screens to show Copy and Undo under your message as separate icons instead of a ⋯ menu.
 
 ### Bug fixes
 

@@ -821,21 +821,6 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
     pointer-events: auto;
   }
 }
-/* Touch with more than copy: one ⋯ holds the row's actions, a 44px target
-   whose extra size hangs off negative margins so the line keeps its height. */
-.message.user .message-user-actions[data-touch] {
-  align-items: center;
-  gap: 4px;
-}
-.message.user .message-user-actions[data-touch] .row-overflow-trigger {
-  width: 44px;
-  height: 44px;
-  margin: -10px -10px -10px 0;
-}
-.message-user-actions-feedback {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-micro);
-}
 /* The line under a message sent while a turn runs (transcript-steer-status.tsx):
    one small text action until the model reads it, a muted ✓ once it has. The
    ✕ keeps its place, transparent, so showing it on hover moves nothing; it
@@ -917,7 +902,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
    whose clip would cut them off the tap targets: the row's clip reaches past
    them, and the row stands over the next one's top (above the live band's
    raised reasoning row too), so the whole target takes the tap. */
-.transcript-virtual-row:has(:is(.message-steer, .message-user-actions)[data-touch]),
+.transcript-virtual-row:has(.message-steer[data-touch]),
 html[data-mixdog-mobile-tabs] .transcript-virtual-row:has(.message-user-foot .message-actions) {
   overflow-clip-margin: 10px;
   z-index: 3;

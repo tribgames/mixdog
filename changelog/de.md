@@ -17,6 +17,7 @@ Diese Version fügt die Goal-Überarbeitung im Chat hinzu, stabilisiert das Scro
 - Die Komprimierung so geändert, dass ältere `read`- und `grep`-Ergebnisse nur noch dann zuerst gekürzt werden, wenn eine Unterhaltung in den Kontext keines Modells passt.
 - Einstellungen › Modellverwaltung so geändert, dass beim Laden von Modelllisten statt null ein Lade- oder Fehlerstatus angezeigt wird.
 - Suche, Explorer, Streaming und Workspace-Überwachung so angepasst, dass sie weniger CPU und Arbeitsspeicher verbrauchen.
+- Touchscreens so geändert, dass „Kopieren“ und „Rückgängig“ unter Ihrer Nachricht als separate Symbole statt eines ⋯-Menüs angezeigt werden.
 
 ### Fehlerbehebungen
 

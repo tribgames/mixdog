@@ -1910,20 +1910,16 @@ test('picker rows from the held transcript carry the history position the previe
   ]);
 });
 
-test('without hover the row shows one visible ⋯ holding copy and undo', async (t) => {
+test('without hover the row shows copy and undo each as its own button', async (t) => {
   pointer(true);
   const calls = host({ previewUndo: () => preview(), undoToPoint: () => ({}) });
   const { element } = await mount(t, { sessionId: 's-touch', item: prompt('m1') });
-  assert.equal(element.querySelector('button[aria-label="Undo"]'), null);
-  const more = element.querySelector('.message-user-actions .row-overflow-trigger');
-  assert.equal(more?.getAttribute('aria-label'), 'Message actions');
-  await click(more);
-  const items = [...document.querySelectorAll('[role="menu"] [role="menuitem"]')];
+  assert.equal(element.querySelector('.row-overflow-trigger'), null, 'no ⋯ stands in for them');
   assert.deepEqual(
-    items.map((entry) => entry.textContent.trim()),
+    [...element.querySelectorAll('.message-user-actions button')].map((button) => button.getAttribute('aria-label')),
     ['Copy message', 'Undo']
   );
-  await click(items[1]);
+  await click(element.querySelector('button[aria-label="Undo"]'));
   await settle();
   assert.deepEqual(calls.previews, [['s-touch', 'pos-m1']]);
   assert.ok(dialog());

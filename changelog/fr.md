@@ -18,6 +18,7 @@ Cette version ajoute la révision de Goal dans la discussion, stabilise le défi
 - Modification du compactage pour ne tronquer en premier les anciens résultats de `read` et `grep` que pour les conversations qui ne tiennent dans le contexte d'aucun modèle.
 - Modification de Réglages › Gestion des modèles pour afficher un état de chargement ou d'échec au lieu de zéro pendant le chargement des listes de modèles.
 - Ajustement de la recherche, de l'explorateur, du streaming et de la surveillance de l'espace de travail afin de consommer moins de CPU et de mémoire.
+- Modification des écrans tactiles pour afficher Copier et Annuler sous votre message sous forme d'icônes distinctes au lieu d'un menu ⋯.
 
 ### Corrections de bugs
 

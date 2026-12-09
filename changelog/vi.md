@@ -17,6 +17,7 @@ Bản phát hành này bổ sung tính năng chỉnh sửa Goal ngay trong cuộ
 - Thay đổi cơ chế nén để chỉ cắt bớt các kết quả `read` và `grep` cũ trước đối với những cuộc trò chuyện vượt quá ngữ cảnh của mọi mô hình.
 - Thay đổi Cài đặt › Quản lý mô hình để hiển thị trạng thái đang tải hoặc thất bại thay vì số 0 trong lúc tải danh sách mô hình.
 - Điều chỉnh tính năng tìm kiếm, trình khám phá, phát trực tuyến và theo dõi không gian làm việc để tiêu thụ ít CPU và bộ nhớ hơn.
+- Thay đổi màn hình cảm ứng để hiển thị Sao chép và Hoàn tác bên dưới tin nhắn của bạn dưới dạng các biểu tượng riêng biệt thay vì menu ⋯.
 
 ### Sửa lỗi
 

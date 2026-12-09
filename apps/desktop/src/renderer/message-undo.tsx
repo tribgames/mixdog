@@ -39,10 +39,8 @@ import { fileReasonText, MessageUndoDialog, notCoveredLines } from './MessageUnd
 import { publishReviewInvalidation, subscribeReviewInvalidation } from './review-invalidation';
 import { invokeTurnChanges, normalizeChangePath, REAPPLY_TURN_CHANGES_CAPABILITY } from './turn-changes-model';
 import { turnChangesRefusal } from './turn-changes-refusal';
-import { isPhoneSurfaceMarked } from './mobile-surface';
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
 import { SteerContext, type SteerContextValue } from './steer-actions';
-import { touchPrimaryPointer } from './surface-input-focus';
 import { isOutcomeUnknown } from '../shared/outcome-unknown';
 import { announceStatus } from './status-announcer';
 
@@ -134,15 +132,6 @@ export function isUndoTarget(item: TranscriptItem): boolean {
     !item.sender &&
     !item.routineTrigger &&
     Boolean(historyPositionOf(item))
-  );
-}
-
-/** No hover to reveal row actions: a touch-first device, the phone surface, or a pointer that cannot hover. */
-export function noHoverPointer(): boolean {
-  return (
-    touchPrimaryPointer() ||
-    isPhoneSurfaceMarked() ||
-    (typeof window.matchMedia === 'function' && window.matchMedia('(hover: none)').matches)
   );
 }
 

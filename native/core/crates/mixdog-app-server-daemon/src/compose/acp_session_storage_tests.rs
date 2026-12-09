@@ -392,7 +392,11 @@ fn storage_busy_at_the_start_is_reconciled_by_the_idle_sweep() {
         daemon.real.directory.create_with_id(open.clone(), header, json!({})).await.expect("create sess_open");
         sweep.reap_agent_storage().await;
         assert_agent_session_exists(&host_acp_data, id_unowned, true);
-        daemon.real.directory.release(&open).await;
+        // A release decides at once, and a thread still finishing its start stays loaded: asked until it has left.
+        while daemon.real.directory.handle(&open).is_some() {
+            daemon.real.directory.release(&open).await;
+            tokio::task::yield_now().await;
+        }
         daemon.real.directory.unload_settled(&open).await;
         sweep.reap_agent_storage().await;
         assert_agent_session_exists(&host_acp_data, id_unowned, false);

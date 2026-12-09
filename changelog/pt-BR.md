@@ -17,6 +17,7 @@ Esta versão adiciona a revisão de Goal no chat, estabiliza a rolagem da transc
 - Alterada a compactação para cortar primeiro os resultados mais antigos de `read` e `grep` apenas em conversas que não cabem no contexto de nenhum modelo.
 - Alterada a seção Configurações › Gerenciamento de modelos para mostrar um status de carregamento ou falha em vez de zero enquanto as listas de modelos carregam.
 - Ajustados a pesquisa, o explorador, o streaming e o monitoramento do espaço de trabalho para usar menos CPU e memória.
+- Alteradas as telas sensíveis ao toque para mostrar Copiar e Desfazer abaixo da sua mensagem como ícones separados em vez de um menu ⋯.
 
 ### Correções de bugs
 
