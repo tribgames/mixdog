@@ -53,6 +53,52 @@ fn init_repo(dir: &Path) {
     crate::golden_tests::copy_tree(&isolated_empty_repo_template().join("repo"), dir);
 }
 
+fn isolated_sub_origin_template(name: &str, content: &str) -> PathBuf {
+    crate::golden_tests::cached_template(name, "ready", |root| {
+        let sub_origin = root.join("sub-origin");
+        std::fs::create_dir_all(&sub_origin).unwrap();
+        init_repo(&sub_origin);
+        write_file(&sub_origin.join("sub.txt"), content);
+        git(&sub_origin, &["add", "."]);
+        git(&sub_origin, &["commit", "-m", "sub base"]);
+        std::fs::write(root.join("ready"), b"1").unwrap();
+    })
+}
+
+fn isolated_unchanged_submodule_repo_template() -> PathBuf {
+    let sub_origin = isolated_sub_origin_template("isolated-sub-origin-unchanged", "sub-base\n").join("sub-origin");
+    crate::golden_tests::cached_template("isolated-unchanged-submodule-repo", "ready", |root| {
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        write_file(&repo.join(".gitignore"), ".env.local\n*.log\n");
+        write_file(&repo.join(".worktreeinclude"), "copy .env.local\n");
+        write_file(&repo.join("tracked.txt"), "base\n");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "base"]);
+        git(&repo, &["-c", "protocol.file.allow=always", "submodule", "add", &sub_origin.to_string_lossy(), "sub"]);
+        git(&repo, &["commit", "-m", "add submodule"]);
+        std::fs::write(root.join("ready"), b"1").unwrap();
+    })
+}
+
+fn isolated_integrate_submodule_repo_template() -> PathBuf {
+    let sub_origin = isolated_sub_origin_template("isolated-sub-origin-integrate", "v1\n").join("sub-origin");
+    crate::golden_tests::cached_template("isolated-integrate-submodule-repo", "ready", |root| {
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        write_file(&repo.join("a.txt"), "a-base\n");
+        write_file(&repo.join("z.txt"), "z-base\n");
+        write_file(&repo.join(".gitattributes"), "z.txt filter=failwrite\n");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "base"]);
+        git(&repo, &["-c", "protocol.file.allow=always", "submodule", "add", &sub_origin.to_string_lossy(), "sub"]);
+        git(&repo, &["commit", "-m", "add submodule"]);
+        std::fs::write(root.join("ready"), b"1").unwrap();
+    })
+}
+
 fn make_engine(data_dir: &Path) -> Arc<IsolatedWorkers> {
     let tokens = mixdog_rt::testing::tokens();
     let processes = TestProcesses::shared();
@@ -412,24 +458,9 @@ async fn worktreeinclude_links_copies_and_dependency_setup() {
 #[tokio::test]
 async fn unchanged_check_preserves_copied_ignored_staged_and_submodule_edits() {
     let tmp = tempfile::tempdir().unwrap();
-    let sub_origin = tmp.path().join("sub-origin");
     let repo = tmp.path().join("repo");
     let data = tmp.path().join("data");
-    std::fs::create_dir_all(&sub_origin).unwrap();
-    init_repo(&sub_origin);
-    write_file(&sub_origin.join("sub.txt"), "sub-base\n");
-    git(&sub_origin, &["add", "."]);
-    git(&sub_origin, &["commit", "-m", "sub base"]);
-
-    std::fs::create_dir_all(&repo).unwrap();
-    init_repo(&repo);
-    write_file(&repo.join(".gitignore"), ".env.local\n*.log\n");
-    write_file(&repo.join(".worktreeinclude"), "copy .env.local\n");
-    write_file(&repo.join("tracked.txt"), "base\n");
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-m", "base"]);
-    git(&repo, &["-c", "protocol.file.allow=always", "submodule", "add", &sub_origin.to_string_lossy(), "sub"]);
-    git(&repo, &["commit", "-m", "add submodule"]);
+    crate::golden_tests::copy_tree(&isolated_unchanged_submodule_repo_template().join("repo"), &repo);
     write_file(&repo.join(".env.local"), "SECRET=1111\n");
 
     let iso = make_engine(&data);
@@ -1071,24 +1102,9 @@ async fn integrate_retains_copy_when_unrepresented_ignored_or_staged_work_remain
 #[tokio::test]
 async fn integrate_refuses_submodule_pointer_change_and_reports_mid_apply_failure() {
     let tmp = tempfile::tempdir().unwrap();
-    let sub_origin = tmp.path().join("sub-origin");
     let repo = tmp.path().join("repo");
     let data = tmp.path().join("data");
-    std::fs::create_dir_all(&sub_origin).unwrap();
-    init_repo(&sub_origin);
-    write_file(&sub_origin.join("sub.txt"), "v1\n");
-    git(&sub_origin, &["add", "."]);
-    git(&sub_origin, &["commit", "-m", "sub v1"]);
-
-    std::fs::create_dir_all(&repo).unwrap();
-    init_repo(&repo);
-    write_file(&repo.join("a.txt"), "a-base\n");
-    write_file(&repo.join("z.txt"), "z-base\n");
-    write_file(&repo.join(".gitattributes"), "z.txt filter=failwrite\n");
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-m", "base"]);
-    git(&repo, &["-c", "protocol.file.allow=always", "submodule", "add", &sub_origin.to_string_lossy(), "sub"]);
-    git(&repo, &["commit", "-m", "add submodule"]);
+    crate::golden_tests::copy_tree(&isolated_integrate_submodule_repo_template().join("repo"), &repo);
 
     let iso = make_engine(&data);
     let cancel = CancellationToken::new();
@@ -1188,6 +1204,12 @@ async fn copy_removal_failure_reports_copy_removed_false() {
     assert!(res.note.is_some(), "copy removal failure must include a note");
     assert_eq!(std::fs::read_to_string(repo.join("app.txt")).unwrap(), "v2\n");
     assert!(wt.exists(), "copy directory still exists on disk");
+    let worktrees_admin = repo.join(".git/worktrees");
+    if worktrees_admin.exists() {
+        for entry in std::fs::read_dir(&worktrees_admin).unwrap().flatten() {
+            assert!(!entry.path().join("locked").exists(), "admin entry {} must be unlocked after failed removal", entry.path().display());
+        }
+    }
 
     drop(hold_handle);
 }

@@ -421,15 +421,19 @@ impl Worktrees {
         self.with_registry(cancel, |r| Ok(r.read()?.into_values().collect())).await
     }
 
-    /// Repository facts of `project`: `WORKTREE_PROJECT_UNKNOWN` when the folder is gone,
-    /// `WORKTREE_UNSUPPORTED_REPO` for a non-repository, a bare one or one without a commit.
-    pub async fn inspect_repo(&self, project: &Path, cancel: &CancellationToken) -> Result<RepoFacts, ScmFailure> {
-        let project = &self.canonical_paths(vec![project.to_path_buf()], cancel).await?[0];
-        let project_text = path_text(project);
+    /// Opens and canonicalizes the checkout at `project` without spawning git subprocesses,
+    /// returning `(project_path, top_level, common_dir, repo)`.
+    pub(crate) async fn open_checkout_repo(
+        &self,
+        project: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<(PathBuf, PathBuf, PathBuf, crate::engine::Repo), ScmFailure> {
+        let project = self.canonical_paths(vec![project.to_path_buf()], cancel).await?.into_iter().next().expect("one path in, one out");
+        let project_text = path_text(&project);
         if !project.is_dir() {
             return Err(errors::project_unknown_text(project_text, "missing", "The project folder no longer exists."));
         }
-        let repo = match self.scm.open(project, cancel).await {
+        let repo = match self.scm.open(&project, cancel).await {
             Ok(repo) => repo,
             Err(ScmFailure::NotARepository) => return Err(errors::unsupported_repo_text(project_text, "The project folder is not a git repository.")),
             Err(other) => return Err(other),
@@ -437,19 +441,20 @@ impl Worktrees {
         let Ok(top_level) = repo.root().map(Path::to_path_buf) else {
             return Err(errors::unsupported_repo_text(project_text, "Bare repositories cannot host managed worktrees."));
         };
-        let head = self.scm.git.outcome(cancel, &top_level, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], &RunOptions::default()).await?;
-        if !head.success() {
-            return Err(errors::unsupported_repo_text(project_text, "The repository has no commits yet; commit once first."));
-        }
         let [top_level, common_dir]: [PathBuf; 2] =
             self.canonical_paths(vec![top_level, repo.identity.common_dir.clone()], cancel).await?.try_into().expect("two paths in, two out");
-        Ok(RepoFacts {
-            project_path: project.clone(),
-            current_branch: self.scm.checked_out_branch(cancel, &top_level).await?,
-            top_level,
-            common_dir,
-            head: head.stdout_text().trim().to_owned(),
-        })
+        Ok((project, top_level, common_dir, repo))
+    }
+
+    /// Repository facts of `project`: `WORKTREE_PROJECT_UNKNOWN` when the folder is gone,
+    /// `WORKTREE_UNSUPPORTED_REPO` for a non-repository, a bare one or one without a commit.
+    pub async fn inspect_repo(&self, project: &Path, cancel: &CancellationToken) -> Result<RepoFacts, ScmFailure> {
+        let (project, top_level, common_dir, _repo) = self.open_checkout_repo(project, cancel).await?;
+        let Some((head, _head_tree)) = self.scm.head_commit_and_tree(cancel, &top_level).await? else {
+            return Err(errors::unsupported_repo_text(path_text(&project), "The repository has no commits yet; commit once first."));
+        };
+        let current_branch = self.scm.checked_out_branch(cancel, &top_level).await?;
+        Ok(RepoFacts { project_path: project, current_branch, top_level, common_dir, head })
     }
 
     /// Node's `canonicalPath` for each path (git reports `C:/…`, short names and links; callers

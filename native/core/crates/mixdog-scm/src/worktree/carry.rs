@@ -66,16 +66,25 @@ pub struct StatusRow {
     pub untracked: bool,
     pub unmerged: bool,
     pub submodule: bool,
+    pub(crate) index_changed: bool,
+    pub(crate) worktree_changed: bool,
 }
 
-/// `git status --porcelain=v2 -z` rows: path, untracked, unmerged, submodule.
+/// `git status --porcelain=v2 -z` rows: path, untracked, unmerged, submodule, and index/worktree flags.
 pub fn parse_status_v2(raw: &str) -> Vec<StatusRow> {
     let mut rows = Vec::new();
     let mut fields = nul_records(raw);
     while let Some(field) = fields.next() {
         let kind = field.chars().next().unwrap_or(' ');
         if kind == '?' {
-            rows.push(StatusRow { path: field[2..].to_owned(), untracked: true, unmerged: false, submodule: false });
+            rows.push(StatusRow {
+                path: field[2..].to_owned(),
+                untracked: true,
+                unmerged: false,
+                submodule: false,
+                index_changed: false,
+                worktree_changed: true,
+            });
             continue;
         }
         // Leading fields before the path: 1 → 8, 2 → 9 (then the original path), u → 10.
@@ -86,11 +95,21 @@ pub fn parse_status_v2(raw: &str) -> Vec<StatusRow> {
             _ => continue,
         };
         let parts: Vec<&str> = field.split(' ').collect();
+        let (index_changed, worktree_changed) = if kind == 'u' {
+            (true, true)
+        } else {
+            let mut xy = parts.get(1).copied().unwrap_or("..").chars();
+            let x = xy.next().unwrap_or('.');
+            let y = xy.next().unwrap_or('.');
+            (x != '.', y != '.')
+        };
         rows.push(StatusRow {
             path: parts.iter().skip(lead).copied().collect::<Vec<_>>().join(" "),
             untracked: false,
             unmerged: kind == 'u',
             submodule: parts.get(2).is_some_and(|p| p.starts_with('S')),
+            index_changed,
+            worktree_changed,
         });
         if kind == '2' {
             fields.next();
@@ -108,6 +127,29 @@ pub struct Checkout {
     pub files: Vec<String>,
     pub untracked: Vec<String>,
     pub identity: Option<String>,
+}
+
+impl Checkout {
+    pub(crate) fn snapshot_status(&self) -> SnapshotStatus {
+        SnapshotStatus { index_changed: self.rows.iter().any(|r| r.index_changed), worktree_changed: self.rows.iter().any(|r| r.worktree_changed) }
+    }
+}
+
+/// Already-resolved HEAD commit, HEAD tree, and index path for a checkout, avoiding a duplicate
+/// `rev-parse` call inside [`Worktrees::checkout_snapshot_with_hints`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KnownHead<'a> {
+    pub(crate) head: &'a str,
+    pub(crate) head_tree: &'a str,
+    pub(crate) index_file: &'a Path,
+}
+
+/// Summary from a preceding `git status --porcelain=v2` (with no hidden index entries) telling
+/// [`Worktrees::checkout_snapshot_with_hints`] which half of the snapshot can be skipped as a no-op.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SnapshotStatus {
+    pub(crate) index_changed: bool,
+    pub(crate) worktree_changed: bool,
 }
 
 /// The state of one checkout as three trees.
@@ -137,23 +179,33 @@ fn preview(paths: &[String]) -> Option<Vec<String>> {
     Some(paths.iter().take(50).cloned().collect())
 }
 
-/// Flags of every entry of `git ls-files --debug -z`: `path NUL stat… flags: <hex> LF <next path>`.
-fn intent_to_add_paths(raw: &str) -> Vec<String> {
-    let mut found = Vec::new();
+/// Parses combined `git ls-files -v --debug -z` output (`<tag> <path> NUL stat… flags: <hex> LF <next>`):
+/// returns `(skip_worktree, assume_unchanged, intent_to_add)` paths from one git invocation.
+fn parse_ls_files_v_debug_z(raw: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let (mut skip_worktree, mut assume_unchanged, mut intent_to_add) = (Vec::new(), Vec::new(), Vec::new());
     let segments: Vec<&str> = raw.split('\0').collect();
-    let Some(first) = segments.first() else { return found };
-    let mut path = (*first).to_owned();
+    let Some(first) = segments.first() else {
+        return (skip_worktree, assume_unchanged, intent_to_add);
+    };
+    let mut tagged = *first;
     for segment in segments.iter().skip(1) {
+        let Some(tag) = tagged.chars().next() else { break };
+        let path = tagged.get(2..).unwrap_or("");
+        if tag == 'S' || tag == 's' {
+            skip_worktree.push(path.to_owned());
+        } else if tag.is_alphabetic() && tag != tag.to_ascii_uppercase() {
+            assume_unchanged.push(path.to_owned());
+        }
         let Some(at) = segment.find("flags: ") else { break };
         let after = &segment[at + "flags: ".len()..];
         let Some(newline) = after.find('\n') else { break };
         let flags = u64::from_str_radix(after[..newline].trim(), 16).unwrap_or(0);
         if flags & INTENT_TO_ADD_FLAG != 0 {
-            found.push(path.clone());
+            intent_to_add.push(path.to_owned());
         }
-        path = after[newline + 1..].to_owned();
+        tagged = &after[newline + 1..];
     }
-    found
+    (skip_worktree, assume_unchanged, intent_to_add)
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -170,12 +222,27 @@ mod tests {
         let paths: Vec<_> = rows.iter().map(|r| r.path.as_str()).collect();
         assert_eq!(paths, ["src/a b.txt", "new.txt", "conflict.txt", "sub", "new.bin"]);
         assert!(rows[2].unmerged && rows[3].submodule && rows[4].untracked);
+        assert!(!rows[0].index_changed && rows[0].worktree_changed);
+        assert!(rows[1].index_changed && !rows[1].worktree_changed);
+        assert!(!rows[4].index_changed && rows[4].worktree_changed);
     }
 
     #[test]
-    fn intent_to_add_is_read_from_the_index_entry_flags() {
-        let debug = "a.txt\0  ctime: 0:0\n  flags: 0\nb.txt\0  ctime: 0:0\n  flags: 20000000\n";
-        assert_eq!(intent_to_add_paths(debug), ["b.txt"]);
+    fn hidden_entries_and_intent_to_add_are_parsed_from_combined_ls_files() {
+        let combined = concat!(
+            "H a b.txt\0  ctime: 1700000000:1\n  mtime: 1700000000:1\n  dev: 0\tino: 0\n  uid: 0\tgid: 0\n  size: 5\tflags: 0\n",
+            "h assume.txt\0  ctime: 1700000000:2\n  mtime: 1700000000:2\n  dev: 0\tino: 0\n  uid: 0\tgid: 0\n  size: 3\tflags: 8000\n",
+            "s both.txt\0  ctime: 1700000000:3\n  mtime: 1700000000:3\n  dev: 0\tino: 0\n  uid: 0\tgid: 0\n  size: 3\tflags: 4000c000\n",
+            "M conf.txt\0  ctime: 0:0\n  mtime: 0:0\n  dev: 0\tino: 0\n  uid: 0\tgid: 0\n  size: 0\tflags: 1000\n",
+            "M conf.txt\0  ctime: 0:0\n  mtime: 0:0\n  dev: 0\tino: 0\n  uid: 0\tgid: 0\n  size: 0\tflags: 2000\n",
+            "M conf.txt\0  ctime: 0:0\n  mtime: 0:0\n  dev: 0\tino: 0\n  uid: 0\tgid: 0\n  size: 0\tflags: 3000\n",
+            "H line1\nline2.txt\0  ctime: 0:0\n  mtime: 0:0\n  dev: 0\tino: 0\n  uid: 0\tgid: 0\n  size: 0\tflags: 20004000\n",
+            "S skip.txt\0  ctime: 1700000000:4\n  mtime: 1700000000:4\n  dev: 0\tino: 0\n  uid: 0\tgid: 0\n  size: 4\tflags: 40004000\n",
+        );
+        let (skip, assume, ita) = parse_ls_files_v_debug_z(combined);
+        assert_eq!(skip, ["both.txt", "skip.txt"]);
+        assert_eq!(assume, ["assume.txt"]);
+        assert_eq!(ita, ["line1\nline2.txt"]);
     }
 }
 
@@ -238,21 +305,12 @@ impl Worktrees {
     /// would silently drop or leave them), intent-to-add entries, and sparse checkout.
     async fn hidden_index_entries(&self, top: &Path, cancel: &CancellationToken) -> Result<Hidden, ScmFailure> {
         let read = RunOptions::read();
-        let (listed, debug) =
-            tokio::try_join!(self.gtext(top, &["ls-files", "-v", "-z"], &read, cancel), self.gtext(top, &["ls-files", "--debug", "-z"], &read, cancel),)?;
-        let sparse = self.scm().git.outcome(cancel, top, &["config", "--type=bool", "--get", "core.sparseCheckout"], &read).await?;
-        let (mut skip_worktree, mut assume_unchanged) = (Vec::new(), Vec::new());
-        for entry in nul_records(&listed) {
-            let mut chars = entry.chars();
-            let Some(tag) = chars.next() else { continue };
-            let path = entry.get(2..).unwrap_or("").to_owned();
-            if tag == 'S' || tag == 's' {
-                skip_worktree.push(path);
-            } else if tag.is_alphabetic() && tag != tag.to_ascii_uppercase() {
-                assume_unchanged.push(path);
-            }
-        }
-        Ok(Hidden { skip_worktree, assume_unchanged, intent_to_add: intent_to_add_paths(&debug), sparse: sparse.stdout_text().trim() == "true" })
+        let (combined, sparse) = tokio::try_join!(
+            self.gtext(top, &["ls-files", "-v", "--debug", "-z"], &read, cancel),
+            self.scm().git.outcome(cancel, top, &["config", "--type=bool", "--get", "core.sparseCheckout"], &read),
+        )?;
+        let (skip_worktree, assume_unchanged, intent_to_add) = parse_ls_files_v_debug_z(&combined);
+        Ok(Hidden { skip_worktree, assume_unchanged, intent_to_add, sparse: sparse.stdout_text().trim() == "true" })
     }
 
     /// `WORKTREE_DIRTY` (with a `reason`) when the checkout's changes cannot be carried
@@ -379,51 +437,96 @@ impl Worktrees {
     /// index: the live index is copied once, and two duplicates of that capture (one stays as
     /// staged, one takes `add --all`) are what git works on side by side.
     pub(crate) async fn checkout_snapshot(&self, cwd: &Path, identity: Option<&str>, cancel: &CancellationToken) -> Result<Snap, ScmFailure> {
-        self.checkout_snapshot_without(cwd, identity, &[], cancel).await
+        self.checkout_snapshot_with_hints(cwd, identity, &[], None, None, cancel).await
     }
 
-    /// [`Self::checkout_snapshot`] with the entries at `links` kept out of the tree: a pattern
-    /// ending in `/` ignores a folder and not a symlink to it, so a link to an ignored folder
-    /// would be added as a file of the checkout.
-    pub(crate) async fn checkout_snapshot_without(
+    /// [`Self::checkout_snapshot`] with optional already-resolved HEAD/index metadata and status
+    /// flags from a preceding `status --porcelain=v2` (with no hidden index entries) so no-op
+    /// `rev-parse`, `write-tree`, and `add --all` processes are skipped.
+    pub(crate) async fn checkout_snapshot_with_hints(
         &self,
         cwd: &Path,
         identity: Option<&str>,
         links: &[&str],
+        known_head: Option<KnownHead<'_>>,
+        status: Option<SnapshotStatus>,
         cancel: &CancellationToken,
     ) -> Result<Snap, ScmFailure> {
-        let paths = self.gtext(cwd, &["rev-parse", "--path-format=absolute", "HEAD^{commit}", "--git-path", "index"], &RunOptions::default(), cancel).await?;
-        let mut lines = paths.lines().map(str::trim);
-        let head = lines.next().unwrap_or("").to_owned();
-        let index_file = PathBuf::from(lines.next().unwrap_or(""));
+        if let Some(st) = status
+            && !st.index_changed
+            && !st.worktree_changed
+        {
+            if let Some(kh) = known_head {
+                return Ok(Snap { head: kh.head.to_owned(), index: kh.head_tree.to_owned(), tree: kh.head_tree.to_owned() });
+            }
+            let rev = self.gtext(cwd, &["rev-parse", "HEAD^{commit}", "HEAD^{tree}"], &RunOptions::default(), cancel).await?;
+            let mut lines = rev.lines().map(str::trim);
+            let head = lines.next().unwrap_or("").to_owned();
+            let head_tree = lines.next().unwrap_or("").to_owned();
+            return Ok(Snap { head, index: head_tree.clone(), tree: head_tree });
+        }
+
+        let need_index_tree = status.is_none_or(|s| s.index_changed);
+        let need_worktree_tree = status.is_none_or(|s| s.worktree_changed);
+        let (head, head_tree, index_file) = if let Some(kh) = known_head {
+            (kh.head.to_owned(), kh.head_tree.to_owned(), kh.index_file.to_path_buf())
+        } else {
+            let paths = self
+                .gtext(cwd, &["rev-parse", "--path-format=absolute", "HEAD^{commit}", "HEAD^{tree}", "--git-path", "index"], &RunOptions::default(), cancel)
+                .await?;
+            let mut lines = paths.lines().map(str::trim);
+            let head = lines.next().unwrap_or("").to_owned();
+            let head_tree = lines.next().unwrap_or("").to_owned();
+            let index_file = PathBuf::from(lines.next().unwrap_or(""));
+            (head, head_tree, index_file)
+        };
         let base = format!("{}.{}", index_file.display(), temp_suffix());
         let (captured, staged, tree_index) =
             (PathBuf::from(format!("{base}-captured")), PathBuf::from(format!("{base}-staged")), PathBuf::from(format!("{base}-tree")));
         let built = async {
-            // The live index is read once; both working copies come from that capture.
+            // The live index is read once; working copies come from that capture.
             let (live, to) = (index_file.clone(), captured.clone());
             let copied = on_lane(self.scm().lane, cancel, move || if live.exists() { copy_index(&live, &to).map(|()| true) } else { Ok(false) }).await??;
             if !copied {
                 let options = RunOptions { index_file: Some(captured.clone()), ..RunOptions::default() };
                 self.gtext(cwd, &["read-tree", &head], &options, cancel).await?;
             }
-            let (from, a, b) = (captured.clone(), staged.clone(), tree_index.clone());
-            on_lane(self.scm().lane, cancel, move || copy_index(&from, &a).and_then(|()| copy_index(&from, &b))).await??;
             let exclude = identity.map(|path| format!(":(exclude,literal){path}"));
-            let tree_options = RunOptions { index_file: Some(tree_index.clone()), ..RunOptions::default() };
             let mut add = vec!["add", "--all", "--", "."];
             if let Some(exclude) = &exclude {
                 add.push(exclude);
             }
             let mut unlink = vec!["update-index", "--force-remove", "--"];
             unlink.extend(links);
-            let (index, tree) = tokio::try_join!(self.write_tree_with(cwd, &staged, cancel), async {
-                self.gtext(cwd, &add, &tree_options, cancel).await?;
-                if !links.is_empty() {
-                    self.gtext(cwd, &unlink, &tree_options, cancel).await?;
+
+            let (index, tree) = match (need_index_tree, need_worktree_tree) {
+                (true, true) => {
+                    let (from, a, b) = (captured.clone(), staged.clone(), tree_index.clone());
+                    on_lane(self.scm().lane, cancel, move || copy_index(&from, &a).and_then(|()| copy_index(&from, &b))).await??;
+                    let tree_options = RunOptions { index_file: Some(tree_index.clone()), ..RunOptions::default() };
+                    tokio::try_join!(self.write_tree_with(cwd, &staged, cancel), async {
+                        self.gtext(cwd, &add, &tree_options, cancel).await?;
+                        if !links.is_empty() {
+                            self.gtext(cwd, &unlink, &tree_options, cancel).await?;
+                        }
+                        self.write_tree_with(cwd, &tree_index, cancel).await
+                    })?
                 }
-                self.write_tree_with(cwd, &tree_index, cancel).await
-            })?;
+                (false, true) => {
+                    let tree_options = RunOptions { index_file: Some(captured.clone()), ..RunOptions::default() };
+                    self.gtext(cwd, &add, &tree_options, cancel).await?;
+                    if !links.is_empty() {
+                        self.gtext(cwd, &unlink, &tree_options, cancel).await?;
+                    }
+                    let tree = self.write_tree_with(cwd, &captured, cancel).await?;
+                    (head_tree, tree)
+                }
+                (true, false) => {
+                    let index = self.write_tree_with(cwd, &captured, cancel).await?;
+                    (index.clone(), index)
+                }
+                (false, false) => (head_tree.clone(), head_tree),
+            };
             Ok::<_, ScmFailure>(Snap { head: head.clone(), index, tree })
         }
         .await;
@@ -467,23 +570,33 @@ impl Worktrees {
     }
 
     /// Makes the checkout at `cwd` (index and files) exactly `snap`; HEAD stays.
-    pub(crate) async fn write_snapshot(&self, cwd: &Path, snap: &Snap, reset: bool, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+    /// When `reset` is false, `head_tree` (`HEAD^{tree}`) lets a no-op `read-tree -u -m` be skipped.
+    pub(crate) async fn write_snapshot(
+        &self,
+        cwd: &Path,
+        snap: &Snap,
+        head_tree: Option<&str>,
+        reset: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(), ScmFailure> {
         let plain = RunOptions::default();
         if reset {
             self.gtext(cwd, &["read-tree", "--reset", "-u", &snap.tree], &plain, cancel).await?;
-        } else {
+        } else if head_tree != Some(snap.tree.as_str()) {
             self.gtext(cwd, &["read-tree", "-u", "-m", &snap.head, &snap.tree], &plain, cancel).await?;
         }
         // The index now equals the working tree; moving it on to the staged state as a two-tree
         // switch (-i: files are already as wanted) keeps the stat data of every entry that
-        // does not change.
-        self.gtext(cwd, &["read-tree", "-m", "-i", &snap.tree, &snap.index], &plain, cancel).await?;
+        // does not change, and is a no-op when `snap.tree == snap.index`.
+        if snap.tree != snap.index {
+            self.gtext(cwd, &["read-tree", "-m", "-i", &snap.tree, &snap.index], &plain, cancel).await?;
+        }
         Ok(())
     }
 
     /// Restores `snap` into the project checkout; `None` once it snapshots exactly as `snap`.
     async fn restore_snapshot(&self, top: &Path, identity: Option<&str>, snap: &Snap, cancel: &CancellationToken) -> Option<String> {
-        let failure = self.write_snapshot(top, snap, true, cancel).await.err();
+        let failure = self.write_snapshot(top, snap, None, true, cancel).await.err();
         // A clear that failed before changing anything needs no restore at all.
         if self.checkout_snapshot(top, identity, cancel).await.ok().as_ref() == Some(snap) {
             return None;
@@ -542,7 +655,7 @@ impl Worktrees {
             return Ok((0, None));
         }
         let identity = checkout.identity.clone();
-        let snap = self.checkout_snapshot(top, identity.as_deref(), cancel).await?;
+        let snap = self.checkout_snapshot_with_hints(top, identity.as_deref(), &[], None, Some(checkout.snapshot_status()), cancel).await?;
         if snap.head != base_commit {
             let mut detail = refusal("head-moved", "The project folder moved to another commit while the worktree was created.");
             detail.head = Some(snap.head.clone());
@@ -553,7 +666,7 @@ impl Worktrees {
         let reference = self.keep_recovery_ref(top, &snap, label, cancel).await?;
         let mut touched = false;
         let moved: Result<(), String> = async {
-            self.write_snapshot(worktree_path, &snap, false, cancel).await.map_err(|e| e.to_string())?;
+            self.write_snapshot(worktree_path, &snap, None, false, cancel).await.map_err(|e| e.to_string())?;
             if self.checkout_snapshot(worktree_path, identity.as_deref(), cancel).await.map_err(|e| e.to_string())? != snap {
                 return Err("the worktree does not match the project folder after the changes were applied".into());
             }

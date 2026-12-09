@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::git::RunOptions;
 use crate::locks::path_key;
+use crate::worktree::carry::SnapshotStatus;
 use crate::worktree::include;
 
 use super::IntegrateResult;
@@ -44,26 +45,40 @@ fn fs_path_key(rel: &str) -> String {
 }
 
 impl IsolatedWorkers {
-    async fn destination_supports_file_mode(&self, dest_root: &Path, cancel: &CancellationToken) -> Result<bool, IsolationError> {
+    async fn destination_fs_config(&self, dest_root: &Path, cancel: &CancellationToken) -> Result<(bool, bool), IsolationError> {
+        let read = RunOptions::read();
         let out = self
             .worktrees
             .scm()
             .git
-            .outcome(cancel, dest_root, &["config", "--type=bool", "--get", "core.fileMode"], &RunOptions::read())
+            .outcome(cancel, dest_root, &["config", "--type=bool", "--null", "--get-regexp", r"^core\.(filemode|symlinks)$"], &read)
             .await
             .map_err(map_scm_error)?;
-        if out.success() { Ok(out.stdout_text().trim().eq_ignore_ascii_case("true")) } else { Ok(cfg!(unix)) }
-    }
-
-    async fn destination_symlinks_enabled(&self, dest_root: &Path, cancel: &CancellationToken) -> Result<bool, IsolationError> {
-        let out = self
-            .worktrees
-            .scm()
-            .git
-            .outcome(cancel, dest_root, &["config", "--type=bool", "--get", "core.symlinks"], &RunOptions::read())
-            .await
-            .map_err(map_scm_error)?;
-        if out.success() { Ok(out.stdout_text().trim().eq_ignore_ascii_case("true")) } else { Ok(cfg!(unix)) }
+        if out.success() {
+            let mut file_mode = cfg!(unix);
+            let mut symlinks = cfg!(unix);
+            for record in out.stdout_text().split('\0') {
+                if let Some((key, val)) = record.split_once('\n') {
+                    let enabled = val.trim().eq_ignore_ascii_case("true");
+                    if key.eq_ignore_ascii_case("core.filemode") {
+                        file_mode = enabled;
+                    } else if key.eq_ignore_ascii_case("core.symlinks") {
+                        symlinks = enabled;
+                    }
+                }
+            }
+            return Ok((file_mode, symlinks));
+        }
+        if out.code == Some(1) {
+            return Ok((cfg!(unix), cfg!(unix)));
+        }
+        let fm_out =
+            self.worktrees.scm().git.outcome(cancel, dest_root, &["config", "--type=bool", "--get", "core.fileMode"], &read).await.map_err(map_scm_error)?;
+        let sl_out =
+            self.worktrees.scm().git.outcome(cancel, dest_root, &["config", "--type=bool", "--get", "core.symlinks"], &read).await.map_err(map_scm_error)?;
+        let file_mode = if fm_out.success() { fm_out.stdout_text().trim().eq_ignore_ascii_case("true") } else { cfg!(unix) };
+        let symlinks = if sl_out.success() { sl_out.stdout_text().trim().eq_ignore_ascii_case("true") } else { cfg!(unix) };
+        Ok((file_mode, symlinks))
     }
 
     /// Checks and applies one worker's whole patch (`baseline_tree -> copy's current effective
@@ -145,17 +160,20 @@ impl IsolatedWorkers {
             guard = gate.lock.acquire() => guard.expect("destination gate semaphore is never closed"),
         };
 
-        if self.has_dirty_submodules_or_unmerged(&worktree_root, cancel).await? {
+        let status = self.inspect_worker_status(&worktree_root, cancel).await?;
+        if status.dirty_submodules_or_unmerged {
             return Err(IsolationError::new(
                 IsolationReason::DirtySubmodules,
                 format!("isolated worker copy at {} has dirty submodules or unmerged paths; resolve them before integrating", worker.worktree_root),
             ));
         }
 
-        self.check_copy_hidden_index_flags(&worktree_root, cancel).await?;
-
         let links: Vec<&str> = worker.include_links.iter().map(|link| link.rel.as_str()).collect();
-        let current = self.worktrees.checkout_snapshot_without(&worktree_root, None, &links, cancel).await.map_err(map_scm_error)?;
+        let any_link_tracked = self.check_copy_hidden_index_flags(&worktree_root, &links, cancel).await?;
+
+        let snap_status = SnapshotStatus { index_changed: status.index_changed, worktree_changed: status.worktree_changed || any_link_tracked };
+        let current =
+            self.worktrees.checkout_snapshot_with_hints(&worktree_root, None, &links, None, Some(snap_status), cancel).await.map_err(map_scm_error)?;
         let summary = self.diff_tree_summary(&worktree_root, &worker.baseline_tree, &current.tree, cancel).await?;
         let unrepresented = self.unrepresented_work(&worker, &current.index, &current.tree, cancel).await?;
 
@@ -175,8 +193,11 @@ impl IsolatedWorkers {
             ));
         }
 
-        let file_mode_supported = self.destination_supports_file_mode(&facts.top_level, cancel).await?;
-        if !summary.exec_mode_changes.is_empty() && !file_mode_supported {
+        let needs_file_mode = !summary.exec_mode_changes.is_empty();
+        let needs_symlinks = summary.ops.iter().any(|op| op.status == 'T' || op.old_mode == "120000" || op.new_mode == "120000");
+        let (file_mode_supported, symlinks_enabled) =
+            if needs_file_mode || needs_symlinks { self.destination_fs_config(&facts.top_level, cancel).await? } else { (cfg!(unix), cfg!(unix)) };
+        if needs_file_mode && !file_mode_supported {
             return Err(IsolationError::with_paths(
                 IsolationReason::UnsupportedModeChange,
                 format!(
@@ -192,8 +213,6 @@ impl IsolatedWorkers {
         if patch_bytes.is_empty() {
             return self.finalize_integrate(&worker, Vec::new(), Vec::new(), Vec::new(), &unrepresented).await;
         }
-
-        let symlinks_enabled = self.destination_symlinks_enabled(&facts.top_level, cancel).await?;
 
         // Collect both knowable destination filesystem collisions (e.g. non-empty directory where
         // patch adds a file, non-directory ancestor, missing/wrong-type target) and read-only

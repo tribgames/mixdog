@@ -67,12 +67,127 @@ pub fn parse_status_paths(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use tokio_util::sync::CancellationToken;
+
+    use crate::engine::Scm;
+    use crate::testing::TestProcesses;
+    use crate::worktree::manager::Worktrees;
+
     use super::*;
+
+    #[allow(clippy::disallowed_methods, reason = "git test fixture setup")]
+    fn git(cwd: &Path, args: &[&str]) -> String {
+        let out = crate::git_launch::std_command()
+            .current_dir(cwd)
+            .env("GIT_AUTHOR_NAME", "Mixdog Test")
+            .env("GIT_AUTHOR_EMAIL", "test@mixdog.local")
+            .env("GIT_COMMITTER_NAME", "Mixdog Test")
+            .env("GIT_COMMITTER_EMAIL", "test@mixdog.local")
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("git {args:?} failed to spawn: {e}"));
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn make_worktrees(data: &Path) -> Worktrees {
+        let scm = Scm::new(TestProcesses::shared(), mixdog_rt::testing::tokens().maintenance_io, data.to_path_buf());
+        Worktrees::new(scm, data.to_path_buf())
+    }
 
     #[test]
     fn status_paths_skip_a_renames_origin() {
         let paths = parse_status_paths(" M a.txt\0R  new.txt\0old.txt\0?? b.txt\0");
         assert_eq!(paths, ["a.txt", "new.txt", "b.txt"]);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "temp dir test fixture")]
+    async fn tag_collision_branch_name_matches_symbolic_ref_and_merges_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let data = tmp.path().join("data");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        // The merge under test commits through the product, which takes the identity from the repository.
+        git(&repo, &["config", "user.name", "Mixdog Test"]);
+        git(&repo, &["config", "user.email", "test@mixdog.local"]);
+        std::fs::write(repo.join("a.txt"), "base\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "base"]);
+        // Colliding tag with the same name as the checked-out branch makes `--short` yield `heads/main`.
+        git(&repo, &["tag", "main"]);
+        git(&repo, &["checkout", "-b", "feat"]);
+        std::fs::write(repo.join("b.txt"), "feat\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "feat"]);
+        git(&repo, &["checkout", "main"]);
+
+        let wt = make_worktrees(&data);
+        let cancel = CancellationToken::new();
+        assert_eq!(wt.scm().checked_out_branch(&cancel, &repo).await.unwrap().as_deref(), Some("heads/main"));
+        let facts = wt.inspect_repo(&repo, &cancel).await.unwrap();
+        assert_eq!(facts.current_branch.as_deref(), Some("heads/main"));
+
+        let merged = wt.scm().merge_branch_into_checkout(&cancel, &repo, "feat", Some("heads/main"), true, None).await.unwrap();
+        assert!(merged.merged);
+        assert_eq!(merged.target, "heads/main");
+        assert!(repo.join("b.txt").exists());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "temp dir test fixture")]
+    async fn branch_named_head_detached_remote_ref_and_unborn_match_symbolic_ref() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let data = tmp.path().join("data");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+
+        let wt = make_worktrees(&data);
+        let cancel = CancellationToken::new();
+        // Unborn / orphan branch: symbolic-ref returns the branch, head_commit_and_tree returns None.
+        assert_eq!(wt.scm().checked_out_branch(&cancel, &repo).await.unwrap().as_deref(), Some("main"));
+        assert_eq!(wt.scm().head_commit_and_tree(&cancel, &repo).await.unwrap(), None);
+
+        std::fs::write(repo.join("a.txt"), "c1\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "c1"]);
+        let c1 = git(&repo, &["rev-parse", "HEAD^{commit}"]).trim().to_owned();
+        let t1 = git(&repo, &["rev-parse", "HEAD^{tree}"]).trim().to_owned();
+
+        // Branch literally named `HEAD` (`refs/heads/HEAD`).
+        git(&repo, &["update-ref", "refs/heads/HEAD", &c1]);
+        git(&repo, &["symbolic-ref", "HEAD", "refs/heads/HEAD"]);
+        assert_eq!(wt.scm().checked_out_branch(&cancel, &repo).await.unwrap().as_deref(), Some("heads/HEAD"));
+        let facts = wt.inspect_repo(&repo, &cancel).await.unwrap();
+        assert_eq!(facts.current_branch.as_deref(), Some("heads/HEAD"));
+        assert_eq!(facts.head, c1);
+        assert_eq!(wt.scm().head_commit_and_tree(&cancel, &repo).await.unwrap(), Some((c1.clone(), t1)));
+
+        // Detached at a second commit while `refs/heads/HEAD` still points at `c1`.
+        git(&repo, &["checkout", "main"]);
+        std::fs::write(repo.join("a.txt"), "c2\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "c2"]);
+        let c2 = git(&repo, &["rev-parse", "HEAD^{commit}"]).trim().to_owned();
+        let t2 = git(&repo, &["rev-parse", "HEAD^{tree}"]).trim().to_owned();
+        git(&repo, &["checkout", "--detach", &c2]);
+        assert_eq!(wt.scm().checked_out_branch(&cancel, &repo).await.unwrap(), None);
+        let detached = wt.inspect_repo(&repo, &cancel).await.unwrap();
+        assert_eq!(detached.current_branch, None);
+        assert_eq!(detached.head, c2);
+        assert_eq!(wt.scm().head_commit_and_tree(&cancel, &repo).await.unwrap(), Some((c2.clone(), t2)));
+
+        // HEAD pointing directly to a remote ref.
+        git(&repo, &["update-ref", "refs/remotes/origin/main", &c2]);
+        git(&repo, &["symbolic-ref", "HEAD", "refs/remotes/origin/main"]);
+        assert_eq!(wt.scm().checked_out_branch(&cancel, &repo).await.unwrap().as_deref(), Some("origin/main"));
+        let remote = wt.inspect_repo(&repo, &cancel).await.unwrap();
+        assert_eq!(remote.current_branch.as_deref(), Some("origin/main"));
     }
 }
 
@@ -90,6 +205,23 @@ impl Scm {
         let output = self.outcome(cancel, cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await?;
         let name = output.stdout_text().lines().next().unwrap_or("").trim().to_owned();
         Ok((output.success() && !name.is_empty()).then_some(name))
+    }
+
+    /// Resolves `(HEAD^{commit}, HEAD^{tree})` in one `git rev-parse` process.
+    /// Returns `None` when HEAD is unborn (no commits yet).
+    pub(crate) async fn head_commit_and_tree(&self, cancel: &CancellationToken, cwd: &Path) -> Result<Option<(String, String)>, ScmFailure> {
+        let output = self.outcome(cancel, cwd, &["rev-parse", "--quiet", "HEAD^{commit}", "HEAD^{tree}", "--"]).await?;
+        if !output.success() {
+            return Ok(None);
+        }
+        let text = output.stdout_text();
+        let mut lines = text.lines().map(str::trim);
+        let head = lines.next().unwrap_or("");
+        let tree = lines.next().unwrap_or("");
+        if head.is_empty() || head == "--" || tree.is_empty() || tree == "--" {
+            return Ok(None);
+        }
+        Ok(Some((head.to_owned(), tree.to_owned())))
     }
 
     /// Changed and untracked paths of the folder, for the clean-target checks.
