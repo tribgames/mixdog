@@ -134,6 +134,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       version: ${{ steps.release-identity.outputs.version }}
+      own_runners: ${{ steps.own-runners.outputs.online }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -186,6 +187,22 @@ jobs:
       # carry the release version too.
       - name: Verify the desktop and core versions match the release
         run: node scripts/check-release-version.mjs
+
+      # Lists the project's own runners once for the release so desktop-darwin-arm64-prepare
+      # routes to mixdog-m4-gate while it is on and mixdogd-build.yml skips its own runners probe job.
+      - name: Check which project runners are online
+        id: own-runners
+        env:
+          RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        run: |
+          online=""
+          if [ -n "$RUNNER_STATUS_TOKEN" ]; then
+            online=$(curl -fsS --max-time 20 -H "Authorization: Bearer $RUNNER_STATUS_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" \
+              | jq -r '[.runners[] | select(.status == "online") | .name] | join(",")') || online=""
+          fi
+          echo "own machines online: ${online:-none}"
+          echo "online=,$online," >> "$GITHUB_OUTPUT"
 
   validate:
     name: validate-release-source
@@ -253,7 +270,8 @@ jobs:
   # checkout keeps no credential a push could use.
   push-release-refs:
     name: push-verified-release-refs
-    needs: [identity, coverage-gate, prepared-runtime-join]
+    # `validate` is the check that the native assets a stamped manifest names are the released ones: the refs move only after it.
+    needs: [identity, coverage-gate, prepared-runtime-join, validate]
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
@@ -478,6 +496,7 @@ jobs:
       contents: read
     with:
       ref: ${{ inputs.ref }}
+      online_runners: ${{ needs.identity.outputs.own_runners }}
     secrets:
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_ID }}
       MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET }}
@@ -714,7 +733,7 @@ jobs:
     with:
       phase: prepare
       ref: ${{ inputs.ref }}
-      runner: macos-15
+      runner: ${{ contains(needs.identity.outputs.own_runners, ',mixdog-m4-gate,') && 'mixdog-m4-gate' || 'macos-15' }}
       platform: darwin
       arch: arm64
 

@@ -250,8 +250,14 @@ priority = 50
   assert.match(fromFixture.filter, /package\(worker\)/);
   assert.doesNotMatch(fromFixture.filter, /package\(svc-b\)/);
   assert.doesNotMatch(fromFixture.filter, /package\(fast-tail\)/);
+  assert.match(fromFixture.groupFilter, /package\(svc-a\)/);
+  assert.match(fromFixture.groupFilter, /package\(worker\)/);
+  assert.doesNotMatch(fromFixture.groupFilter, /package\(ws\)/);
+  assert.match(fromFixture.exclusiveFilter, /package\(ws\)/);
+  assert.doesNotMatch(fromFixture.exclusiveFilter, /package\(svc-a\)/);
+  assert.doesNotMatch(fromFixture.exclusiveFilter, /package\(worker\)/);
 
-  // Live config: every override declaring test-group or threads-required != 1 lands in the serial set; others stay parallel.
+  // Live config: every override declaring test-group or threads-required != 1 is partitioned into groupFilter vs exclusiveFilter.
   const parsedLive = parseToml(NEXTEST_TOML);
   const liveExpected = [
     ...(parsedLive.profile?.default?.overrides ?? []),
@@ -267,20 +273,29 @@ priority = 50
     const normalized = ov.filter.replace(/\r?\n\s*/g, ' ').trim();
     assert.ok(
       fromLive.overrides.some((entry) => entry.filter === normalized),
-      `live override (${ov['test-group'] ?? ov['threads-required']}) must land in the serial set`
+      `live override (${ov['test-group'] ?? ov['threads-required']}) must land in the scoped set`
     );
     assert.ok(fromLive.filter.includes(normalized));
+    if (ov['threads-required'] !== undefined && ov['threads-required'] !== 1) {
+      assert.ok(fromLive.exclusiveFilter?.includes(normalized));
+    } else {
+      assert.ok(fromLive.groupFilter?.includes(normalized));
+    }
   }
 
-  // A filterless process-scoped override fails safe by keeping everything serial.
+  // A filterless process-scoped override fails safe by keeping everything exclusive.
   const filterless = extractProcessScopedOverrides(
     '[profile.default]\n[[profile.default.overrides]]\nthreads-required = "num-test-threads"\n',
     'default'
   );
   assert.equal(filterless.filter, 'all()');
+  assert.equal(filterless.exclusiveFilter, 'all()');
+  assert.equal(filterless.groupFilter, null);
 
   const none = extractProcessScopedOverrides('[profile.ci]\nretries = 0\n', 'ci');
   assert.equal(none.filter, null);
+  assert.equal(none.groupFilter, null);
+  assert.equal(none.exclusiveFilter, null);
 });
 
 test('rewriteConfigJunitPath updates the target profile junit path, preserves report-skipped and overrides, and refuses a missing junit section', () => {
@@ -320,16 +335,27 @@ test('planPartitionThreads and buildParallelPlan cap total threads to machine co
     plan.parallelPasses.map((pass) => pass.partition),
     ['slice:1/4', 'slice:2/4', 'slice:3/4', 'slice:4/4']
   );
-  const junitPaths = new Set([...plan.parallelPasses.map((p) => p.junitPath), plan.serialPass.junitPath]);
-  assert.equal(junitPaths.size, 5);
+  const junitPaths = new Set([
+    ...plan.parallelPasses.map((p) => p.junitPath),
+    plan.groupPass.junitPath,
+    plan.serialPass.junitPath,
+  ]);
+  assert.equal(junitPaths.size, 6);
   assert.ok(plan.parallelPasses.every((p) => p.extra.includes('--no-tests=pass')));
+  assert.ok(plan.groupPass.extra.includes('--no-tests=pass'));
+  assert.equal(plan.groupPass.partition, null);
+  assert.equal(plan.groupPass.label, 'groups');
   assert.ok(plan.serialPass.extra.includes('--no-tests=pass'));
   assert.equal(plan.serialPass.partition, null);
+  assert.equal(plan.serialPass.label, 'serial');
 
   const parallelFilter = plan.parallelPasses[0].scope[plan.parallelPasses[0].scope.indexOf('-E') + 1];
+  const groupFilter = plan.groupPass.scope[plan.groupPass.scope.indexOf('-E') + 1];
   const serialFilter = plan.serialPass.scope[plan.serialPass.scope.indexOf('-E') + 1];
   assert.match(parallelFilter, /^\(all\(\)\) & not \(/);
+  assert.match(groupFilter, /^\(all\(\)\) & \(.*\) & not \(/);
   assert.match(serialFilter, /^\(all\(\)\) & \(/);
+  assert.doesNotMatch(serialFilter, /office-engine|pg-cluster|docx_export_roundtrip/);
 
   assert.throws(
     () =>
@@ -419,10 +445,12 @@ const opt = (flag) => {
   return i >= 0 ? args[i + 1] : null;
 };
 const cfgPath = opt('--config-file');
-const partition = opt('--partition') ?? 'serial';
 const cfgText = readFileSync(cfgPath, 'utf8');
 const junitMatch = /^path\\s*=\\s*"([^"]+)"/m.exec(cfgText.slice(cfgText.indexOf('[profile.ci.junit]')));
-const junitFile = join(process.env.FAKE_JUNIT_DIR, junitMatch[1]);
+const junitName = junitMatch[1];
+const passId = junitName.replace(/^junit\\./, '').replace(/\\.xml$/, '');
+const partition = opt('--partition') ?? passId;
+const junitFile = join(process.env.FAKE_JUNIT_DIR, junitName);
 const mode = process.env.FAKE_MODE ?? 'ok';
 
 const finish = () => {
@@ -546,44 +574,48 @@ test('runParallelPlan runs 4 partitions concurrently, deduplicates ignored cases
       ...extraOpts,
     });
 
-    // 1. Event-driven concurrency barrier (no timed waits) + serial-after-parallel + temp JUnit cleanup.
-    const activeParallel = new Set();
-    let peakParallel = 0;
-    let completedParallel = 0;
-    let serialSawActiveParallel = -1;
-    let serialSawCompletedParallel = -1;
+    // 1. Event-driven concurrency barrier (no timed waits): 4 partitions + groups pass overlap in wave 1,
+    // followed exclusively by the serial pass (threads-required != 1) + temp JUnit cleanup.
+    const activeWave1 = new Set();
+    let peakWave1 = 0;
+    let completedWave1 = 0;
+    let serialSawActiveWave1 = -1;
+    let serialSawCompletedWave1 = -1;
     let releaseScheduled = false;
     const barrierSpawn = (_cmd, args, opts) => {
       const child = spawn(process.execPath, [fakeScript, ...args], { ...opts, stdio: ['pipe', 'pipe', 'pipe'] });
-      const isParallel = args.includes('--partition');
-      if (isParallel) {
-        activeParallel.add(child);
-        peakParallel = Math.max(peakParallel, activeParallel.size);
+      const cfgIndex = args.indexOf('--config-file');
+      const cfgText = cfgIndex >= 0 ? readFileSync(args[cfgIndex + 1], 'utf8') : '';
+      const isSerial = /path\s*=\s*"junit\.serial\.xml"/.test(cfgText);
+      if (!isSerial) {
+        activeWave1.add(child);
+        peakWave1 = Math.max(peakWave1, activeWave1.size);
         child.on('close', () => {
-          activeParallel.delete(child);
-          completedParallel += 1;
+          activeWave1.delete(child);
+          completedWave1 += 1;
         });
         if (!releaseScheduled) {
           releaseScheduled = true;
           setImmediate(() => {
             releaseScheduled = false;
-            for (const c of activeParallel) c.stdin.end();
+            for (const c of activeWave1) c.stdin.end();
           });
         }
       } else {
-        serialSawActiveParallel = activeParallel.size;
-        serialSawCompletedParallel = completedParallel;
+        serialSawActiveWave1 = activeWave1.size;
+        serialSawCompletedWave1 = completedWave1;
         child.stdin.end();
       }
       return child;
     };
     const okRun = await runParallelPlan(baseOpts('concurrency', {}, { spawnImpl: barrierSpawn }));
     assert.equal(okRun.status, 0);
-    assert.equal(peakParallel, 4, 'all 4 parallel partitions ran concurrently');
-    assert.equal(serialSawActiveParallel, 0, 'no parallel partition was still active when serial started');
-    assert.equal(serialSawCompletedParallel, 4, 'all 4 parallel partitions finished before serial started');
-    assert.equal(parseJunit(readFileSync(junitPath, 'utf8')).length, 5);
+    assert.equal(peakWave1, 5, 'all 4 parallel partitions and the test-group pass ran concurrently');
+    assert.equal(serialSawActiveWave1, 0, 'no wave-1 pass was still active when exclusive serial started');
+    assert.equal(serialSawCompletedWave1, 5, 'all 4 partitions and groups finished before exclusive serial started');
+    assert.equal(parseJunit(readFileSync(junitPath, 'utf8')).length, 6);
     assert.equal(existsSync(join(dirname(junitPath), 'junit.part-1.xml')), false, 'temp part junit cleaned up');
+    assert.equal(existsSync(join(dirname(junitPath), 'junit.groups.xml')), false, 'temp groups junit cleaned up');
     assert.equal(existsSync(join(dirname(junitPath), 'junit.serial.xml')), false, 'temp serial junit cleaned up');
 
     // 2. P1 regression: every pass reports the same #[ignore]d case -> exit 0, merged JUnit & receipt hold 1 ignored record.
@@ -591,7 +623,7 @@ test('runParallelPlan runs 4 partitions concurrently, deduplicates ignored cases
     assert.equal(ignoredRun.status, 0);
     const ignoredXml = readFileSync(junitPath, 'utf8');
     const ignoredCases = parseJunit(ignoredXml);
-    assert.equal(ignoredCases.length, 6);
+    assert.equal(ignoredCases.length, 7);
     assert.deepEqual(
       ignoredCases.filter((c) => c.name === 'ignored_helper').map((c) => c.status),
       ['ignored']
@@ -605,7 +637,7 @@ test('runParallelPlan runs 4 partitions concurrently, deduplicates ignored cases
       'receipt holds exactly one ignored record'
     );
 
-    // 3. Ignored in 4 passes and executed in 1 pass resolves to the single executed record.
+    // 3. Ignored in 5 passes and executed in 1 pass resolves to the single executed record.
     const resolvedRun = await runParallelPlan(baseOpts('ignored-and-run'));
     assert.equal(resolvedRun.status, 0);
     const resolvedCases = parseJunit(readFileSync(junitPath, 'utf8'));
@@ -625,9 +657,10 @@ test('runParallelPlan runs 4 partitions concurrently, deduplicates ignored cases
     assert.match(stderr2, /\[part 4\/4\] failure output from partition 4/);
     assert.match(stderr2, /FAILED \(part 2\/4\): pkg p2_fail/);
     assert.match(stderr2, /FAILED \(part 4\/4\): pkg p4_fail/);
+    assert.match(stdout2, /\[groups\] ok output from groups/);
     assert.match(stdout2, /\[serial\] ok output from serial/);
     const failedMerged = parseJunit(readFileSync(junitPath, 'utf8'));
-    assert.equal(failedMerged.length, 5);
+    assert.equal(failedMerged.length, 6);
     assert.deepEqual(
       failedMerged.filter((c) => c.status === 'fail').map((c) => c.name),
       ['p2_fail', 'p4_fail']

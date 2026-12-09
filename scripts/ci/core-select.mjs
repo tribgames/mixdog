@@ -344,7 +344,9 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
   const build = {};
   for (const { maxLegs, testsPerLeg = TESTS_PER_LEG, buildRunner, testRunner, daemonRunner, ...system } of SYSTEMS) {
     const on = scope !== 'none' && systems.includes(system.os);
-    const buildOwn = Boolean(buildRunner) && ownMachines.includes(buildRunner);
+    // On release calls, keep `mixdog-pc-linux` free for `mixdogd-build.yml`'s x86_64 Linux shipping build.
+    const buildReserved = release && buildRunner === 'mixdog-pc-linux';
+    const buildOwn = Boolean(buildRunner) && !buildReserved && ownMachines.includes(buildRunner);
     // One build of the selection per system, on one runner.
     const runner = buildOwn ? buildRunner : system.runner;
     build[system.os] = on ? [{ os: system.os, runner }] : [];
@@ -354,7 +356,9 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
     // compile wave and stall its big compiles.
     const linuxSharesPcWithWindows =
       system.os === 'linux' && systems.includes('windows') && ownMachines.includes('mixdog-pc');
-    const testOwn = Boolean(testRunner) && ownMachines.includes(testRunner) && !linuxSharesPcWithWindows;
+    const testReserved = release && testRunner === 'mixdog-pc-linux';
+    const testOwn =
+      Boolean(testRunner) && !testReserved && ownMachines.includes(testRunner) && !linuxSharesPcWithWindows;
     let legs = 0;
     if (on && maxLegs) legs = testOwn ? 1 : Math.min(maxLegs, Math.max(1, Math.ceil(tests / testsPerLeg)));
     test[system.os] = Array.from({ length: legs }, (_, index) => ({
@@ -365,13 +369,14 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
     }));
   }
   // When core-build-<os> already takes the project's own machine, keep mixdogd-<os> on the hosted runner so the two jobs run
-  // in parallel instead of queueing behind each other on the one machine. On release calls, keep `mixdog-pc2` free for
-  // `mixdogd-build.yml`'s Windows shipping build by running `mixdogd-windows` on `windows-2022`.
+  // in parallel instead of queueing behind each other on the one machine. On release calls, keep `mixdog-pc2` and
+  // `mixdog-pc-linux` free for `mixdogd-build.yml`'s Windows and Linux x64 shipping builds.
   const daemonMatrixFor = (os, wanted) => {
     if (!wanted) return [];
     const system = SYSTEMS.find((entry) => entry.os === os);
     const archiveOnOwn = build[os].some((entry) => entry.runner === system.daemonRunner);
-    const reservedForRelease = release && system.daemonRunner === 'mixdog-pc2';
+    const reservedForRelease =
+      release && (system.daemonRunner === 'mixdog-pc2' || system.daemonRunner === 'mixdog-pc-linux');
     return [
       {
         os: system.os,
@@ -538,6 +543,7 @@ export function selectCore({
   all = false,
   shipped = false,
   release = false,
+  gate = '',
   ownMachines = [],
   mixdogdDev = false,
   mixdogdWindows = false,
@@ -581,7 +587,9 @@ export function selectCore({
   const systems = all ? SYSTEMS.map((system) => system.os) : ['linux'];
   const pgMacos = all ? pgProfiles : [];
   const entry = selected.some((crate) => crate.name === 'mixdog-entry');
-  const isRelease = release || shipped;
+  // Only release.yml (`gate: release`) runs `mixdogd-build.yml` beside the gate; other workflow_call callers
+  // (`refresh-runtime-manifest.yml` -> `runtime-refresh`, `tidy-engines-mirror.yml` -> `mirror`) never build mixdogd.
+  const reserveForMixdogd = (release || shipped) && (!gate || gate === 'release');
   const { mixdogd, mixdogdLinuxMatrix, mixdogdWindowsMatrix, test, build } = jobMatrices({
     scope,
     tests,
@@ -590,13 +598,14 @@ export function selectCore({
     mixdogdWindows,
     systems,
     ownMachines,
-    release: isRelease,
+    release: reserveForMixdogd,
   });
   // During a release call, `mixdog-pc-linux2` builds the arm64 Linux shipping binaries in `mixdogd-build.yml`, while
   // `core-real (linux)` only polls for and smokes the x86_64 release artifact without compiling; keep it on `ubuntu-22.04`.
   const real = (shipped ? SYSTEMS.map((system) => system.os) : systems).map((os) => {
     const { ownRunner, ...system } = REAL[os];
-    const useOwn = Boolean(ownRunner) && ownMachines.includes(ownRunner) && !(isRelease && ownRunner === 'mixdog-pc-linux2');
+    const useOwn =
+      Boolean(ownRunner) && ownMachines.includes(ownRunner) && !(reserveForMixdogd && ownRunner === 'mixdog-pc-linux2');
     return { os, ...system, runner: useOwn ? ownRunner : system.runner };
   });
   // Clippy and the plain stable compile on the systems the archive is built for (the full gate's three, Linux otherwise).
@@ -612,7 +621,7 @@ export function selectCore({
           runner:
             os === 'macos' && ownMachines.includes(OWN_MACS.macos_side)
               ? OWN_MACS.macos_side
-              : os === 'windows' && !isRelease && ownMachines.includes('mixdog-pc2')
+              : os === 'windows' && !reserveForMixdogd && ownMachines.includes('mixdog-pc2')
                 ? 'mixdog-pc2'
                 : runner,
         }));
@@ -648,6 +657,8 @@ export function selectCore({
     mixdogd_matrix_windows: JSON.stringify({ include: mixdogdWindowsMatrix }),
     test_matrix_linux: JSON.stringify({ include: test.linux }),
     test_matrix_macos: JSON.stringify({ include: test.macos }),
+    // The Macs keep their gate jobs on a release call too: hosted macOS arm64 capacity is what a release must not
+    // depend on. `mixdogd-build.yml`'s macOS legs are queued before these jobs (release.yml skips its runners probe).
     ...Object.fromEntries(
       Object.entries(OWN_MACS).map(([output, runner]) => [output, ownMachines.includes(runner) ? runner : 'macos-15'])
     ),
@@ -671,6 +682,7 @@ function parseArgs(argv) {
     if (arg === '--all') out.all = true;
     else if (arg === '--shipped') out.shipped = true;
     else if (arg === '--release') out.release = true;
+    else if (arg === '--gate') out.gate = argv[++i];
     else if (arg === '--own-machines') out.ownMachines = argv[++i].split(',').filter(Boolean);
     else if (arg === '--changed') out.changed = argv[++i];
     else if (arg === '--mixdogd-dev') out.mixdogdDev = argv[++i] === 'true';
@@ -692,6 +704,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     all: args.all,
     shipped: args.shipped,
     release: args.release,
+    gate: args.gate ?? process.env.GATE_NAME ?? '',
     ownMachines: args.ownMachines,
     mixdogdDev: args.mixdogdDev,
     mixdogdWindows: args.mixdogdWindows,

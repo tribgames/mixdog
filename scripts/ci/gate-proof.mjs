@@ -8,8 +8,10 @@
 // otherwise the full gate, as a call without a base does. Nothing here fails the call: an answer of "no" is the full gate.
 //
 //   1. The release commit descends from the base and differs from it by the stamp alone: only the files the deploy commits, and
-//      in them only version lines and changelog headings. A deploy that also published a native asset rewrites that asset's
-//      manifest, which the core compiles in and tests: that is a change of source, and the full gate.
+//      in them only version lines, dated changelog headings, and (when `incremental-graph` just published `graph-vX.Y.Z` from
+//      the already-gated `native/mixdog-graph` source) the version/url/sha256 pointer lines in `graph-manifest.json`. Runtime
+//      manifests (`runtime-manifest.json`, `voice-runtime-manifest.json`) swap live runtime binaries tested by `core-pg` / voice
+//      lanes and remain rejected so they still run the full gate.
 //   2. A push's or a manual run of this workflow for exactly the base ended in success with the reconciliation step of `complete` passed. That
 //      step runs in a full gate alone (a pull request's run and the run of a generated release commit skip it), and passes
 //      only when every declared leg left its evidence for that commit.
@@ -40,10 +42,16 @@ const VERSIONED = new Set([
   'native/mixdog-graph/Cargo.lock',
   'native/core/crates/mixdog-graph/Cargo.toml',
 ]);
+const GRAPH_MANIFEST = 'src/runtime/agent/orchestrator/tools/graph-manifest.json';
 const CHANGELOG = /^(?:CHANGELOG\.md|changelog\/[^/]+\.md)$/;
 // A manifest's version line may carry a comment, which compiles to nothing.
 const VERSION_LINE = /^(?:\s*"version": "\d+\.\d+\.\d+",?|version = "\d+\.\d+\.\d+"(?: #.*)?)$/;
 const CHANGELOG_LINE = /^(?:|## Unreleased|## v\d+\.\d+\.\d+ - \d{4}-\d{2}-\d{2})$/;
+// Only the version and per-platform immutable release URL/sha256 pointers written by graph-release.yml:
+// platform keys, comments, and non-release URLs remain rejected, and release.yml's validate job still downloads and
+// verifies every asset against this manifest.
+const GRAPH_MANIFEST_LINE =
+  /^(?:\s*"version": "\d+\.\d+\.\d+",|\s*"url": "https:\/\/github\.com\/tribgames\/mixdog\/releases\/download\/graph-v\d+\.\d+\.\d+\/mixdog-graph-(?:(?:darwin|linux)-(?:arm64|x64)|win32-(?:arm64|x64)\.exe)",|\s*"sha256": "[0-9a-f]{64}")$/;
 
 /**
  * Why the difference between two commits is more than a release stamp; none when it is one.
@@ -56,7 +64,8 @@ export function stampProblems(nameStatus, patch) {
   for (const line of nameStatus.split(/\r?\n/).filter(Boolean)) {
     const [status, path] = line.split('\t');
     if (status !== 'M') problems.push(`${path} is ${status}, not a changed file`);
-    else if (!VERSIONED.has(path) && !CHANGELOG.test(path)) problems.push(`${path} is not a file the deploy stamps`);
+    else if (!VERSIONED.has(path) && path !== GRAPH_MANIFEST && !CHANGELOG.test(path))
+      problems.push(`${path} is not a file the deploy stamps`);
   }
   let path = null;
   let hunk = false;
@@ -72,7 +81,11 @@ export function stampProblems(nameStatus, patch) {
     if (line.startsWith('@@')) hunk = true;
     if (path === null || !hunk || !/^[+-]/.test(line)) continue;
     const text = line.slice(1);
-    const allowed = CHANGELOG.test(path) ? CHANGELOG_LINE : VERSION_LINE;
+    const allowed = CHANGELOG.test(path)
+      ? CHANGELOG_LINE
+      : path === GRAPH_MANIFEST
+        ? GRAPH_MANIFEST_LINE
+        : VERSION_LINE;
     if (!allowed.test(text)) problems.push(`${path}: ${JSON.stringify(text)} is not a stamp line`);
   }
   return problems;

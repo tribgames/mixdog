@@ -71,10 +71,6 @@
         {
           "id": "root",
           "producer": "node"
-        },
-        {
-          "id": "desktop-fast-event-loop",
-          "producer": "node"
         }
       ]
     },
@@ -86,10 +82,6 @@
       "slots": [
         {
           "id": "root",
-          "producer": "node"
-        },
-        {
-          "id": "desktop-fast-event-loop",
           "producer": "node"
         }
       ]
@@ -848,11 +840,7 @@
       "include": ["apps/desktop/src/main/protocol/event-loop-lag.test.mjs"],
       "requires": [
         {
-          "anyOf": [
-            "linux/desktop-fast/1of3#desktop-fast-event-loop",
-            "linux/desktop-fast/2of3#desktop-fast-event-loop",
-            "linux/desktop-fast/3of3#desktop-fast-event-loop"
-          ]
+          "anyOf": ["linux/desktop-fast/1of3#desktop-fast-event-loop"]
         }
       ]
     },
@@ -1043,9 +1031,6 @@
       "requires": [
         {
           "anyOf": ["linux/packages/1of1"]
-        },
-        {
-          "anyOf": ["macos/root-fast/1of1"]
         }
       ]
     },
@@ -1794,7 +1779,7 @@
       "deploy.yml#native-commit": "e543833393737460666d7178864c12ae951974660d5427920bf4a554ac63342e",
       "deploy.yml#prepare-app": "49793b896aa5e83dd7b41823365f214e9f22523938c5ba9b7a4e09b321ee15f6",
       "deploy.yml#candidate-cleanup": "202b50ceaf4963243e682c4642f6d5c64ead9e5dcb609cc649ff8629daff4b78",
-      "release.yml#push-release-refs": "316706dbaaed570a4c6fb9b8258af45c06f77d6274c9ee539b53ff8264dc6035",
+      "release.yml#push-release-refs": "dfabc09628c2a64fe04ba8d9e2abc425e2c1ddd4228492f05a1d8efe937f2ebb",
       "refresh-runtime-manifest.yml#authorize": "96db9520b2513bbd5c55b2bbc8765896a728ea0a8cebcecbf7f88f8e9533ca94",
       "refresh-runtime-manifest.yml#refresh": "60679ef5d185e19e8aaaf912d5287f7d3b4456499eef525139cbf7eb61c05fd2"
     }

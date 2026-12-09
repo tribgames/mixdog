@@ -195,7 +195,12 @@ test('release-gate.yml: the Rust core is built once per system and its tests run
   }
   const build = gate.jobs['core-build-linux'];
   const tests = gate.jobs['core-tests-linux'];
-  assert.match(runOf(build), /cargo nextest archive /);
+  const archiveCmd = stepsOf(build).find((step) => /cargo nextest archive /.test(step.run ?? ''))?.run ?? '';
+  assert.match(
+    archiveCmd,
+    /cargo nextest archive --manifest-path Cargo\.toml --locked --timings --tests \$ARCHIVE_ARGS "\$\{features\[@\]\}" --archive-file \.\.\/\.\.\/core-tests\.tar\.zst/
+  );
+  assert.doesNotMatch(archiveCmd, /--lib\b|--bins\b/, '--tests alone must be used so test = false targets stay excluded');
   // the dev daemon builds beside the archive, so no consumer of either waits for both builds of the slowest system; the
   // partitions take no daemon, only the entry scenarios do
   // a job per system: each consumer waits for the daemon of its own system, never for the other's build
@@ -249,8 +254,9 @@ test('release-gate.yml: the Rust core is built once per system and its tests run
   );
   assert.match(
     builds[0].run,
-    /cargo nextest list .*--list-type binaries-only --message-format json > "\$target_dir\/nextest\/binaries-metadata\.json"/
+    /cargo nextest list --manifest-path Cargo\.toml --locked --timings --tests \$ARCHIVE_ARGS "\$\{features\[@\]\}" --list-type binaries-only --message-format json > "\$target_dir\/nextest\/binaries-metadata\.json"/
   );
+  assert.doesNotMatch(builds[0].run, /--lib\b|--bins\b/, '--tests alone must be used so test = false targets stay excluded');
   assert.ok(
     nextest.indexOf(builds[0]) === 0 && nextest.length === 4,
     'the build, the listing, the tests and the hand-off'
@@ -356,6 +362,36 @@ test('release-gate.yml: the desktop replays and fast shards build no Rust and de
   assert.deepEqual(gate.jobs['desktop-slow'].strategy.matrix, { shard: [1, 2, 3] });
   assert.deepEqual(gate.jobs['desktop-tests'].needs, 'changes');
   assert.doesNotMatch(JSON.stringify(gate.jobs['desktop-tests']), /MIXDOGD_BIN|computer|windows|mixdogd/);
+
+  // Both sharded desktop lanes assign files by measured weights, skip unused Electron installs, and run event-loop-lag once.
+  const fastSteps = stepsOf(gate.jobs['desktop-tests']);
+  const slowSteps = stepsOf(gate.jobs['desktop-slow']);
+  assert.match(
+    runOf(gate.jobs['desktop-tests']),
+    /--shard-weights \.\.\/\.\.\/scripts\/ci\/desktop-shard-weights\.json --test-shard=\$\{\{ matrix\.shard \}\}\/3/
+  );
+  assert.match(
+    runOf(gate.jobs['desktop-slow']),
+    /--shard-weights \.\.\/\.\.\/scripts\/ci\/desktop-shard-weights\.json --test-shard=\$\{\{ matrix\.shard \}\}\/3/
+  );
+  assert.doesNotMatch(
+    JSON.stringify(gate.jobs['desktop-tests']),
+    /electron\/install\.js|electron-key|Restore the Electron download|Save the Electron download/,
+    'desktop-tests runs no Electron test and installs no Electron binary'
+  );
+  const eventLoopRun = fastSteps.find((step) => step.name === 'Run the main-loop bound by itself');
+  const eventLoopCheck = fastSteps.find((step) => step.env?.MIXDOG_RECEIPT?.endsWith('desktop-fast-event-loop.json') && /check-skips\.mjs/.test(step.run ?? ''));
+  assert.equal(eventLoopRun?.if, 'matrix.shard == 1', 'event-loop-lag runs once on shard 1');
+  assert.equal(eventLoopCheck?.if, 'matrix.shard == 1', 'event-loop-lag skip check runs on shard 1');
+
+  const slowElectronKey = slowSteps.find((step) => step.id === 'electron-key');
+  const slowElectronRestore = slowSteps.find((step) => step.id === 'electron');
+  const slowElectronSave = slowSteps.find((step) => step.name === 'Save the Electron download');
+  const slowInstall = slowSteps.find((step) => step.name === 'Install dependencies');
+  assert.equal(slowElectronKey?.if, 'matrix.shard == 1');
+  assert.equal(slowElectronRestore?.if, 'matrix.shard == 1');
+  assert.match(slowElectronSave?.if ?? '', /matrix\.shard == 1/);
+  assert.match(slowInstall?.run ?? '', /if \[ "\$SHARD" = "1" \]; then node apps\/desktop\/node_modules\/electron\/install\.js; fi/);
 });
 
 test('release-gate.yml: desktop-computer builds the Computer Use helper once, before its suites', () => {
@@ -455,9 +491,18 @@ test('release-gate.yml: the Node lanes install and build nothing a root test doe
     [],
     'runtime-macos excludes scripts/ci/** fast tests'
   );
+  assert.deepEqual(
+    macListed.filter((file) => file.startsWith(`${PROTOCOL_CLIENT_TEST_PATH}/`)),
+    [],
+    'runtime-macos excludes packages/protocol-client/test/** fast tests (covered on Linux)'
+  );
   assert.ok(
     linuxListed.some((file) => file.startsWith('scripts/ci/')),
     'runtime (linux) still runs scripts/ci/** fast tests'
+  );
+  assert.ok(
+    linuxListed.some((file) => file.startsWith(`${PROTOCOL_CLIENT_TEST_PATH}/`)),
+    'runtime (linux) fallback still discovers packages/protocol-client/test/** fast tests'
   );
 });
 
@@ -700,6 +745,13 @@ test('release-gate.yml: release calls take the shipped relay and use version-neu
       'native/core/Cargo.toml native/mixdog-main-native/Cargo.lock',
       true,
     ],
+    [
+      'spawn',
+      'spawn-deps-',
+      'spawn-cargo-key',
+      'native/core/Cargo.toml native/mixdog-spawn/Cargo.lock',
+      true,
+    ],
   ]) {
     const steps = stepsOf(gate.jobs[jobName]);
     const keyStep = steps.find((step) => step.id === keyStepId);
@@ -746,6 +798,33 @@ test('release-gate.yml: release calls take the shipped relay and use version-neu
         `${jobName} does not save ${prefix} from a release call`
       );
     }
+  }
+
+  // spawn caches compiled dependencies only on windows-2022 and prunes local crates before save.
+  const spawnSteps = stepsOf(gate.jobs.spawn);
+  const spawnKey = spawnSteps.find((step) => step.id === 'spawn-cargo-key');
+  const spawnRestore = spawnSteps.find((step) => step.id === 'spawn-deps');
+  const spawnPrune = spawnSteps.findIndex((step) => /prune-core-target\.mjs/.test(step.run ?? ''));
+  const spawnSave = spawnSteps.findIndex(
+    (step) => step.uses?.startsWith('actions/cache/save@') && step.with?.key === '${{ steps.spawn-deps.outputs.cache-primary-key }}'
+  );
+  assert.equal(spawnKey?.if, "matrix.runner == 'windows-2022'");
+  assert.equal(spawnRestore?.if, "matrix.runner == 'windows-2022'");
+  assert.ok(spawnPrune >= 0 && spawnSave > spawnPrune, 'spawn prunes workspace crates before saving its cache');
+  assert.match(spawnSteps[spawnPrune].run, /--target native\/mixdog-spawn\/target --profile debug/);
+  assert.match(spawnSteps[spawnPrune].if ?? '', /matrix\.runner == 'windows-2022'/);
+  assert.match(spawnSteps[spawnSave].if ?? '', /matrix\.runner == 'windows-2022'/);
+  const spawnPruned = new Set(
+    (/--packages\s+"([^"]+)"/.exec(spawnSteps[spawnPrune].run)?.[1] ?? '').split(/\s+/).filter(Boolean)
+  );
+  const spawnLockLocal = read('native/mixdog-spawn/Cargo.lock')
+    .split(/\r?\n\r?\n/)
+    .filter((block) => block.includes('[[package]]') && !/^source\s*=/m.test(block))
+    .map((block) => /^name\s*=\s*"([^"]+)"/m.exec(block)?.[1])
+    .filter(Boolean);
+  assert.ok(spawnLockLocal.length > 0, 'native/mixdog-spawn/Cargo.lock lists path/local packages');
+  for (const pkg of spawnLockLocal) {
+    assert.ok(spawnPruned.has(pkg), `spawn cache prune must remove path/local crate ${pkg}`);
   }
 
   // No Cargo cache in release-gate.yml is saved from a release's call (even outside the converted families).
@@ -2509,11 +2588,146 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
     );
     assert.match(step.run, /rustc\b.*--version/, `${label} stamp tracks compiler version`);
   }
-  // Both Windows self-hosted kept target dirs share the same stamp epoch so their third-party rlibs align once
+  // Both Windows self-hosted kept target dirs in release-gate.yml share the shared-wrapper-v1 stamp epoch;
+  // mixdogd-build.yml builds shipped binaries on plain stable without rustc-threads, so it must not use shared-wrapper-v1.
   for (const jobName of ['mixdogd-windows', 'core-tests-windows']) {
     const step = stepsOf(gate.jobs[jobName]).find((s) => /\.build-stamp/.test(s.run ?? ''));
     assert.match(step.run, /stamp="\$\(rustc --version\)\|shared-wrapper-v1"/, `${jobName} uses shared-wrapper-v1 stamp`);
   }
+  const mixdogdStampStep = stepsOf(mixdogdBuild.jobs.build).find((s) => /\.build-stamp/.test(s.run ?? ''));
+  assert.doesNotMatch(mixdogdStampStep.run, /shared-wrapper-v1/, 'mixdogd-build.yml does not use shared-wrapper-v1');
+  // Evaluate mixdogd-build.yml's real `runners.if`, `build.if`, and `build['runs-on']` expressions under GitHub Actions
+  // semantics (inside a called workflow `github.event_name` is the caller's trigger event, never `'workflow_call'`, and
+  // an omitted input evaluates to `''`).
+  const evalGha = (expr, ctx) => {
+    const inner = String(expr ?? '')
+      .trim()
+      .replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, '$1');
+    return new Function(
+      'github',
+      'inputs',
+      'needs',
+      'matrix',
+      'cancelled',
+      'contains',
+      'format',
+      `return (${inner});`
+    )(
+      ctx.github ?? {},
+      ctx.inputs ?? {},
+      ctx.needs ?? {},
+      ctx.matrix ?? {},
+      () => Boolean(ctx.cancelled),
+      (a, b) => String(a ?? '').includes(String(b ?? '')),
+      (tpl, ...args) => tpl.replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)] ?? ''))
+    );
+  };
+  const releaseWorkflow = parse(read('.github/workflows/release.yml'));
+  const linuxVerifyWorkflow = parse(read('.github/workflows/linux-desktop-verify.yml'));
+  assert.equal(releaseWorkflow.jobs.identity.outputs.own_runners, '${{ steps.own-runners.outputs.online }}');
+  assert.equal(releaseWorkflow.jobs.mixdogd.with.online_runners, '${{ needs.identity.outputs.own_runners }}');
+  assert.equal(linuxVerifyWorkflow.jobs.mixdogd.with.online_runners, undefined);
+  assert.equal(
+    releaseWorkflow.jobs['desktop-darwin-arm64-prepare'].with.runner,
+    "${{ contains(needs.identity.outputs.own_runners, ',mixdog-m4-gate,') && 'mixdog-m4-gate' || 'macos-15' }}"
+  );
+  // Called from release.yml via workflow_dispatch with online runners -> probe skips and build routes directly.
+  assert.equal(
+    evalGha(mixdogdBuild.jobs.runners.if, {
+      github: { event_name: 'workflow_dispatch' },
+      inputs: { online_runners: ',mixdog-pc2,mixdog-m4-build,' },
+    }),
+    false
+  );
+  assert.equal(evalGha(mixdogdBuild.jobs.build.if, { needs: { runners: { result: 'skipped' } } }), true);
+  assert.equal(
+    evalGha(mixdogdBuild.jobs.build['runs-on'], {
+      inputs: { online_runners: ',mixdog-pc2,mixdog-m4-build,' },
+      needs: { runners: { outputs: {} } },
+      matrix: { own: 'mixdog-pc2', runner: 'windows-2022' },
+    }),
+    'mixdog-pc2'
+  );
+  // Called from release.yml when no own runners are online (`,,`) -> probe still skips and build falls back to hosted.
+  assert.equal(
+    evalGha(mixdogdBuild.jobs.runners.if, {
+      github: { event_name: 'workflow_dispatch' },
+      inputs: { online_runners: ',,' },
+    }),
+    false
+  );
+  assert.equal(
+    evalGha(mixdogdBuild.jobs.build['runs-on'], {
+      inputs: { online_runners: ',,' },
+      needs: { runners: { outputs: {} } },
+      matrix: { own: 'mixdog-pc2', runner: 'windows-2022' },
+    }),
+    'windows-2022'
+  );
+  // Called without online_runners (linux-desktop-verify.yml on push, or manual workflow_dispatch) -> probe runs.
+  for (const eventName of ['push', 'workflow_dispatch']) {
+    assert.equal(
+      evalGha(mixdogdBuild.jobs.runners.if, { github: { event_name: eventName }, inputs: { online_runners: '' } }),
+      true,
+      eventName
+    );
+  }
+  assert.equal(evalGha(mixdogdBuild.jobs.build.if, { needs: { runners: { result: 'success' } } }), true);
+  assert.equal(evalGha(mixdogdBuild.jobs.build.if, { needs: { runners: { result: 'failure' } } }), false);
+  assert.equal(
+    evalGha(mixdogdBuild.jobs.build.if, { cancelled: true, needs: { runners: { result: 'skipped' } } }),
+    false
+  );
+  assert.equal(
+    evalGha(mixdogdBuild.jobs.build['runs-on'], {
+      inputs: { online_runners: '' },
+      needs: { runners: { outputs: { online: ',mixdog-pc2,' } } },
+      matrix: { own: 'mixdog-pc2', runner: 'windows-2022' },
+    }),
+    'mixdog-pc2'
+  );
+  // Shipping builds keep CARGO_BUILD_JOBS caps on self-hosted runners but never use rustc-threads / -Zthreads / MIXDOG_RUSTC_THREADS.
+  const mixdogdCapStep = stepsOf(mixdogdBuild.jobs.build).find(
+    (s) => s.name === 'Cap parallel compile jobs on self-hosted runners'
+  );
+  assert.ok(mixdogdCapStep, 'mixdogd-build.yml caps self-hosted compile jobs');
+  assert.match(mixdogdCapStep.run, /CARGO_BUILD_JOBS=10/);
+  assert.match(mixdogdCapStep.run, /CARGO_BUILD_JOBS=6/);
+  const mixdogdSteps = stepsOf(mixdogdBuild.jobs.build);
+  const mixdogdLinuxContainerStep = mixdogdSteps.find((s) => /linux-build-core-old-glibc\.sh/.test(s.run ?? ''));
+  assert.match(mixdogdLinuxContainerStep.run, /jobs=\(-e CARGO_BUILD_JOBS=6\)/);
+  assert.match(mixdogdLinuxContainerStep.run, /"\$\{jobs\[@\]\}"/);
+  for (const [label, text] of [
+    ['mixdogd-build.yml', read('.github/workflows/mixdogd-build.yml')],
+    ['linux-build-core-old-glibc.sh', linuxBuildScript],
+  ]) {
+    assert.doesNotMatch(text, /rustc-threads|RUSTC_BOOTSTRAP|RUSTC_WORKSPACE_WRAPPER|-Zthreads|MIXDOG_RUSTC_THREADS/, label);
+  }
+
+  // graph-release.yml caches compiled third-party dependencies by version-neutral Cargo.lock (without sccache),
+  // cleans only mixdog-graph in primary build, and keeps the comparison rebuild clean
+  const graphRelease = parse(read('.github/workflows/graph-release.yml'));
+  assert.doesNotMatch(JSON.stringify(graphRelease.jobs), /sccache/i);
+  const graphBuildSteps = stepsOf(graphRelease.jobs.build);
+  const graphDepsRestore = graphBuildSteps.find((s) => s.id === 'deps-cache');
+  const graphDepsSave = graphBuildSteps.find((s) => s.uses?.startsWith('actions/cache/save@'));
+  assert.match(graphDepsRestore.with.path, /native\/mixdog-graph\/target/);
+  assert.match(
+    graphDepsRestore.with.key,
+    /^graph-deps-v1-\$\{\{ matrix\.pkey \}\}-\$\{\{ env\.RUST_VERSION \}\}-\$\{\{ steps\.cargo-lock\.outputs\.key \}\}$/
+  );
+  assert.equal(graphDepsSave.if, "steps.deps-cache.outputs.cache-hit != 'true'");
+  const graphPrimaryBuild = graphBuildSteps.find((s) => s.name === 'Build primary reproducible binary');
+  assert.match(
+    graphPrimaryBuild.run,
+    /cargo clean --manifest-path native\/mixdog-graph\/Cargo\.toml --target "\$\{\{ matrix\.target \}\}" -p mixdog-graph/
+  );
+  const graphRebuildSteps = stepsOf(graphRelease.jobs.rebuild);
+  assert.doesNotMatch(JSON.stringify(graphRebuildSteps), /graph-deps-v1-/);
+  assert.match(
+    graphRebuildSteps.find((s) => s.name === 'Build comparison reproducible binary').run,
+    /cargo clean --manifest-path native\/mixdog-graph\/Cargo\.toml\n/
+  );
   const lintCapStep = stepsOf(gate.jobs['core-lint']).find(
     (s) => s.name === 'Cap parallel compile jobs on self-hosted runners'
   );
@@ -2678,11 +2892,13 @@ test('cache pruning runs only in isolated cache-prune.yml with actions: write, c
       .replaceAll('${{ runner.arch }}', 'X64')
       .replaceAll('${{ matrix.os }}', 'linux')
       .replaceAll('${{ matrix.arch }}', 'x64')
+      .replaceAll('${{ matrix.pkey }}', 'linux-x64')
       .replaceAll('${{ matrix.image }}', 'manylinux_2_28')
       .replaceAll('${{ inputs.platform }}', 'win32')
       .replaceAll('${{ inputs.arch }}', 'x64')
       .replaceAll('${{ inputs.runner }}', 'windows-2022')
       .replaceAll('${{ env.RUST_TOOLCHAIN }}', '1.99.1')
+      .replaceAll('${{ env.RUST_VERSION }}', '1.99.1')
       .replaceAll('${{ env.CARGO_AUDIT_VERSION }}', '0.23.0')
       .replaceAll("${{ env.SHIPPING == 'true' && 'shipping' || 'nolto' }}", 'shipping')
       .replaceAll('${{ steps.signing-module.outputs.month }}', '2026-12')

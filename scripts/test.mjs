@@ -5,12 +5,14 @@ import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beginReceipt, childrenOf, finishReceipt } from './ci/receipt.mjs';
 import { DEFAULT_TEST_TIMEOUT_MS, LONG_TEST_TIMEOUT_MS, runNodeTests } from './lib/run-node-tests.mjs';
+import { extractShardOption, loadShardWeights, selectWeightedShard } from './lib/weighted-shard.mjs';
 
 const FILE_LANES = ['fast', 'slow', 'live', 'electron'];
 const LANES = [...FILE_LANES, 'all'];
 
 export const USAGE = `Usage: node scripts/test.mjs [--lane ${LANES.join('|')}] [--exclude-lane <lane>]...
                              [--exclude-path <path>]...
+                             [--shard-weights <file>]
                              [--rerun-failed <n>] [--list] [--coverage]
                              [--changed | --changed-since <ref> | --changed-paths <path[,path...]|@file> | --changed-paths-file <file>]
                              [--import <spec>]... [--test-*]... [filter...]
@@ -200,6 +202,14 @@ export function parseArgs(argv) {
         ...(options.excludePaths ?? []),
         path.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, ''),
       ];
+    } else if (arg === '--shard-weights') {
+      const file = argv[++index];
+      if (!file || file.startsWith('--')) throw new Error('--shard-weights requires a file path');
+      options.shardWeights = file;
+    } else if (arg.startsWith('--shard-weights=')) {
+      const file = arg.slice('--shard-weights='.length);
+      if (!file) throw new Error('--shard-weights requires a file path');
+      options.shardWeights = file;
     } else if (arg === '--rerun-failed') options.rerunFailed = rerunCount(argv[++index]);
     else if (arg.startsWith('--rerun-failed=')) options.rerunFailed = rerunCount(arg.slice('--rerun-failed='.length));
     else if (arg === '--import') {
@@ -435,6 +445,14 @@ async function run(options) {
     files = narrowToChanged(changes, changed, discovered, files, options, preloads);
     if (!files) return;
   }
+  let nodeArgs = options.nodeArgs;
+  if (options.shardWeights) {
+    const { shard, rest } = extractShardOption(nodeArgs);
+    if (!shard) throw new Error('--shard-weights requires --test-shard=<index>/<count>');
+    const laneWeights = loadShardWeights(options.shardWeights, options.lane);
+    files = selectWeightedShard(files, { ...shard, ...laneWeights });
+    nodeArgs = rest;
+  }
   if (options.list) {
     for (const file of files) console.log(`${laneOf(file).padEnd(5)} ${file}`);
     return;
@@ -447,7 +465,7 @@ async function run(options) {
   await runNodeTests(
     [
       ...rootLoader,
-      ...options.nodeArgs,
+      ...nodeArgs,
       // node:test `mock.module` (module-boundary stubs such as the pinned fetch
       // in the browser-document live suite) is still flag-gated on 22/24.
       '--experimental-test-module-mocks',

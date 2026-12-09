@@ -35,6 +35,7 @@ export const CACHE_FAMILIES = [
   /^(browser-import-cargo-(?:Linux|macOS|Windows)-)/i,
   /^(secure-desktop-cargo-(?:Linux|macOS|Windows)-)/i,
   /^(window-cargo-(?:Linux|macOS|Windows)-)/i,
+  /^(spawn-deps-(?:Linux|macOS|Windows)-(?:X64|ARM64)-)/i,
   /^(core-deps-(?:linux|macos|windows)-(?:X64|ARM64)-)/i,
   /^(mixdogd-dev-(?:linux|macos|windows)-(?:X64|ARM64)-dev-controls-)/i,
   /^(mixdogd-dev-(?:linux|macos|windows)-(?:X64|ARM64)-nonshipping-)/i,
@@ -46,6 +47,9 @@ export const CACHE_FAMILIES = [
   /^(cargo-audit-(?:Linux|macOS|Windows)-)/i,
   // linux-native-tools.yml
   /^(native-glibc228-(?:x64|arm64)-(?:computer|graph|main-native)-)/i,
+  // graph-release.yml
+  /^(graph-cargo-(?:Linux|macOS|Windows)-(?:X64|ARM64)-)/i,
+  /^(graph-deps-v1-(?:darwin|linux|win32)-(?:x64|arm64)-)/i,
   // desktop-package.yml (small compiled native helpers + Windows TrustedSigning module)
   new RegExp(`^(desktop-browser-import-v1-(?:x64|arm64)-.+)-${HEX_HASH}$`, 'i'),
   new RegExp(`^(desktop-secure-desktop-v1-(?:x64|arm64)-.+)-${HEX_HASH}-signer-[0-9a-f]+$`, 'i'),

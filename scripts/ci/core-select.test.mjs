@@ -381,7 +381,7 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     ['linux:x86_64-unknown-linux-gnu', 'macos:aarch64-apple-darwin', 'windows:x86_64-pc-windows-msvc']
   );
   // core-real (linux) routes to mixdog-pc-linux2 and core-lint (windows) to mixdog-pc2 on non-release runs;
-  // release calls keep both on hosted runners so mixdog-pc-linux2 and mixdog-pc2 stay free for mixdogd-build.yml
+  // release calls keep mixdog-pc-linux, mixdog-pc-linux2, and mixdog-pc2 free for mixdogd-build.yml
   const realAndLint = (ownMachines, opts = {}) => {
     const run = select([], { all: true, ownMachines, ...opts });
     const of = (matrix, os) => JSON.parse(run[matrix]).include.find((entry) => entry.os === os).runner;
@@ -394,6 +394,74 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     'ubuntu-22.04',
     'windows-2022',
   ]);
+  const releaseLinuxOwn = select([], {
+    all: true,
+    release: true,
+    gate: 'release',
+    mixdogdDev: true,
+    mixdogdWindows: true,
+    ownMachines: ['mixdog-pc', 'mixdog-pc2', 'mixdog-pc-linux', 'mixdog-pc-linux2', 'mixdog-m4-build', 'mixdog-m4-build2', 'mixdog-m4-gate'],
+  });
+  assert.deepEqual(JSON.parse(releaseLinuxOwn.build_matrix_linux).include, [{ os: 'linux', runner: 'ubuntu-22.04' }]);
+  assert.deepEqual(
+    [...new Set(JSON.parse(releaseLinuxOwn.test_matrix_linux).include.map((leg) => leg.runner))],
+    ['ubuntu-22.04']
+  );
+  assert.deepEqual(JSON.parse(releaseLinuxOwn.mixdogd_matrix_linux).include, [
+    { os: 'linux', runner: 'ubuntu-22.04', exe: '' },
+  ]);
+  assert.deepEqual(JSON.parse(releaseLinuxOwn.mixdogd_matrix_windows).include, [
+    { os: 'windows', runner: 'windows-2022', exe: '.exe' },
+  ]);
+  // A release never moves a macOS gate job onto hosted macOS arm64: a release must not wait on that capacity.
+  assert.equal(releaseLinuxOwn.macos_side, 'mixdog-m4-build2');
+  assert.equal(releaseLinuxOwn.macos_gate, 'mixdog-m4-build');
+  assert.deepEqual(JSON.parse(releaseLinuxOwn.build_matrix_macos).include, [{ os: 'macos', runner: 'mixdog-m4-build' }]);
+  assert.equal(
+    JSON.parse(releaseLinuxOwn.lint_matrix).include.find((entry) => entry.os === 'macos').runner,
+    'mixdog-m4-build2'
+  );
+  assert.equal(
+    JSON.parse(releaseLinuxOwn.lint_matrix).include.find((entry) => entry.os === 'windows').runner,
+    'windows-2022'
+  );
+  // Non-release workflow_call gates (runtime-refresh, mirror) never run mixdogd-build.yml and keep all own runners.
+  for (const gateName of ['runtime-refresh', 'mirror']) {
+    const nonReleaseCall = select([], {
+      all: true,
+      release: true,
+      gate: gateName,
+      mixdogdDev: true,
+      mixdogdWindows: true,
+      ownMachines: ['mixdog-pc', 'mixdog-pc2', 'mixdog-pc-linux', 'mixdog-pc-linux2', 'mixdog-m4-build', 'mixdog-m4-build2'],
+    });
+    assert.deepEqual(
+      JSON.parse(nonReleaseCall.build_matrix_linux).include,
+      [{ os: 'linux', runner: 'mixdog-pc-linux' }],
+      gateName
+    );
+    assert.equal(
+      JSON.parse(nonReleaseCall.core_real_matrix).include.find((entry) => entry.os === 'linux').runner,
+      'mixdog-pc-linux2',
+      gateName
+    );
+    assert.deepEqual(
+      JSON.parse(nonReleaseCall.mixdogd_matrix_windows).include,
+      [{ os: 'windows', runner: 'mixdog-pc2', exe: '.exe' }],
+      gateName
+    );
+    assert.equal(nonReleaseCall.macos_side, 'mixdog-m4-build2', gateName);
+    assert.equal(
+      JSON.parse(nonReleaseCall.lint_matrix).include.find((entry) => entry.os === 'macos').runner,
+      'mixdog-m4-build2',
+      gateName
+    );
+    assert.equal(
+      JSON.parse(nonReleaseCall.lint_matrix).include.find((entry) => entry.os === 'windows').runner,
+      'mixdog-pc2',
+      gateName
+    );
+  }
   const shippedOnOwn = select([], {
     shipped: true,
     ownMachines: ['mixdog-pc-linux2', 'mixdog-pc2', 'mixdog-m4-gate'],

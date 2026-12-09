@@ -12,8 +12,9 @@
 // the receipt: which binaries it has and how many tests each holds, so a target that vanished, or one that never ran, is visible.
 //
 // `--parallel-partitions <N>` runs N concurrent nextest processes over the parallelizable subset (`slice:1/N..N/N`, total test threads
-// capped to the host's CPU count) and then runs any overrides from `--config-file` that declare `test-group` or `threads-required != 1`
-// in a single serial pass, merging every partition's JUnit report into `options.junit` and the one receipt.
+// capped to the host's CPU count) alongside a single-process `groups` pass for `test-group` overrides (so group `max-threads` limits hold
+// without waiting for the partitions to end), then runs any `threads-required != 1` overrides in a final exclusive `serial` pass,
+// merging every pass's JUnit report into `options.junit` and the one receipt.
 //
 // <scope args> (--manifest-path, --archive-file, --workspace-remap, --config-file, --profile, --features, -E ...) and <run-only args>
 // (--partition, --no-tests, --run-ignored, --status-level ...) both go to the run. Retries are not allowed: a JUnit retry element is a
@@ -232,10 +233,18 @@ function stripOption(args, flags) {
   return { args: out, values };
 }
 
+const unionFilters = (items) => {
+  if (items.length === 0) return null;
+  if (items.some((ov) => ov.filter === null)) return 'all()';
+  return items.map((ov) => `(${ov.filter})`).join(' | ');
+};
+
 /**
- * Extracts overrides from nextest.toml that assume single-process coordination (`test-group` or `threads-required != 1`).
- * Those overrides cannot keep their guarantee across independent nextest processes, so parallel mode runs them in a dedicated
- * single-process pass after the parallel partitions finish.
+ * Extracts overrides from nextest.toml that assume single-process coordination:
+ * - `groupFilter`: `test-group` overrides (without `threads-required != 1`), which only require one nextest process so the
+ *   group's `max-threads` cap holds, and can overlap with the parallel partitions.
+ * - `exclusiveFilter`: `threads-required != 1` overrides (e.g. `num-test-threads`), which require exclusive host execution
+ *   in a final serial pass after the parallel wave finishes.
  */
 export function extractProcessScopedOverrides(tomlText, profile = 'default') {
   const cfg = parseToml(tomlText);
@@ -253,9 +262,14 @@ export function extractProcessScopedOverrides(tomlText, profile = 'default') {
       overrides.push({ profile: name, filter, testGroup, threadsRequired });
     }
   }
-  if (overrides.length === 0) return { overrides, filter: null };
-  if (overrides.some((ov) => ov.filter === null)) return { overrides, filter: 'all()' };
-  return { overrides, filter: overrides.map((ov) => `(${ov.filter})`).join(' | ') };
+  const exclusiveOverrides = overrides.filter((ov) => ov.threadsRequired !== null);
+  const groupOverrides = overrides.filter((ov) => ov.testGroup !== null && ov.threadsRequired === null);
+  return {
+    overrides,
+    filter: unionFilters(overrides),
+    groupFilter: unionFilters(groupOverrides),
+    exclusiveFilter: unionFilters(exclusiveOverrides),
+  };
 }
 
 /** Rewrites `[profile.<profile>.junit] path` so concurrent nextest processes write distinct JUnit files. */
@@ -480,11 +494,28 @@ export function buildParallelPlan({ scope, extra, junitPath, configText, paralle
   if (cleanFilters.length > 1) throw new Error('--parallel-partitions supports at most one -E/--filterset');
   const baseFilter = cleanFilters[0] ?? 'all()';
 
-  const { overrides, filter: serialFilter } = extractProcessScopedOverrides(configText, profile);
+  const { overrides, filter: scopedFilter, groupFilter, exclusiveFilter } = extractProcessScopedOverrides(
+    configText,
+    profile
+  );
   const parallelFilter =
-    serialFilter === null ? baseFilter : serialFilter === 'all()' ? null : `(${baseFilter}) & not (${serialFilter})`;
+    scopedFilter === null ? baseFilter : scopedFilter === 'all()' ? null : `(${baseFilter}) & not (${scopedFilter})`;
+  const groupRunFilter =
+    groupFilter === null || exclusiveFilter === 'all()'
+      ? null
+      : groupFilter === 'all()'
+        ? exclusiveFilter === null
+          ? baseFilter
+          : `(${baseFilter}) & not (${exclusiveFilter})`
+        : exclusiveFilter === null
+          ? `(${baseFilter}) & (${groupFilter})`
+          : `(${baseFilter}) & (${groupFilter}) & not (${exclusiveFilter})`;
   const serialRunFilter =
-    serialFilter === null ? null : serialFilter === 'all()' ? baseFilter : `(${baseFilter}) & (${serialFilter})`;
+    exclusiveFilter === null
+      ? null
+      : exclusiveFilter === 'all()'
+        ? baseFilter
+        : `(${baseFilter}) & (${exclusiveFilter})`;
 
   const ext = extname(junitPath) || '.xml';
   const stem = basename(junitPath, ext);
@@ -519,6 +550,22 @@ export function buildParallelPlan({ scope, extra, junitPath, configText, paralle
           };
         });
 
+  const groupPass =
+    groupRunFilter === null
+      ? null
+      : (() => {
+          const { configRel, diskPath } = partJunit('groups');
+          return {
+            label: 'groups',
+            partition: null,
+            testThreads: totalCores,
+            junitPath: diskPath,
+            configText: rewriteConfigJunitPath(configText, profile, configRel),
+            scope: [...scopeNoFilter, '-E', groupRunFilter],
+            extra: [...extraNoNoTests, '--no-tests=pass'],
+          };
+        })();
+
   const serialPass =
     serialRunFilter === null
       ? null
@@ -535,7 +582,7 @@ export function buildParallelPlan({ scope, extra, junitPath, configText, paralle
           };
         })();
 
-  return { profile, noTestsMode, overrides, parallelPasses, serialPass };
+  return { profile, noTestsMode, overrides, parallelPasses, groupPass, serialPass };
 }
 
 function pipePrefixed(stream, prefix, writer) {
@@ -609,7 +656,8 @@ export async function runParallelPlan({
   }
 
   const tempDir = mkdtempSync(join(tmpdir(), 'mixdog-nextest-'));
-  const allPasses = [...plan.parallelPasses, ...(plan.serialPass ? [plan.serialPass] : [])];
+  const wave1Passes = [...plan.parallelPasses, ...(plan.groupPass ? [plan.groupPass] : [])];
+  const allPasses = [...wave1Passes, ...(plan.serialPass ? [plan.serialPass] : [])];
   const prepared = allPasses.map((pass, index) => {
     const cfgPath = join(tempDir, `nextest-${index}.toml`);
     writeFileSync(cfgPath, pass.configText, 'utf8');
@@ -622,11 +670,11 @@ export async function runParallelPlan({
       if (existsSync(pass.junitPath)) rmSync(pass.junitPath);
     }
 
-    const parallelPrepared = prepared.slice(0, plan.parallelPasses.length);
+    const wave1Prepared = prepared.slice(0, wave1Passes.length);
     const serialPrepared = plan.serialPass ? prepared[prepared.length - 1] : null;
 
     const parallelResults = await Promise.all(
-      parallelPrepared.map((pass) => spawnNextestPass(pass, { env, command, spawnImpl, stdoutWrite, stderrWrite }))
+      wave1Prepared.map((pass) => spawnNextestPass(pass, { env, command, spawnImpl, stdoutWrite, stderrWrite }))
     );
     const serialResults = serialPrepared
       ? [await spawnNextestPass(serialPrepared, { env, command, spawnImpl, stdoutWrite, stderrWrite })]

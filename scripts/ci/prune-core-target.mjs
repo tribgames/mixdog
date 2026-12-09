@@ -22,9 +22,17 @@ import { join, resolve, relative, isAbsolute, parse } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const HASH = /-[0-9a-f]{16}$/;
+const ALLOWED_CI_TARGETS = ['native/core/target', 'native/mixdog-spawn/target'];
 
 const underscored = (name) => name.replaceAll('-', '_');
 export const packageNames = (value) => value.split(/\s+/).filter(Boolean);
+
+export function resolveVerifiedCacheRoot(target, workspace) {
+  const resolved = resolve(target);
+  const allowed = ALLOWED_CI_TARGETS.map((rel) => resolve(workspace, rel));
+  if (!allowed.includes(resolved)) throw new Error('only this CI checkout target may be pruned');
+  return resolved;
+}
 
 // Refuse links/junctions at every level, including ancestors of the target. A
 // deletion plan is fully inspected before its first mutation, and directories
@@ -137,8 +145,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     );
   if (process.env.GITHUB_ACTIONS !== 'true' || !process.env.GITHUB_WORKSPACE)
     throw new Error('cache pruning is restricted to GitHub Actions workspaces');
-  const cacheRoot = resolve(process.env.GITHUB_WORKSPACE, 'native/core/target');
-  if (resolve(args.target) !== cacheRoot) throw new Error('only this CI checkout target may be pruned');
+  const cacheRoot = resolveVerifiedCacheRoot(args.target, process.env.GITHUB_WORKSPACE);
   const packages = args.packages
     ? packageNames(args.packages)
     : JSON.parse(

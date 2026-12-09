@@ -31,9 +31,72 @@ test('a release stamp is version lines and dated changelog headings, and nothing
   assert.equal(stampProblems('A\tpackage.json', '').length, 1);
   assert.equal(stampProblems('D\tCHANGELOG.md', '').length, 1);
 
-  // a native asset's manifest, which the core compiles in; a removed line that reads like a patch header
-  const manifest = 'src/runtime/agent/orchestrator/tools/graph-manifest.json';
-  assert.equal(stampProblems(`M\t${manifest}`, patch(manifest, '-  "sha256": "aa",', '+  "sha256": "bb",')).length, 3);
+  // a graph-manifest.json update of version, immutable release URLs, and 64-hex sha256 pointers is accepted
+  const graphManifest = 'src/runtime/agent/orchestrator/tools/graph-manifest.json';
+  const hexA = '0'.repeat(64);
+  const hexB = 'a'.repeat(64);
+  assert.deepEqual(
+    stampProblems(
+      `M\t${graphManifest}`,
+      patch(
+        graphManifest,
+        '-  "version": "0.1.37",',
+        '+  "version": "0.1.38",',
+        '-      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.37/mixdog-graph-darwin-arm64",',
+        '+      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.38/mixdog-graph-darwin-arm64",',
+        `-      "sha256": "${hexA}"`,
+        `+      "sha256": "${hexB}"`,
+        '-      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.37/mixdog-graph-win32-x64.exe",',
+        '+      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.38/mixdog-graph-win32-x64.exe",'
+      )
+    ),
+    []
+  );
+
+  // tampered graph-manifest.json lines (non-release URL, bad platform/extension, short sha256, structural or comment edits) are rejected
+  assert.equal(
+    stampProblems(
+      `M\t${graphManifest}`,
+      patch(graphManifest, '+      "url": "https://evil.example/graph-v0.1.38/mixdog-graph-linux-x64",')
+    ).length,
+    1
+  );
+  assert.equal(
+    stampProblems(
+      `M\t${graphManifest}`,
+      patch(
+        graphManifest,
+        '+      "url": "https://github.com/tribgames/mixdog/releases/download/graph-v0.1.38/mixdog-graph-darwin-arm64.exe",'
+      )
+    ).length,
+    1
+  );
+  assert.equal(
+    stampProblems(`M\t${graphManifest}`, patch(graphManifest, '-  "sha256": "aa",', '+  "sha256": "bb",')).length,
+    2
+  );
+  assert.equal(
+    stampProblems(`M\t${graphManifest}`, patch(graphManifest, '+  "_comment": "other",')).length,
+    1
+  );
+  assert.equal(stampProblems(`M\t${graphManifest}`, patch(graphManifest, '+    "freebsd-x64": {')).length, 1);
+  assert.equal(stampProblems(`A\t${graphManifest}`, '').length, 1);
+
+  // runtime and voice runtime manifests swap live runtime binaries and must still run the full gate
+  for (const runtimeManifest of [
+    'src/runtime/memory/data/runtime-manifest.json',
+    'src/runtime/channels/data/voice-runtime-manifest.json',
+  ])
+    assert.equal(
+      stampProblems(
+        `M\t${runtimeManifest}`,
+        patch(runtimeManifest, `-  "sha256": "${hexA}"`, `+  "sha256": "${hexB}"`)
+      ).length,
+      3,
+      runtimeManifest
+    );
+
+  // a removed line that reads like a patch header
   assert.equal(stampProblems('M\tpackage.json', patch('package.json', '--- a/x', '+++ b/x')).length, 2);
 });
 

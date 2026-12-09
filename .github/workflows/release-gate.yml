@@ -840,12 +840,12 @@ jobs:
             sleep $((attempt * 10))
           done
           exit 1
-      # scripts/ci/** tests exercise CI workflow wiring and Node/POSIX helpers with no macOS-specific behaviour;
-      # Linux runs them in `runtime`, and scripts/ci/coverage/plan.json routes them to linux/root-fast/1of1#root alone.
+      # scripts/ci/** and packages/protocol-client/test/** have no macOS-specific behaviour:
+      # Linux runs scripts/ci in `runtime` and packages/protocol-client in `packages` (or `runtime` when `packages` is skipped).
       - name: Run the default test lane
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/runtime-macos.json
-        run: npm test -- --exclude-path scripts/ci
+        run: npm test -- --exclude-path scripts/ci --exclude-path packages/protocol-client/test
       # A skipped or todo test outside scripts/ci/coverage/exceptions.json fails the job (check-skips.mjs): on a clean checkout a test that
       # skips because its material is absent would otherwise be green and test nothing.
       - name: Check that no test of the root default lane (macOS) skipped outside the reviewed list
@@ -1202,25 +1202,9 @@ jobs:
         if: steps.main-native-ready.outputs.ready != 'true'
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
-      # The install step downloads the Electron zip into this cache (the
-      # Windows leg's lives under AppData). Every run restores it; a push or a manual run saves it (last step).
-      - name: Resolve Electron download key
-        id: electron-key
-        shell: bash
-        run: |
-          key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json)
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-      - name: Restore the Electron download
-        id: electron
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/electron
-            ~/Library/Caches/electron
-            ~/AppData/Local/electron/Cache
-          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ steps.electron-key.outputs.key }}
       # The two installs are independent trees, so they run side by side; each
-      # is waited on by its own PID so either failure fails the step.
+      # is waited on by its own PID so either failure fails the step. No desktop
+      # fast test launches the Electron binary, so electron/install.js is skipped here.
       - name: Install dependencies
         shell: bash
         run: |
@@ -1233,9 +1217,7 @@ jobs:
             done
             return 1
           }
-          # Electron 42+ has no install script: fetch its binary once here so
-          # parallel test files never race to download it on first use.
-          { npm_ci --prefix apps/desktop && node apps/desktop/node_modules/electron/install.js; } &
+          npm_ci --prefix apps/desktop &
           desktop_pid=$!
           npm_ci &
           root_pid=$!
@@ -1248,10 +1230,11 @@ jobs:
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/desktop-fast.json
         # --expose-gc: two session-lane suites measure retention with globalThis.gc and skip without it.
-        run: npm test --prefix apps/desktop -- --expose-gc --test-shard=${{ matrix.shard }}/3 --exclude-path src/main/protocol/event-loop-lag.test.mjs
+        run: npm test --prefix apps/desktop -- --expose-gc --shard-weights ../../scripts/ci/desktop-shard-weights.json --test-shard=${{ matrix.shard }}/3 --exclude-path src/main/protocol/event-loop-lag.test.mjs
       # The main-loop bound of event-loop-lag.test.mjs is wall time: beside the shard's other test processes, the time the OS gives
-      # them reads as a blocked loop (52.6 ms against 50 on run 44959677392), so that file runs by itself once the shard has ended.
+      # them reads as a blocked loop (52.6 ms against 50 on run 44959677392), so that file runs once by itself on shard 1.
       - name: Run the main-loop bound by itself
+        if: matrix.shard == 1
         shell: bash
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/desktop-fast-event-loop.json
@@ -1262,16 +1245,13 @@ jobs:
         shell: bash
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/desktop-fast.json
-        run: node scripts/ci/check-skips.mjs receipts "$MIXDOG_RECEIPT" "${{ runner.temp }}/receipts/desktop-fast-event-loop.json"
-      - name: Save the Electron download
-        if: github.event_name != 'pull_request' && steps.electron.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/electron
-            ~/Library/Caches/electron
-            ~/AppData/Local/electron/Cache
-          key: ${{ steps.electron.outputs.cache-primary-key }}
+        run: node scripts/ci/check-skips.mjs receipts "$MIXDOG_RECEIPT"
+      - name: Check that the main-loop bound skipped nothing outside the reviewed list
+        if: matrix.shard == 1
+        shell: bash
+        env:
+          MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/desktop-fast-event-loop.json
+        run: node scripts/ci/check-skips.mjs receipts "$MIXDOG_RECEIPT"
       - name: Save the compiled main native module
         if: github.event_name != 'pull_request' && inputs.gate != 'release' && steps.main-native.outputs.cache-hit != 'true' && matrix.shard == 1
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1407,7 +1387,7 @@ jobs:
           MIXDOGD_BIN: ${{ github.workspace }}/mixdogd-dev/mixdogd.exe
           RECEIPTS: ${{ runner.temp }}/receipts
           MIXDOG_COMPUTER_BIN: ${{ github.workspace }}/native/mixdog-computer/target/debug/mixdog-computer.exe
-        # One receipt per invocation (scripts/ci/receipt.mjs): each command leaves its own, and the check below names all five.
+        # One receipt per invocation (scripts/ci/receipt.mjs): each command leaves its own, and the check below names all eight.
         run: |
           MIXDOG_SLOT=computer-fast MIXDOG_RECEIPT="$RECEIPTS/computer-fast.json" npm test --prefix apps/desktop -- src/main/computer/
           MIXDOG_SLOT=computer-slow MIXDOG_RECEIPT="$RECEIPTS/computer-slow.json" npm run test:slow --prefix apps/desktop -- src/main/computer/
@@ -1524,13 +1504,17 @@ jobs:
         if: steps.main-native-ready.outputs.ready != 'true'
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
+      # Every Linux slow test that launches the Electron binary is pinned to shard 1 (desktop-shard-weights.json + web-push step).
       - name: Resolve Electron download key
         id: electron-key
+        if: matrix.shard == 1
         shell: bash
         run: |
           key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json)
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the Electron download
+        id: electron
+        if: matrix.shard == 1
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1540,6 +1524,8 @@ jobs:
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ steps.electron-key.outputs.key }}
       - name: Install dependencies
         shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           npm_ci() {
             local attempt
@@ -1550,9 +1536,12 @@ jobs:
             done
             return 1
           }
-          # Electron 42+ has no install script: fetch its binary once here so
+          # Electron 42+ has no install script: fetch its binary once on shard 1 so
           # parallel test files never race to download it on first use.
-          { npm_ci --prefix apps/desktop && node apps/desktop/node_modules/electron/install.js; } &
+          {
+            npm_ci --prefix apps/desktop &&
+              if [ "$SHARD" = "1" ]; then node apps/desktop/node_modules/electron/install.js; fi
+          } &
           desktop_pid=$!
           npm_ci &
           root_pid=$!
@@ -1570,7 +1559,7 @@ jobs:
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/desktop-slow.json
         # Cap worker processes on 4-vCPU runners so concurrent cold Chrome + esbuild launches do not contend with heavy bundling tests.
-        run: npm run test:slow --prefix apps/desktop -- --test-concurrency=2 --test-shard=${{ matrix.shard }}/3 --exclude-path src/main/web-push-electron-runtime.slow.test.mjs
+        run: npm run test:slow --prefix apps/desktop -- --test-concurrency=2 --shard-weights ../../scripts/ci/desktop-shard-weights.json --test-shard=${{ matrix.shard }}/3 --exclude-path src/main/web-push-electron-runtime.slow.test.mjs
       # web-push-electron-runtime.slow.test.mjs runs apps/relay/lib/web-push.test.mjs under Electron, whose receipt is a child slot of
       # the plan's: a shard gets its files by their place in the lane's list, which any new slow file moves, so it runs here, in shard 1.
       - name: Run the Electron Web Push check by itself
@@ -1596,6 +1585,15 @@ jobs:
       - name: Check locale catalogs
         if: matrix.shard == 1
         run: npm run i18n:check --prefix apps/desktop
+      - name: Save the Electron download
+        if: github.event_name != 'pull_request' && steps.electron.outputs.cache-hit != 'true' && matrix.shard == 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/electron
+            ~/Library/Caches/electron
+            ~/AppData/Local/electron/Cache
+          key: ${{ steps.electron.outputs.cache-primary-key }}
       - name: Save the compiled main native module
         if: github.event_name != 'pull_request' && inputs.gate != 'release' && steps.main-native.outputs.cache-hit != 'true' && matrix.shard == 1
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1850,9 +1848,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
-      # No compiled entry is kept for this job: its three were 1.6 GB of the 10 GB the repository's caches share, for a
-      # build that takes 5.5 minutes cold against 4 warm on its slowest system (runs 46008360592, 46017338304), beside
-      # an archive build of half an hour.
+      # Only Windows caches compiled third-party dependencies (pruned of workspace crates and test binaries before save):
+      # its cold MSVC compile is ~3.5 minutes, while Linux and macOS finish quickly without spending cache quota.
+      - name: Resolve the version-neutral spawn Cargo key
+        id: spawn-cargo-key
+        if: matrix.runner == 'windows-2022'
+        shell: bash
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/mixdog-spawn/Cargo.lock)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Restore the compiled process manager dependencies
+        id: spawn-deps
+        if: matrix.runner == 'windows-2022'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/mixdog-spawn/target
+          key: spawn-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.spawn-cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/mixdog-spawn/Cargo.toml') }}
+          restore-keys: spawn-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       - uses: ./.github/actions/install-nextest
       - *own-home
       - name: Test the process manager with the core's features
@@ -1865,6 +1881,19 @@ jobs:
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/spawn.json
         run: node scripts/ci/check-skips.mjs receipts "$MIXDOG_RECEIPT"
+      - name: Keep only the third-party dependencies in the spawn cache
+        if: matrix.runner == 'windows-2022' && github.event_name != 'pull_request' && inputs.gate != 'release' && steps.spawn-deps.outputs.cache-hit != 'true'
+        shell: bash
+        run: node scripts/ci/prune-core-target.mjs --target native/mixdog-spawn/target --profile debug --packages "icu_collator mixdog-app-protocol mixdog-app-protocol-host mixdog-app-protocol-params mixdog-app-wire mixdog-core-api mixdog-image-egress mixdog-js mixdog-protocol mixdog-rt mixdog-spawn mixdog-workspace-hack regress"
+      - name: Save the compiled process manager dependencies
+        if: matrix.runner == 'windows-2022' && github.event_name != 'pull_request' && inputs.gate != 'release' && steps.spawn-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/mixdog-spawn/target
+          key: ${{ steps.spawn-deps.outputs.cache-primary-key }}
       - name: Upload the evidence of this leg
         uses: ./.github/actions/upload-evidence
         with:
@@ -2431,7 +2460,8 @@ jobs:
           if [[ -n "$FEATURES" ]]; then features=(--features "$FEATURES"); fi
           # shellcheck disable=SC2086
           cd native/core
-          cargo nextest archive --manifest-path Cargo.toml --locked --timings $ARCHIVE_ARGS "${features[@]}" --archive-file ../../core-tests.tar.zst
+          # --tests selects only targets with test = true (omitting examples while honoring test = false on wrapper libs and helper bins).
+          cargo nextest archive --manifest-path Cargo.toml --locked --timings --tests $ARCHIVE_ARGS "${features[@]}" --archive-file ../../core-tests.tar.zst
           # Which run's archive the kept checkout holds: the test leg that runs here reads it in place (core-tests).
           printf '%s' "$GITHUB_RUN_ID" > ../../core-tests.run
       # When each unit compiled and how many ran at once (cargo --timings): the split of this build between the libraries, the
@@ -3126,7 +3156,8 @@ jobs:
           # With the dependency graph of this system, as the metadata of an archive has it (a filter may name `deps()`).
           cargo metadata --locked --format-version 1 --all-features --filter-platform "$(rustc -vV | sed -n 's/^host: //p')" > "$target_dir/nextest/cargo-metadata.json"
           # shellcheck disable=SC2086
-          cargo nextest list --manifest-path Cargo.toml --locked --timings $ARCHIVE_ARGS "${features[@]}" --list-type binaries-only --message-format json > "$target_dir/nextest/binaries-metadata.json"
+          # --tests selects only targets with test = true (omitting examples while honoring test = false on wrapper libs and helper bins).
+          cargo nextest list --manifest-path Cargo.toml --locked --timings --tests $ARCHIVE_ARGS "${features[@]}" --list-type binaries-only --message-format json > "$target_dir/nextest/binaries-metadata.json"
       # cargo leaves the test programs of every earlier build in the kept folder, 24 GB a set: two sets filled the PC's disk.
       - name: Remove the test programs earlier builds left in the kept build folder (the project's own machine)
         if: runner.environment == 'self-hosted'

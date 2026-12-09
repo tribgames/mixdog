@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, relative } from 'node:path';
 import test from 'node:test';
 
-import { pruneTarget, packageNames } from './prune-core-target.mjs';
+import { pruneTarget, packageNames, resolveVerifiedCacheRoot } from './prune-core-target.mjs';
 
 const H = '0123456789abcdef';
 const target = realpathSync(mkdtempSync(join(tmpdir(), 'prune-core-target-')));
@@ -101,4 +101,15 @@ test('the CLI splits package names on whitespace, never on the letter s', () => 
     'mixdog-spawn',
     'mixdog-core',
   ]);
+});
+
+test('resolveVerifiedCacheRoot allows only the reviewed CI checkout target roots', () => {
+  const ws = join(tmpdir(), 'fake-ci-ws');
+  assert.equal(resolveVerifiedCacheRoot(join(ws, 'native/core/target'), ws), join(ws, 'native/core/target'));
+  assert.equal(
+    resolveVerifiedCacheRoot(join(ws, 'native/mixdog-spawn/target'), ws),
+    join(ws, 'native/mixdog-spawn/target')
+  );
+  assert.throws(() => resolveVerifiedCacheRoot(join(ws, 'native/other/target'), ws), /only this CI checkout target/);
+  assert.throws(() => resolveVerifiedCacheRoot(join(ws, '../escape/target'), ws), /only this CI checkout target/);
 });

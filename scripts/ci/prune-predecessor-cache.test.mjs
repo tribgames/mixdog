@@ -59,6 +59,15 @@ test('familyOfKey groups successive versions per family without collapsing disti
     familyOfKey(`native-glibc228-arm64-graph-manylinux_2_28-${h1}`),
     familyOfKey(`native-glibc228-arm64-graph-manylinux_2_28-${h2}`)
   );
+  assert.equal(familyOfKey(`graph-cargo-Linux-X64-${h1}`), 'graph-cargo-linux-x64-');
+  assert.equal(familyOfKey(`graph-cargo-Linux-X64-${h1}`), familyOfKey(`graph-cargo-Linux-X64-${h2}`));
+  assert.equal(familyOfKey(`graph-deps-v1-linux-x64-1.99.1-${h1}`), 'graph-deps-v1-linux-x64-');
+  assert.equal(familyOfKey(`graph-deps-v1-linux-x64-1.99.1-${h1}`), familyOfKey(`graph-deps-v1-linux-x64-1.99.2-${h2}`));
+  assert.equal(familyOfKey(`graph-deps-v1-darwin-arm64-1.99.1-${h1}`), 'graph-deps-v1-darwin-arm64-');
+  assert.notEqual(
+    familyOfKey(`graph-deps-v1-linux-x64-1.99.1-${h1}`),
+    familyOfKey(`graph-deps-v1-darwin-arm64-1.99.1-${h1}`)
+  );
   assert.equal(familyOfKey(`desktop-node-modules-v1-ubuntu-22.04-linux-x64-${h1}`), null);
 });
 

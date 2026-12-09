@@ -38,6 +38,11 @@ on:
         required: false
         type: string
         default: ""
+      online_runners:
+        description: "Comma-wrapped online self-hosted runner names from the caller (e.g. ,mixdog-pc2,, or ,, when none are online); skips the runners probe job when supplied"
+        required: false
+        type: string
+        default: ""
     secrets:
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID:
         required: false
@@ -58,6 +63,7 @@ jobs:
   # The project's own runners that are online now, read with a token that may list them (the workflow's own may not): a leg
   # that names one (`own`) builds there while it is on, and on its hosted runner otherwise or when the read fails.
   runners:
+    if: ${{ inputs.online_runners == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -79,7 +85,8 @@ jobs:
   build:
     name: mixdogd-${{ matrix.target }}
     needs: runners
-    runs-on: ${{ matrix.own && contains(needs.runners.outputs.online, format(',{0},', matrix.own)) && matrix.own || matrix.runner }}
+    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') }}
+    runs-on: ${{ matrix.own && contains(inputs.online_runners || needs.runners.outputs.online, format(',{0},', matrix.own)) && matrix.own || matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -154,6 +161,16 @@ jobs:
         run: >-
           node scripts/ci/forget-kept-programs.mjs
           --manifest-path native/core/Cargo.toml --manifest-path scripts/rust-core/tree-helper/Cargo.toml
+      # Match release-gate.yml self-hosted CARGO_BUILD_JOBS caps (DESKTOP-IBLP835 20c: 10; M4 10c: 6) without enabling
+      # the parallel-compiler wrapper (shipped binaries compile on plain stable).
+      - name: Cap parallel compile jobs on self-hosted runners
+        if: ${{ !matrix.image && runner.environment == 'self-hosted' }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "CARGO_BUILD_JOBS=10" >> "$GITHUB_ENV"
+          elif [ "$RUNNER_OS" = macOS ]; then
+            echo "CARGO_BUILD_JOBS=6" >> "$GITHUB_ENV"
+          fi
       # A hosted runner's: the project's own machine keeps its registry.
       - name: Restore cargo registry
         if: ${{ !matrix.image && runner.environment == 'github-hosted' }}
@@ -262,15 +279,17 @@ jobs:
           fi
           keep="$RUNNER_TEMP"
           target=()
+          jobs=()
           if [ "$OWN_MACHINE" = true ]; then
             # The build folder stays for the next run; the script empties it only when the container image or rustc changes.
             keep="${MIXDOG_BUILD_ROOT:-$HOME}/mixdog-release-build"
             mkdir -p "$keep/target-${{ matrix.target }}"
             target=(-v "$keep/target-${{ matrix.target }}:/tmp/target" -e "MIXDOG_BUILD_STAMP=$IMAGE")
+            jobs=(-e CARGO_BUILD_JOBS=6)
           fi
           mkdir -p out "$keep/cargo-registry" "$keep/cargo-git"
           docker run --rm -e MIXDOG_GOOGLE_OAUTH_CLIENT_ID -e MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET \
-            -e MIXDOG_BUILD_RELAY=${{ matrix.relay && '1' || '' }} \
+            -e MIXDOG_BUILD_RELAY=${{ matrix.relay && '1' || '' }} "${jobs[@]}" \
             -v "$PWD:/w" -v "$keep/cargo-registry:/root/.cargo/registry" -v "$keep/cargo-git:/root/.cargo/git" "${target[@]}" \
             "$IMAGE" bash /w/apps/desktop/scripts/linux-build-core-old-glibc.sh 2>&1 | tee out/build.log
           test "${PIPESTATUS[0]}" -eq 0

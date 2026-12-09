@@ -154,12 +154,14 @@ jobs:
         run: echo "key=$(node scripts/cargo-cache-key.mjs native/mixdog-graph/Cargo.lock)" >> "$GITHUB_OUTPUT"
 
       - name: Restore the cargo registry
+        id: cargo-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
           key: graph-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.cargo-lock.outputs.key }}
+          restore-keys: graph-cargo-${{ runner.os }}-${{ runner.arch }}-
       - name: Verify source, toolchain, and protocol
         shell: bash
         run: |
@@ -167,6 +169,15 @@ jobs:
           test "$(git rev-parse HEAD)" = "${{ needs.gate.outputs.source_sha }}"
           rustc --version | grep -q "^rustc ${RUST_VERSION} "
           cargo test --locked --manifest-path native/mixdog-graph/Cargo.toml
+
+      - name: Save the cargo registry
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   build:
     needs: gate
@@ -190,9 +201,6 @@ jobs:
     timeout-minutes: 30
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
-      RUSTC_WRAPPER: sccache
-      SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_GHA_VERSION: graph-primary-v1-${{ matrix.pkey }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -215,20 +223,25 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.target }}
 
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-
       - name: Resolve the version-neutral Cargo.lock key
         id: cargo-lock
         shell: bash
         run: echo "key=$(node scripts/cargo-cache-key.mjs native/mixdog-graph/Cargo.lock)" >> "$GITHUB_OUTPUT"
 
-      - name: Restore the cargo registry
+      # One version-neutral target+registry cache per platform/toolchain/Cargo.lock instead of sccache:
+      # sccache keyed on per-commit SOURCE_DATE_EPOCH and wrote hundreds of small entries that the shared 10 GB repo
+      # cache evicted (0% hit rate in run 48357130516). Only third-party deps are cached; mixdog-graph itself is cleaned
+      # before build and before save, and `rebuild` still verifies byte-for-byte reproducibility from a clean target dir.
+      - name: Restore compiled dependencies and cargo registry
+        id: deps-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
+            native/mixdog-graph/target
             ~/.cargo/registry
             ~/.cargo/git
-          key: graph-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.cargo-lock.outputs.key }}
+          key: graph-deps-v1-${{ matrix.pkey }}-${{ env.RUST_VERSION }}-${{ steps.cargo-lock.outputs.key }}
+          restore-keys: graph-deps-v1-${{ matrix.pkey }}-${{ env.RUST_VERSION }}-
       - name: Verify source and toolchain
         shell: bash
         run: |
@@ -246,7 +259,7 @@ jobs:
           sha256() {
             node -e "const {createHash}=require('node:crypto');const {readFileSync}=require('node:fs');process.stdout.write(createHash('sha256').update(readFileSync(process.argv[1])).digest('hex'))" "$1"
           }
-          cargo clean --manifest-path native/mixdog-graph/Cargo.toml
+          cargo clean --manifest-path native/mixdog-graph/Cargo.toml --target "${{ matrix.target }}" -p mixdog-graph
           cargo build --locked --release --target "${{ matrix.target }}" --manifest-path native/mixdog-graph/Cargo.toml
           mkdir _asset
           cp "$BIN" "_asset/$ASSET"
@@ -276,6 +289,21 @@ jobs:
           }) + '\n');
           NODE
 
+      - name: Remove workspace binary before saving dependency cache
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo clean --manifest-path native/mixdog-graph/Cargo.toml --target "${{ matrix.target }}" -p mixdog-graph
+
+      - name: Save compiled dependencies and cargo registry
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            native/mixdog-graph/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: graph-${{ matrix.pkey }}-${{ github.run_attempt }}
@@ -299,9 +327,6 @@ jobs:
     timeout-minutes: 30
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
-      RUSTC_WRAPPER: sccache
-      SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_GHA_VERSION: graph-comparison-v1-${{ matrix.pkey }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -324,8 +349,6 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.target }}
 
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-
       - name: Resolve the version-neutral Cargo.lock key
         id: cargo-lock
         shell: bash
@@ -338,6 +361,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: graph-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.cargo-lock.outputs.key }}
+          restore-keys: graph-cargo-${{ runner.os }}-${{ runner.arch }}-
       - name: Build comparison reproducible binary
         shell: bash
         run: |

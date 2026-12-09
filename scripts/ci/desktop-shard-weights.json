@@ -1,0 +1,85 @@
+{
+  "v": 1,
+  "measuredFromRuns": ["48348399381", "48353916801", "48357130516"],
+  "lanes": {
+    "slow": {
+      "defaultMs": 6500,
+      "pins": {
+        "scripts/electron-fuses.slow.test.mjs": 1,
+        "src/main/sharp-electron-linux.slow.test.mjs": 1
+      },
+      "weights": {
+        "src/renderer/transcript-follow-jitter.slow.test.mjs": 170842,
+        "src/renderer/transcript-midturn-stability.slow.test.mjs": 166375,
+        "src/renderer/transcript-follow-hold.slow.test.mjs": 133535,
+        "src/renderer/session-switch-reads.slow.test.mjs": 133397,
+        "src/renderer/session-switch-return.slow.test.mjs": 131710,
+        "src/renderer/session-switch-unanswered-reads.slow.test.mjs": 88911,
+        "src/renderer/markdown-block-parking.slow.test.mjs": 85646,
+        "src/renderer/session-switch-panes-memory.slow.test.mjs": 83144,
+        "src/renderer/composer-island.slow.test.mjs": 76185,
+        "src/renderer/phone-agent-panel.slow.test.mjs": 71068,
+        "src/renderer/markdown-table-layout.slow.test.mjs": 47145,
+        "src/renderer/transcript-table-visible.slow.test.mjs": 44494,
+        "src/renderer/transcript-stream-smoothness.slow.test.mjs": 38341,
+        "src/renderer/transcript-touch-fling-upward.slow.test.mjs": 36225,
+        "src/renderer/approval-prompt-layout.slow.test.mjs": 34760,
+        "src/renderer/mobile-dock-sheet-content.slow.test.mjs": 33922,
+        "src/renderer/pane-frame-reserve.slow.test.mjs": 29922,
+        "src/renderer/agent-panel-header-layout.slow.test.mjs": 29211,
+        "src/renderer/phone-thread.slow.test.mjs": 27721,
+        "src/renderer/transcript-pending-markdown.slow.test.mjs": 27600,
+        "src/renderer/transcript-follow-turn.slow.test.mjs": 27072,
+        "src/renderer/agent-chat-send-stability.slow.test.mjs": 25920,
+        "src/renderer/island-layout-shift.slow.test.mjs": 24898,
+        "src/renderer/transcript-dock-layout.slow.test.mjs": 24099,
+        "src/renderer/remote-page-sibling-resources.slow.test.mjs": 23471,
+        "src/renderer/session-rail-overflow.slow.test.mjs": 22675,
+        "src/renderer/skin-transparency.slow.test.mjs": 22231,
+        "src/renderer/tool-panel-window.slow.test.mjs": 18249
+      }
+    },
+    "fast": {
+      "defaultMs": 500,
+      "dirDefaults": {
+        "src/renderer/": 800,
+        "src/shared/": 450,
+        "src/main/": 350,
+        "src/preload/": 350,
+        "scripts/": 350
+      },
+      "weights": {
+        "src/renderer/HostFolderBrowser.test.mjs": 12273,
+        "src/renderer/session-click-paint.test.mjs": 10837,
+        "src/renderer/skin-surfaces.test.mjs": 8971,
+        "src/renderer/changes-review-findings.test.mjs": 8343,
+        "src/renderer/session-sidebar-virtual-rows.test.mjs": 8240,
+        "src/renderer/skin-transcript-rows.test.mjs": 8203,
+        "src/renderer/markdown-code-sticky-header.test.mjs": 8059,
+        "src/renderer/composer-voice-send.test.mjs": 7831,
+        "src/renderer/remote-pairing-cancel.test.mjs": 7789,
+        "src/renderer/skin-floating.test.mjs": 7757,
+        "src/renderer/session-goal-controls.test.mjs": 7664,
+        "src/renderer/markdown-pipeline.test.mjs": 7438,
+        "src/renderer/core-link-status.test.mjs": 7362,
+        "scripts/i18n/catalog-state.test.mjs": 6989,
+        "scripts/css-subject-buckets.test.mjs": 6708,
+        "src/renderer/composer-held-switch-conversation.test.mjs": 6700,
+        "src/renderer/rich-markdown/RichMarkdownEditor.test.mjs": 6664,
+        "src/renderer/conversation-release.test.mjs": 6583,
+        "src/renderer/agent-picker-partial-catalog.test.mjs": 6568,
+        "src/renderer/visualize-elements.test.mjs": 6524,
+        "src/main/browser/screenshot.test.mjs": 6439,
+        "src/renderer/session-rail.test.mjs": 5832,
+        "src/renderer/studio-panel.test.mjs": 5441,
+        "src/renderer/app-root/agent-session-panel.test.mjs": 5417,
+        "src/main/protocol/ws-connector.test.mjs": 5177,
+        "src/renderer/settings/custom-provider-section.test.mjs": 4900,
+        "src/renderer/transcript-follow.test.mjs": 4597,
+        "src/main/visualize/feedback.test.mjs": 4583,
+        "src/renderer/settings/mcp-oauth.test.mjs": 4293,
+        "src/shared/visualize-feedback.test.mjs": 4148
+      }
+    }
+  }
+}
