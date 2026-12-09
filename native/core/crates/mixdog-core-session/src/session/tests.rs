@@ -12717,3 +12717,32 @@ async fn consume_steers_commits_dequeue_and_transcript_row_atomically() {
     release_turn.notify_one();
     directory.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_rig_closes_and_joins_its_state_writer() {
+    struct OnExit(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for OnExit {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    let rig = Rig::new();
+    let other = rig.state.clone();
+    let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = exited.clone();
+    rig.state
+        .write(move |_| {
+            thread_local! {
+                static GUARD: std::cell::RefCell<Option<OnExit>> = const { std::cell::RefCell::new(None) };
+            }
+            GUARD.with(|g| *g.borrow_mut() = Some(OnExit(flag)));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(!exited.load(std::sync::atomic::Ordering::SeqCst));
+    drop(rig);
+    assert!(exited.load(std::sync::atomic::Ordering::SeqCst), "Rig::drop must stop and join its state writer");
+    assert!(matches!(other.write(|_| Ok(())).await, Err(mixdog_store::sqlite::DbError::Stopped)));
+}

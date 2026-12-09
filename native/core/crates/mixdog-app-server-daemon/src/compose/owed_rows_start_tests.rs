@@ -40,16 +40,21 @@ async fn owed_rows_do_not_hold_the_start() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     index_owing_a_session(&data, &tokens).await;
-    // The session's repair does not start before the test lets it: its rows stay owed for as long.
-    let (release, _arrived) = mixdog_store::sqlite::repair_hold::hold(&data, SESSION);
     let stop = mixdog_rt::CancellationToken::new();
     let log = crate::daemon_log::DaemonLog::new(data.join("daemon.log"), tokens.maintenance_io, stop.clone());
     let mut config = tests::config_without_postgres(&data, dir.path(), log, stop, "the owed-rows test must not install PostgreSQL");
     config.js_runtime.program = "node".into();
-    let core = mixdog_rt::time::timeout(Duration::from_secs(60), compose(&tokens, config))
-        .await
-        .expect("the start waited for the projection its index owes")
-        .unwrap_or_else(|e| panic!("the daemon must compose: {e}"));
+    let mut compose_fut = std::pin::pin!(compose(&tokens, config));
+    // Declared after `compose_fut` so on a compose timeout (non-panicking drop) `release` drops first and unblocks the
+    // parked repair thread before `compose_fut` drops its `SqliteStore`.
+    let (release, _arrived) = mixdog_store::sqlite::repair_hold::hold(&data, SESSION);
+    let core = match mixdog_rt::time::timeout(Duration::from_secs(60), &mut compose_fut).await {
+        Ok(composed) => composed.unwrap_or_else(|e| panic!("the daemon must compose: {e}")),
+        Err(_) => {
+            drop(release);
+            panic!("the start waited for the projection its index owes");
+        }
+    };
     let index = core.catalog_index();
     assert!(!index.rebuilding(), "the index is repaired, not rebuilt");
     assert!(index.owes_projection(), "the session's rows are still owed when the start is composed");

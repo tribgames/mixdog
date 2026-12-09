@@ -864,11 +864,25 @@ impl Gate {
         Ranks(self.recovery.clone())
     }
 
+    /// Signals the repairs and the writer to stop without blocking on them.
+    pub(super) fn stop(&self) {
+        self.recovery.close();
+        let _ = self.sender.send(Command::Close);
+    }
+
     /// The repairs end, the writer is told to stop at once and `join_writer` waits for it, then the pool closes. Not gated:
     /// a close ends the store whatever the repairs are doing.
     pub(super) fn close(&self, join_writer: impl FnOnce()) {
+        self.stop();
+        join_writer();
+        self.pool.close();
+    }
+
+    /// Stops repairs from starting new work, tells the writer to finish the work already accepted before exiting, runs
+    /// `join_writer` to wait for it, then closes the pool.
+    pub(super) fn drain(&self, join_writer: impl FnOnce()) {
         self.recovery.close();
-        let _ = self.sender.send(Command::Close);
+        let _ = self.sender.send(Command::Drain);
         join_writer();
         self.pool.close();
     }

@@ -21,6 +21,10 @@ use crate::encode::Encoded;
 use crate::fold::LineageIndex;
 use crate::fsio::IoError;
 use crate::log::*;
+use crate::projection::FrameKind;
+use crate::projection::ProjectedFrame;
+use crate::projection::Projection;
+use crate::schema::checkpoint::FramePos;
 use crate::sqlite::*;
 use crate::title::PlaceholderLabels;
 
@@ -5205,4 +5209,73 @@ async fn batched_page_hydration_preserves_verdicts_kept_switches_and_amends() {
     assert_eq!(r_a1.model_switches.iter().map(|s| s.model_id.as_str()).collect::<Vec<_>>(), vec!["m1", "m2"]);
     let r_u4 = by_iid("u4");
     assert!(!r_u4.archived && r_u4.kept.is_empty() && r_u4.amends.is_empty() && r_u4.model_switches.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_the_last_handle_joins_the_index_writer_thread() {
+    struct OnExit(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for OnExit {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    struct ExitSink(Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>);
+    impl crate::sqlite::RowSink for ExitSink {
+        fn writing(&self, _: usize) {
+            if let Some(flag) = self.0.lock().unwrap().take() {
+                thread_local! {
+                    static GUARD: std::cell::RefCell<Option<OnExit>> = const { std::cell::RefCell::new(None) };
+                }
+                GUARD.with(|g| *g.borrow_mut() = Some(OnExit(flag)));
+            }
+        }
+        fn dropped(&self, _: usize) {}
+        fn written(&self, _: crate::sqlite::RowEdge) {}
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open_index(tmp.path()).unwrap();
+    let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    store.observe_rows(Arc::new(ExitSink(Mutex::new(Some(exited.clone()))))).unwrap();
+    store.upsert(head("s1", "task", "Title"), DirtyMark::Set).await.unwrap();
+    assert!(!exited.load(std::sync::atomic::Ordering::SeqCst), "writer thread is still alive before last handle drops");
+    drop(store);
+    assert!(exited.load(std::sync::atomic::Ordering::SeqCst), "writer thread must have exited before drop returned");
+
+    // Reopen with an owed repair thread waiting at open, then drop without calling close().
+    let reopened = open_index(tmp.path()).unwrap();
+    let reopened_exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    reopened.observe_rows(Arc::new(ExitSink(Mutex::new(Some(reopened_exited.clone()))))).unwrap();
+    reopened.upsert(head("s2", "task", "Other"), DirtyMark::Clear).await.unwrap();
+    assert!(!reopened_exited.load(std::sync::atomic::Ordering::SeqCst));
+    drop(reopened);
+    assert!(reopened_exited.load(std::sync::atomic::Ordering::SeqCst), "writer thread must exit on drop even while a repair thread was spawned");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_the_last_handle_finishes_accepted_work_before_joining() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open_index(tmp.path()).unwrap();
+    let projection = Projection {
+        session: "s-drain".to_owned(),
+        head: Arc::new(head("s-drain", "task", "Drained")),
+        frames: vec![ProjectedFrame {
+            pos: FramePos { ordinal: 0, file_no: 0, offset: 0 },
+            frame_len: 1,
+            kind: FrameKind::Session { base: None },
+            op: None,
+            receipt: None,
+            history_rev: 0,
+            rows: 0,
+            visible_rows: 0,
+        }],
+    };
+    let committed = store.queue_projection(projection).await.unwrap();
+    drop(store);
+    committed.await.expect("queued projection accepted before drop must commit, not return Stopped");
+
+    let reopened = open_index(tmp.path()).unwrap();
+    let summary = reopened.summary("s-drain").await.unwrap().expect("drained row persisted on disk");
+    assert!(summary.contains("Drained"), "{summary}");
+    reopened.close();
 }

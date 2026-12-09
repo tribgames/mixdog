@@ -2855,6 +2855,12 @@ impl Default for Rig {
     }
 }
 
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.state.close();
+    }
+}
+
 impl Rig {
     pub fn new() -> Self {
         let store = Arc::new(MemStore::default());

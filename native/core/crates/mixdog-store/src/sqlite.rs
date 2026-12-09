@@ -1140,14 +1140,10 @@ enum Command {
         work: RepairWork,
         ack: mpsc::Sender<Result<(), DbError>>,
     },
+    /// The writer finishes the work already accepted ahead of this marker and then exits (last-handle drop).
+    Drain,
     /// The writer stops at once and closes its connection ([`SqliteStore::close`]).
     Close,
-}
-
-impl Command {
-    fn closes(&self) -> bool {
-        matches!(self, Command::Close)
-    }
 }
 
 /// What is left of one writer transaction (SPEC R31): room is taken before the rows are written.
@@ -1633,7 +1629,7 @@ fn apply_small(
                 acks.push(ack);
             }
         }
-        Command::Close => unreachable!("the writer stops before it queues a close"),
+        Command::Close | Command::Drain => unreachable!("the writer stops or drains before it queues a control command"),
         Command::Upsert { .. } | Command::Project { .. } | Command::Retire { .. } | Command::Purge { .. } | Command::Repair { .. } => {
             unreachable!("queued separately")
         }
@@ -1962,7 +1958,7 @@ impl Writer {
     /// drives the writer a transaction at a time.
     #[cfg(test)]
     fn append_answered(&mut self) {
-        self.append_transaction();
+        self.append_transaction(false);
         self.answer();
     }
 
@@ -2515,23 +2511,35 @@ impl Writer {
     /// title refold, a fork view); a request another caller had already sent, another due step, or a later step of the
     /// same work can still run on either side of the reply.
     fn run(mut self, rx: mpsc::Receiver<Command>) {
+        let mut draining = false;
         'serve: loop {
             if self.idle() {
                 self.answer();
+                if draining {
+                    break;
+                }
                 match rx.recv() {
-                    Ok(cmd) if !cmd.closes() => self.take(cmd),
-                    _ => break,
+                    Ok(Command::Close) | Err(_) => break,
+                    Ok(Command::Drain) => {
+                        draining = true;
+                        continue;
+                    }
+                    Ok(cmd) => self.take(cmd),
                 }
             }
             // Taking a command only queues it, so the drain ends with what has arrived.
-            while let Ok(cmd) = rx.try_recv() {
-                if cmd.closes() {
-                    break 'serve;
+            while !draining && let Ok(cmd) = rx.try_recv() {
+                match cmd {
+                    Command::Close => break 'serve,
+                    Command::Drain => {
+                        draining = true;
+                        break;
+                    }
+                    cmd => self.take(cmd),
                 }
-                self.take(cmd);
             }
             self.answer();
-            self.dispatch();
+            self.dispatch(draining);
         }
         self.answer();
     }
@@ -2541,9 +2549,9 @@ impl Writer {
     /// step, and one that arrives just after waits behind that one transaction and no more. With nothing of the serving
     /// core queued, one step of the work behind it: the fork views, the purges, the title refold and the repairs, each
     /// kind in its turn.
-    fn dispatch(&mut self) {
+    fn dispatch(&mut self, draining: bool) {
         if self.serving_queued() {
-            self.append_transaction();
+            self.append_transaction(draining);
             return;
         }
         for _ in 0..4 {
@@ -2558,7 +2566,7 @@ impl Writer {
                     true
                 }
                 2 if self.refold => {
-                    self.maintenance_step();
+                    self.maintenance_step(draining);
                     true
                 }
                 3 if !self.repairs.is_empty() => {
@@ -2574,7 +2582,7 @@ impl Writer {
     }
 
     /// One append transaction within the R31 bounds.
-    fn append_transaction(&mut self) {
+    fn append_transaction(&mut self, draining: bool) {
         if self.upserts.is_empty() && self.small.is_empty() && self.projections.is_empty() {
             return;
         }
@@ -2804,7 +2812,8 @@ impl Writer {
             // is queued as it was and goes in with that one. A projection dropped here leaves its session with a later
             // one past its cursor: that one is applied, the session is noted as holed, and the next start purges its rows
             // and replays its log from the first frame, behind the serving core.
-            let unbegun = matches!(failing, Failing::Begin) && !locked;
+            // During last-handle drain, a foreign lock past `LOCK_WAIT` fails the queued batch rather than retrying forever.
+            let unbegun = matches!(failing, Failing::Begin) && (!locked || draining);
             let mut failed: std::collections::HashSet<String> = match &failing {
                 Failing::Begin | Failing::Small => std::collections::HashSet::new(),
                 Failing::Session(session) => std::collections::HashSet::from([session.clone()]),
@@ -2886,7 +2895,7 @@ impl Writer {
     }
 
     /// One refold step: placeholder titles take the current labels' folds.
-    fn maintenance_step(&mut self) {
+    fn maintenance_step(&mut self, draining: bool) {
         let labels = self.labels.clone();
         let result = (|| -> rusqlite::Result<bool> {
             let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -2909,8 +2918,8 @@ impl Writer {
             tx.commit()?;
             Ok(true)
         })();
-        // A failed step is retried at the next turn of the loop.
-        if let Ok(true) = result {
+        // A failed step is retried at the next turn of the loop unless draining (when `REFOLD_JOB` stays for the next start).
+        if matches!(result, Ok(true)) || (draining && result.is_err()) {
             self.refold = false;
         }
     }
@@ -3359,9 +3368,9 @@ struct Shared {
     /// The next projection's bookkeeping a test holds once its write answered: `arrived` is told, then `go` is awaited.
     #[cfg(any(test, feature = "test-support"))]
     archive_ack_hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
-    /// The writer thread, joined by [`SqliteStore::close`].
+    /// The writer thread, joined by [`SqliteStore::close`] and when the last handle drops.
     writer: Mutex<Option<std::thread::JoinHandle<()>>>,
-    /// The threads of the repairs owed at open, when there were any; joined by [`SqliteStore::close`].
+    /// The threads of the repairs owed at open, when there were any; joined by [`SqliteStore::close`] and when the last handle drops.
     repairs: Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// [`SqliteStore::rebuilding`].
     rebuilding: bool,
@@ -3369,8 +3378,58 @@ struct Shared {
     boot_steps: Vec<(&'static str, Instant)>,
 }
 
-/// Cloneable handle on `index/store.sqlite`. The writer thread finishes the queued
-/// requests and exits when the last handle is dropped.
+impl Shared {
+    fn join_writer(&self, current: std::thread::ThreadId) {
+        let mut slot = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.as_ref().is_some_and(|handle| handle.thread().id() == current) {
+            return;
+        }
+        if let Some(handle) = slot.take() {
+            drop(slot);
+            let _ = handle.join();
+        }
+    }
+
+    fn join_repairs(&self, current: std::thread::ThreadId) {
+        // After the pool closed: a repair in flight fails its next step, and its thread holds no file of the data dir on.
+        let repairs = std::mem::take(&mut *self.repairs.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for repair in repairs {
+            if repair.thread().id() != current {
+                let _ = repair.join();
+            }
+        }
+    }
+
+    fn close_and_join(&self) {
+        let current = std::thread::current().id();
+        self.gate.close(|| self.join_writer(current));
+        self.join_repairs(current);
+    }
+
+    fn drain_and_join(&self) {
+        let current = std::thread::current().id();
+        self.gate.drain(|| self.join_writer(current));
+        self.join_repairs(current);
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            // Do not block during unwind: a test seam declared before the store may still hold a writer or repair thread.
+            self.gate.stop();
+            return;
+        }
+        self.drain_and_join();
+    }
+}
+
+/// Cloneable handle on `index/store.sqlite`. Dropping the last handle finishes the work already accepted by the writer
+/// (queued serving writes, pending fork views, purges, title refolds and already-queued repair pieces) and joins the
+/// writer and repair threads before returning. Unstarted repairs and remaining chunks of an in-flight repair not yet
+/// queued ahead of the drop are cut off (their debts stay in the index for the next start); under a foreign SQLite write
+/// lock held past [`LOCK_WAIT`], blocked serving writes fail and a blocked title refold defers to the next start rather
+/// than retrying forever; during a panic unwind the drop signals stop without joining.
 #[derive(Clone)]
 pub struct SqliteStore {
     shared: Arc<Shared>,
@@ -3661,19 +3720,9 @@ impl SqliteStore {
 
     /// The writer stops at once (what is queued behind the close is dropped, its waiters answered `Stopped`) and its connection
     /// closes, and the read pool's idle connections close, so the database files can be removed while other handles still exist
-    /// (a test's teardown; the exec's private root after its core stopped). Returns once the writer thread has ended.
+    /// (a test's teardown; the exec's private root after its core stopped). Returns once the writer and repair threads have ended.
     pub fn close(&self) {
-        self.shared.gate.close(|| {
-            let handle = self.shared.writer.lock().expect("writer handle").take();
-            if let Some(handle) = handle {
-                let _ = handle.join();
-            }
-        });
-        // After the pool closed: a repair in flight fails its next step, and its thread holds no file of the data dir on.
-        let repairs = std::mem::take(&mut *self.shared.repairs.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        for repairs in repairs {
-            let _ = repairs.join();
-        }
+        self.shared.close_and_join();
     }
 
     /// Connects the sink of the catalog row writes. Set once; the second call is refused.

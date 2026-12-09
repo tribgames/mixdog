@@ -8,6 +8,8 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::mpsc;
 
 use mixdog_rt::InteractiveIo;
@@ -207,11 +209,41 @@ fn meta_prefix_rows(conn: &Connection, prefix: &str) -> Result<Vec<(String, Stri
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
+enum WriterCmd {
+    Job(Job),
+    Close,
+}
+
 struct Shared {
     path: PathBuf,
     pool: Arc<ReadPool>,
+    sender: mpsc::Sender<WriterCmd>,
+    writer: Mutex<Option<std::thread::JoinHandle<()>>>,
     #[cfg(any(test, feature = "test-support"))]
-    commit_fault: std::sync::atomic::AtomicBool,
+    commit_fault: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Shared {
+    fn take_joinable_writer(&self) -> Option<std::thread::JoinHandle<()>> {
+        let mut slot = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.as_ref().is_some_and(|handle| handle.thread().id() == std::thread::current().id()) {
+            return None;
+        }
+        slot.take()
+    }
+
+    fn stop_writer(&self) {
+        let _ = self.sender.send(WriterCmd::Close);
+        if let Some(handle) = self.take_joinable_writer() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        self.stop_writer();
+    }
 }
 
 /// Brings a `user_version` 1 file to 2 in one transaction. Any other file is left to `open_schema`'s checks.
@@ -399,11 +431,10 @@ fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {
     Ok(ProjectRow { name: r.get(5)?, path: r.get(0)?, alias: r.get(1)?, hidden: r.get(2)?, hidden_rank: r.get(3)?, last_used_at: r.get(4)? })
 }
 
-/// Cloneable handle on `state/core.sqlite`; the writer thread exits with the last handle.
+/// Cloneable handle on `state/core.sqlite`; dropping the last handle stops and joins the writer thread.
 #[derive(Clone)]
 pub struct CoreState {
     shared: Arc<Shared>,
-    sender: mpsc::Sender<Job>,
 }
 
 impl std::fmt::Debug for CoreState {
@@ -455,10 +486,10 @@ impl CoreState {
         let recovered = tx.execute("UPDATE ops SET state = 'externalUnknown' WHERE state = 'inProgress'", [])?;
         let project_rows = if scan_rows { set_aside_project_rows(&tx)? } else { 0 };
         tx.commit()?;
-        let (sender, rx) = mpsc::channel::<Job>();
-        thread
+        let (sender, rx) = mpsc::channel::<WriterCmd>();
+        let writer = thread
             .spawn_thread("mixdog-state-writer", move |_| {
-                while let Ok(job) = rx.recv() {
+                while let Ok(WriterCmd::Job(job)) = rx.recv() {
                     job(&mut conn);
                 }
             })
@@ -467,10 +498,11 @@ impl CoreState {
             shared: Arc::new(Shared {
                 path: path.to_path_buf(),
                 pool: ReadPool::new(path, read_lane),
+                sender,
+                writer: Mutex::new(Some(writer)),
                 #[cfg(any(test, feature = "test-support"))]
-                commit_fault: std::sync::atomic::AtomicBool::new(false),
+                commit_fault: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             }),
-            sender,
         };
         let file = resumed.map(|kept| (kept, "an earlier start was interrupted while setting this database aside".to_owned()));
         Ok((state, recovered, SetAside { file, project_rows }))
@@ -488,23 +520,12 @@ impl CoreState {
         .await
     }
 
-    /// The writer's connection to the file is replaced by an in-memory one (closing the file; a later write fails against an
-    /// empty database) and the read pool's idle connections close, so the files can be removed while other handles still exist
-    /// (a test's teardown; the exec's private root after its core stopped). Returns once the writer has done it.
+    /// Stops and joins the writer thread (closing its connection; any later write fails with [`DbError::Stopped`]) and closes
+    /// the read pool's idle connections, so the files can be removed while other handles still exist (a test's teardown; the
+    /// exec's private root after its core stopped). Returns once the writer thread has ended.
     pub fn close(&self) {
-        self.replace_writer();
+        self.shared.stop_writer();
         self.shared.pool.close();
-    }
-
-    fn replace_writer(&self) {
-        let (done, closed) = mpsc::channel::<()>();
-        let job: Job = Box::new(move |conn| {
-            *conn = Connection::open_in_memory().expect("an in-memory database opens");
-            let _ = done.send(());
-        });
-        if self.sender.send(job).is_ok() {
-            let _ = closed.recv();
-        }
     }
 
     /// Test support: every later write fails with an I/O error at the step that makes it durable (its commit), as a failing
@@ -535,13 +556,13 @@ impl CoreState {
     {
         let (ack, rx) = oneshot::channel();
         #[cfg(any(test, feature = "test-support"))]
-        let shared = self.shared.clone();
+        let commit_fault = self.shared.commit_fault.clone();
         let job: Job = Box::new(move |conn| {
             let result = (|| {
                 let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let out = f(&StateTx { tx: &tx })?;
                 #[cfg(any(test, feature = "test-support"))]
-                if shared.commit_fault.load(std::sync::atomic::Ordering::SeqCst) {
+                if commit_fault.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err(DbError::Write(std::io::Error::other("injected EIO at the commit").to_string()));
                 }
                 tx.commit()?;
@@ -550,7 +571,7 @@ impl CoreState {
             })();
             let _ = ack.send(result);
         });
-        self.sender.send(job).map_err(|_| DbError::Stopped)?;
+        self.shared.sender.send(WriterCmd::Job(job)).map_err(|_| DbError::Stopped)?;
         rx.await.map_err(|_| DbError::Stopped)?
     }
 
@@ -875,5 +896,63 @@ mod tests {
         assert_eq!(v7_ms(&v7_floor(0x0190_f0a0_1c2d)), Some(0x0190_f0a0_1c2d));
         assert!(id(5, 0xfff) < v7_floor(6));
         assert!(v7_floor(6) <= id(6, 0));
+    }
+
+    async fn install_writer_exit_flag(state: &CoreState) -> Arc<std::sync::atomic::AtomicBool> {
+        struct OnExit(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for OnExit {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = exited.clone();
+        state
+            .write(move |_| {
+                thread_local! {
+                    static GUARD: std::cell::RefCell<Option<OnExit>> = const { std::cell::RefCell::new(None) };
+                }
+                GUARD.with(|g| *g.borrow_mut() = Some(OnExit(flag)));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        exited
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn close_stops_and_joins_the_writer_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = CoreState::open(tokens().sqlite_writer_thread, tokens().interactive_io, &dir.path().join("core.sqlite")).unwrap();
+        let other = state.clone();
+        let exited = install_writer_exit_flag(&state).await;
+        assert!(!exited.load(std::sync::atomic::Ordering::SeqCst));
+        state.close();
+        assert!(exited.load(std::sync::atomic::Ordering::SeqCst), "writer thread must have exited before close() returned");
+        assert!(matches!(other.write(|_| Ok(())).await, Err(DbError::Stopped)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropping_the_last_handle_joins_the_writer_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = CoreState::open(tokens().sqlite_writer_thread, tokens().interactive_io, &dir.path().join("core.sqlite")).unwrap();
+        let exited = install_writer_exit_flag(&state).await;
+        assert!(!exited.load(std::sync::atomic::Ordering::SeqCst));
+        drop(state);
+        assert!(exited.load(std::sync::atomic::Ordering::SeqCst), "writer thread must have exited before drop returned");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn own_thread_guard_refuses_to_join_from_the_writer_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = CoreState::open(tokens().sqlite_writer_thread, tokens().interactive_io, &dir.path().join("core.sqlite")).unwrap();
+        let shared = state.shared.clone();
+        // Assert directly on the guard's decision from the writer thread without calling `join()`, so a regression fails
+        // immediately instead of deadlocking on its own OS thread handle.
+        let taken_on_writer = state.write(move |_| Ok(shared.take_joinable_writer().is_some())).await.unwrap();
+        assert!(!taken_on_writer, "take_joinable_writer must return None when called on the writer thread");
+        let _ = state.shared.sender.send(WriterCmd::Close);
+        let handle = state.shared.take_joinable_writer().expect("take_joinable_writer must return Some from another thread");
+        handle.join().unwrap();
     }
 }

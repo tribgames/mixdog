@@ -193,7 +193,7 @@ impl World {
             if !self.w.upserts.contains_key(&id) {
                 return;
             }
-            self.w.append_transaction();
+            self.w.append_transaction(false);
         }
         panic!("the creation upsert is not written");
     }
@@ -258,7 +258,7 @@ impl World {
     }
 
     fn cycle(&mut self) {
-        self.w.append_transaction();
+        self.w.append_transaction(false);
         if self.w.views {
             self.w.view_step();
         }
@@ -267,7 +267,7 @@ impl World {
     /// Runs the writer until nothing is queued and no view can advance.
     fn settle(&mut self) {
         for _ in 0..200_000 {
-            self.w.append_transaction();
+            self.w.append_transaction(false);
             self.w.views = true;
             self.w.view_step();
             if self.w.projections.is_empty() && self.w.upserts.is_empty() && !self.w.views {
