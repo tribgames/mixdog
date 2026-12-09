@@ -2025,10 +2025,7 @@ impl Dreamina {
             let mut catalog = held(&self.catalog);
             if let Some(rows) = &catalog.rows {
                 let result = (rows.clone(), catalog.warning.clone());
-                if catalog.warning.is_some()
-                    && catalog.reading.is_none()
-                    && catalog.retry_after.is_none_or(|at| Instant::now() >= at)
-                {
+                if catalog.warning.is_some() && catalog.reading.is_none() && catalog.retry_after.is_none_or(|at| Instant::now() >= at) {
                     let flight = self.reading(&mut catalog);
                     let this = self.clone();
                     tokio::spawn(async move {

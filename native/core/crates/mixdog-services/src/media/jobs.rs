@@ -694,17 +694,13 @@ impl MediaJobs {
         let clips = clips_of(&self.store, input.get("mediaReferences")).await?;
         check_clips(&clips, &resolved, &options)?;
         let prompt = mixdog_js::js_trim(text("prompt")).to_owned();
-        let credits = match mixdog_rt::time::timeout(
-            dreamina::PRICE_BUDGET,
-            self.generator.price(PriceRequest { resolved, prompt, options, references, clips }),
-        )
-        .await
-        {
-            Ok(Ok(credits)) => credits,
-            Ok(Err(failure)) if failure.code.as_deref() == Some(dreamina::MEDIA_PRICE_DEFERRED) => None,
-            Ok(Err(failure)) => return Err(failure),
-            Err(_) => return Err(MediaFailure::new("The provider took too long to check the price.", dreamina::MEDIA_PRICE_TIMEOUT)),
-        };
+        let credits =
+            match mixdog_rt::time::timeout(dreamina::PRICE_BUDGET, self.generator.price(PriceRequest { resolved, prompt, options, references, clips })).await {
+                Ok(Ok(credits)) => credits,
+                Ok(Err(failure)) if failure.code.as_deref() == Some(dreamina::MEDIA_PRICE_DEFERRED) => None,
+                Ok(Err(failure)) => return Err(failure),
+                Err(_) => return Err(MediaFailure::new("The provider took too long to check the price.", dreamina::MEDIA_PRICE_TIMEOUT)),
+            };
         Ok(json!({ "credits": credits }))
     }
 
