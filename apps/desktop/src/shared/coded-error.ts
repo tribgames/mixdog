@@ -10,7 +10,12 @@ import { MCP_CODES, mcpErrorCode } from './mcp-error-codes';
 import { MEMORY_RUNTIME_CODES, memoryErrorCode } from './memory-error-codes';
 import { remoteErrorCode } from './remote-error-codes';
 import { ROOM_CODE_PARAMS, ROOM_CODES, roomErrorCode } from './room-error-codes';
-import { SCHEDULE_CODE_PARAMS, SCHEDULE_CODES, scheduleErrorCode } from './schedule-error-codes';
+import {
+  SCHEDULE_CODE_PARAMS,
+  SCHEDULE_CODES,
+  type ScheduleErrorParamKey,
+  scheduleErrorCode,
+} from './schedule-error-codes';
 import { VOICE_CODES, voiceErrorCode } from './voice-error-codes';
 
 /** The codes a page translates, so the only ones whose message carries a trailer. */
@@ -25,10 +30,13 @@ const TRAILER_CODES: ReadonlySet<string> = new Set([
 /** The display params each code declares public; only these codes forward
  *  params, and only these names. Params travel in clear and nothing here
  *  screens them for secrets, so declare only values already public to the user. */
-const CODE_PARAMS: Readonly<Record<string, readonly 'name'[]>> = { ...ROOM_CODE_PARAMS, ...SCHEDULE_CODE_PARAMS };
+const CODE_PARAMS: Readonly<Record<string, readonly ScheduleErrorParamKey[]>> = {
+  ...ROOM_CODE_PARAMS,
+  ...SCHEDULE_CODE_PARAMS,
+};
 const MAX_PARAM_LENGTH = 200;
 
-export type CodedErrorParams = Partial<Record<'name', string>>;
+export type CodedErrorParams = Partial<Record<ScheduleErrorParamKey, string>>;
 
 /** The string params `value` carries that `code` declares public, or
  *  undefined when there is none. */

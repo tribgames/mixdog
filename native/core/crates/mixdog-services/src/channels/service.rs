@@ -10,7 +10,6 @@ use mixdog_core_api::call::Caller;
 use mixdog_core_api::ids::{ConnectionId, Method};
 use mixdog_core_api::service::Admit;
 use mixdog_core_api::{CoreError, CoreRequest, DomainService, Reply};
-use mixdog_protocol::DomainErrorDetail;
 use serde_json::Value;
 
 use super::admin::{AdminError, ChannelAdmin};
@@ -28,25 +27,17 @@ fn failed(message: String) -> CoreError {
     CoreError::DomainError { domain: DOMAIN.into(), code: Some(CHANNEL_FAILED.into()), message: Some(message.into()), detail: None }
 }
 
-/// A coded schedule refusal keeps its code, its message and its public name; every other
+/// A coded schedule refusal keeps its code, its message and its public detail; every other
 /// failure is a message.
 pub fn admin_error(error: AdminError) -> CoreError {
     if let AdminError::Schedule(schedule) = &error
-        && let Some((code, name)) = schedule.code_fields()
+        && let Some((code, detail)) = schedule.code_and_detail()
     {
         return CoreError::DomainError {
             domain: DOMAIN.into(),
             code: Some(code.into()),
             message: Some(error.to_string().into()),
-            detail: name.filter(|n| !n.is_empty()).and_then(|n| {
-                let name = n.to_string();
-                Some(Box::new(match code {
-                    "SCHEDULE_NAME_TAKEN" => DomainErrorDetail::ScheduleNameTaken { name },
-                    "SCHEDULE_RENAME_RUNNING" => DomainErrorDetail::ScheduleRenameRunning { name },
-                    "SCHEDULE_RENAME_RELOAD_FAILED" => DomainErrorDetail::ScheduleRenameReloadFailed { name },
-                    _ => return None,
-                }))
-            }),
+            detail: detail.map(Box::new),
         };
     }
     failed(error.to_string())

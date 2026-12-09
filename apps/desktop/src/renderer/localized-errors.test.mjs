@@ -40,7 +40,11 @@ import {
   MCP_PROBE_NO_OAUTH,
   MCP_URL_CREDENTIALS,
 } from '../shared/mcp-error-codes.ts';
-import { SCHEDULE_NAME_TAKEN } from '../shared/schedule-error-codes.ts';
+import {
+  SCHEDULE_CRON_INVALID,
+  SCHEDULE_CRON_REASON_FIELD_COUNT,
+  SCHEDULE_NAME_TAKEN,
+} from '../shared/schedule-error-codes.ts';
 import { RELAY_PAYLOAD_TOO_LARGE_CODE } from '../shared/remote-payload-limit.ts';
 
 const ko = JSON.parse(readFileSync(new URL('./locales/ko.json', import.meta.url), 'utf8'));
@@ -365,6 +369,34 @@ test('useSidebarCapabilityRunner localizes non-schedule and schedule coded error
       await act(async () => document.querySelector('.mx-toast [aria-expanded]')?.click());
       assert.match(document.querySelector('.mx-toast pre')?.textContent ?? '', /Schedule "daily" already exists/);
       await act(async () => document.querySelector('.mx-toast .error-notice-dismiss')?.click());
+
+      // 2b. Invalid schedule cron (both syntax and field-count reasons) localizes in Korean across the IPC hop
+      for (const [raw, details, expected] of [
+        [
+          'invalid cron expression "61 9 * * *"',
+          { expression: '61 9 * * *' },
+          ko['Invalid cron expression.'],
+        ],
+        [
+          'invalid cron expression "0 9 *": expected 5 or 6 fields',
+          { expression: '0 9 *', reason: SCHEDULE_CRON_REASON_FIELD_COUNT },
+          ko['Invalid cron expression. Use 5 or 6 fields.'],
+        ],
+      ]) {
+        nextError = ipcErrorFromEnvelope(
+          ipcErrorEnvelope(Object.assign(new Error(raw), { code: SCHEDULE_CRON_INVALID, details }))
+        );
+        await act(async () => {
+          await runner.run('saveSchedule', [], 'toast');
+        });
+        assert.equal(document.querySelector('.mx-toast .error-notice-copy')?.textContent, expected);
+        await act(async () => document.querySelector('.mx-toast [aria-expanded]')?.click());
+        assert.match(
+          document.querySelector('.mx-toast pre')?.textContent ?? '',
+          new RegExp(raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        );
+        await act(async () => document.querySelector('.mx-toast .error-notice-dismiss')?.click());
+      }
 
       // 3. Inline settlement also preserves raw diagnostic behind details
       nextError = nonScheduleErr;

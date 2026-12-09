@@ -10,7 +10,7 @@ use chrono_tz::Tz;
 use mixdog_core_api::call::CallContext;
 use mixdog_core_api::ids::{Method, OpId};
 use mixdog_core_api::{CoreError, CoreRequest, DomainService, Reply};
-use mixdog_protocol::DomainErrorDetail;
+use mixdog_protocol::{DomainErrorDetail, ScheduleCronInvalidReason};
 use mixdog_rt::testing::tokens;
 use mixdog_store::state::CoreState;
 use serde_json::{Value, json};
@@ -267,8 +267,17 @@ async fn a_bad_save_is_refused_with_the_reason() {
         refuse(json!({"name": "a", "instructions": "x", "time": "0 9 * * *", "at": "2031-01-01"})).await,
         "provide either `time` (recurring) or `at` (one-shot), not both"
     );
-    assert_eq!(refuse(json!({"name": "a", "instructions": "x", "time": "0 9 *"})).await, "time must be a 5- or 6-field cron expression");
-    assert_eq!(refuse(json!({"name": "a", "instructions": "x", "time": "61 9 * * *"})).await, "invalid cron expression \"61 9 * * *\"");
+    let refuse_cron = |time: &'static str| {
+        let admin = e.admin.clone();
+        async move {
+            match admin.save_schedule(&json!({"name": "a", "instructions": "x", "time": time})).await.unwrap_err() {
+                AdminError::Schedule(error) => error.to_string(),
+                other => panic!("not a schedule error: {other:?}"),
+            }
+        }
+    };
+    assert_eq!(refuse_cron("0 9 *").await, "invalid cron expression \"0 9 *\": expected 5 or 6 fields");
+    assert_eq!(refuse_cron("61 9 * * *").await, "invalid cron expression \"61 9 * * *\"");
     assert_eq!(
         refuse(json!({"name": "a", "instructions": "x", "time": "0 9 * * *", "timezone": "Mars/Base"})).await,
         "invalid schedule timezone \"Mars/Base\""
@@ -671,6 +680,22 @@ async fn the_service_answers_admin_methods_and_maps_refusals_to_domain_errors() 
     assert_eq!((&*domain, code.as_deref()), ("channel", Some("SCHEDULE_NAME_TAKEN")));
     assert!(message.is_some_and(|m| !m.is_empty()), "Node's message travels with the typed detail");
     assert_eq!(detail.as_deref(), Some(&DomainErrorDetail::ScheduleNameTaken { name: "a".into() }));
+
+    let bad_cron = ask(&svc, "channel/saveSchedule", json!({"entry": {"name": "b", "instructions": "x", "time": "61 9 * * *"}})).await.unwrap_err();
+    let CoreError::DomainError { domain, code, message, detail } = bad_cron else { panic!("a coded cron error") };
+    assert_eq!((&*domain, code.as_deref()), ("channel", Some("SCHEDULE_CRON_INVALID")));
+    assert_eq!(message.as_deref(), Some("invalid cron expression \"61 9 * * *\""));
+    assert_eq!(detail.as_deref(), Some(&DomainErrorDetail::ScheduleCronInvalid { expression: "61 9 * * *".into(), reason: None }));
+
+    let bad_fields = ask(&svc, "channel/saveSchedule", json!({"entry": {"name": "b", "instructions": "x", "time": "0 9 *"}})).await.unwrap_err();
+    let CoreError::DomainError { domain, code, message, detail } = bad_fields else { panic!("a coded cron field-count error") };
+    assert_eq!((&*domain, code.as_deref()), ("channel", Some("SCHEDULE_CRON_INVALID")));
+    assert_eq!(message.as_deref(), Some("invalid cron expression \"0 9 *\": expected 5 or 6 fields"));
+    assert_eq!(
+        detail.as_deref(),
+        Some(&DomainErrorDetail::ScheduleCronInvalid { expression: "0 9 *".into(), reason: Some(ScheduleCronInvalidReason::FieldCount) })
+    );
+
     let refused = ask(&svc, "channel/saveSchedule", json!({"entry": {"name": "b"}})).await.unwrap_err();
     assert_eq!(
         refused,

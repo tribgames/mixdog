@@ -53,11 +53,16 @@ impl ToolDispatch {
             Ok(result) => result,
             Err(err) => {
                 let mut result = error_result(format!("{name} failed: {err}"));
-                // A schedule refusal keeps its code and public name; nothing else crosses.
-                if let Some((code, public_name)) = err.code_fields() {
+                // A schedule refusal keeps its code and public detail; nothing else crosses.
+                if let Some((code, detail)) = err.code_and_detail() {
                     result["code"] = code.into();
-                    if let Some(n) = public_name.filter(|n| !n.is_empty()) {
-                        result["details"] = json!({ "name": n });
+                    if let Some(detail) = detail
+                        && let Ok(Value::Object(mut fields)) = serde_json::to_value(detail)
+                    {
+                        fields.remove("type");
+                        if !fields.is_empty() {
+                            result["details"] = Value::Object(fields);
+                        }
                     }
                 }
                 result

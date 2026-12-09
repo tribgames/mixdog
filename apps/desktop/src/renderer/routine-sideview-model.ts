@@ -5,7 +5,7 @@ import { stamp } from './routines-model';
 export type FrequencyKind = 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'once';
 
 /** The cron shapes the schedule editor's frequency control produces; anything
- *  else is `matched: false` (the editor falls back to Daily). */
+ *  else is `matched: false` (the editor opens it as Custom). */
 export function frequencyFromCron(cron: string): {
   kind: FrequencyKind;
   minute: string;

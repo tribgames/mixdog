@@ -1,7 +1,8 @@
-import { Plus, Search } from 'lucide-react';
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { AlertCircle, Plus, Search } from 'lucide-react';
+import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 
 import type { DesktopApi, DesktopProjectSummary } from '../shared/contract';
+import { SCHEDULE_CRON_INVALID, scheduleErrorCode } from '../shared/schedule-error-codes';
 import type { RecordValue } from './desktop-types';
 import { t, uiFormatLocale } from './i18n';
 import { InitialSurface } from './InitialSurface';
@@ -64,12 +65,13 @@ import { emptyStateHost } from './empty-state-host';
 
 type SchedulesApi = Partial<Pick<DesktopApi, 'invokeCapability' | 'listProjects' | 'getTaskWorkspace'>>;
 
-const frequencyOptions = (): Array<{ value: FrequencyKind; label: string }> => [
+const frequencyOptions = (): Array<{ value: Cadence; label: string }> => [
   { value: 'hourly', label: t('Hourly') },
   { value: 'daily', label: t('Daily') },
   { value: 'weekdays', label: t('Weekdays') },
   { value: 'weekly', label: t('Weekly') },
   { value: 'once', label: t('One-shot') },
+  { value: 'custom', label: t('Custom') },
 ];
 
 const weekdayOptions = () => [
@@ -96,12 +98,12 @@ function notifySessionsRefresh(): void {
 interface ScheduleDraft {
   name: string;
   description: string;
-  frequency: FrequencyKind;
+  frequency: Cadence;
   minute: string;
   clock: string;
   weekday: string;
-  /** The saved cron when the frequency control has no shape for it ('' otherwise): the fields then show Daily 09:00. */
-  customCron: string;
+  /** The saved cron as stored ('' for none): the Custom field starts from it. */
+  cron: string;
   at: string;
   /** The saved one-shot instant, whole (the `at` field shows it to the minute). */
   whenAt: string;
@@ -195,7 +197,7 @@ function scheduleDraft(schedule: RecordValue | undefined, defaultAgent: string):
   const parsedAt = whenAt && !Number.isNaN(whenAt.getTime()) ? whenAt : null;
   const cron = String(source.whenCron || '');
   const parsed = frequencyFromCron(cron);
-  let frequency: FrequencyKind = parsed.kind;
+  let frequency: Cadence = parsed.matched ? parsed.kind : 'custom';
   if (!cron) frequency = source.whenAt ? 'once' : 'daily';
   return {
     name: String(source.name || ''),
@@ -204,7 +206,7 @@ function scheduleDraft(schedule: RecordValue | undefined, defaultAgent: string):
     minute: parsed.minute,
     clock: parsed.clock,
     weekday: parsed.weekday,
-    customCron: cron && !parsed.matched ? cron : '',
+    cron,
     at: parsedAt ? datetimeLocalValue(parsedAt) : '',
     whenAt: parsedAt ? parsedAt.toISOString() : '',
     cwd: String(source.cwd || ''),
@@ -219,30 +221,27 @@ function scheduleDraft(schedule: RecordValue | undefined, defaultAgent: string):
 /** The `saveSchedule` entry for the editor form's fields and its controlled state. */
 function scheduleEntryFromForm(
   data: FormData,
-  state: Pick<ScheduleDraft, 'agent' | 'executor' | 'attachments' | 'enabled'> & {
+  state: Pick<ScheduleDraft, 'agent' | 'executor' | 'attachments' | 'enabled' | 'cron'> & {
     draft: ScheduleDraft;
     editing: boolean;
-    frequency: FrequencyKind;
+    frequency: Cadence;
     weekday: ScheduleDraft['weekday'];
     cwd: string;
   }
 ): RecordValue {
-  const { draft, editing, frequency, weekday, agent, executor, cwd, attachments, enabled } = state;
+  const { draft, editing, frequency, weekday, cron, agent, executor, cwd, attachments, enabled } = state;
   const text = (name: string) => String(data.get(name) || '').trim();
   // An untouched run time keeps the saved instant to the millisecond,
   // so the save does not read as a new time (which re-arms a
   // finished one-shot).
   const at = text('schedule-at');
-  // A cron the frequency control cannot show stays as saved until its fields are changed.
-  const keepsCustomCron =
-    draft.customCron !== '' && frequency === draft.frequency && text('schedule-clock') === draft.clock;
   return {
     name: editing ? draft.name : text('schedule-name'),
     ...(editing && text('schedule-name') !== draft.name ? { newName: text('schedule-name') } : {}),
     description: draft.description,
     ...(frequency === 'once'
       ? { at: draft.whenAt && at === draft.at ? draft.whenAt : at }
-      : { time: keepsCustomCron ? draft.customCron : scheduleCron(frequency, text, weekday) }),
+      : { time: frequency === 'custom' ? cron.trim() : scheduleCron(frequency, text, weekday) }),
     ...automationRunFields(agent),
     ...executorRunFields(executor),
     ...(cwd ? { cwd } : {}),
@@ -282,8 +281,10 @@ function ScheduleEditor({
   onRun?(): void;
   onDelete?(): void;
 }) {
-  const [frequency, setFrequency] = useState<FrequencyKind>(draft.frequency);
+  const [frequency, setFrequency] = useState<Cadence>(draft.frequency);
   const [weekday, setWeekday] = useState(draft.weekday);
+  const [cron, setCron] = useState(draft.cron);
+  const cronErrorId = useId();
   const [agent, setAgent] = useState(draft.agent);
   const [executor, setExecutor] = useState(draft.executor);
   const [cwdEdit, setCwdEdit] = useState<string | null>(null);
@@ -292,6 +293,13 @@ function ScheduleEditor({
   const [enabled, setEnabled] = useState(draft.enabled);
   const [formError, setFormError] = useState('');
   const projectOptions = automationProjectOptions(projects, shownCwd);
+  // A refused expression is told at its field, and only until the user changes what was refused.
+  const cronRefused = typeof error === 'object' && scheduleErrorCode(error.error) === SCHEDULE_CRON_INVALID;
+  const [answeredError, setAnsweredError] = useState<ScreenNotice>('');
+  const cronError =
+    cronRefused && typeof error === 'object' && error !== answeredError && frequency === 'custom'
+      ? error.summary || localizeCodedError(error.error)
+      : '';
   return (
     <SidebarDialogLayer onClose={onCancel}>
       <section
@@ -331,6 +339,7 @@ function ScheduleEditor({
                 editing,
                 frequency,
                 weekday,
+                cron,
                 agent,
                 executor,
                 cwd,
@@ -424,12 +433,30 @@ function ScheduleEditor({
                 value={frequency}
                 disabled={busy}
                 options={frequencyOptions()}
-                onChange={(value) =>
+                onChange={(value) => {
+                  setAnsweredError(error);
                   setFrequency(
-                    (frequencyOptions().some((option) => option.value === value) ? value : 'daily') as FrequencyKind
-                  )
-                }
+                    (frequencyOptions().some((option) => option.value === value) ? value : 'daily') as Cadence
+                  );
+                }}
               />
+              {frequency === 'custom' && (
+                <input
+                  name="schedule-cron"
+                  className="schedules-cron"
+                  value={cron}
+                  onChange={(event) => {
+                    setAnsweredError(error);
+                    setCron(event.currentTarget.value);
+                  }}
+                  disabled={busy}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-label={t('Cron expression')}
+                  aria-invalid={cronError ? true : undefined}
+                  aria-describedby={cronError ? cronErrorId : undefined}
+                />
+              )}
               {frequency === 'hourly' && (
                 <input
                   name="schedule-minute"
@@ -482,6 +509,12 @@ function ScheduleEditor({
                 />
               )}
             </div>
+            {cronError && (
+              <p id={cronErrorId} className="schedules-field-error" role="alert">
+                <AlertCircle size={14} aria-hidden="true" />
+                <span>{cronError}</span>
+              </p>
+            )}
           </div>
           <div className="schedules-field">
             <small>
@@ -491,8 +524,9 @@ function ScheduleEditor({
             </small>
           </div>
           <EditorDialogFooter
-            error={formError || error}
+            error={formError || (cronRefused ? '' : error)}
             busy={busy}
+            saveDisabled={frequency === 'custom' && !cron.trim()}
             onCancel={onCancel}
             onDelete={editing ? onDelete : undefined}
           >

@@ -53,6 +53,8 @@ import { REMOTE_DESKTOP_ONLY } from '../shared/remote-error-codes';
 import { RELAY_PAYLOAD_TOO_LARGE_CODE } from '../shared/remote-payload-limit';
 import { ROOM_MEMBER_SWITCHED_OFF } from '../shared/room-error-codes';
 import {
+  SCHEDULE_CRON_INVALID,
+  SCHEDULE_CRON_REASON_FIELD_COUNT,
   SCHEDULE_NAME_TAKEN,
   SCHEDULE_RENAME_RELOAD_FAILED,
   SCHEDULE_RENAME_RUNNING,
@@ -191,7 +193,8 @@ export function localizeCodedError(error: unknown): string {
   if (!code) return '';
   const mcp = localizeMcpErrorCode(code);
   if (mcp) return mcp;
-  const name = errorParams(error)?.name;
+  const params = errorParams(error);
+  const name = params?.name;
   switch (code) {
     case ROOM_MEMBER_SWITCHED_OFF:
       return name ? t('"{{name}}" is switched off.', { name }) : t('This member is switched off.');
@@ -209,6 +212,10 @@ export function localizeCodedError(error: unknown): string {
         : t('Renamed, but the scheduler could not reload. It is armed on the next reload.');
     case SCHEDULE_RENAME_UNCERTAIN:
       return t('The rename may or may not have applied because the scheduler did not answer. Check the schedule list.');
+    case SCHEDULE_CRON_INVALID:
+      return params?.reason === SCHEDULE_CRON_REASON_FIELD_COUNT
+        ? t('Invalid cron expression. Use 5 or 6 fields.')
+        : t('Invalid cron expression.');
     case SELECTED_FILE_GRANT_UNAVAILABLE:
       return t('File access is no longer available. Select the file again.');
     case PROJECT_UNAVAILABLE:

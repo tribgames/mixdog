@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use chrono_tz::Tz;
+use mixdog_protocol::ScheduleCronInvalidReason;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -22,7 +23,7 @@ const PARSERS: [&str; 5] = ["github", "generic", "stripe", "sentry", "telegram"]
 const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Why an admin call failed: a message for the person, or a coded schedule refusal that keeps
-/// its code and public `name`.
+/// its code and public detail.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AdminError {
     Message(String),
@@ -144,7 +145,7 @@ fn normalize_cron(time: Option<&Value>) -> Done<String> {
     let value = trimmed(time);
     match mixdog_js::js_words(&value).count() {
         5 | 6 => Ok(value),
-        _ => Err("time must be a 5- or 6-field cron expression".into()),
+        _ => Err(ScheduleError::CronInvalid { expression: value, reason: Some(ScheduleCronInvalidReason::FieldCount) }.into()),
     }
 }
 
@@ -196,9 +197,9 @@ fn validate_schedule_cron(value: &str) -> Done<String> {
     let expression = mixdog_js::js_trim(value);
     let fields = mixdog_js::js_words(expression).count();
     if fields != 5 && fields != 6 {
-        return Err(format!("invalid cron expression \"{expression}\": expected 5 or 6 fields").into());
+        return Err(ScheduleError::CronInvalid { expression: expression.to_string(), reason: Some(ScheduleCronInvalidReason::FieldCount) }.into());
     }
-    CronExpr::parse(expression).map_err(|_| format!("invalid cron expression \"{expression}\""))?;
+    CronExpr::parse(expression).map_err(|_| ScheduleError::CronInvalid { expression: expression.to_string(), reason: None })?;
     Ok(expression.to_string())
 }
 

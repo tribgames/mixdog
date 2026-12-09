@@ -794,6 +794,15 @@ pub enum DomainErrorDetail {
     /// is the new name). `SCHEDULE_RENAME_UNCERTAIN` carries no detail.
     #[serde(rename_all = "camelCase")]
     ScheduleRenameReloadFailed { name: String },
+    /// `SCHEDULE_CRON_INVALID`: the schedule's cron expression is not valid (`expression` is the
+    /// rejected expression; `reason` is `"fieldCount"` when it does not have 5 or 6 fields).
+    #[serde(rename_all = "camelCase")]
+    ScheduleCronInvalid {
+        expression: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "codegen", ts(optional))]
+        reason: Option<ScheduleCronInvalidReason>,
+    },
     /// `MERGE_CONFLICT`: the conflicted files, as git listed them.
     #[serde(rename_all = "camelCase")]
     MergeConflict { files: Vec<String> },
@@ -812,6 +821,15 @@ pub enum DomainErrorDetail {
     /// or mutations blocked while an undo is pending (`domain: "session"`).
     #[serde(rename_all = "camelCase")]
     UndoError { reason: UndoErrorCode },
+}
+
+/// Closed reason why a schedule's cron expression was refused (`SCHEDULE_CRON_INVALID`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleCronInvalidReason {
+    /// The expression does not have 5 or 6 whitespace-separated fields.
+    FieldCount,
 }
 
 /// Closed operational error code for `thread/undo` / `thread/undo/abandon` and pending-undo guards.

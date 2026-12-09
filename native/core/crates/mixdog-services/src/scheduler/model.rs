@@ -139,6 +139,7 @@ pub const SCHEDULE_NAME_TAKEN: &str = "SCHEDULE_NAME_TAKEN";
 pub const SCHEDULE_RENAME_RUNNING: &str = "SCHEDULE_RENAME_RUNNING";
 pub const SCHEDULE_RENAME_RELOAD_FAILED: &str = "SCHEDULE_RENAME_RELOAD_FAILED";
 pub const SCHEDULE_RENAME_UNCERTAIN: &str = "SCHEDULE_RENAME_UNCERTAIN";
+pub const SCHEDULE_CRON_INVALID: &str = "SCHEDULE_CRON_INVALID";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduleError {
@@ -146,18 +147,28 @@ pub enum ScheduleError {
     RenameRunning { name: String },
     RenameReloadFailed { name: String, cause: String },
     RenameUncertain { cause: String },
+    CronInvalid { expression: String, reason: Option<mixdog_protocol::ScheduleCronInvalidReason> },
     Store(String),
     Run(String),
 }
 
 impl ScheduleError {
-    /// The code and public `name` detail a reply may carry; nothing else crosses.
-    pub fn code_fields(&self) -> Option<(&'static str, Option<&str>)> {
+    /// The code and public detail a reply may carry; nothing else crosses.
+    pub fn code_and_detail(&self) -> Option<(&'static str, Option<mixdog_protocol::DomainErrorDetail>)> {
+        use mixdog_protocol::DomainErrorDetail;
         match self {
-            Self::NameTaken { name } => Some((SCHEDULE_NAME_TAKEN, Some(name))),
-            Self::RenameRunning { name } => Some((SCHEDULE_RENAME_RUNNING, Some(name))),
-            Self::RenameReloadFailed { name, .. } => Some((SCHEDULE_RENAME_RELOAD_FAILED, Some(name))),
+            Self::NameTaken { name } => Some((SCHEDULE_NAME_TAKEN, (!name.is_empty()).then(|| DomainErrorDetail::ScheduleNameTaken { name: name.clone() }))),
+            Self::RenameRunning { name } => {
+                Some((SCHEDULE_RENAME_RUNNING, (!name.is_empty()).then(|| DomainErrorDetail::ScheduleRenameRunning { name: name.clone() })))
+            }
+            Self::RenameReloadFailed { name, .. } => {
+                Some((SCHEDULE_RENAME_RELOAD_FAILED, (!name.is_empty()).then(|| DomainErrorDetail::ScheduleRenameReloadFailed { name: name.clone() })))
+            }
             Self::RenameUncertain { .. } => Some((SCHEDULE_RENAME_UNCERTAIN, None)),
+            Self::CronInvalid { expression, reason } => Some((
+                SCHEDULE_CRON_INVALID,
+                (!expression.is_empty()).then(|| DomainErrorDetail::ScheduleCronInvalid { expression: expression.clone(), reason: *reason }),
+            )),
             Self::Store(_) | Self::Run(_) => None,
         }
     }
@@ -175,6 +186,12 @@ impl std::fmt::Display for ScheduleError {
             }
             Self::RenameUncertain { cause } => {
                 write!(f, "The rename may or may not have applied (the scheduler did not answer: {cause}). Check the schedule list.")
+            }
+            Self::CronInvalid { expression, reason: Some(mixdog_protocol::ScheduleCronInvalidReason::FieldCount) } => {
+                write!(f, "invalid cron expression \"{expression}\": expected 5 or 6 fields")
+            }
+            Self::CronInvalid { expression, reason: None } => {
+                write!(f, "invalid cron expression \"{expression}\"")
             }
             Self::Store(m) | Self::Run(m) => f.write_str(m),
         }
@@ -213,11 +230,27 @@ mod tests {
     }
 
     #[test]
-    fn error_fields_expose_only_codes_and_names() {
+    fn error_fields_expose_only_codes_and_public_details() {
+        use mixdog_protocol::{DomainErrorDetail, ScheduleCronInvalidReason};
         let e = ScheduleError::RenameReloadFailed { name: "n".into(), cause: "secret".into() };
-        assert_eq!(e.code_fields(), Some((SCHEDULE_RENAME_RELOAD_FAILED, Some("n"))));
-        assert_eq!(ScheduleError::Store("x".into()).code_fields(), None);
-        assert_eq!(ScheduleError::RenameUncertain { cause: "c".into() }.code_fields(), Some((SCHEDULE_RENAME_UNCERTAIN, None)));
+        assert_eq!(e.code_and_detail(), Some((SCHEDULE_RENAME_RELOAD_FAILED, Some(DomainErrorDetail::ScheduleRenameReloadFailed { name: "n".into() }))));
+        assert_eq!(ScheduleError::Store("x".into()).code_and_detail(), None);
+        assert_eq!(ScheduleError::RenameUncertain { cause: "c".into() }.code_and_detail(), Some((SCHEDULE_RENAME_UNCERTAIN, None)));
+        let bad_count = ScheduleError::CronInvalid { expression: "0 9 *".into(), reason: Some(ScheduleCronInvalidReason::FieldCount) };
+        assert_eq!(
+            bad_count.code_and_detail(),
+            Some((
+                SCHEDULE_CRON_INVALID,
+                Some(DomainErrorDetail::ScheduleCronInvalid { expression: "0 9 *".into(), reason: Some(ScheduleCronInvalidReason::FieldCount) })
+            ))
+        );
+        assert_eq!(bad_count.to_string(), "invalid cron expression \"0 9 *\": expected 5 or 6 fields");
+        let bad_syntax = ScheduleError::CronInvalid { expression: "61 9 * * *".into(), reason: None };
+        assert_eq!(
+            bad_syntax.code_and_detail(),
+            Some((SCHEDULE_CRON_INVALID, Some(DomainErrorDetail::ScheduleCronInvalid { expression: "61 9 * * *".into(), reason: None })))
+        );
+        assert_eq!(bad_syntax.to_string(), "invalid cron expression \"61 9 * * *\"");
     }
 }
 

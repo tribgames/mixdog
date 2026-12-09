@@ -939,6 +939,35 @@
           "type": "object"
         },
         {
+          "description": "`SCHEDULE_CRON_INVALID`: the schedule's cron expression is not valid (`expression` is the rejected expression; `reason` is `\"fieldCount\"` when it does not have 5 or 6 fields).",
+          "properties": {
+            "expression": {
+              "type": "string"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ScheduleCronInvalidReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "enum": [
+                "scheduleCronInvalid"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "expression",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "description": "`MERGE_CONFLICT`: the conflicted files, as git listed them.",
           "properties": {
             "files": {
@@ -1133,6 +1162,18 @@
         {
           "format": "int64",
           "type": "integer"
+        }
+      ]
+    },
+    "ScheduleCronInvalidReason": {
+      "description": "Closed reason why a schedule's cron expression was refused (`SCHEDULE_CRON_INVALID`).",
+      "oneOf": [
+        {
+          "description": "The expression does not have 5 or 6 whitespace-separated fields.",
+          "enum": [
+            "fieldCount"
+          ],
+          "type": "string"
         }
       ]
     },

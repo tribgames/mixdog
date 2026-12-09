@@ -207,6 +207,26 @@
   flex: 0 0 130px;
   min-width: 130px;
 }
+.schedules-frequency input.schedules-cron {
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-font-meta);
+}
+.schedules-frequency input[aria-invalid="true"] {
+  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-danger);
+}
+.schedules-field-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--mx-danger);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+.schedules-field-error > svg {
+  flex: none;
+  margin-top: 1px;
+}
 /* Webhook editor "Connection" field: a settings-style card under the field
    title — one row each for the endpoint URL, signing secret and test send,
    split by hairlines. */

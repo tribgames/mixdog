@@ -168,7 +168,27 @@ test('a refused Enabled switch in the editor flips back, so Save keeps the store
   );
 });
 
-test('a cron the frequency control cannot show is saved as it was until its time is changed', async (t) => {
+function frequencyControls(document, window) {
+  const trigger = () => document.querySelector('button[aria-label="Schedule frequency"]');
+  const cron = () => document.querySelector('input[aria-label="Cron expression"]');
+  const clock = () => document.querySelector('input[name="schedule-clock"]');
+  const saveButton = () => document.querySelector('.schedules-editor-dialog button[type="submit"]');
+  const choose = async (label) => {
+    await act(async () => trigger().click());
+    const option = [...document.querySelectorAll('[role="option"]')].find((item) => item.textContent === label);
+    await act(async () => option.click());
+  };
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+  const type = async (input, value) => {
+    await act(async () => {
+      setValue.call(input, value);
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+  };
+  return { trigger, cron, clock, saveButton, choose, type };
+}
+
+test('a saved cron no preset matches opens as Custom with its expression and saves unchanged', async (t) => {
   const stored = { name: 'half-hourly', whenCron: '*/30 * * * *', instructions: 'Report', owner: 'lead' };
   const saves = [];
   const { document, window, instructions, submit } = await mountSchedules(t, ({ capability, args }) => {
@@ -179,17 +199,174 @@ test('a cron the frequency control cannot show is saved as it was until its time
     }
     return { value: null };
   });
+  const { trigger, cron, clock, choose, type } = frequencyControls(document, window);
   await act(async () => document.querySelector('.routines-open').click());
+  assert.equal(trigger().textContent, 'Custom');
+  assert.equal(cron().value, '*/30 * * * *');
+  assert.equal(clock(), null, 'Custom shows the expression in place of the time');
   instructions().value = 'Report twice an hour';
   await act(async () => submit());
+
   await act(async () => document.querySelector('.routines-open').click());
-  const clock = document.querySelector('input[name="schedule-clock"]');
-  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-  setValue.call(clock, '10:30');
+  await choose('Daily');
+  assert.equal(cron(), null);
+  await choose('Custom');
+  assert.equal(cron().value, '*/30 * * * *', 'a trip through a preset keeps the saved expression');
+  await act(async () => submit());
+
+  await act(async () => document.querySelector('.routines-open').click());
+  await choose('Daily');
+  await type(clock(), '10:30');
   await act(async () => submit());
   assert.deepEqual(
     saves.map((entry) => entry.time),
-    ['*/30 * * * *', '30 10 * * *']
+    ['*/30 * * * *', '*/30 * * * *', '30 10 * * *']
+  );
+});
+
+test('choosing Custom saves the typed expression, and an empty one cannot be saved', async (t) => {
+  const saves = [];
+  const { document, window, name, instructions, submit } = await mountSchedules(t, ({ capability, args }) => {
+    if (capability === 'getChannelSetup') return { value: { schedules: [] } };
+    if (capability === 'saveSchedule') {
+      saves.push(args[0]);
+      return { value: { ...args[0], whenCron: args[0].time } };
+    }
+    return { value: null };
+  });
+  const { cron, clock, saveButton, choose, type } = frequencyControls(document, window);
+  await act(async () => document.querySelector('.schedules-add').click());
+  name().value = 'build-watch';
+  instructions().value = 'Check the build';
+  await choose('Custom');
+  assert.equal(clock(), null);
+  assert.equal(cron().value, '');
+  assert.equal(saveButton().disabled, true);
+  await type(cron(), '   ');
+  assert.equal(saveButton().disabled, true, 'a blank expression is still empty');
+  await type(cron(), '*/15 9-18 * * 1-5');
+  assert.equal(saveButton().disabled, false);
+  await act(async () => submit());
+  assert.deepEqual(
+    saves.map((entry) => [entry.name, entry.time]),
+    [['build-watch', '*/15 9-18 * * 1-5']]
+  );
+  assert.equal(document.querySelector('.schedules-editor-dialog'), null, 'an accepted save closes the editor');
+});
+
+test('an expression the engine refuses shows its localized sentence under the field and keeps the saved schedule', async (t) => {
+  const stored = { name: 'build-watch', whenCron: '0 9 * * 1-5', instructions: 'Check the build', owner: 'lead' };
+  const refusals = [
+    Object.assign(new Error('invalid cron expression "*/15 9-18 * 1-5": expected 5 or 6 fields'), {
+      code: 'SCHEDULE_CRON_INVALID',
+      details: { expression: '*/15 9-18 * 1-5', reason: 'fieldCount' },
+    }),
+    Object.assign(new Error('invalid cron expression "61 9 * * *"'), {
+      code: 'SCHEDULE_CRON_INVALID',
+      details: { expression: '61 9 * * *' },
+    }),
+  ];
+  const writes = [];
+  const { document, window, submit } = await mountSchedules(t, ({ capability, args }) => {
+    if (capability === 'getChannelSetup') return { value: { schedules: [stored] } };
+    if (capability === 'saveSchedule' || capability === 'setScheduleEnabled' || capability === 'deleteSchedule') {
+      writes.push([capability, args[0]]);
+      throw refusals[writes.length - 1];
+    }
+    return { value: null };
+  });
+  const { trigger, cron, choose, type } = frequencyControls(document, window);
+  await act(async () => document.querySelector('.routines-open').click());
+  assert.equal(trigger().textContent, 'Weekdays');
+  await choose('Custom');
+  assert.equal(cron().value, '0 9 * * 1-5', 'Custom starts from the saved expression');
+  await type(cron(), '*/15 9-18 * 1-5');
+  await act(async () => submit());
+
+  const dialog = document.querySelector('.schedules-editor-dialog');
+  assert.ok(dialog, 'the editor stays open');
+  assert.equal(
+    dialog.querySelector('.schedules-field [role="alert"]').textContent,
+    'Invalid cron expression. Use 5 or 6 fields.'
+  );
+  assert.equal(cron().getAttribute('aria-invalid'), 'true');
+  assert.equal(cron().value, '*/15 9-18 * 1-5', 'the refused expression stays to be corrected');
+  assert.doesNotMatch(dialog.querySelector('footer').textContent, /Couldn't save|Invalid cron/);
+
+  await type(cron(), '61 9 * * *');
+  await act(async () => submit());
+  assert.equal(dialog.querySelector('.schedules-field [role="alert"]').textContent, 'Invalid cron expression.');
+  assert.equal(cron().getAttribute('aria-invalid'), 'true');
+  assert.doesNotMatch(dialog.querySelector('footer').textContent, /Couldn't save|Invalid cron/);
+  assert.deepEqual(
+    writes.map(([capability, entry]) => [capability, entry.time]),
+    [
+      ['saveSchedule', '*/15 9-18 * 1-5'],
+      ['saveSchedule', '61 9 * * *'],
+    ]
+  );
+
+  await act(async () => document.querySelector('[aria-label="Close schedule editor"]').click());
+  await act(async () => document.querySelector('.routines-open').click());
+  assert.equal(trigger().textContent, 'Weekdays', 'the saved schedule is untouched');
+  assert.equal(document.querySelector('input[name="schedule-clock"]').value, '09:00');
+  assert.equal(writes.length, 2, 'nothing further is written');
+});
+
+test('an uncoded refusal while Custom is selected goes to the footer, not under the cron field', async (t) => {
+  const stored = { name: 'build-watch', whenCron: '*/30 * * * *', instructions: 'Check the build', owner: 'lead' };
+  const refusal = 'schedule name contains invalid character "/"';
+  const { document, window, submit } = await mountSchedules(t, ({ capability }) => {
+    if (capability === 'getChannelSetup') return { value: { schedules: [stored] } };
+    if (capability === 'saveSchedule') throw new Error(refusal);
+    return { value: null };
+  });
+  const { cron } = frequencyControls(document, window);
+  await act(async () => document.querySelector('.routines-open').click());
+  assert.equal(cron().value, '*/30 * * * *');
+  await act(async () => submit());
+
+  const dialog = document.querySelector('.schedules-editor-dialog');
+  assert.ok(dialog, 'the editor stays open');
+  assert.equal(dialog.querySelector('.schedules-field [role="alert"]'), null);
+  assert.equal(cron().getAttribute('aria-invalid'), null);
+  const footer = dialog.querySelector('footer');
+  assert.match(footer.textContent, /Couldn't save the schedule\./);
+  await act(async () => footer.querySelector('[aria-expanded]').click());
+  assert.match(footer.querySelector('.error-notice-details').textContent, /schedule name contains invalid character/);
+});
+
+test('preset schedules open on their preset and save its cron', async (t) => {
+  const stored = { name: 'weekly-review', whenCron: '0 9 * * 3', instructions: 'Review', owner: 'lead' };
+  const saves = [];
+  const { document, window, submit } = await mountSchedules(t, ({ capability, args }) => {
+    if (capability === 'getChannelSetup') return { value: { schedules: [stored] } };
+    if (capability === 'saveSchedule') {
+      saves.push(args[0]);
+      return { value: { ...stored, whenCron: args[0].time } };
+    }
+    return { value: null };
+  });
+  const { trigger, cron, clock, choose, type } = frequencyControls(document, window);
+  await act(async () => document.querySelector('.routines-open').click());
+  assert.equal(trigger().textContent, 'Weekly');
+  assert.equal(document.querySelector('button[aria-label="Weekday"]').textContent, 'Wednesday');
+  assert.equal(clock().value, '09:00');
+  assert.equal(cron(), null);
+  await act(async () => submit());
+
+  await act(async () => document.querySelector('.routines-open').click());
+  await choose('Weekdays');
+  await type(clock(), '08:15');
+  await act(async () => submit());
+
+  await act(async () => document.querySelector('.routines-open').click());
+  await choose('Hourly');
+  await type(document.querySelector('input[name="schedule-minute"]'), '45');
+  await act(async () => submit());
+  assert.deepEqual(
+    saves.map((entry) => entry.time),
+    ['0 9 * * 3', '15 8 * * 1-5', '45 * * * *']
   );
 });
 

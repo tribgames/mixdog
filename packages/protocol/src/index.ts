@@ -1658,7 +1658,7 @@ export type DomainErrorDetail = { "type": "worktreeBusyJobs", reason: string, ou
 /**
  * `session` or `external` (today's `kind`).
  */
-kind?: string, sessionId?: string, } | { "type": "worktreeMissing", entryId?: string, worktreeId?: string, path?: string, } | { "type": "worktreeFileRecovery", entryId: string, path: string, recoveryRoot: string, } | { "type": "worktreeDefaultBranch", branch: string, } | { "type": "worktreeDiskInsufficient", requiredBytes: number, freeBytes?: number, path: string, reason?: string, } | { "type": "worktreeLargeRepoConfirm", estimateBytes: number, thresholdBytes: number, } | { "type": "worktreeProjectMismatch", projectPath: string, worktreeId?: string, worktreeProject?: string, repoCommonDir?: string, } | { "type": "worktreeRemovalIncomplete", entryId: string, path: string, retryable: boolean, remaining: Array<RemovalRemnant>, reason?: string, revision?: number, } | { "type": "mergeFailed", reason: string, source?: string, aborted?: boolean, } | { "type": "mergeTargetDirty", operation: string, files: Array<string>, count?: number, } | { "type": "roomMemberSwitchedOff", name: string, } | { "type": "scheduleNameTaken", name: string, } | { "type": "scheduleRenameRunning", name: string, } | { "type": "scheduleRenameReloadFailed", name: string, } | { "type": "mergeConflict", files: Array<string>, } | { "type": "turnReviewRefused", cause: TurnReviewErrorCode, path?: string, } | { "type": "undoIneligible", reason: UndoIneligibleCode, } | { "type": "undoError", reason: UndoErrorCode, };
+kind?: string, sessionId?: string, } | { "type": "worktreeMissing", entryId?: string, worktreeId?: string, path?: string, } | { "type": "worktreeFileRecovery", entryId: string, path: string, recoveryRoot: string, } | { "type": "worktreeDefaultBranch", branch: string, } | { "type": "worktreeDiskInsufficient", requiredBytes: number, freeBytes?: number, path: string, reason?: string, } | { "type": "worktreeLargeRepoConfirm", estimateBytes: number, thresholdBytes: number, } | { "type": "worktreeProjectMismatch", projectPath: string, worktreeId?: string, worktreeProject?: string, repoCommonDir?: string, } | { "type": "worktreeRemovalIncomplete", entryId: string, path: string, retryable: boolean, remaining: Array<RemovalRemnant>, reason?: string, revision?: number, } | { "type": "mergeFailed", reason: string, source?: string, aborted?: boolean, } | { "type": "mergeTargetDirty", operation: string, files: Array<string>, count?: number, } | { "type": "roomMemberSwitchedOff", name: string, } | { "type": "scheduleNameTaken", name: string, } | { "type": "scheduleRenameRunning", name: string, } | { "type": "scheduleRenameReloadFailed", name: string, } | { "type": "scheduleCronInvalid", expression: string, reason?: ScheduleCronInvalidReason, } | { "type": "mergeConflict", files: Array<string>, } | { "type": "turnReviewRefused", cause: TurnReviewErrorCode, path?: string, } | { "type": "undoIneligible", reason: UndoIneligibleCode, } | { "type": "undoError", reason: UndoErrorCode, };
 
 /**
  * One tracked download (`browser/downloads.ts` `TrackedBrowserDownload`).
@@ -5808,6 +5808,11 @@ export type RoutineKind = "schedule" | "webhook";
  * The routine fire a turn delivered (`routineTrigger`): painted as its marker row.
  */
 export type RoutineTrigger = { kind: RoutineKind, name: string, event?: string, };
+
+/**
+ * Closed reason why a schedule's cron expression was refused (`SCHEDULE_CRON_INVALID`).
+ */
+export type ScheduleCronInvalidReason = "fieldCount";
 
 /**
  * Kinds of scoped feeds; the feed id is `<kind>:<key>` (`ports` and `connections` have no key).

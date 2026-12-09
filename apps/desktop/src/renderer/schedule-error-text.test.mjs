@@ -13,6 +13,8 @@ const KEYS = [
   'Schedule "{{name}}" is running. Rename it after the run finishes.',
   'Renamed to "{{name}}", but the scheduler could not reload. It is armed on the next reload.',
   'The rename may or may not have applied because the scheduler did not answer. Check the schedule list.',
+  'Invalid cron expression.',
+  'Invalid cron expression. Use 5 or 6 fields.',
 ];
 const catalogs = new Map(
   SUPPORTED_UI_LANGUAGES.filter(({ value }) => value !== 'en').map(({ value }) => [
@@ -44,6 +46,14 @@ const cases = [
     ),
     KEYS[3],
   ],
+  [engineError('invalid cron expression "61 9 * * *"', 'SCHEDULE_CRON_INVALID', { expression: '61 9 * * *' }), KEYS[4]],
+  [
+    engineError('invalid cron expression "0 9 *": expected 5 or 6 fields', 'SCHEDULE_CRON_INVALID', {
+      expression: '0 9 *',
+      reason: 'fieldCount',
+    }),
+    KEYS[5],
+  ],
 ];
 
 test('every schedule rename refusal is translated in every UI language after the IPC hop', async () => {
@@ -67,6 +77,8 @@ test('every schedule rename refusal is translated in every UI language after the
 test("in English the text is the code's own sentence, and an uncoded failure shows its message", async () => {
   await i18n.changeLanguage('en');
   assert.equal(scheduleErrorText(overIpc(cases[1][0])), 'Schedule "a" is running. Rename it after the run finishes.');
+  assert.equal(scheduleErrorText(overIpc(cases[4][0])), 'Invalid cron expression.');
+  assert.equal(scheduleErrorText(overIpc(cases[5][0])), 'Invalid cron expression. Use 5 or 6 fields.');
   assert.equal(
     scheduleErrorText(new Error('schedule instructions are required')),
     'schedule instructions are required'

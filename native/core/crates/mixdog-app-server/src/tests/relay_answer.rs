@@ -40,6 +40,7 @@ fn detail_tag(code: &str) -> Option<&'static str> {
         "SCHEDULE_NAME_TAKEN" => "scheduleNameTaken",
         "SCHEDULE_RENAME_RUNNING" => "scheduleRenameRunning",
         "SCHEDULE_RENAME_RELOAD_FAILED" => "scheduleRenameReloadFailed",
+        "SCHEDULE_CRON_INVALID" => "scheduleCronInvalid",
         "WORKTREE_DIRTY" => "worktreeDirty",
         _ => return None,
     })
@@ -221,6 +222,38 @@ async fn a_phone_is_told_the_public_params_of_a_refusal_code_and_no_others() {
     assert_eq!(
         answer,
         told(4, "401 for key [redacted]", Some("ROOM_MEMBER_SWITCHED_OFF"), Some(json!({ "type": "roomMemberSwitchedOff", "name": "Rel-[redacted]-x" })))
+    );
+
+    let bad_cron = json!({
+        "message": "invalid cron expression \"0 9 *\": expected 5 or 6 fields",
+        "code": "SCHEDULE_CRON_INVALID",
+        "details": { "expression": "0 9 *", "reason": "fieldCount" },
+    });
+    let answer = world.refused(&phone, 5, &bad_cron, "room/send", json!({ "opId": "op-e", "input": {} })).await;
+    assert_eq!(
+        answer,
+        told(
+            5,
+            "invalid cron expression \"0 9 *\": expected 5 or 6 fields",
+            Some("SCHEDULE_CRON_INVALID"),
+            Some(json!({ "type": "scheduleCronInvalid", "expression": "0 9 *", "reason": "fieldCount" })),
+        )
+    );
+
+    let bad_cron_secret = json!({
+        "message": "invalid cron expression \"my-secret-value * * * *\"",
+        "code": "SCHEDULE_CRON_INVALID",
+        "details": { "expression": "my-secret-value * * * *" },
+    });
+    let answer = world.refused(&phone, 6, &bad_cron_secret, "account/saveProviderApiKey", key_call(SECRET, "op-f")).await;
+    assert_eq!(
+        answer,
+        told(
+            6,
+            "invalid cron expression \"[redacted] * * * *\"",
+            Some("SCHEDULE_CRON_INVALID"),
+            Some(json!({ "type": "scheduleCronInvalid", "expression": "[redacted] * * * *" })),
+        )
     );
 }
 

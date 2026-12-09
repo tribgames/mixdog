@@ -5,7 +5,8 @@
 //!   the arguments of a secret-bearing call, six characters or longer (a handoff secret, whole), plain and as a JSON string escapes
 //!   it, becomes `[redacted]`.
 //! * Only the params a code declares public ride along (`coded-error.ts` `codedErrorParams`): the `name` of a room or schedule
-//!   refusal, a non-empty string of at most 200 characters. Every other detail of a failure stays on the core's side.
+//!   refusal, or the `expression` and `reason` of an invalid schedule cron, each string non-empty and at most 200 characters. Every
+//!   other detail of a failure stays on the core's side.
 
 use mixdog_core_api::CoreError;
 use mixdog_core_api::Reply;
@@ -85,15 +86,20 @@ impl RelayAnswer {
 
     /// The detail when its code declares params public and the param is one the relay forwards, with the secrets out of it.
     fn public_detail(&self, detail: DomainErrorDetail) -> Option<DomainErrorDetail> {
-        let (name, rebuild): (String, fn(String) -> DomainErrorDetail) = match detail {
-            DomainErrorDetail::RoomMemberSwitchedOff { name } => (name, |name| DomainErrorDetail::RoomMemberSwitchedOff { name }),
-            DomainErrorDetail::ScheduleNameTaken { name } => (name, |name| DomainErrorDetail::ScheduleNameTaken { name }),
-            DomainErrorDetail::ScheduleRenameRunning { name } => (name, |name| DomainErrorDetail::ScheduleRenameRunning { name }),
-            DomainErrorDetail::ScheduleRenameReloadFailed { name } => (name, |name| DomainErrorDetail::ScheduleRenameReloadFailed { name }),
-            _ => return None,
+        let public = |value: &str| {
+            let length = value.encode_utf16().count();
+            (length > 0 && length <= MAX_PARAM_LENGTH).then(|| self.redact(value))
         };
-        let length = name.encode_utf16().count();
-        (length > 0 && length <= MAX_PARAM_LENGTH).then(|| rebuild(self.redact(&name)))
+        match detail {
+            DomainErrorDetail::RoomMemberSwitchedOff { name } => public(&name).map(|name| DomainErrorDetail::RoomMemberSwitchedOff { name }),
+            DomainErrorDetail::ScheduleNameTaken { name } => public(&name).map(|name| DomainErrorDetail::ScheduleNameTaken { name }),
+            DomainErrorDetail::ScheduleRenameRunning { name } => public(&name).map(|name| DomainErrorDetail::ScheduleRenameRunning { name }),
+            DomainErrorDetail::ScheduleRenameReloadFailed { name } => public(&name).map(|name| DomainErrorDetail::ScheduleRenameReloadFailed { name }),
+            DomainErrorDetail::ScheduleCronInvalid { expression, reason } => {
+                public(&expression).map(|expression| DomainErrorDetail::ScheduleCronInvalid { expression, reason })
+            }
+            _ => None,
+        }
     }
 
     /// `redactSecrets`: each secret, plain and as the inside of a JSON string, replaced by `[redacted]`.
