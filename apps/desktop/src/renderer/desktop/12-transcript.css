@@ -866,6 +866,10 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   width: 44px;
   height: 44px;
 }
+/* The ✓ is no tap target: its box stays narrow, so it sits beside the row's actions. */
+.message-steer[data-touch][data-steer="read"] .message-steer-slot {
+  width: 20px;
+}
 .message-steer[data-steer="failed"] .message-steer-note {
   color: var(--mx-danger);
 }

@@ -195,7 +195,16 @@ async fn a_changed_record_is_stamped_anew_and_a_deleted_one_is_not_listed() {
     let set = [("title".to_owned(), json!("Heron survey"))].into_iter().collect();
     SessionThreads::new(directory).patch_header(&ThreadId::from("sess_plain"), set, Vec::new()).await.expect("patched");
     // No explicit projection drain here: the adapter's stamp must see the acknowledged patch.
-    let now = stored.record_stamp("sess_plain").await.expect("stamp").expect("still stamped");
+    // The patch opened the thread cold; what that open still runs on the log after the patch is acknowledged (its
+    // writer's close, its own steps) makes the record busy until it ends.
+    use mixdog_services::memory::session_search::ingest::SessionStamp;
+    let now = loop {
+        match stored.stamp("sess_plain").await.expect("stamp") {
+            SessionStamp::At(stamp) => break stamp,
+            SessionStamp::Busy => tokio::task::yield_now().await,
+            SessionStamp::Gone => panic!("the patched record is gone"),
+        }
+    };
     assert_ne!(now, rewritten, "an append also changes the stamp");
 
     threads.index().mark_deleted("sess_child").await.expect("delete mark");

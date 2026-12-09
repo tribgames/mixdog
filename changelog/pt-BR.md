@@ -30,6 +30,7 @@ Esta versão adiciona a revisão de Goal no chat, estabiliza a rolagem da transc
 - Corrigido o problema em que alterações dentro de submódulos Git e em `.git/info/attributes` não chegavam ao espaço de trabalho.
 - Corrigido o problema em que sugestões de próxima mensagem ofereciam formatação Markdown ou avisos do assistente.
 - Corrigido o problema em que o botão de enviar em celulares não alcançava a extremidade direita do campo de mensagem enquanto um turno estava em execução.
+- Corrigido o problema em que a marca de verificação de leitura abaixo de uma mensagem enviada ficava longe do botão de copiar em celulares.
 
 ## v1.5.4 - 2026-12-07
 

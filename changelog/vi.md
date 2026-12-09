@@ -30,6 +30,7 @@ Bản phát hành này bổ sung tính năng chỉnh sửa Goal ngay trong cuộ
 - Sửa lỗi các thay đổi bên trong submodule Git và `.git/info/attributes` không đi tới được không gian làm việc.
 - Sửa lỗi gợi ý tin nhắn tiếp theo đề xuất định dạng Markdown hoặc các thông báo của trợ lý.
 - Sửa lỗi nút gửi trên điện thoại không chạm tới mép phải của ô nhập trong khi một lượt đang chạy.
+- Sửa lỗi dấu tích đã đọc bên dưới tin nhắn đã gửi nằm cách xa nút sao chép trên điện thoại.
 
 ## v1.5.4 - 2026-12-07
 

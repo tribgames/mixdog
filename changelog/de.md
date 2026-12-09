@@ -30,6 +30,7 @@ Diese Version fügt die Goal-Überarbeitung im Chat hinzu, stabilisiert das Scro
 - Behoben, dass Änderungen in Git-Submodulen und `.git/info/attributes` den Workspace nicht erreichten.
 - Behoben, dass Vorschläge für die nächste Nachricht Markdown-Formatierung oder Assistentenhinweise anboten.
 - Behoben, dass die Senden-Schaltfläche auf Smartphones während eines laufenden Durchgangs nicht bis zum rechten Rand des Eingabefelds reichte.
+- Behoben, dass das Gelesen-Häkchen unter einer gesendeten Nachricht auf Smartphones weit von der Kopieren-Schaltfläche entfernt war.
 
 ## v1.5.4 - 2026-12-07
 

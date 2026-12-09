@@ -621,7 +621,9 @@ test('the steer line keeps one box through every state: waiting, failed, sending
       const slot = line.firstElementChild;
       assert.equal(slot.className, 'message-steer-slot', `${label}: the control slot leads the line`);
       assert.equal(window.getComputedStyle(line).height, height, `${label}: line height`);
-      assert.equal(window.getComputedStyle(slot).width, height, `${label}: slot width`);
+      // The read ✓ is no tap target: its slot stays narrow, beside the row's actions.
+      const read = line.dataset.steer === 'read';
+      assert.equal(window.getComputedStyle(slot).width, read ? '20px' : height, `${label}: slot width`);
       assert.equal(window.getComputedStyle(slot).height, height, `${label}: slot height`);
     }
   }

@@ -31,6 +31,7 @@ This release adds Goal revision in chat, steadies transcript scrolling, and fixe
 - Fixed changes inside Git submodules and `.git/info/attributes` not reaching the workspace.
 - Fixed next-message suggestions offering Markdown formatting or assistant notices.
 - Fixed the send button on phones not reaching the right end of the composer while a turn runs.
+- Fixed the read check mark under a sent message sitting far from the copy button on phones.
 
 ## v1.5.4 - 2026-12-07
 

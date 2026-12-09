@@ -31,6 +31,7 @@ Cette version ajoute la révision de Goal dans la discussion, stabilise le défi
 - Correction des modifications dans les sous-modules Git et `.git/info/attributes` qui n'atteignaient pas l'espace de travail.
 - Correction des suggestions de message suivant qui proposaient du formatage Markdown ou des avis de l'assistant.
 - Correction du bouton d'envoi sur téléphone qui n'atteignait pas l'extrémité droite de la zone de saisie pendant l'exécution d'un tour.
+- Correction de la coche de lecture sous un message envoyé qui se trouvait loin du bouton de copie sur téléphone.
 
 ## v1.5.4 - 2026-12-07
 

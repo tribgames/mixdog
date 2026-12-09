@@ -30,6 +30,7 @@ Questa versione aggiunge la revisione di Goal in chat, rende più stabile lo sco
 - Risolto il problema per cui le modifiche nei sottomoduli Git e in `.git/info/attributes` non raggiungevano lo spazio di lavoro.
 - Risolto il problema per cui i suggerimenti per il messaggio successivo proponevano formattazione Markdown o avvisi dell'assistente.
 - Risolto il problema per cui il pulsante di invio sui telefoni non raggiungeva il bordo destro del campo di input mentre un turno era in corso.
+- Risolto il problema per cui sui telefoni il segno di spunta di lettura sotto un messaggio inviato si trovava lontano dal pulsante di copia.
 
 ## v1.5.4 - 2026-12-07
 
