@@ -1329,6 +1329,28 @@ impl Agent {
                 self.say("\n⚠ Warning: the tests were skipped.\n");
                 self.end(&id);
             }
+            // Official server's CCPA quota-exhausted notice at turn start: one plain text chunk and `end_turn` with no usage.
+            "quotanotice" => {
+                let text = if rest.is_empty() {
+                    "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 3 days, 8 hours."
+                } else {
+                    rest
+                };
+                self.say(text);
+                answer(&id, json!({ "stopReason": "end_turn" }));
+            }
+            // Official server's CCPA quota-exhausted notice mid-turn: earlier output + usage already accrued in the turn.
+            "quotanoticemid" => {
+                self.say("Working on it.");
+                self.say("Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 3 days, 8 hours.");
+                answer(&id, json!({ "stopReason": "end_turn", "usage": { "inputTokens": 50, "outputTokens": 12 } }));
+            }
+            // A chunk in the form of the official quota notice followed by more reply text.
+            "quotanoticefirst" => {
+                self.say("Usage Limit Reached\n\nYou have reached your current quota for this period.");
+                self.say("\nActually continuing.");
+                self.end(&id);
+            }
             // A prompt of a session it no longer holds, answered as `agy` answers one.
             "lost" => {
                 let (code, message) = if official() { (-32002, "Resource not found") } else { (-32602, "Session not found") };

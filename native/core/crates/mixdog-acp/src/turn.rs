@@ -431,8 +431,9 @@ struct LaunchedResult {
     row: ItemCommit,
     /// Loaded `<skill>` bodies returned by `Skill` / `skill_view` calls, committed as sourced `Source::Skill` rows.
     skill_bodies: Vec<String>,
-    /// Signaled once `row` is durably committed, so a detached background task amends it strictly after commit.
-    committed: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Background task id and commit signal for a detached user-input call, so the task amends its provisional row
+    /// strictly after commit and the turn blocks follow-up tool calls while the user has not answered yet.
+    committed: Option<(String, tokio::sync::oneshot::Sender<()>)>,
     reply: Option<LaunchedAnswer>,
 }
 
@@ -565,7 +566,8 @@ impl Launch {
             Err(None) => {
                 calls.let_go(&id).await;
                 let result_iid = new_item_id();
-                let (committed_tx, pending) = if is_user_input_tool(&ask.name, &ask.arguments) {
+                let user_input = is_user_input_tool(&ask.name, &ask.arguments);
+                let (committed_tx, pending) = if user_input {
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     (Some(tx), Some((result_iid.clone(), rx)))
                 } else {
@@ -575,13 +577,14 @@ impl Launch {
                 let task =
                     keep(&handover, &cwd, &ask.name, budget_name, (calls, id.clone(), pending), (image_output, fit.clone()), attachments, artifacts, running);
                 session.keep_call(ask.name.clone(), ask.arguments.clone(), task.clone());
-                let text = crate::mcp::kept(&ask.name, &task);
-                let row = if committed_tx.is_some() {
+                let text = if user_input { crate::mcp::kept_user_input(budget_name, &task) } else { crate::mcp::kept(&ask.name, &task) };
+                let row = if user_input {
                     rows::tool_result_pending(result_iid, &id, text.clone())
                 } else {
                     rows::tool_result(result_iid, &id, text.clone(), false, None)
                 };
-                (row, Vec::new(), committed_tx, crate::mcp::result_text(text, false), false)
+                let committed = committed_tx.map(|tx| (task, tx));
+                (row, Vec::new(), committed, crate::mcp::result_text(text, false), false)
             }
         };
         let _ = ended.send(LaunchedResult { row, skill_bodies, committed, reply: Some(LaunchedAnswer { ask, answer, aborted }) });
@@ -617,6 +620,7 @@ fn keep(
         operation: tool.to_owned(),
         owner: JobOwner { caller_session_id: Some(handed.thread.as_str().to_owned()), ..JobOwner::default() },
         cancel: Some(Arc::new(move || stop.abort())),
+        block_task_cancel: pending.is_some(),
         cwd: Some(cwd.to_owned()),
         render: Some(render),
         ..NewJob::default()
@@ -808,6 +812,9 @@ struct Reply<'a> {
     /// end tells whether it is one, and anything the agent sends after it shows it as the reply's.
     held: Option<String>,
     draft: Draft,
+    /// User-input calls (`ask_user`, `handoff_user`) moved to background tasks during this turn; follow-up tool calls
+    /// in the same turn are refused while any of them is still running.
+    pending_user_input_tasks: Vec<String>,
     /// Cancelled when `turn::run` exits on any path so armed HTTP steer writers are signalled to finish or abort.
     turn_end: CancellationToken,
 }
@@ -1648,6 +1655,12 @@ impl Reply<'_> {
     /// and its reports and questions are taken meanwhile. A call of a tool the session's surface does not hold is
     /// refused, and the same call made again while it goes on is answered with its task: neither has a card, and
     /// neither runs.
+    fn active_pending_user_input_task(&mut self, handed: &Handover) -> Option<String> {
+        let tasks = handed.tools.tasks();
+        self.pending_user_input_tasks.retain(|task| tasks.get(task, &Scope::default()).is_some_and(|row| !row.is_terminal()));
+        self.pending_user_input_tasks.first().cloned()
+    }
+
     async fn handed(&mut self, ask: ToolAsk) -> Result<(), RunError> {
         // The agent waits on the call from its receipt: the lookup of the tool and the commit of its row are the turn's.
         let received = (self.context.now_ms)();
@@ -1655,6 +1668,11 @@ impl Reply<'_> {
             ask.refuse("This session hands out no tools.");
             return Ok(());
         };
+        if let Some(task) = self.active_pending_user_input_task(&handed) {
+            self.note_call_started_without_card();
+            ask.refuse(&crate::mcp::pending_user_input_refusal(&task));
+            return Ok(());
+        }
         if let Some(ex) = self.session.excluded_tools().into_iter().find(|ex| ex.name == ask.name) {
             let why = format!("{} is excluded from this session because its schema is incompatible ({}).", ask.name, ex.reason);
             ask.refuse(&why);
@@ -1695,7 +1713,12 @@ impl Reply<'_> {
         let running = |task: &str| handed.tools.tasks().get(task, &Scope::default()).is_some_and(|row| !row.is_terminal());
         if let Some(task) = self.session.kept_call(&ask.name, &ask.arguments, running) {
             self.model_time.mark(CallMark::ToolCall, received);
-            let base = crate::mcp::result_text(crate::mcp::kept_again(&ask.name, &task), false);
+            let text = if is_user_input_tool(&ask.name, &ask.arguments) {
+                crate::mcp::kept_again_user_input(budget_tool_name(&ask.name, &ask.arguments), &task)
+            } else {
+                crate::mcp::kept_again(&ask.name, &task)
+            };
+            let base = crate::mcp::result_text(text, false);
             self.send_answer(ask.answer, &ask.name, &ask.arguments, base).await;
             return Ok(());
         }
@@ -1756,7 +1779,8 @@ impl Reply<'_> {
         self.context.mark(|progress, now| progress.tool_call(None, now));
         let mut stored = self.commit_result(finished.row).await;
         if stored.is_ok() {
-            if let Some(committed) = finished.committed {
+            if let Some((task, committed)) = finished.committed {
+                self.pending_user_input_tasks.push(task);
                 let _ = committed.send(());
             }
             for body in finished.skill_bodies {
@@ -1904,7 +1928,7 @@ impl Reply<'_> {
             self.running = self.running.saturating_sub(1);
             self.result_told(finished.row.body.get("uiDiff").and_then(Value::as_str).map(str::to_owned));
             if surface.commit(finished.row).await.is_ok()
-                && let Some(committed) = finished.committed
+                && let Some((_, committed)) = finished.committed
             {
                 let _ = committed.send(());
             }
@@ -2091,7 +2115,7 @@ impl Reply<'_> {
         }
         match kind {
             "agent_message_chunk" => match chunk() {
-                Some(text) if self.session.preset.quirks.failure_notice(text).is_some() => {
+                Some(text) if self.session.preset.quirks.may_be_failure_notice(text) => {
                     self.held = Some(text.to_owned());
                     Ok(())
                 }
@@ -2126,6 +2150,12 @@ impl Reply<'_> {
                 self.reports.insert(id.to_owned());
             }
             return Ok(outcome(lasting.or(once)));
+        }
+        if let Some(handed) = self.session.handed.clone()
+            && self.active_pending_user_input_task(&handed).is_some()
+        {
+            self.note_call_started_without_card();
+            return Ok(outcome(rejection(&options)));
         }
         if let Some(id) = request.get("toolCallId").and_then(Value::as_str) {
             // The question is the user's to answer: the call gets its card.
@@ -2711,6 +2741,7 @@ async fn run_inner(session: &Arc<AgentSession>, surface: Arc<dyn TurnSurface>, a
         cost: None,
         held: None,
         draft: Draft::default(),
+        pending_user_input_tasks: Vec::new(),
         turn_end: CancellationToken::new(),
     };
     // A "send now" not yet honoured outlives the round: a compaction segment ends with it still valid, and every signal is
@@ -3312,12 +3343,19 @@ async fn finish_turn(
         }
         Ended::Agent(answer) if !cancelled_by_agent => {
             let answer = answer.and_then(Result::ok);
-            // The agent's notice of a failure of its own closes a prompt it answers with no usage: a chunk of that form
-            // anywhere else is the reply's.
+            // A held trailing chunk is a failure notice when it closes a usage-less prompt (`failure_mark`) or matches
+            // the agent's verbatim in-band quota-exhausted notice (`quota_notice_prefix`); anything else is reply text.
             let quirks = &session.preset.quirks;
+            let has_usage = answer.as_ref().is_some_and(|answer| answer.get("usage").is_some_and(Value::is_object));
             let notice = match (reply.held.take(), &answer) {
-                (Some(held), Some(answer)) if answer.get("usage").is_none() => quirks.failure_notice(&held),
-                (Some(held), _) => {
+                (Some(held), Some(_)) => match quirks.trailing_failure_notice(&held, has_usage) {
+                    Some(said) => Some(said),
+                    None => {
+                        let _ = reply.text(&held).await;
+                        None
+                    }
+                },
+                (Some(held), None) => {
                     let _ = reply.text(&held).await;
                     None
                 }
@@ -3679,6 +3717,7 @@ mod tests {
             cost: None,
             held: None,
             draft: Draft::default(),
+            pending_user_input_tasks: Vec::new(),
             turn_end: CancellationToken::new(),
         };
         // The agent's call is launched 1 s into the turn, as `handed` launches one, and runs for 4 s.
@@ -5195,6 +5234,7 @@ mod tests {
             cost: None,
             held: None,
             draft: Draft::default(),
+            pending_user_input_tasks: Vec::new(),
             turn_end: CancellationToken::new(),
         };
 
@@ -5273,6 +5313,7 @@ mod tests {
             cost: None,
             held: None,
             draft: Draft::default(),
+            pending_user_input_tasks: Vec::new(),
             turn_end: CancellationToken::new(),
         };
 
@@ -5354,6 +5395,7 @@ mod tests {
             cost: None,
             held: None,
             draft: Draft::default(),
+            pending_user_input_tasks: Vec::new(),
             turn_end: CancellationToken::new(),
         };
 
@@ -5633,6 +5675,7 @@ mod tests {
             cost: None,
             held: None,
             draft: Draft::default(),
+            pending_user_input_tasks: Vec::new(),
             turn_end: CancellationToken::new(),
         };
 
@@ -5765,6 +5808,7 @@ mod tests {
             cost: None,
             held: None,
             draft: Draft::default(),
+            pending_user_input_tasks: Vec::new(),
             turn_end: CancellationToken::new(),
         };
 
@@ -6002,6 +6046,7 @@ mod tests {
             cost: None,
             held: None,
             draft: Draft::default(),
+            pending_user_input_tasks: Vec::new(),
             turn_end: CancellationToken::new(),
         };
 
@@ -6087,6 +6132,7 @@ mod tests {
             cost: None,
             held: None,
             draft: Draft::default(),
+            pending_user_input_tasks: Vec::new(),
             turn_end: CancellationToken::new(),
         };
 
@@ -6222,6 +6268,7 @@ mod tests {
             cost: None,
             held: None,
             draft: Draft::default(),
+            pending_user_input_tasks: Vec::new(),
             turn_end: CancellationToken::new(),
         };
 
@@ -6345,6 +6392,7 @@ mod tests {
             cost: None,
             held: None,
             draft: Draft::default(),
+            pending_user_input_tasks: Vec::new(),
             turn_end: CancellationToken::new(),
         };
 
@@ -6587,6 +6635,7 @@ mod tests {
                         cost: None,
                         held: None,
                         draft: Draft::default(),
+                        pending_user_input_tasks: Vec::new(),
                         turn_end: CancellationToken::new(),
                     };
                     let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
@@ -7615,6 +7664,7 @@ mod tests {
             cost: None,
             held: None,
             draft: Draft::default(),
+            pending_user_input_tasks: Vec::new(),
             turn_end: CancellationToken::new(),
         };
 
@@ -7693,6 +7743,7 @@ mod tests {
             cost: None,
             held: None,
             draft: Draft::default(),
+            pending_user_input_tasks: Vec::new(),
             turn_end: CancellationToken::new(),
         };
 

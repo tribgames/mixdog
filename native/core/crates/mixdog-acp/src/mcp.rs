@@ -364,6 +364,36 @@ automatically when it ends; use the Mixdog tool `task` with action `wait` and ta
     )
 }
 
+/// The answer to a user-input call (`ask_user`, `handoff_user`) that outlasted the agent's MCP call deadline:
+/// Mixdog keeps the prompt card open indefinitely and delivers the user's response automatically when they answer
+/// or dismiss it.
+pub fn kept_user_input(tool: &str, task: &str) -> String {
+    format!(
+        "background task\ntask_id: {task}\ntool: {tool}\nstatus: running\nThis user-input prompt is still open waiting for the user (there is no timeout for the user; this reply only beat the transport deadline). \
+No response yet is NOT approval or dismissal. Do not assume an answer, do not proceed with a recommended option or further work, do not call more tools, do not ask again, and do not cancel this task (`task cancel` is blocked for pending user input). \
+End your turn now and wait: the user's answer will be delivered to you automatically when they respond or dismiss the prompt."
+    )
+}
+
+/// The answer when the agent repeats the same pending user-input call (`ask_user`, `handoff_user`) while Mixdog is
+/// still waiting for the user's answer on background task `task`.
+pub fn kept_again_user_input(tool: &str, task: &str) -> String {
+    format!(
+        "The same `{tool}` prompt is still open waiting for the user as Mixdog background task `{task}`: it was not asked again. \
+No response yet is NOT approval or dismissal. Do not assume an answer, do not proceed with a recommended option or further work, do not call more tools, and do not cancel this task. \
+End your turn now and wait: the user's answer will be delivered to you automatically when they respond or dismiss the prompt."
+    )
+}
+
+/// The refusal returned to any follow-up Mixdog tool call made in the same turn after a user-input call
+/// (`ask_user`, `handoff_user`) moved to background task `task` and is still waiting for the user.
+pub fn pending_user_input_refusal(task: &str) -> String {
+    format!(
+        "A user-input prompt (task_id: {task}) is still waiting for the user's answer; no response yet is not approval or dismissal. \
+Do not proceed with further tool calls or cancel it. End your turn now and wait for the user's response."
+    )
+}
+
 fn is_image_mime(mime: &str) -> bool {
     mime.trim().to_ascii_lowercase().starts_with("image/")
 }
@@ -1245,7 +1275,7 @@ impl Served {
                 Ok(json!({
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": false } },
-                    "serverInfo": { "name": SERVER_NAME, "title": "Mixdog", "version": env!("CARGO_PKG_VERSION") },
+                    "serverInfo": { "name": SERVER_NAME, "title": "Mixdog", "version": mixdog_rt::app_version() },
                 }))
             }
             "ping" => Ok(json!({})),

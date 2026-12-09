@@ -57,6 +57,7 @@ pub struct AgentTaskView {
 pub enum AgentTaskCancellation {
     Cancelled { operation: String },
     AlreadySettled { status: String },
+    Refused { reason: String },
 }
 
 /// The agent tool's background tasks (Node's `surface: 'agent'` rows of `background-tasks.mjs`), which the `task` tool lists,
@@ -332,6 +333,7 @@ async fn agent_task(
         return match tasks.cancel(&ctx.thread_id, id, "cancelled by task control") {
             Some(AgentTaskCancellation::Cancelled { operation }) => ok(format!("status: completed\ntask_id: {id}\ncancelled: {}/{operation}", tasks.surface())),
             Some(AgentTaskCancellation::AlreadySettled { status }) => unavailable(format!("Error: task already {status}: {id}")),
+            Some(AgentTaskCancellation::Refused { reason }) => unavailable(reason),
             None => not_found(id),
         };
     }

@@ -221,6 +221,7 @@ fn register_queued_job(followup: &QueuedFollowup, started_at_ms: i64) -> Option<
             meta: followup.meta.clone(),
             notify_on_cancel: true,
             cancel: None,
+            block_task_cancel: false,
             started_at_ms: Some(started_at_ms),
             cwd: None,
             render: None,

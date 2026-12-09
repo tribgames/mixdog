@@ -2351,6 +2351,58 @@ async fn task_lists_reads_waits_for_and_cancels_agent_tasks() {
 }
 
 #[tokio::test]
+async fn task_cancel_refuses_protected_agent_task_without_cancelling_it() {
+    struct ProtectedAgentTasks {
+        status: std::sync::Mutex<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentTasks for ProtectedAgentTasks {
+        fn surface(&self) -> &'static str {
+            "tool"
+        }
+
+        fn list(&self, _: &ThreadId) -> Vec<AgentTaskRow> {
+            vec![AgentTaskRow {
+                task_id: "task_tool_1".into(),
+                operation: "ask_user".into(),
+                label: None,
+                status: self.status.lock().unwrap().clone(),
+                error: None,
+            }]
+        }
+
+        fn view(&self, _: &ThreadId, task_id: &str) -> Option<AgentTaskView> {
+            (task_id == "task_tool_1").then(|| AgentTaskView {
+                operation: "ask_user".into(),
+                status: self.status.lock().unwrap().clone(),
+                text: format!("background task\ntask_id: {task_id}\nstatus: running"),
+                images: Vec::new(),
+            })
+        }
+
+        async fn settled(&self, _: &str) {}
+
+        fn cancel(&self, owner: &ThreadId, task_id: &str, _: &str) -> Option<AgentTaskCancellation> {
+            let _ = self.view(owner, task_id)?;
+            Some(AgentTaskCancellation::Refused {
+                reason: format!("Error: task {task_id} is waiting for user input and cannot be cancelled with `task cancel`."),
+            })
+        }
+
+        fn acknowledge(&self, _: &str) {}
+    }
+
+    let rig = rig();
+    let protected = Arc::new(ProtectedAgentTasks { status: std::sync::Mutex::new("running".into()) });
+    let task = TaskTool::new(rig.runtime.clone()).with_agent_tasks(protected.clone());
+    let c = ctx(&rig, "t1");
+    let err = task.call(&c, serde_json::json!({"action": "cancel", "task_id": "task_tool_1"})).await.unwrap_err();
+    assert!(err.message_for_model.contains("waiting for user input"), "{err:?}");
+    assert_eq!(*protected.status.lock().unwrap(), "running");
+}
+
+#[tokio::test]
 async fn a_finished_command_answers_its_exit_code_and_its_output() {
     let rig = rig();
     let text = body(rig.shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "echo golden-out"})).await);

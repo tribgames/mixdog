@@ -293,12 +293,91 @@ pub struct QuotaCheck<'a> {
     pub stop: &'a CancellationToken,
 }
 
+/// Parses a reset instant (epoch ms) from `agy_acp_server`'s `quota_errors.py` reset sentence:
+/// `"Your limit will reset in <duration>."` or `"Your limit will reset on <Mon> <day>, <year> <HH>:<MM> UTC."`.
+fn quota_notice_reset_at(message: &str, now_ms: i64) -> Option<u64> {
+    let tail = message.trim().split_once("Your limit will reset ")?.1.strip_suffix('.')?.trim();
+    if let Some(duration) = tail.strip_prefix("in ") {
+        let mut total_secs: i64 = 0;
+        let mut count = 0usize;
+        for part in duration.split(',') {
+            let mut words = part.split_whitespace();
+            let amount: i64 = words.next()?.parse().ok()?;
+            let unit = words.next()?;
+            if amount <= 0 || words.next().is_some() {
+                return None;
+            }
+            let unit_secs = match unit {
+                "day" | "days" => 86_400,
+                "hour" | "hours" => 3_600,
+                "minute" | "minutes" => 60,
+                "second" | "seconds" => 1,
+                _ => return None,
+            };
+            total_secs = total_secs.checked_add(amount.checked_mul(unit_secs)?)?;
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+        return now_ms.checked_add(total_secs.checked_mul(1_000)?).and_then(|at| u64::try_from(at).ok());
+    }
+    if let Some(moment) = tail.strip_prefix("on ") {
+        let moment = moment.strip_suffix(" UTC")?;
+        let mut parts = moment.split_whitespace();
+        let month = match parts.next()? {
+            "Jan" => 1u32,
+            "Feb" => 2,
+            "Mar" => 3,
+            "Apr" => 4,
+            "May" => 5,
+            "Jun" => 6,
+            "Jul" => 7,
+            "Aug" => 8,
+            "Sep" => 9,
+            "Oct" => 10,
+            "Nov" => 11,
+            "Dec" => 12,
+            _ => return None,
+        };
+        let day: u32 = parts.next()?.strip_suffix(',')?.parse().ok()?;
+        let year: i64 = parts.next()?.parse().ok()?;
+        let (hh, mm) = parts.next()?.split_once(':')?;
+        if parts.next().is_some() || year < 1970 || year > 9999 {
+            return None;
+        }
+        let hour: i64 = hh.parse().ok()?;
+        let minute: i64 = mm.parse().ok()?;
+        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        let max_day = match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        if day == 0 || day > max_day || !(0..24).contains(&hour) || !(0..60).contains(&minute) {
+            return None;
+        }
+        let y = if month <= 2 { year - 1 } else { year };
+        let era = y.div_euclid(400);
+        let yoe = y.rem_euclid(400) as u64;
+        let doy = (153 * u64::from(if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + u64::from(day) - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe as i64 - 719_468;
+        let secs = days.checked_mul(86_400)?.checked_add(hour * 3_600 + minute * 60)?;
+        return secs.checked_mul(1_000).and_then(|at| u64::try_from(at).ok());
+    }
+    None
+}
+
 impl Agents {
     /// The failure of a turn on `preset`'s agent as the run reports it. An agent that is signed out (`code` is
     /// [`AUTH_REQUIRED`]) fails as a provider's authentication does. With a `check`, a failure the agent reported fails as
     /// a spent quota does when the account's quota, read within the provider's own request time, shows the window of
-    /// `check.model` exhausted, with that window's reset time. A read that is stopped, times out or fails leaves the
-    /// failure as it is, as does every failure with no `check`: none of them starts a CLI.
+    /// `check.model` exhausted, with that window's reset time; when the agent sent its verbatim in-band quota notice and
+    /// no quota report could be read, the notice itself still establishes the quota stop and any reset time it states. A
+    /// read that is stopped, times out or fails leaves any other failure as it is, as does every failure with no `check`:
+    /// none of them starts a CLI.
     pub async fn failure(self: &Arc<Self>, preset: &AgentPreset, message: String, code: Option<i64>, data: Value, check: Option<QuotaCheck<'_>>) -> TurnError {
         if code == Some(AUTH_REQUIRED) {
             return auth_turn_error(message, &preset.provider, data);
@@ -306,9 +385,18 @@ impl Agents {
         // The window is the one of the model the agent runs; the stop is the route's, which the session names.
         let stopped = async {
             let check = check?;
-            let on = if check.model == DEFAULT_MODEL { check.current? } else { check.model };
-            let report = self.usage_until(preset, check.stop).await?.ok()?;
-            exhausted_until(&report, on, check.now_ms).map(|(reset_at, scope)| (check.model, reset_at, scope))
+            let on = if check.model == DEFAULT_MODEL { check.current } else { Some(check.model) };
+            let read = match on {
+                Some(_) => self.usage_until(preset, check.stop).await,
+                None => None,
+            };
+            match (read, on) {
+                (Some(Ok(report)), Some(on)) => exhausted_until(&report, on, check.now_ms).map(|(reset_at, scope)| (check.model, reset_at, scope)),
+                (None | Some(Err(_)), _) if !check.stop.is_cancelled() && preset.quirks.quota_notice(&message).is_some() => {
+                    Some((check.model, quota_notice_reset_at(&message, check.now_ms), None))
+                }
+                _ => None,
+            }
         }
         .await;
         match stopped {
@@ -1909,5 +1997,20 @@ mod tests {
         ] }] });
         let gemini_scope = mixdog_core_api::domain::provider::QuotaLimitScope::Model { models: vec!["gemini".into()], except: Vec::new() };
         assert_eq!(exhausted_until(&summary, "gemini-3-pro", now), Some((Some(1_893_474_000_000), Some(gemini_scope))));
+    }
+
+    #[test]
+    fn quota_notice_reset_at_parses_duration_and_utc_timestamp() {
+        let now = 1_700_000_000_000_i64;
+        let base = "Usage Limit Reached\n\nYou have reached your current quota for this period.";
+        assert_eq!(quota_notice_reset_at(base, now), None);
+        assert_eq!(
+            quota_notice_reset_at(&format!("{base} Your limit will reset in 3 days, 8 hours."), now),
+            Some((now + (3 * 86_400 + 8 * 3_600) * 1_000) as u64)
+        );
+        assert_eq!(quota_notice_reset_at(&format!("{base} Your limit will reset in 1 minute."), now), Some((now + 60_000) as u64));
+        // 2026-04-15T12:00:00Z = 1_776_254_400_000 ms.
+        assert_eq!(quota_notice_reset_at(&format!("{base} Your limit will reset on Apr 15, 2026 12:00 UTC."), now), Some(1_776_254_400_000));
+        assert_eq!(quota_notice_reset_at(&format!("{base} Your limit will reset on Feb 29, 2025 00:00 UTC."), now), None);
     }
 }

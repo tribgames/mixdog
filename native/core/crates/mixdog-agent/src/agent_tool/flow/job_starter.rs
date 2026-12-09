@@ -265,6 +265,7 @@ impl JobStarter {
                     // Cancellation reaches the owner once, with the worker's partial output.
                     notify_on_cancel: true,
                     cancel: Some(cancel),
+                    block_task_cancel: false,
                     started_at_ms: None,
                     cwd: None,
                     render: None,

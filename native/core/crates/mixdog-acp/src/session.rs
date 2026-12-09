@@ -376,7 +376,7 @@ pub async fn initialize_with(connection: &Connection, read_text_file: bool) -> R
         json!({
             "protocolVersion": PROTOCOL_VERSION,
             "clientCapabilities": { "fs": { "readTextFile": read_text_file, "writeTextFile": false }, "terminal": false },
-            "clientInfo": { "name": "mixdog", "title": "Mixdog", "version": env!("CARGO_PKG_VERSION") },
+            "clientInfo": { "name": "mixdog", "title": "Mixdog", "version": mixdog_rt::app_version() },
         }),
     );
     mixdog_rt::time::timeout(INITIALIZE_LIMIT, asked)

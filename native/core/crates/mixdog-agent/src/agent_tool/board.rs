@@ -104,6 +104,8 @@ pub struct NewJob {
     pub notify_on_cancel: bool,
     /// Stops the run; called once when the job is cancelled.
     pub cancel: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Blocks model-initiated `task cancel` (`AgentTasks::cancel`); internal and session-close cancels still stop it.
+    pub block_task_cancel: bool,
     pub started_at_ms: Option<i64>,
     /// The directory the work ran in (`task.input.cwd || task.meta.cwd`): its end is a command
     /// boundary for the review (see [`JobBoard::on_command_settled`]).
@@ -236,6 +238,7 @@ struct Record {
     meta: JobMeta,
     notify_on_cancel: bool,
     cancel: Option<Arc<dyn Fn() + Send + Sync>>,
+    block_task_cancel: bool,
     cancel_state: Option<CancelState>,
     cancel_timer: Option<TimerHandle>,
     /// The bot-chain hop of the turn that started the job; its completion returns at it (0: none).
@@ -906,6 +909,7 @@ impl JobBoard {
             meta: job.meta,
             notify_on_cancel: job.notify_on_cancel,
             cancel: job.cancel,
+            block_task_cancel: job.block_task_cancel,
             cancel_state: None,
             cancel_timer: None,
             hop: 0,
@@ -1427,7 +1431,7 @@ impl JobBoard {
 
     /// `cancelBackgroundTask`: stops the run, marks the row `cancelled` with `reason`.
     pub fn cancel(&self, task_id: &str, reason: &str, notice: CancelNotice) {
-        let _ = self.cancel_with(task_id, reason, notice, None, None);
+        let _ = self.cancel_with(task_id, reason, notice, None, None, false);
     }
 
     /// `cancelBackgroundTasks`: every running job the selection names is cancelled (its owner
@@ -1472,7 +1476,7 @@ impl JobBoard {
             self.run(Effects { changed: silenced, ..Effects::default() });
         }
         for id in &running {
-            let _ = self.cancel_with(id, &reason, options.notice, options.terminal_reason.clone(), None);
+            let _ = self.cancel_with(id, &reason, options.notice, options.terminal_reason.clone(), None, false);
         }
         running
     }
@@ -1484,6 +1488,7 @@ impl JobBoard {
         notice: CancelNotice,
         terminal_reason: Option<String>,
         scope: Option<&Scope>,
+        respect_cancel_block: bool,
     ) -> Option<mixdog_tools::exec::AgentTaskCancellation> {
         use mixdog_tools::exec::AgentTaskCancellation;
 
@@ -1502,6 +1507,13 @@ impl JobBoard {
                     }
                 }
                 already_settled = Some(AgentTaskCancellation::AlreadySettled { status: task.status.clone() });
+                (None, String::new())
+            } else if respect_cancel_block && task.block_task_cancel {
+                already_settled = Some(AgentTaskCancellation::Refused {
+                    reason: format!(
+                        "Error: task {task_id} is waiting for user input and cannot be cancelled with `task cancel`; only the user can answer or dismiss it. End your turn and wait for the user's response."
+                    ),
+                });
                 (None, String::new())
             } else {
                 let completion =
@@ -1686,7 +1698,7 @@ impl mixdog_tools::exec::AgentTasks for JobBoard {
 
     fn cancel(&self, owner: &ThreadId, task_id: &str, reason: &str) -> Option<mixdog_tools::exec::AgentTaskCancellation> {
         let scope = Scope { caller_session_id: Some(owner.as_str().to_owned()), host_pid: None };
-        self.cancel_with(task_id, reason, CancelNotice::Default, None, Some(&scope))
+        self.cancel_with(task_id, reason, CancelNotice::Default, None, Some(&scope), true)
     }
 
     fn acknowledge(&self, task_id: &str) {

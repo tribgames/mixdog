@@ -1331,9 +1331,7 @@ async fn run_image_turn(
         Ok(answer) => {
             let usage = media_usage_of(&answer);
             if let Some(held) = state.held.take() {
-                if usage.is_none()
-                    && let Some(said) = quirks.failure_notice(&held)
-                {
+                if let Some(said) = quirks.trailing_failure_notice(&held, usage.is_some()) {
                     let end = classify_reported_failure(quirks, said, None, None);
                     return state.into_outcome(end, usage, cancelled_prompt);
                 }
@@ -1409,7 +1407,7 @@ impl ImageTurnState {
                 if let Some(content) = update.get("content") {
                     if content.get("type").and_then(Value::as_str) == Some("text") {
                         if let Some(text) = content.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) {
-                            if quirks.failure_notice(text).is_some() {
+                            if quirks.may_be_failure_notice(text) {
                                 self.held = Some(text.to_owned());
                             } else {
                                 self.answer.push_str(text);

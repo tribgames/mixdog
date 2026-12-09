@@ -879,11 +879,9 @@ async fn run_search_turn(session: &Arc<AgentSession>, quirks: &Quirks, request: 
     match ended {
         Ok(answer) => {
             let usage = usage_of(&answer, state.seen_context.map(|(_, ctx)| ctx), state.cost, &request.model, started_at_ms, run_ms, calls.len() as u64);
-            // A trailing failure notice with no usage is the agent reporting a failure inside the reply.
+            // A trailing failure notice is the agent reporting a failure inside the reply.
             if let Some(held) = state.held.take() {
-                if usage.is_none()
-                    && let Some(said) = quirks.failure_notice(&held)
-                {
+                if let Some(said) = quirks.trailing_failure_notice(&held, usage.is_some()) {
                     let end = classify_reported_failure(quirks, said, None, None);
                     return SearchTurnOutcome { end, calls, citations, usage, cancelled_prompt };
                 }
@@ -993,7 +991,7 @@ impl SearchTurnState {
                     match content.get("type").and_then(Value::as_str) {
                         Some("text") => {
                             if let Some(text) = content.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) {
-                                if quirks.failure_notice(text).is_some() {
+                                if quirks.may_be_failure_notice(text) {
                                     self.held = Some(text.to_owned());
                                 } else {
                                     self.answer.push_str(text);

@@ -74,6 +74,10 @@ pub struct Quirks {
     /// closes a prompt the agent answers with no usage. Such a chunk is the turn's failure, not reply text; the same
     /// text anywhere else in a reply is the reply's.
     pub failure_mark: Option<String>,
+    /// Fixed opening of an in-band quota-limit notice the agent sends as a single whole text chunk in place of a prompt
+    /// error (optionally followed by one single-line reset sentence). Held while it is the latest chunk so it is never
+    /// streamed or committed before turn end; any following chunk flushes it as ordinary reply text.
+    pub quota_notice_prefix: Option<String>,
     /// What a failure the agent tells of (a notice, or the error it answers the prompt with) says when the account's
     /// sign-in no longer holds: the agent is signed out.
     pub signed_out_failures: Vec<String>,
@@ -146,6 +150,32 @@ impl Quirks {
         let mark = self.failure_mark.as_deref()?;
         let said = chunk.strip_prefix('\n')?.strip_suffix('\n')?.strip_prefix(mark)?.strip_prefix(' ')?;
         (!said.trim().is_empty() && !said.contains('\n')).then(|| said.to_owned())
+    }
+
+    /// What the agent's text chunk `chunk` tells of, where it has the exact whole-chunk form of the agent's in-band
+    /// quota-limit notice (`quota_notice_prefix`, optionally followed by one single-line reset sentence).
+    pub fn quota_notice(&self, chunk: &str) -> Option<String> {
+        let prefix = self.quota_notice_prefix.as_deref()?;
+        let trimmed = chunk.trim();
+        let rest = trimmed.strip_prefix(prefix)?;
+        let valid_tail = rest.is_empty() || (rest.starts_with(" Your limit will reset ") && !rest.contains('\n') && rest.ends_with('.'));
+        valid_tail.then(|| trimmed.to_owned())
+    }
+
+    /// Whether `chunk` has the form of an in-band failure or quota notice that should be held back until the turn ends
+    /// or more output arrives.
+    pub fn may_be_failure_notice(&self, chunk: &str) -> bool {
+        self.failure_notice(chunk).is_some() || self.quota_notice(chunk).is_some()
+    }
+
+    /// Resolves a held trailing chunk when the agent closes its prompt. A `failure_mark` chunk is a failure only when
+    /// the prompt answer carried no usage (a reply may end with a warning line); a verbatim `quota_notice` chunk is the
+    /// server's own quota-exhausted notice even when earlier steps in the turn recorded usage.
+    pub fn trailing_failure_notice(&self, chunk: &str, has_usage: bool) -> Option<String> {
+        if !has_usage && let Some(said) = self.failure_notice(chunk) {
+            return Some(said);
+        }
+        self.quota_notice(chunk)
     }
 
     /// Actual usable context window cap for `model`, if this preset's server inflates its reported window.
@@ -521,6 +551,7 @@ fn antigravity_quirks() -> Quirks {
         // "Session not found: <id>".
         // "Failed to rebuild agent" is not in 1.5.15 and is held for the versions other clients met it in.
         failure_mark: Some("⚠".into()),
+        quota_notice_prefix: None,
         signed_out_failures: vec!["UNAUTHENTICATED".into(), "(code 401)".into()],
         lost_session_failures: vec!["Session not found".into(), "Failed to rebuild agent".into()],
         effort_tiers: ["low", "medium", "high", "xhigh"].map(str::to_owned).to_vec(),
@@ -590,9 +621,10 @@ pub fn builtin() -> Vec<AgentPreset> {
             replies_without_prompt: false,
             // Neon / official ACP server may emit either `_meta.mcp` or `mcp_mixdog_<tool>` in `name`.
             mcp_tool_name: Some("mcp_{server}_{tool}".into()),
-            // No `⚠` failure mark: RPC errors arrive as prompt errors, though a usage-limit stop can arrive as
-            // ordinary reply text with a normal stop.
+            // No `⚠` failure mark: RPC errors arrive as prompt errors, while CCPA quota exhaustion in 1.5.2 arrives as
+            // one plain `agent_message_chunk` (`quota_errors.py`) followed by a normal `end_turn`.
             failure_mark: None,
+            quota_notice_prefix: Some("Usage Limit Reached\n\nYou have reached your current quota for this period.".into()),
             signed_out_failures: vec!["UNAUTHENTICATED".into(), "(code 401)".into(), "Authentication required".into()],
             // It answers a prompt of a session it does not hold with -32002, which is a lost session whatever it says.
             lost_session_failures: vec!["Session not found".into(), "session is unknown".into()],
@@ -777,5 +809,25 @@ mod tests {
         );
         assert_eq!(handed["disabledTools"].as_array().map(Vec::len), Some(15));
         assert_eq!(meta.settings(false, official.quirks.mcp_max_output_bytes), serde_json::json!({ "disabledTools": handed["disabledTools"] }));
+    }
+
+    #[test]
+    fn official_quota_notice_matches_only_verbatim_limit_chunks() {
+        let (official, cli) = (shipped("antigravity"), shipped("antigravity-cli"));
+        let base = "Usage Limit Reached\n\nYou have reached your current quota for this period.";
+        let with_delay = format!("{base} Your limit will reset in 3 days, 8 hours.");
+        let with_moment = format!("{base} Your limit will reset on Apr 15, 2026 12:00 UTC.");
+
+        assert_eq!(official.quirks.quota_notice(base).as_deref(), Some(base));
+        assert_eq!(official.quirks.quota_notice(&with_delay).as_deref(), Some(with_delay.as_str()));
+        assert_eq!(official.quirks.quota_notice(&with_moment).as_deref(), Some(with_moment.as_str()));
+        assert_eq!(official.quirks.trailing_failure_notice(&with_delay, false).as_deref(), Some(with_delay.as_str()));
+        assert_eq!(official.quirks.trailing_failure_notice(&with_delay, true).as_deref(), Some(with_delay.as_str()));
+
+        assert_eq!(official.quirks.quota_notice("Usage Limit Reached\n\nHere is how we handle quota errors."), None);
+        assert_eq!(official.quirks.quota_notice(&format!("{base}\n\nExtra paragraph.")), None);
+        assert_eq!(official.quirks.quota_notice(&format!("{base} Something else.")), None);
+        assert_eq!(official.quirks.quota_notice(&format!("Quote:\n\n{base}")), None);
+        assert_eq!(cli.quirks.quota_notice(&with_delay), None);
     }
 }
