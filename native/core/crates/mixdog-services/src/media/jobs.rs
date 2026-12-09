@@ -369,8 +369,9 @@ struct Who {
     source_type: String,
 }
 
+/// A job persisted before the field existed does not say who started it: it records nothing.
 fn default_record_last_used() -> bool {
-    true
+    false
 }
 
 /// Persisted metadata for an in-flight Dreamina job so a paid submission can be picked up after restart.

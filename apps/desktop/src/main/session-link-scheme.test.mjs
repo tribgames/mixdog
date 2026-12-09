@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { openLinkedSession, registerSessionLinkScheme, relaunchWithoutSessionLink } from './session-link-scheme.ts';
+import {
+  openLinkedSession,
+  optionsOfLaunch,
+  registerSessionLinkScheme,
+  relaunchWithoutSessionLink,
+} from './session-link-scheme.ts';
 
 const require = createRequire(import.meta.url);
 const desktopDir = fileURLToPath(new URL('../..', import.meta.url));
@@ -45,6 +50,17 @@ test('Windows: the installed app registers mixdog:// per user, and the launch it
   const opened = [];
   assert.equal(openLinkedSession({ activate: (...args) => opened.push(args) }, argv), true);
   assert.deepEqual(opened, [['sess_1_2_3_abc', 'link']]);
+});
+
+test('text that arrives with a link is never one of the launch options', () => {
+  const handed = [INSTALLED_EXE, '--', 'mixdog://session/sess_1', '--remote-debugging-port=9222', '--updated'];
+  assert.deepEqual(optionsOfLaunch(handed), [INSTALLED_EXE]);
+  // An invalid link changes nothing: what follows `--` is still not an option.
+  assert.deepEqual(optionsOfLaunch([INSTALLED_EXE, '--', 'mixdog://nowhere', '--remote-debugging-port=9222']), [
+    INSTALLED_EXE,
+  ]);
+  const own = [INSTALLED_EXE, '--updated', '--remote-debugging-port=9222'];
+  assert.deepEqual(optionsOfLaunch(own), own);
 });
 
 /** The argv of the instance Electron's `app.relaunch()` starts once this one exits: the given

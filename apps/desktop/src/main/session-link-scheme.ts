@@ -13,6 +13,13 @@ export function openLinkedSession(
   return true;
 }
 
+/** The arguments of a launch that may be read as its options: those before `--`. What follows
+ *  `--` arrived with a link the OS handed over, whatever that text looks like. */
+export function optionsOfLaunch(argv: readonly string[]): readonly string[] {
+  const marker = argv.indexOf('--');
+  return marker < 0 ? argv : argv.slice(0, marker);
+}
+
 /** Restarts the app with this launch's arguments, less any session link they carry: this
  *  instance delivered that link, so the next one must not open it again. A link the Windows
  *  handler passed goes with its `--` and everything after it: that text came with the link and

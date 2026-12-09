@@ -80,7 +80,12 @@ import {
   openDesktopNotificationSession,
   retainNotification,
 } from './notification-window';
-import { openLinkedSession, registerSessionLinkScheme, relaunchWithoutSessionLink } from './session-link-scheme';
+import {
+  openLinkedSession,
+  optionsOfLaunch,
+  registerSessionLinkScheme,
+  relaunchWithoutSessionLink,
+} from './session-link-scheme';
 import { createDesktopPet, type DesktopPet, type PetWindow } from './desktop-pet-window';
 import { hostDeviceName } from './session-device';
 import { endSessionRuntime } from './session-runtime-end';
@@ -427,7 +432,8 @@ try {
   console.warn('Mixdog desktop main could not restore normal process priority:', error);
 }
 
-const acceptanceDebugPort = process.argv
+const launchOptions = optionsOfLaunch(process.argv);
+const acceptanceDebugPort = launchOptions
   .find((argument) => argument.startsWith('--remote-debugging-port='))
   ?.slice('--remote-debugging-port='.length);
 if (acceptanceDebugPort && /^\d+$/.test(acceptanceDebugPort)) {
@@ -3083,7 +3089,7 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
   launchFollowsUpdate ??= recordLaunchVersion(
     launchVersionPath(),
     app.getVersion(),
-    process.argv,
+    launchOptions,
     launchRecordWriteFailure
   );
   const partition = connectionPartition(connection);
