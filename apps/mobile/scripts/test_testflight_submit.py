@@ -34,8 +34,11 @@ class Fake:
             return {"data": self.locs}
         if "/betaGroups" in path:
             if method == "POST":
-                if self.group_post:
-                    raise self.group_post
+                answer = self.group_post
+                if isinstance(answer, list):  # one answer per POST, then success
+                    answer = answer.pop(0) if answer else None
+                if answer:
+                    raise answer
                 return {}
             if len(self.members) > 1:
                 return self.members.pop(0)
@@ -163,6 +166,39 @@ class Tests(unittest.TestCase):
             len([1 for m, _ in self.group_calls(fake) if m == "GET"]), tfs.GROUP_CHECKS
         )
         self.assertEqual(sleep.call_count, tfs.GROUP_CHECKS - 1)
+
+    def not_visible(self, what="'builds' with id 'B1'"):
+        return tfs.asc_api.AscError(
+            "POST",
+            "/betaGroups/g/relationships/builds",
+            404,
+            f"There is no resource of type {what}",
+        )
+
+    def test_group_add_waits_for_a_build_the_group_cannot_see_yet(self):
+        fake = Fake(
+            [build("VALID")], group_post=[self.not_visible(), self.not_visible()]
+        )
+        self.run_main(fake)
+        self.assertEqual(
+            [m for m, _ in self.group_calls(fake)], ["POST", "POST", "POST"]
+        )
+        self.assertEqual(fake.calls[-1][:2], ("POST", "/betaAppReviewSubmissions"))
+
+    def test_group_add_fails_with_body_when_the_build_never_appears(self):
+        fake = Fake([build("VALID")], group_post=self.not_visible())
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_main(fake)
+        self.assertIn("'builds' with id 'B1'", str(ctx.exception))
+        self.assertEqual(len(self.group_calls(fake)), tfs.GROUP_CHECKS)
+
+    def test_group_add_fails_at_once_for_a_group_that_does_not_exist(self):
+        fake = Fake(
+            [build("VALID")], group_post=self.not_visible("'betaGroups' with id 'g'")
+        )
+        with self.assertRaises(SystemExit):
+            self.run_main(fake)
+        self.assertEqual([m for m, _ in self.group_calls(fake)], ["POST"])
 
     def test_group_non_conflict_error_is_raised(self):
         err = tfs.asc_api.AscError(

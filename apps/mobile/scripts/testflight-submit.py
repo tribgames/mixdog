@@ -109,14 +109,32 @@ def group_has_build(build_id, group_id):
     return False
 
 
+def build_not_visible_yet(err, build_id):
+    """Apple's group endpoint can answer 404 for a build its other endpoints
+    already serve as VALID; the body then names the build, never the group."""
+    return err.status == 404 and "'builds'" in err.body and build_id in err.body
+
+
+def post_to_group(build_id, group_id, sleep):
+    for check in range(GROUP_CHECKS):
+        try:
+            asc_api.call(
+                "POST",
+                f"/betaGroups/{group_id}/relationships/builds",
+                {"data": [{"type": "builds", "id": build_id}]},
+            )
+            return
+        except asc_api.AscError as err:
+            if not build_not_visible_yet(err, build_id) or check == GROUP_CHECKS - 1:
+                raise
+            print(f"Build {build_id} is not visible to the group yet", flush=True)
+            sleep(GROUP_POLL)
+
+
 def add_to_group(build_id, group_id, sleep=None):
     sleep = sleep or time.sleep
     try:
-        asc_api.call(
-            "POST",
-            f"/betaGroups/{group_id}/relationships/builds",
-            {"data": [{"type": "builds", "id": build_id}]},
-        )
+        post_to_group(build_id, group_id, sleep)
     except asc_api.AscError as err:
         if err.status != 409:
             raise
