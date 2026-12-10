@@ -368,7 +368,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-tag="UserMessage"] {
   padding-bottom: 36px;
 }
-/* A prompt's foot line (.message-user-foot: its steer line and actions) takes 24px of that room and leaves 12px
+/* A prompt's foot line (.message-user-foot: its actions, optional time, and steer line) takes 24px of that room and leaves 12px
    under it: the row keeps the same 36px under the bubble whatever the line holds, so a steer line going or
    actions showing moves nothing, and shown actions never touch the row below. */
 .transcript-virtual-row-content[data-tag="UserMessage"]:has(.message-user-foot) {
@@ -634,8 +634,6 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .message-actions.copied {
   color: var(--mx-text);
 }
-/* A user prompt carries NO footer (see TranscriptView): the clock + copy row
-   below the bubble is gone, so no .message-meta-line grammar lives here. */
 .response-footer {
   min-height: 24px;
   display: flex;
@@ -793,7 +791,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   opacity: 0.8;
 }
 /* The one 24px line under a user bubble: the actions (hidden at rest, revealed by the
-   .message hover/focus rule), then the steer line, which ends on the bubble's right edge. Taller touch targets
+   .message hover/focus rule), the optional send time, then the steer line, which ends on the bubble's right edge. Taller touch targets
    centre on it and hang past it, so it stays 24px. */
 .message.user .message-user-foot {
   height: 24px;
@@ -803,6 +801,14 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
+}
+.message.user .message-user-time {
+  margin-right: 2px;
+  color: var(--mx-text-time);
+  font-size: var(--mx-font-micro);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--mx-line-meta);
+  white-space: nowrap;
 }
 .message.user .message-user-actions {
   display: flex;

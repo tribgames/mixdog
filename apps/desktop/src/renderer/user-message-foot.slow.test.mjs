@@ -36,9 +36,14 @@ const steer = {
   way: 'now',
   chooseWay() {},
 };
+const sentAt = Date.UTC(2026, 0, 5, 11, 15);
 const items = {
-  prompt: setHistoryPositions({ kind: 'user', id: 'm1', text: 'Fix the chart colours' }, 'pos-m1', 'pos-m1'),
-  steered: { kind: 'user', id: 's1', text: 'Also check the legend', steer: 'held' },
+  prompt: setHistoryPositions(
+    { kind: 'user', id: 'm1', text: 'Fix the chart colours', at: sentAt },
+    'pos-m1',
+    'pos-m1'
+  ),
+  steered: { kind: 'user', id: 's1', text: 'Also check the legend', at: sentAt, steer: 'held' },
 };
 
 /** The rows as the app renders them, touch (coarse pointer, phone marker) or not. */
@@ -112,12 +117,16 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
       const box = (element) => element?.getBoundingClientRect();
       const bubble = box(content.querySelector('.message-body'));
       const actions = box(content.querySelector('.message-user-actions'));
+      const timeLine = box(content.querySelector('.message-user-time'));
       const steerLine = box(content.querySelector('.message-steer'));
       const centre = (rect) => rect && rect.top + rect.height / 2;
       const control = content.querySelector('.message-user-actions .message-actions, .row-overflow-trigger');
       return {
         below: box(content).bottom - bubble.bottom,
-        oneLine: !steerLine || Math.abs(centre(steerLine) - centre(actions)) < 1,
+        oneLine:
+          Boolean(timeLine) &&
+          Math.abs(centre(timeLine) - centre(actions)) < 1 &&
+          (!steerLine || Math.abs(centre(steerLine) - centre(actions)) < 1),
         shown: getComputedStyle(control).opacity === '1',
       };
     }, id);

@@ -28,6 +28,7 @@ import { ComposerStyleGroup } from './composer-style-preview';
 import { record } from '../record-utils';
 import { getStartupView, setStartupView, type StartupView } from '../startup-view-preference';
 import { getTimeFormat, setTimeFormat, subscribeTimeFormat, type TimeFormat } from '../time-format-preference';
+import { setShowMessageTime, useShowMessageTime } from '../message-time-preference';
 import { isNativeDesktopWindow, isRemoteBrowserRenderer, isRemoteHostRenderer } from '../remote-ui-projection';
 import {
   getSidePanelMode,
@@ -104,6 +105,21 @@ function TimeFormatChoice({ pending }: Pick<PanelContext, 'pending'>) {
       />
       {error && <p role="alert">{error}</p>}
     </>
+  );
+}
+
+/** Renderer-only UI preference; applies to open panes without a restart. */
+function MessageTimeToggle({ pending }: Pick<PanelContext, 'pending'>) {
+  const enabled = useShowMessageTime();
+  return (
+    <ToggleRow
+      title={t('Show message timestamps')}
+      description={t('Show when messages were sent in conversations.')}
+      showDescription
+      checked={enabled}
+      disabled={Boolean(pending)}
+      onChange={setShowMessageTime}
+    />
   );
 }
 
@@ -311,6 +327,7 @@ export function DisplayPanel({ pending }: PanelContext) {
       <Group title={t('Language and time')}>
         <UiLanguageChoices pending={pending} />
         <TimeFormatChoice pending={pending} />
+        <MessageTimeToggle pending={pending} />
       </Group>
       <Group title={t('Windows and panels')}>
         {isNativeDesktopWindow() && <StartupViewChoice pending={pending} />}

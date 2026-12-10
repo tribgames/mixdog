@@ -22,8 +22,9 @@ import { showLocalizedErrorToast } from './desktop-toasts';
 import { registerIdleReclaim } from './idle-reclaim';
 import { t, uiFormatLocale } from './i18n';
 import { timeFormatOptions } from './time-format-preference';
+import { useShowMessageTime } from './message-time-preference';
 import MarkdownBody from './MarkdownBody';
-import { CopyControl } from './transcript-primitives';
+import { CopyControl, TranscriptBubbleTimeSuppressedContext } from './transcript-primitives';
 import { oneLine } from './text-format';
 import { ChromeReimportButton, routineLoginRequiredSite, signInAgainOn } from './browser-login-recovery';
 import { routineFailureLine, routineHumanNeededLine } from './routine-notice';
@@ -478,10 +479,12 @@ export function AgentChatRow({
   faceState?: AvatarMotionState;
   children?: ReactNode;
 }) {
+  const showMessageTime = useShowMessageTime();
   if (place?.side === 'hidden') return null;
   const side = place?.side ?? 'aside';
   const lead = side === 'agent' && place?.first && member;
-  const time = !card && place?.last && (side === 'agent' || side === 'user') ? timeText(place.at) : '';
+  const time =
+    showMessageTime && !card && place?.last && (side === 'agent' || side === 'user') ? timeText(place.at) : '';
   // The hand-off block takes the time onto its first line.
   const sharesTime = Boolean(time) && isValidElement(after) && after.type === AgentHandoffBlock;
   const timedAfter = sharesTime ? cloneElement(after as ReactElement<{ time?: string }>, { time }) : null;
@@ -511,7 +514,11 @@ export function AgentChatRow({
               {place?.bot && <span className="mx-chat-bot-tag">{t('Bot message')}</span>}
             </div>
           )}
-          <div className="mx-chat-line">{children}</div>
+          <div className="mx-chat-line">
+            <TranscriptBubbleTimeSuppressedContext.Provider value={true}>
+              {children}
+            </TranscriptBubbleTimeSuppressedContext.Provider>
+          </div>
           {timedAfter ?? (time && <time className="mx-chat-time">{time}</time>)}
           {sharesTime ? null : after}
         </div>

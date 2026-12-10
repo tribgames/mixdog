@@ -20,6 +20,7 @@ import type { TranscriptItem } from './desktop-types';
 import { isOtherDevice } from '../shared/session-devices';
 import { t, uiFormatLocale } from './i18n';
 import { timeFormatOptions } from './time-format-preference';
+import { useShowMessageTime } from './message-time-preference';
 import { useRoomContacts } from './agent-room-parts';
 import { stripAgentMessageEnvelope } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
 import { NoticeDetailDisclosure } from './ErrorNotice';
@@ -42,7 +43,7 @@ import {
   SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS,
   syncMarkdownParserLoad,
 } from './markdown-worker-client';
-import { CopyControl } from './transcript-primitives';
+import { CopyControl, TranscriptBubbleTimeSuppressedContext } from './transcript-primitives';
 import { REVEAL_JOIN_CHARS, useTranscriptTextReveal } from './use-transcript-text-reveal';
 import { type BackgroundWorkCounts, CompletionStatus, ModelSwitchDivider } from './transcript-status';
 import { ToolCard } from './transcript-tool-ui';
@@ -190,9 +191,13 @@ function gitRequestIcon(action: string) {
   return GitCommitHorizontal;
 }
 
-function messageMetadata(item: TranscriptItem) {
-  const shortTime =
-    typeof item.at === 'number' && Number.isFinite(item.at) && item.at > 0 ? shortTimeText(item.at) : '';
+function validTimestamp(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function messageMetadata(item: TranscriptItem, completion?: TranscriptItem) {
+  const at = validTimestamp(item.at) || validTimestamp(completion?.at);
+  const shortTime = at ? shortTimeText(at) : '';
   return { shortTime };
 }
 
@@ -347,10 +352,11 @@ export function TranscriptResponseFooter({
     [trailing, revealKey]
   );
   const rowStreaming = useSyncExternalStore(subscribe, getStreaming, () => false);
+  const showMessageTime = useShowMessageTime();
   if (rowStreaming) return null;
-  // Only the footer shows the time. Formatting it per render cost the live
-  // row a locale lookup on every streamed commit.
-  const metadata = messageMetadata(item);
+  // For replies, only the footer shows the time. Formatting it per render cost
+  // the live row a locale lookup on every streamed commit.
+  const metadata = showMessageTime ? messageMetadata(item, completion) : null;
   const text = copyText ?? String(item.text || '');
   return (
     // biome-ignore lint/a11y/useSemanticElements: the footer names a group of response details; a <fieldset> would restyle it.
@@ -594,6 +600,8 @@ export const TranscriptRow = memo(
     const multiDevice = useContext(TranscriptDevicesContext);
     const viewerDevice = useContext(TranscriptViewerDeviceContext);
     const sessionScope = useContext(MarkdownSessionContext);
+    const suppressBubbleTime = useContext(TranscriptBubbleTimeSuppressedContext);
+    const showMessageTime = useShowMessageTime();
     const { texts: pastedTexts, records: pastedTokenRecords } = useSentPastedTexts(item, sessionScope);
     const rowRef = useRef<HTMLElement>(null);
     const { streaming, revealed, finalRoot, fade, live, announceSettled } = useRowStreaming(
@@ -647,6 +655,7 @@ export const TranscriptRow = memo(
     const appliedSkills = user ? appliedSkillsOf(item) : [];
     const reactions = user ? messageReactionsOf(item) : [];
     const originalMissingNote = user ? originalImagesMissingText(item.originalImagesMissing) : null;
+    const userTime = user && showMessageTime && !suppressBubbleTime ? messageMetadata(item).shortTime : '';
     return (
       <>
         <article
@@ -731,6 +740,7 @@ export const TranscriptRow = memo(
           {user && (
             <div className="message-user-foot">
               <UserMessageActions item={item} copyText={userCopyText(sent, tweaksFold.lines, pastedTexts)} />
+              {userTime && <time className="message-user-time">{userTime}</time>}
               <SteerStatus item={item} />
             </div>
           )}

@@ -666,9 +666,15 @@ function rowSender(rows: readonly TranscriptRowModel[], index: number, cardKey?:
   return { side: 'aside', speaker: '' };
 }
 
+function validAt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 function rowTime(row: TranscriptRowModel | undefined): number {
-  const at = rowItem(row)?.at;
-  return typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : 0;
+  if (!row) return 0;
+  if (row._tag === 'UserMessage') return validAt(row.item.at);
+  if (row._tag === 'AssistantPart') return validAt(row.item.at) || validAt(row.completion?.at);
+  return 0;
 }
 
 const dayOf = (at: number) => new Date(at).toDateString();

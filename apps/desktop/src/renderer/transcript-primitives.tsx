@@ -7,6 +7,9 @@ import { copyTextToClipboard } from './text-format';
 import { announceStatus } from './status-announcer';
 import { lockDecorativeLoops } from './decorative-motion-sync';
 
+/** True inside AgentChatRow, which paints the shared chat bubble time itself. */
+export const TranscriptBubbleTimeSuppressedContext = createContext(false);
+
 const tokenFormatters = new Map<string, Intl.NumberFormat>();
 export function formatTokenCount(value: number): string {
   const tokens = Math.max(0, Number(value) || 0);
