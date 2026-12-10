@@ -3213,3 +3213,194 @@ async fn item_4_raised_default_recovery_limits_capture_and_undo_above_old_2mib_c
     assert_eq!(find_outcome(&res, "medium_untracked.bin").status, TurnUndoPathStatus::RestoredInPlace);
     assert_eq!(rig.read_bytes("medium_untracked.bin").as_deref(), Some(three_mib.as_slice()));
 }
+
+// ── Case-only renames ───────────────────────────────────────────────────────
+// On a volume that folds case, the shadow diff records a content-preserving `bar.txt` ->
+// `Bar.txt` rename as a lone `A Bar.txt`; Undo must never delete that file as if the turn had
+// created it. On a case-sensitive volume the rename is a plain rename and Undo reverts it.
+
+/// Seals one shell-only turn that renames the committed `bar.txt` to `Bar.txt` (same bytes) and
+/// creates `new.txt`; true when the workspace volume folds case (`bar.txt` still resolves).
+async fn seal_case_only_rename_turn(rig: &RecoveryRig, checkpoint: &str) -> bool {
+    rig.write_bytes("bar.txt", b"user bytes\n");
+    rig.git(&["add", "."]);
+    rig.git(&["commit", "-q", "-m", "init"]);
+    let token = rig.begin("s1", checkpoint).await;
+    rig.wait_start_capture_done("s1").await;
+    std::fs::rename(rig.ws.join("bar.txt"), rig.ws.join("Bar.txt")).unwrap();
+    rig.write_bytes("new.txt", b"created by the turn\n");
+    rig.review.note_change(Some(&[rig.ws_text.clone()]));
+    rig.seal("s1", &token).await;
+    rig.ws.join("bar.txt").exists()
+}
+
+async fn undo_all(rig: &RecoveryRig, checkpoint: &str) -> TurnUndoResult {
+    let rev = rig.changes("s1", checkpoint).await["revision"].as_f64().unwrap();
+    parse_undo_result(&rig.review.revert_turn_changes("s1", checkpoint, None, rev).await.expect("undo"))
+}
+
+/// The outcome of undoing a case-only rename sealed by `seal_case_only_rename_turn`.
+fn assert_case_only_rename_undo(rig: &RecoveryRig, folds: bool, res: &TurnUndoResult) {
+    if folds {
+        let kept = find_outcome(res, "Bar.txt");
+        assert_eq!(kept.status, TurnUndoPathStatus::LeftUntouchedConflict, "{res:?}");
+        assert!(kept.detail.is_some(), "the refusal says why: {res:?}");
+        assert_eq!(rig.read_bytes("Bar.txt").as_deref(), Some(b"user bytes\n".as_slice()));
+    } else {
+        assert_eq!(res.status, TurnUndoSummaryStatus::Complete, "a case-sensitive volume sees no refusal: {res:?}");
+        assert_eq!(rig.read_bytes("bar.txt").as_deref(), Some(b"user bytes\n".as_slice()));
+        assert!(!rig.ws.join("Bar.txt").exists());
+    }
+    assert!(!rig.ws.join("new.txt").exists(), "a file the turn created is still removed: {res:?}");
+}
+
+#[test]
+fn live_case_alias_asks_the_folder_where_the_spellings_differ() {
+    use super::recovery_fs::live_case_alias;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("sub")).unwrap();
+    std::fs::write(root.join("sub").join("Bar.txt"), b"user\n").unwrap();
+    if root.join("sub").join("bar.txt").exists() {
+        assert!(live_case_alias(root, "sub/Bar.txt", "sub/bar.txt").is_some(), "a folding folder names one file by both spellings");
+        assert!(live_case_alias(root, "Sub/Bar.txt", "sub/Bar.txt").is_some(), "the root lists only `sub`, which `Sub` resolves to");
+    } else {
+        assert!(live_case_alias(root, "sub/Bar.txt", "sub/bar.txt").is_none(), "the other spelling names nothing");
+        std::fs::write(root.join("sub").join("bar.txt"), b"distinct\n").unwrap();
+        assert!(live_case_alias(root, "sub/Bar.txt", "sub/bar.txt").is_none(), "two separate entries are two files");
+    }
+    assert!(live_case_alias(root, "sub/Gone.txt", "sub/gone.txt").is_none(), "nothing to lose when the other spelling is gone");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undo_removes_a_new_file_beside_a_distinct_other_spelling_in_a_case_sensitive_folder() {
+    let rig = RecoveryRig::new_git();
+    rig.write_bytes("bar.txt", b"user bytes\n");
+    rig.git(&["add", "."]);
+    rig.git(&["commit", "-q", "-m", "init"]);
+    if rig.ws.join("BAR.TXT").exists() {
+        // A folder that folds case cannot hold both spellings as separate files.
+        return;
+    }
+    let token = rig.begin("s1", "cp-case-distinct").await;
+    rig.wait_start_capture_done("s1").await;
+    rig.write_bytes("Bar.txt", b"a new, separate file\n");
+    rig.review.note_change(Some(&[rig.ws_text.clone()]));
+    rig.seal("s1", &token).await;
+
+    let res = undo_all(&rig, "cp-case-distinct").await;
+    assert_eq!(res.status, TurnUndoSummaryStatus::Complete, "{res:?}");
+    assert!(!rig.ws.join("Bar.txt").exists());
+    assert_eq!(rig.read_bytes("bar.txt").as_deref(), Some(b"user bytes\n".as_slice()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undo_keeps_a_file_the_turn_renamed_by_case_only() {
+    let rig = RecoveryRig::new_git();
+    let folds = seal_case_only_rename_turn(&rig, "cp-case").await;
+    let res = undo_all(&rig, "cp-case").await;
+    assert_case_only_rename_undo(&rig, folds, &res);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn composer_undo_reports_a_case_only_renamed_file_left_untouched() {
+    let rig = RecoveryRig::new_git();
+    let folds = seal_case_only_rename_turn(&rig, "cp-case-composer").await;
+    let reply = rig.review.revert_turn_review(&rig.ws_text, "s1", "cp-case-composer").await.expect("composer undo");
+    assert_case_only_rename_undo(&rig, folds, &parse_undo_result(&reply));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undo_keeps_a_case_only_renamed_file_in_a_record_sealed_before_the_check() {
+    let rig = RecoveryRig::new_git();
+    let folds = seal_case_only_rename_turn(&rig, "cp-case-old").await;
+    let mut record = rig.review.store().load_turn_change_record("s1", "cp-case-old").await.expect("record");
+    let paths = record.get_mut("recovery").and_then(|r| r.get_mut("paths")).and_then(Value::as_array_mut).expect("recovery paths");
+    for path in paths {
+        path.as_object_mut().expect("recovery path entry").remove("noStartCaseAlias");
+    }
+    rig.review.store().upsert_turn_change_record("s1", &record).await.expect("store the record in its shipped shape");
+
+    let res = undo_all(&rig, "cp-case-old").await;
+    assert_case_only_rename_undo(&rig, folds, &res);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undo_keeps_the_files_of_a_directory_the_turn_renamed_by_case_only() {
+    let rig = RecoveryRig::new_git();
+    rig.write_bytes("dir/a.txt", b"inside\n");
+    rig.git(&["add", "."]);
+    rig.git(&["commit", "-q", "-m", "init"]);
+    let token = rig.begin("s1", "cp-case-dir").await;
+    rig.wait_start_capture_done("s1").await;
+    std::fs::rename(rig.ws.join("dir"), rig.ws.join("Dir")).unwrap();
+    rig.review.note_change(Some(&[rig.ws_text.clone()]));
+    rig.seal("s1", &token).await;
+    let folds = rig.ws.join("dir/a.txt").exists();
+
+    let res = undo_all(&rig, "cp-case-dir").await;
+    if folds {
+        assert_eq!(find_outcome(&res, "Dir/a.txt").status, TurnUndoPathStatus::LeftUntouchedConflict, "{res:?}");
+    } else {
+        assert_eq!(res.status, TurnUndoSummaryStatus::Complete, "a case-sensitive volume sees no refusal: {res:?}");
+        assert!(!rig.ws.join("Dir/a.txt").exists());
+    }
+    assert_eq!(rig.read_bytes("dir/a.txt").as_deref(), Some(b"inside\n".as_slice()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undo_to_point_force_does_not_remove_a_case_only_renamed_file() {
+    let rig = RecoveryRig::new_git();
+    let folds = seal_case_only_rename_turn(&rig, "cp-case-force").await;
+    rig.write_bytes("Bar.txt", b"user edit after the turn\n");
+
+    let prepared = rig
+        .review
+        .prepare_undo_to_point(UndoToPointPrepareRequest {
+            operation_id: "op-case-force".into(),
+            session_id: "s1".into(),
+            worktree_root: Some(rig.ws_text.clone()),
+            checkpoints: vec![UndoToPointCheckpoint { checkpoint_id: "cp-case-force".into(), owner_session_id: Some("s1".into()) }],
+            force_all_modified: true,
+            force_paths: vec!["Bar.txt".into()],
+        })
+        .await
+        .expect("prepare");
+    if folds {
+        assert!(!prepared.affected_paths.iter().any(|p| p.eq_ignore_ascii_case("bar.txt")), "{prepared:?}");
+    } else {
+        assert!(prepared.affected_paths.contains(&"Bar.txt".to_owned()), "a case-sensitive volume sees no refusal: {prepared:?}");
+    }
+    rig.review.install_undo_to_point("s1", "op-case-force").await.expect("install");
+    if folds {
+        assert_eq!(rig.read_bytes("Bar.txt").as_deref(), Some(b"user edit after the turn\n".as_slice()));
+    } else {
+        assert_eq!(rig.read_bytes("bar.txt").as_deref(), Some(b"user bytes\n".as_slice()));
+        assert!(!rig.ws.join("Bar.txt").exists());
+    }
+    assert!(!rig.ws.join("new.txt").exists(), "a file the turn created is still removed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undo_and_reapply_round_trip_a_rename_to_another_name() {
+    let rig = RecoveryRig::new_git();
+    rig.write_bytes("old.txt", b"moved bytes\n");
+    rig.git(&["add", "."]);
+    rig.git(&["commit", "-q", "-m", "init"]);
+    let token = rig.begin("s1", "cp-rename").await;
+    rig.wait_start_capture_done("s1").await;
+    std::fs::rename(rig.ws.join("old.txt"), rig.ws.join("renamed.txt")).unwrap();
+    rig.review.note_change(Some(&[rig.ws_text.clone()]));
+    rig.seal("s1", &token).await;
+
+    let rev = rig.changes("s1", "cp-rename").await["revision"].as_f64().unwrap();
+    let undone = rig.review.revert_turn_changes("s1", "cp-rename", None, rev).await.expect("undo");
+    assert_eq!(parse_undo_result(&undone).status, TurnUndoSummaryStatus::Complete, "{undone:?}");
+    assert_eq!(rig.read_bytes("old.txt").as_deref(), Some(b"moved bytes\n".as_slice()));
+    assert!(!rig.ws.join("renamed.txt").exists());
+
+    let reapplied = rig.review.reapply_turn_changes("s1", "cp-rename", None, undone["revision"].as_f64().unwrap()).await.expect("reapply");
+    assert_eq!(parse_undo_result(&reapplied).status, TurnUndoSummaryStatus::Complete, "{reapplied:?}");
+    assert_eq!(rig.read_bytes("renamed.txt").as_deref(), Some(b"moved bytes\n".as_slice()));
+    assert!(!rig.ws.join("old.txt").exists());
+}

@@ -145,6 +145,10 @@ pub trait ReviewWorktrees: Send + Sync {
     /// `diff-tree -r --no-renames -z`. Strictly read-only, optional locks off.
     async fn diff_trees_raw(&self, worktree: &str, baseline_tree: &str, current_tree: &str) -> Option<Vec<ShadowDiffEntry>>;
 
+    /// Every UTF-8 file path of `tree` in `worktree`'s shadow repository (`ls-tree -r -z --name-only`);
+    /// `None` when the tree cannot be read. Strictly read-only, optional locks off.
+    async fn tree_paths(&self, worktree: &str, tree: &str) -> Option<Vec<String>>;
+
     /// Read a blob from `baseline_tree` in `worktree`'s shadow repository with the repository's
     /// checkout filters applied (`cat-file --filters <tree>:<path>`). Strictly read-only.
     async fn read_shadow_blob_filtered(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>>;

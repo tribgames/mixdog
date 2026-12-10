@@ -3,7 +3,18 @@ import { confirmText } from './confirm-text';
 import { confirmAction } from './app-confirm';
 import { t } from './i18n';
 import { publishReviewInvalidation, subscribeReviewInvalidation } from './review-invalidation';
+import { decodeTurnChangesReply, turnUndoSummary, turnUndoToastText } from './turn-changes-model';
 import type { useSessionDiffRefresh } from './use-session-diff-refresh';
+
+/** The files a composer revert reply says it left as they were, with the card's reasons; '' when
+ *  it left none. */
+export function composerRevertLeftAlone(reply: unknown): string {
+  const value = (reply as { value?: unknown } | null | undefined)?.value;
+  const decoded = value && typeof value === 'object' ? decodeTurnChangesReply({ ...value, status: 'ready' }) : null;
+  if (!decoded?.undoResult) return '';
+  const summary = turnUndoSummary(decoded, false, '');
+  return summary.leftAlone.length ? turnUndoToastText(summary) : '';
+}
 
 /** The session diff spans turns and has no revert contract: only the latest
  *  turn's files can be restored, and only against that turn's checkpoint,
@@ -68,7 +79,9 @@ export function useSessionDiffRevert({
           args: [path, checkpointId],
           sessionId,
         })
-        .then(() => {
+        .then((reply) => {
+          const leftAlone = composerRevertLeftAlone(reply);
+          if (leftAlone) setRevertError(leftAlone);
           publishReviewInvalidation(sessionId);
           // Every Git surface (Source Control, the Changes chip) re-reads.
           window.dispatchEvent(new Event('mixdog:git-changed'));

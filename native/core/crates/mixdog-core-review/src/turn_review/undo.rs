@@ -5,6 +5,8 @@ use indexmap::IndexSet;
 use mixdog_core_api::turn_review::Reply;
 use mixdog_core_api::turn_review::ReviewContent;
 use mixdog_core_api::turn_review::ReviewError;
+use mixdog_core_api::turn_review::TurnUndoPathOutcome;
+use mixdog_core_api::turn_review::TurnUndoResult;
 use mixdog_protocol::TurnReviewErrorCode;
 use serde_json::Value;
 
@@ -32,12 +34,48 @@ use super::tracker::undo_tracked_chains;
 
 const UNATTRIBUTED_FILE: &str = "turn review revert cannot attribute this file to the session";
 
-/// What an undo touched: the turn's checkpoint, the absolute paths and whether the record already
-/// carries the new state.
+/// What an undo touched: the turn's checkpoint, the absolute paths, whether the record already
+/// carries the new state, and a sealed turn's per-path outcomes.
 struct Restored {
     checkpoint_id: String,
     paths: Vec<String>,
     recorded: bool,
+    undo_result: Option<TurnUndoResult>,
+}
+
+/// The Undo/Reapply result of one record: its replayed tool files (`merged_keys` kept later
+/// edits), then recovery's own outcomes when recovery ran.
+fn turn_undo_result(
+    record: &Obj,
+    rec: Option<&super::recovery::TurnRecoveryRecord>,
+    tool_targets: &[Obj],
+    merged_keys: &HashSet<String>,
+    recovery_outcomes: Option<Vec<TurnUndoPathOutcome>>,
+) -> TurnUndoResult {
+    let mut outcomes: Vec<TurnUndoPathOutcome> = tool_targets
+        .iter()
+        .map(|t| {
+            let path = obj_str(t, "path");
+            let old_p = obj_str(t, "oldPath");
+            let was_merged = merged_keys.contains(&change_path_key(path)) || (!old_p.is_empty() && merged_keys.contains(&change_path_key(old_p)));
+            TurnUndoPathOutcome {
+                path: path.to_owned(),
+                old_path: (!old_p.is_empty()).then(|| old_p.to_owned()),
+                status: mixdog_core_api::turn_review::TurnUndoPathStatus::RestoredInPlace,
+                exactness: (!was_merged).then_some(mixdog_core_api::turn_review::RecoveryExactness::ExactRaw),
+                earlier_version_available: false,
+                earlier_blob_id: None,
+                detail: was_merged.then(|| "patch replayed while keeping later edits".to_owned()),
+                excluded_reason: None,
+            }
+        })
+        .collect();
+    let has_capture_error = recovery_outcomes.is_some() && rec.is_some_and(|r| r.capture_error.is_some());
+    outcomes.extend(recovery_outcomes.into_iter().flatten());
+    let not_covered_scopes = rec
+        .map(|r| if r.not_covered_scopes.is_empty() { super::recovery::not_covered_scopes_for_kind(&r.kind) } else { r.not_covered_scopes.clone() })
+        .unwrap_or_else(|| super::recovery::not_covered_scopes_for_kind(obj_str(record, "kind")));
+    TurnUndoResult { status: super::recovery::summarize_outcomes(&outcomes, has_capture_error), outcomes, not_covered_scopes }
 }
 
 fn record_file_paths(root: &str, files: &[Obj]) -> Vec<String> {
@@ -342,12 +380,16 @@ impl Inner {
         };
         let mut paths = Vec::new();
         let mut latest_rec = record.clone();
+        let mut merged_keys = HashSet::new();
         if !targets.is_empty() {
-            if let (Some(updated), _) = self.mutate_record_files(owner, &record, &targets, true).await? {
+            let (updated, merged) = self.mutate_record_files(owner, &record, &targets, true).await?;
+            if let Some(updated) = updated {
                 latest_rec = updated;
             }
+            merged_keys = merged;
             paths.extend(record_file_paths(obj_str(&record, "root"), &targets));
         }
+        let mut recovery_outcomes = None;
         if run_recovery {
             let (rec_res, _) = self.execute_recovery_mutation(owner, &checkpoint_id, &latest_rec, file, true).await?;
             let root = obj_str(&record, "root");
@@ -356,8 +398,10 @@ impl Inner {
                     paths.push(nodepath::resolve_host(&[root, &out.path]));
                 }
             }
+            recovery_outcomes = Some(rec_res.outcomes);
         }
-        Ok(Restored { checkpoint_id, paths, recorded: true })
+        let undo_result = turn_undo_result(&record, rec.as_ref(), &targets, &merged_keys, recovery_outcomes);
+        Ok(Restored { checkpoint_id, paths, recorded: true, undo_result: Some(undo_result) })
     }
 
     /// Undo a running turn's own segments (every file, or the one matching `file`), newest first.
@@ -427,7 +471,7 @@ impl Inner {
         }
         let tracker = tracker.expect("tracker");
         let paths = self.revert_tracked_turn(&tracker, worktree, file).await?;
-        Ok(Restored { checkpoint_id: clean(&tracker.meta.checkpoint_id).to_owned(), paths, recorded: false })
+        Ok(Restored { checkpoint_id: clean(&tracker.meta.checkpoint_id).to_owned(), paths, recorded: false, undo_result: None })
     }
 
     /// Record a running turn's composer Undo in the record an earlier seal of the same turn left (a
@@ -478,7 +522,13 @@ impl Inner {
             if !restored.recorded {
                 inner.record_composer_revert(&owner_for_task, &restored).await?;
             }
-            Ok(inner.turn_review_diff(&owner_for_task, false).await)
+            let mut diff = inner.turn_review_diff(&owner_for_task, false).await;
+            if let Some(result) = &restored.undo_result
+                && let Ok(val) = serde_json::to_value(result)
+            {
+                diff.insert("undoResult".into(), val);
+            }
+            Ok(diff)
         })
         .await
     }
@@ -555,48 +605,24 @@ impl Inner {
             };
 
             let mut updated: Option<Record> = Some(record.clone());
-            let mut combined_outcomes: Vec<mixdog_core_api::turn_review::TurnUndoPathOutcome> = Vec::new();
-            let scopes = rec
-                .as_ref()
-                .map(|r| if r.not_covered_scopes.is_empty() { super::recovery::not_covered_scopes_for_kind(&r.kind) } else { r.not_covered_scopes.clone() })
-                .unwrap_or_else(|| super::recovery::not_covered_scopes_for_kind(obj_str(&record, "kind")));
-
+            let mut merged_keys = HashSet::new();
             if !tool_targets.is_empty() {
-                let (next_rec, merged_keys) = inner.mutate_record_files(&owner2, &record, &tool_targets, reverse).await?;
+                let (next_rec, merged) = inner.mutate_record_files(&owner2, &record, &tool_targets, reverse).await?;
                 updated = next_rec;
-                for t in &tool_targets {
-                    let path = obj_str(t, "path");
-                    let old_p = obj_str(t, "oldPath");
-                    let was_merged = merged_keys.contains(&change_path_key(path)) || (!old_p.is_empty() && merged_keys.contains(&change_path_key(old_p)));
-                    combined_outcomes.push(mixdog_core_api::turn_review::TurnUndoPathOutcome {
-                        path: path.to_owned(),
-                        old_path: (!old_p.is_empty()).then(|| old_p.to_owned()),
-                        status: mixdog_core_api::turn_review::TurnUndoPathStatus::RestoredInPlace,
-                        exactness: (!was_merged).then_some(mixdog_core_api::turn_review::RecoveryExactness::ExactRaw),
-                        earlier_version_available: false,
-                        earlier_blob_id: None,
-                        detail: was_merged.then(|| "patch replayed while keeping later edits".to_owned()),
-                        excluded_reason: None,
-                    });
-                }
+                merged_keys = merged;
             }
 
-            let mut has_capture_error = false;
+            let mut recovery_outcomes = None;
             if run_recovery {
                 let base_rec = updated.as_ref().unwrap_or(&record);
                 let (rec_res, after_rec) = inner.execute_recovery_mutation(&owner2, &checkpoint_id, base_rec, file_arg, reverse).await?;
-                has_capture_error = rec.as_ref().is_some_and(|r| r.capture_error.is_some());
-                combined_outcomes.extend(rec_res.outcomes);
+                recovery_outcomes = Some(rec_res.outcomes);
                 if after_rec.is_some() {
                     updated = after_rec;
                 }
             }
 
-            let undo_result = mixdog_core_api::turn_review::TurnUndoResult {
-                status: super::recovery::summarize_outcomes(&combined_outcomes, has_capture_error),
-                outcomes: combined_outcomes,
-                not_covered_scopes: scopes,
-            };
+            let undo_result = turn_undo_result(&record, rec.as_ref(), &tool_targets, &merged_keys, recovery_outcomes);
             let updated = inner.with_unknown_change_states(&owner2, updated);
             let status = if updated.is_some() { "ready" } else { "missing" };
             let mut reply = turn_changes_reply(status, &checkpoint_id, updated.as_ref(), false, None)?;

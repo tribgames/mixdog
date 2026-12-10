@@ -1055,6 +1055,7 @@ impl Inner {
         cp_id: &str,
         root: &str,
         entry: &RecoveryPathEntry,
+        start_aliases: &std::collections::HashMap<String, String>,
         refusals: &mut Vec<UndoToPointRefusal>,
     ) -> Option<ResolvedRecoveryEntry> {
         use mixdog_core_api::turn_review::RecoveryPathState;
@@ -1083,7 +1084,13 @@ impl Inner {
         };
 
         let before = match &entry.start {
-            RecoveryPathState::Absent => SimState::Absent,
+            RecoveryPathState::Absent => {
+                if let Some(detail) = start_aliases.get(&safe_path) {
+                    refusals.push(refusal(cp_id, Some(safe_path), UndoToPointRefusalReason::UnsafeReplacement, detail.clone()));
+                    return None;
+                }
+                SimState::Absent
+            }
             RecoveryPathState::Present { .. } => match self.read_recovery_entry_start_bytes(root, entry).await {
                 Ok((bytes, mode, _)) => SimState::File { bytes, mode },
                 Err((maybe_reason, detail)) => {
@@ -1759,6 +1766,8 @@ impl Inner {
                     turn_reason.get_or_insert(UndoToPointRefusalReason::ReviewStateUnknown);
                     turn_detail.get_or_insert(detail);
                 }
+                let unverified: Vec<String> = tr.paths.iter().filter(|p| p.state == "applied" && !p.no_start_case_alias).map(|p| p.rel_path.clone()).collect();
+                let start_aliases = self.start_case_alias_refusals(&tr.root, &tr.baseline_tree, &unverified).await;
                 for entry in &tr.paths {
                     if entry.state == "reverted" {
                         if preview_path_keys.insert(exact_path_key(&entry.rel_path)) {
@@ -1779,7 +1788,7 @@ impl Inner {
                     let rec_key = record_path_key(&mut path_by_key, &entry.rel_path);
                     components.add(rec_key);
                     let mut entry_refusals = Vec::new();
-                    if let Some(resolved) = self.resolve_recovery_entry(&cp_id, &tr.root, entry, &mut entry_refusals).await {
+                    if let Some(resolved) = self.resolve_recovery_entry(&cp_id, &tr.root, entry, &start_aliases, &mut entry_refusals).await {
                         let key = record_path_key(&mut path_by_key, &resolved.rel_path);
                         if preview_path_keys.insert(key.clone()) {
                             let file_idx = preview_files.len();
@@ -2482,6 +2491,8 @@ impl Inner {
                 if let Some(cap_err) = tr.capture_error {
                     whole_op_refusals.push(refusal(&cp_id, None, UndoToPointRefusalReason::ReviewStateUnknown, cap_err.label()));
                 }
+                let unverified: Vec<String> = tr.paths.iter().filter(|p| p.state == "applied" && !p.no_start_case_alias).map(|p| p.rel_path.clone()).collect();
+                let start_aliases = self.start_case_alias_refusals(&tr.root, &tr.baseline_tree, &unverified).await;
                 for entry in &tr.paths {
                     if entry.state != "applied" {
                         continue;
@@ -2489,7 +2500,7 @@ impl Inner {
                     let rec_key = record_path_key(&mut path_by_key, &entry.rel_path);
                     components.add(rec_key);
                     let mut entry_refusals = Vec::new();
-                    if let Some(resolved) = self.resolve_recovery_entry(&cp_id, &tr.root, entry, &mut entry_refusals).await {
+                    if let Some(resolved) = self.resolve_recovery_entry(&cp_id, &tr.root, entry, &start_aliases, &mut entry_refusals).await {
                         record_path_key(&mut path_by_key, &resolved.rel_path);
                         recovery_paths.push(resolved.rel_path.clone());
                         resolved_recovery_entries.push(resolved);

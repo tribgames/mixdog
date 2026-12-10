@@ -107,6 +107,12 @@ pub struct RecoveryPathEntry {
     /// so reapply removes the restored file to bring back the user's pre-undo absent state.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reapply_absent: bool,
+    /// Removing this path cannot remove a file that existed at turn start under another spelling:
+    /// seal found no such spelling in the turn-start tree, or undo-to-point added the entry for a
+    /// tool-only path. Otherwise, and in records sealed before this check, Undo and Reapply ask the
+    /// baseline tree and the path's folder before removing it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_start_case_alias: bool,
     /// Lifecycle state: `"applied"` (turn's end state) or `"reverted"` (turn's start state restored).
     pub state: String,
     /// Diff status (`"A"`, `"M"`, `"D"`, `"T"`, or `"X"` for excluded).
@@ -714,6 +720,9 @@ pub(super) fn apply_forced_recovery_in_record(record: &mut Obj, root: &str, root
                 created_dirs: Vec::new(),
                 reapply_blob: patch.reapply_blob.clone(),
                 reapply_absent: patch.reapply_absent,
+                // No recovery entry holds this key, so the path is the tool record's, whose start the
+                // tool read through the filesystem's own case folding.
+                no_start_case_alias: true,
                 state: "reverted".to_owned(),
                 status,
             });
@@ -1548,6 +1557,63 @@ impl Inner {
         map
     }
 
+    /// The other spellings `baseline_tree` holds of each of `paths` (only paths that have one);
+    /// `None` when the tree cannot be read.
+    async fn start_spellings(&self, root: &str, baseline_tree: &str, paths: &[String]) -> Option<HashMap<String, Vec<String>>> {
+        let tree = self.worktrees.tree_paths(root, baseline_tree).await?;
+        let keys: HashSet<String> = paths.iter().map(|p| p.to_lowercase()).collect();
+        let mut spellings: HashMap<String, Vec<String>> = HashMap::new();
+        for start_path in tree {
+            let key = start_path.to_lowercase();
+            if keys.contains(&key) {
+                spellings.entry(key).or_default().push(start_path);
+            }
+        }
+        Some(
+            paths
+                .iter()
+                .filter_map(|p| {
+                    let others: Vec<String> = spellings.get(&p.to_lowercase())?.iter().filter(|s| *s != p).cloned().collect();
+                    (!others.is_empty()).then(|| (p.clone(), others))
+                })
+                .collect(),
+        )
+    }
+
+    /// A refusal for each of `paths` whose removal now would remove a file that existed at turn
+    /// start under another spelling (`recovery_fs::live_case_alias`, asked of that path's own folder);
+    /// every path is refused when the turn-start tree cannot be read.
+    pub(super) async fn start_case_alias_refusals(&self, root: &str, baseline_tree: &str, paths: &[String]) -> HashMap<String, String> {
+        if paths.is_empty() {
+            return HashMap::new();
+        }
+        let Some(spellings) = self.start_spellings(root, baseline_tree, paths).await else {
+            return paths
+                .iter()
+                .map(|p| (p.clone(), format!("the turn-start snapshot is unavailable, so {p} cannot be checked for another spelling it had at turn start")))
+                .collect();
+        };
+        if spellings.is_empty() {
+            return HashMap::new();
+        }
+        let root_path = PathBuf::from(root);
+        let checked = spellings.clone();
+        let refused = self
+            .run_recovery_read(move || {
+                checked
+                    .into_iter()
+                    .filter_map(|(p, others)| {
+                        let detail = others.iter().find_map(|other| recovery_fs::live_case_alias(&root_path, &p, other))?;
+                        Some((p, detail))
+                    })
+                    .collect::<HashMap<String, String>>()
+            })
+            .await;
+        refused.unwrap_or_else(|e| {
+            spellings.into_keys().map(|p| (p.clone(), format!("cannot check {p} for another spelling it had at turn start: {e}"))).collect()
+        })
+    }
+
     /// Compare turn-start and turn-end snapshots at seal and build the turn's `TurnRecoveryRecord`,
     /// returning GC pins for any newly written recovery blobs so the caller holds them until
     /// after the turn change record is durably persisted.
@@ -1925,6 +1991,7 @@ impl Inner {
                 created_dirs: Vec::new(),
                 reapply_blob: None,
                 reapply_absent: false,
+                no_start_case_alias: false,
                 state: "applied".to_owned(),
                 status: "X".to_owned(),
             });
@@ -2129,6 +2196,7 @@ impl Inner {
                         created_dirs: Vec::new(),
                         reapply_blob: None,
                         reapply_absent: false,
+                        no_start_case_alias: false,
                         state: "applied".to_owned(),
                         status: "X".to_owned(),
                     });
@@ -2214,6 +2282,7 @@ impl Inner {
                     created_dirs: Vec::new(),
                     reapply_blob: None,
                     reapply_absent: false,
+                    no_start_case_alias: false,
                     state: "applied".to_owned(),
                     status: "X".to_owned(),
                 });
@@ -2643,6 +2712,7 @@ impl Inner {
                 created_dirs: Vec::new(),
                 reapply_blob: None,
                 reapply_absent: false,
+                no_start_case_alias: false,
                 state: "applied".to_owned(),
                 status,
             });
@@ -2662,6 +2732,12 @@ impl Inner {
                 }),
                 seal_pins,
             );
+        }
+
+        let entry_paths: Vec<String> = out_entries.iter().map(|e| e.rel_path.clone()).collect();
+        let start_spellings = self.start_spellings(&snap_root, &baseline_tree, &entry_paths).await;
+        for entry in &mut out_entries {
+            entry.no_start_case_alias = start_spellings.as_ref().is_some_and(|s| !s.contains_key(&entry.rel_path));
         }
 
         (
@@ -2884,6 +2960,8 @@ impl Inner {
 
         let mut planned: Vec<PlannedOp> = Vec::with_capacity(selected.len());
         let mut pins: Vec<RecoveryBlobPin> = Vec::new();
+        let unverified: Vec<String> = selected.iter().filter(|p| !p.no_start_case_alias).map(|p| p.rel_path.clone()).collect();
+        let start_aliases = self.start_case_alias_refusals(&rec.root, &rec.baseline_tree, &unverified).await;
 
         for entry in selected {
             if entry.state != target_from {
@@ -3125,6 +3203,19 @@ impl Inner {
                             LiveInspect::RegularFile { bytes: live_bytes, sha256: live_sha, size: live_size, mode: live_mode }
                                 if live_sha == *end_sha && live_size == *end_size =>
                             {
+                                if let Some(detail) = start_aliases.get(&entry.rel_path) {
+                                    planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
+                                        path: entry.rel_path.clone(),
+                                        old_path: None,
+                                        status: TurnUndoPathStatus::LeftUntouchedConflict,
+                                        exactness: Some(RecoveryExactness::ExactRaw),
+                                        earlier_version_available: false,
+                                        earlier_blob_id: None,
+                                        detail: Some(detail.clone()),
+                                        excluded_reason: None,
+                                    }));
+                                    continue;
+                                }
                                 if reapply_budget.reserve_blob(&live_sha, live_size).is_err() {
                                     planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
                                         path: entry.rel_path.clone(),
@@ -3244,6 +3335,19 @@ impl Inner {
                             LiveInspect::RegularFile { sha256: live_sha, size: live_size, mode: live_mode, .. }
                                 if live_sha == expected_sha && live_size == expected_size =>
                             {
+                                if let Some(detail) = start_aliases.get(&entry.rel_path) {
+                                    planned.push(PlannedOp::Skip(TurnUndoPathOutcome {
+                                        path: entry.rel_path.clone(),
+                                        old_path: None,
+                                        status: TurnUndoPathStatus::LeftUntouchedConflict,
+                                        exactness: entry.exactness,
+                                        earlier_version_available: entry.has_earlier_version(),
+                                        earlier_blob_id: entry.start_blob_id(),
+                                        detail: Some(detail.clone()),
+                                        excluded_reason: None,
+                                    }));
+                                    continue;
+                                }
                                 let before_ref = RecoveryBlobRef { sha256: live_sha, size: live_size, mode: start_mode.unwrap_or(live_mode) };
                                 planned.push(PlannedOp::RemovePresent {
                                     entry,

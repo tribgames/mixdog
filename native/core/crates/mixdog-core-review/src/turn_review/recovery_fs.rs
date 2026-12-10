@@ -178,6 +178,29 @@ fn dir_has_nested_git(dir_path: &Path) -> bool {
     std::fs::symlink_metadata(&marker).is_ok()
 }
 
+/// Why removing `rel_path` under `root` now would remove the file that `other`, another spelling
+/// of the same path, names; `None` when it would not: `other` resolves to nothing, or the directory
+/// where the two spellings first differ lists both as separate entries. A lookup or listing that
+/// fails is a reason too.
+pub(super) fn live_case_alias(root: &Path, rel_path: &str, other: &str) -> Option<String> {
+    let native = |comps: &[&str]| comps.iter().fold(root.to_path_buf(), |path, comp| path.join(comp));
+    let (ours, theirs): (Vec<&str>, Vec<&str>) = (rel_path.split('/').collect(), other.split('/').collect());
+    match std::fs::symlink_metadata(to_long_path(&native(&theirs))) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(format!("cannot look up {other}, which existed at turn start, before removing {rel_path}: {e}")),
+        Ok(_) => {}
+    }
+    let differ = ours.iter().zip(&theirs).position(|(a, b)| a != b)?;
+    let listed: HashSet<std::ffi::OsString> = match std::fs::read_dir(to_long_path(&native(&theirs[..differ]))) {
+        Ok(entries) => entries.flatten().map(|e| e.file_name()).collect(),
+        Err(e) => return Some(format!("cannot list the folder of {other}, which existed at turn start, before removing {rel_path}: {e}")),
+    };
+    if listed.contains(std::ffi::OsStr::new(ours[differ])) && listed.contains(std::ffi::OsStr::new(theirs[differ])) {
+        return None;
+    }
+    Some(format!("{other} existed at turn start and still names the same file as {rel_path}"))
+}
+
 /// Verify exact component casing inside `parent_dir` on Windows via directory enumeration so a
 /// case-insensitive alias (`foo.txt` vs `Foo.txt`) is reported as a conflict rather than a match.
 #[cfg(windows)]

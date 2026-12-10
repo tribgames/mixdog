@@ -441,6 +441,9 @@ impl super::ports::ReviewWorktrees for GatedWorktrees {
     async fn diff_trees_raw(&self, worktree: &str, baseline_tree: &str, current_tree: &str) -> Option<Vec<super::ports::ShadowDiffEntry>> {
         self.inner.diff_trees_raw(worktree, baseline_tree, current_tree).await
     }
+    async fn tree_paths(&self, worktree: &str, tree: &str) -> Option<Vec<String>> {
+        self.inner.tree_paths(worktree, tree).await
+    }
     async fn read_shadow_blob_filtered(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
         self.inner.read_shadow_blob_filtered(worktree, tree, rel_path, max_bytes).await
     }

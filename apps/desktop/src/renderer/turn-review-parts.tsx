@@ -8,6 +8,7 @@ import { IslandSegLabel } from './ComposerIsland';
 import { TurnReviewDigestDiff } from './turn-review-digest-diff';
 import { TurnReviewFilesMenu } from './turn-review-files-menu';
 import { statusLabel, statusCode, type TurnReviewFileEntry, type TurnReviewSummary } from './turn-review-model';
+import { composerRevertLeftAlone } from './use-session-diff-revert';
 
 type HeadlineStats = { hasLineStats: boolean; additions: number; deletions: number };
 type TurnReviewSource = { key: string; label: string; summary: TurnReviewSummary };
@@ -242,9 +243,13 @@ function turnReviewRevertControl({
               args: [rel, requestedCheckpointId],
               sessionId,
             })
-            .then(async () => {
-              setReverted((current) => [...current, name]);
-              setRevertedBoundary(turnBoundaryKey);
+            .then(async (reply) => {
+              const leftAlone = composerRevertLeftAlone(reply);
+              if (leftAlone) setRevertError(leftAlone);
+              else {
+                setReverted((current) => [...current, name]);
+                setRevertedBoundary(turnBoundaryKey);
+              }
               window.dispatchEvent(new Event('mixdog:git-changed'));
               if (sessionId) publishReviewInvalidation(sessionId);
               await refreshAgentReviews();

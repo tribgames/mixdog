@@ -575,6 +575,25 @@ impl ShadowRepos {
         Some(entries)
     }
 
+    /// Every UTF-8 file path of `tree` in `worktree`'s shadow repository (`ls-tree -r -z --name-only`).
+    /// Strictly read-only, optional locks off.
+    pub(super) async fn tree_paths(&self, worktree: &str, tree: &str) -> Option<Vec<String>> {
+        if clean(tree).is_empty() {
+            return None;
+        }
+        let root_path = self.repository_root(worktree).await?;
+        let root = self.state_for_root(&root_path);
+        let _guard = root.lock().await;
+        if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
+            return None;
+        }
+        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let mut args = vec!["--no-optional-locks".to_owned()];
+        args.extend(root.shadow_args(&["ls-tree", "-r", "-z", "--name-only", tree], None).ok()?);
+        let out = root.run_args(args, Vec::new(), &opts, true).await.ok()?;
+        (out.code == 0).then(|| nul_list_strict(&out.stdout).0)
+    }
+
     /// Read a blob from `tree` in `worktree`'s shadow repository with checkout filters applied
     /// (`cat-file --filters <tree>:<rel_path>`). Strictly read-only, optional locks off.
     pub(super) async fn read_shadow_blob_filtered(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {

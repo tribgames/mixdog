@@ -195,6 +195,52 @@ test('revert sends the turn checkpoint and is disabled while the session is busy
   }
 });
 
+test('a revert the core left untouched shows its reason instead of passing as done', async () => {
+  const sessionId = 'sd-revert-left-alone';
+  const view = await mount(h(SessionDiffPane, { sessionId, active: true, onClose() {} }), (win) => {
+    overrideConfirmAction(() => true);
+    win.mixdogDesktop = {
+      invokeCapability: async (request) => {
+        if (request.capability === 'getTurnReviewDiff') {
+          return { value: { checkpointId: 'cp-1', files: [{ path: 'src/cart.js' }] } };
+        }
+        if (request.capability === 'revertTurnReviewFile') {
+          return {
+            value: {
+              checkpointId: 'cp-1',
+              files: [{ path: 'src/cart.js', status: 'A' }],
+              undoResult: {
+                status: 'unchanged',
+                outcomes: [{ path: 'src/cart.js', status: 'left_untouched_conflict', detail: 'src/Cart.js existed at turn start' }],
+                notCoveredScopes: [],
+              },
+            },
+          };
+        }
+        return {
+          value: {
+            supported: true,
+            files: [{ path: 'src/cart.js', status: 'M', additions: 2, deletions: 1, binary: false }],
+            patch: PATCH,
+          },
+        };
+      },
+    };
+  });
+  try {
+    const wait = () => act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    await wait();
+    await view.click(view.container.querySelector('[aria-label="Revert src/cart.js"]'));
+    await wait();
+    const notice = view.container.querySelector('.session-diff-notice');
+    assert.ok(notice, 'the left-alone file is reported');
+    assert.match(notice.textContent, /src\/cart\.js/);
+    assert.match(notice.textContent, /conflicts with a later change/);
+  } finally {
+    await view.done();
+  }
+});
+
 test('an idle lane republish does not re-read the turn review; a new turn does', async () => {
   const sessionId = 'sd-revert-idle';
   const calls = [];
