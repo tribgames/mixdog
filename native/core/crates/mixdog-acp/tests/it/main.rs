@@ -2197,6 +2197,114 @@ async fn a_streamed_quota_notice_closed_as_a_refusal_after_tool_work_fails_as_a_
     assert_eq!(facts.agent_quota_stop(&world.preset.provider, "gemini-4-neon").and_then(|stop| stop.info.reset_at), Some(reset_at));
 }
 
+/// The official server's quota notice streamed in pieces during an agent web search, after the search and followed by
+/// its late update and a blank chunk, in a prompt closed as a `refusal`: the search fails on the spent quota, as chat
+/// does, never with the notice as its answer.
+#[tokio::test]
+async fn a_quota_notice_streamed_in_pieces_during_an_agent_web_search_fails_it_on_the_spent_quota() {
+    use mixdog_tools::web::AcpSearchBackend;
+    use mixdog_tools::web::AcpSearchErrorKind;
+
+    let world = World::official(&[]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let search = mixdog_acp::search::AgentWebSearch::new(world.agents.clone());
+    let request = mixdog_tools::web::AcpSearchRequest {
+        provider: "acp-antigravity".into(),
+        model: "default".into(),
+        effort: None,
+        query: "quotanoticesplit".into(),
+        site: None,
+        locale: None,
+        max_results: 5,
+        context_size: "low".into(),
+    };
+    let err = within("the search", search.search(request, &CancellationToken::new())).await.expect_err("the search fails on the spent quota");
+    assert_eq!(err.kind, AcpSearchErrorKind::Capacity, "{err:?}");
+    assert!(err.message.starts_with("Usage Limit Reached") && err.message.ends_with("Your limit will reset in 2 days, 19 hours."), "{err:?}");
+    assert!(world.agents.quota_stop(&world.preset.provider, "default").is_some(), "the stop is recorded");
+}
+
+/// The official server's quota notice streamed in pieces during an agent image generation, followed by a blank thought,
+/// in a prompt closed with no usage: the generation fails on the spent quota, as chat does, never as a missing image.
+#[tokio::test]
+async fn a_quota_notice_streamed_in_pieces_during_an_agent_image_generation_fails_it_on_the_spent_quota() {
+    let world = World::official(&[]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let image_gen = mixdog_acp::image::AgentImageGen::new(world.agents.clone());
+    let request = mixdog_acp::image::AcpImageRequest {
+        provider: "acp-antigravity".into(),
+        prompt: "FAKE_IMG_QUOTA_SPLIT".into(),
+        aspect_ratio: None,
+        references: Vec::new(),
+    };
+    let err = within("the image", image_gen.generate(request, &CancellationToken::new())).await.expect_err("the image fails on the spent quota");
+    assert_eq!(err.kind, mixdog_acp::image::AcpImageErrorKind::Capacity, "{err:?}");
+    assert!(err.message.ends_with("Your limit will reset in 2 days, 19 hours."), "{err:?}");
+    assert!(world.agents.quota_stop(&world.preset.provider, "default").is_some(), "the stop is recorded");
+}
+
+fn notice_search(query: &str) -> mixdog_tools::web::AcpSearchRequest {
+    mixdog_tools::web::AcpSearchRequest {
+        provider: "acp-antigravity".into(),
+        model: "default".into(),
+        effort: None,
+        query: query.into(),
+        site: None,
+        locale: None,
+        max_results: 5,
+        context_size: "low".into(),
+    }
+}
+
+/// An agent web search whose answer ends on the quoted quota notice, its usage streamed as an update and none in the
+/// prompt's answer: the search reported its usage, so it returns its answer and citations, not a quota failure.
+#[tokio::test]
+async fn a_search_answer_quoting_the_quota_notice_with_its_usage_streamed_returns_its_answer_and_citations() {
+    use mixdog_tools::web::AcpSearchBackend;
+
+    let world = World::official(&[]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let search = mixdog_acp::search::AgentWebSearch::new(world.agents.clone());
+    let reply = within("the search", search.search(notice_search("quotanoticequoted"), &CancellationToken::new())).await.expect("the search's answer");
+    assert!(
+        reply.answer.starts_with("[Result](https://example.com/result)") && reply.answer.ends_with("Your limit will reset in 2 days, 19 hours."),
+        "{reply:?}"
+    );
+    assert!(reply.citations.iter().any(|source| source.url == "https://example.com/result"), "{reply:?}");
+    assert!(world.agents.quota_stop(&world.preset.provider, "default").is_none(), "no stop is recorded");
+}
+
+/// A search prompt the server cancels on its own, with no usage, while the quota notice is held: a cancellation.
+#[tokio::test]
+async fn a_search_cancelled_by_the_server_while_the_quota_notice_is_held_is_a_cancellation() {
+    use mixdog_tools::web::AcpSearchBackend;
+    use mixdog_tools::web::AcpSearchErrorKind;
+
+    let world = World::official(&[]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let search = mixdog_acp::search::AgentWebSearch::new(world.agents.clone());
+    let err = within("the search", search.search(notice_search("quotanoticecancelled"), &CancellationToken::new())).await.expect_err("the search is cancelled");
+    assert_eq!(err.kind, AcpSearchErrorKind::Cancelled, "{err:?}");
+    assert!(world.agents.quota_stop(&world.preset.provider, "default").is_none(), "no stop is recorded");
+}
+
+/// An image prompt the server cancels on its own, with no usage, while the quota notice is held: a cancellation.
+#[tokio::test]
+async fn an_image_cancelled_by_the_server_while_the_quota_notice_is_held_is_a_cancellation() {
+    let world = World::official(&[]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let image_gen = mixdog_acp::image::AgentImageGen::new(world.agents.clone());
+    let request = mixdog_acp::image::AcpImageRequest {
+        provider: "acp-antigravity".into(),
+        prompt: "FAKE_IMG_QUOTA_CANCELLED".into(),
+        aspect_ratio: None,
+        references: Vec::new(),
+    };
+    let err = within("the image", image_gen.generate(request, &CancellationToken::new())).await.expect_err("the image is cancelled");
+    assert_eq!(err.kind, mixdog_acp::image::AcpImageErrorKind::Cancelled, "{err:?}");
+    assert!(world.agents.quota_stop(&world.preset.provider, "default").is_none(), "no stop is recorded");
+}
+
 /// A refusal with no notice is retried once; a quota notice answering that retry is the turn's spent quota, not a
 /// second refusal.
 #[tokio::test]

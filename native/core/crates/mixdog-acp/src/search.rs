@@ -40,6 +40,9 @@ use crate::connection::Fault;
 use crate::connection::Incoming;
 use crate::connection::RpcError;
 use crate::files::TextFiles;
+use crate::notice;
+use crate::notice::Held;
+use crate::notice::HeldEnd;
 use crate::preset::AgentPreset;
 use crate::preset::OwnToolsOff;
 use crate::preset::ProcessScope;
@@ -880,13 +883,15 @@ async fn run_search_turn(session: &Arc<AgentSession>, quirks: &Quirks, request: 
         Ok(answer) => {
             let usage = usage_of(&answer, state.seen_context.map(|(_, ctx)| ctx), state.cost, &request.model, started_at_ms, run_ms, calls.len() as u64);
             // A trailing failure notice is the agent reporting a failure inside the reply.
-            if let Some(held) = state.held.take() {
-                let refused = answer.get("stopReason").and_then(Value::as_str) == Some("refusal");
-                if let Some(said) = quirks.trailing_failure_notice(&held, usage.is_some(), refused) {
+            // A cancelled prompt is a cancellation whatever it held.
+            let closed = Some(&answer).filter(|answer| !answer.get("stopReason").and_then(Value::as_str).is_some_and(notice::cancelled));
+            match notice::end(&mut state.held, quirks, closed, usage.is_some()) {
+                Some(HeldEnd::Notice(said)) => {
                     let end = classify_reported_failure(quirks, said, None, None);
                     return SearchTurnOutcome { end, calls, citations, usage, cancelled_prompt };
                 }
-                state.answer.push_str(&held);
+                Some(HeldEnd::Reply(text)) => state.answer.push_str(&text),
+                None => {}
             }
             let final_text = state.answer.trim().to_owned();
             if calls.is_empty() && !final_text.is_empty() && quirks.account_refusals.iter().any(|marker| final_text.contains(marker.as_str())) {
@@ -926,7 +931,7 @@ async fn run_search_turn(session: &Arc<AgentSession>, quirks: &Quirks, request: 
 #[derive(Default)]
 struct SearchTurnState {
     answer: String,
-    held: Option<String>,
+    held: Option<Held>,
     order: Vec<String>,
     tools: HashMap<String, AgentTool>,
     derived_search_tools: HashSet<String>,
@@ -939,12 +944,6 @@ struct SearchTurnState {
 }
 
 impl SearchTurnState {
-    fn flush_held(&mut self) {
-        if let Some(held) = self.held.take() {
-            self.answer.push_str(&held);
-        }
-    }
-
     fn merge_tool(&mut self, update: &Value) -> Option<String> {
         let id = update.get("toolCallId").and_then(Value::as_str).filter(|id| !id.trim().is_empty())?.to_owned();
         if is_mcp_tool_call(update) {
@@ -983,22 +982,13 @@ impl SearchTurnState {
     /// `report` is the reading of a report of its context as the session routed it.
     fn handle_update(&mut self, quirks: &Quirks, update: &Value, report: Option<(u64, ContextUse)>) {
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
-        if matches!(kind, "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan") {
-            self.flush_held();
-        }
+        let tools = &self.tools;
+        notice::gather(&mut self.held, quirks, update, |id| tools.contains_key(id), &mut self.answer);
         match kind {
             "agent_message_chunk" => {
                 if let Some(content) = update.get("content") {
                     match content.get("type").and_then(Value::as_str) {
-                        Some("text") => {
-                            if let Some(text) = content.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) {
-                                if quirks.may_be_failure_notice(text) {
-                                    self.held = Some(text.to_owned());
-                                } else {
-                                    self.answer.push_str(text);
-                                }
-                            }
-                        }
+                        Some("text") => {}
                         Some("resource_link" | "resource") => {
                             collect_sources_from_content_block(content, &mut self.chunk_citations);
                         }
@@ -1564,7 +1554,7 @@ pub(crate) fn map_turn_outcome(
         TurnEnd::Completed { text, stop_reason, .. } => {
             if let Some(reason) = stop_reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
                 let lower = reason.to_ascii_lowercase();
-                if matches!(lower.as_str(), "cancelled" | "canceled" | "aborted") {
+                if notice::cancelled(&lower) {
                     return Err(
                         AcpSearchError::cancelled(format!("ACP web search on \"{provider}\" was cancelled ({reason})")).with_usage(usage, input_excludes_cache)
                     );

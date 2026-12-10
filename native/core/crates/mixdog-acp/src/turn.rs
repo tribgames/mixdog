@@ -50,6 +50,7 @@ use crate::connection::Incoming;
 use crate::connection::RpcError;
 use crate::mcp::Handover;
 use crate::mcp::ToolAsk;
+use crate::notice;
 use crate::rows;
 use crate::rows::AgentTool;
 use crate::rows::Picture;
@@ -813,10 +814,9 @@ struct Reply<'a> {
     withheld_tool_results: Vec<WithheldToolResult>,
     /// The cost the agent reported in `usage_update` during this turn.
     cost: Option<UsdTicks>,
-    /// The last text chunk, held back while it has the form of the agent's notice of a failure of its own, paired with
-    /// any trailing whitespace-only message chunks received after it: the prompt's end tells whether it is a notice,
-    /// and any real output the agent sends after it flushes both as reply text.
-    held: Option<(String, String)>,
+    /// The agent's text held back while it may be its notice of a failure of its own: the prompt's end tells whether it
+    /// is one, and any real output the agent sends after it shows it as reply text.
+    held: Option<notice::Held>,
     draft: Draft,
     /// User-input calls (`ask_user`, `handoff_user`) moved to background tasks during this turn; follow-up tool calls
     /// in the same turn are refused while any of them is still running.
@@ -1201,13 +1201,21 @@ impl Reply<'_> {
         }
     }
 
+    /// Shows the text held back as a possible notice where `update` shows the agent went on past it; `false` while it
+    /// stays held.
+    async fn went_on(&mut self, update: &Value) -> Result<bool, RunError> {
+        let held = self.held.is_some();
+        let (calls, reports) = (&self.calls, &self.reports);
+        match notice::other(&mut self.held, update, |id| calls.contains_key(id) || reports.contains(id)) {
+            Some(released) => self.text(&released).await.map(|()| true),
+            None => Ok(!held),
+        }
+    }
+
     /// Shows the chunk held back as a possible notice: the agent went on after it, so it is the reply's.
     async fn show_held(&mut self) -> Result<(), RunError> {
-        match self.held.take() {
-            Some((mut held, trailing)) => {
-                held.push_str(&trailing);
-                self.text(&held).await
-            }
+        match notice::release(&mut self.held) {
+            Some(held) => self.text(&held).await,
             None => Ok(()),
         }
     }
@@ -2121,69 +2129,38 @@ impl Reply<'_> {
         let chunk = || update.pointer("/content/text").and_then(Value::as_str).filter(|text| !text.is_empty());
         match kind {
             "agent_message_chunk" => match chunk() {
-                Some(text) if text.trim().is_empty() => {
-                    if let Some((_, trailing)) = &mut self.held {
-                        trailing.push_str(text);
-                        Ok(())
-                    } else {
-                        self.text(text).await
-                    }
-                }
                 Some(text) => {
-                    // A notice the agent streams in pieces is held as one until it is whole or something else follows.
-                    if let Some((held, trailing)) = &mut self.held {
-                        let joined = format!("{held}{trailing}{text}");
-                        if self.session.preset.quirks.may_be_quota_notice(&joined) {
-                            *held = joined;
-                            trailing.clear();
-                            return Ok(());
-                        }
+                    let (released, shown) = notice::message(&mut self.held, &self.session.preset.quirks, text);
+                    if let Some(released) = released {
+                        self.text(&released).await?;
                     }
-                    self.show_held().await?;
-                    if self.session.preset.quirks.may_be_failure_notice(text) {
-                        self.held = Some((text.to_owned(), String::new()));
-                        Ok(())
-                    } else {
-                        self.text(text).await
-                    }
+                    if shown { self.text(text).await } else { Ok(()) }
                 }
                 None => {
                     let Some(content) = update.get("content").filter(|c| c.get("type").and_then(Value::as_str) != Some("text")) else {
                         return Ok(());
                     };
-                    let has_visible = rows::picture(content).is_some()
-                        || rows::image_fallback_text(content).is_some_and(|t| !t.trim().is_empty())
-                        || rows::block_text(content).is_some_and(|t| !t.trim().is_empty());
-                    if !has_visible && self.held.is_some() {
+                    if !self.went_on(update).await? {
                         return Ok(());
                     }
-                    self.show_held().await?;
                     self.content_chunk(Some(content)).await
                 }
             },
             "agent_thought_chunk" => {
-                let thought =
-                    chunk().map(str::to_owned).or_else(|| update.get("content").and_then(|c| rows::block_text(c).or_else(|| rows::image_fallback_text(c))));
-                match thought {
-                    Some(text) if self.held.is_some() && text.trim().is_empty() => Ok(()),
-                    Some(text) => {
-                        self.show_held().await?;
-                        self.thought(&text).await
-                    }
+                if !self.went_on(update).await? {
+                    return Ok(());
+                }
+                match notice::thought(update) {
+                    Some(text) => self.thought(&text).await,
                     None => Ok(()),
                 }
             }
             "tool_call" | "tool_call_update" => {
-                // An update of a call already shown is the end of earlier work, not the agent going on past a held notice.
-                let known = kind == "tool_call_update"
-                    && update.get("toolCallId").and_then(Value::as_str).is_some_and(|id| self.calls.contains_key(id) || self.reports.contains(id));
-                if !known {
-                    self.show_held().await?;
-                }
+                self.went_on(update).await?;
                 self.call(update).await.map(drop)
             }
             "plan" => {
-                self.show_held().await?;
+                self.went_on(update).await?;
                 self.plan(update).await
             }
             "usage_update" => self.context_reported(update, report, is_live).await,
@@ -3402,23 +3379,14 @@ async fn finish_turn(
             // A held trailing chunk is a failure notice when it closes a usage-less prompt (`failure_mark`) or matches
             // the agent's verbatim in-band quota-exhausted notice (`quota_notice_prefix`); anything else is reply text.
             let quirks = &session.preset.quirks;
-            let notice = match (reply.held.take(), &answer) {
-                (Some((held, trailing)), Some(answer)) => match quirks.trailing_failure_notice(
-                    &held,
-                    answer.get("usage").is_some(),
-                    answer.get("stopReason").and_then(Value::as_str) == Some("refusal"),
-                ) {
-                    Some(said) => Some(said),
-                    None => {
-                        let _ = reply.text(&format!("{held}{trailing}")).await;
-                        None
-                    }
-                },
-                (Some((held, trailing)), None) => {
-                    let _ = reply.text(&format!("{held}{trailing}")).await;
+            let usage = answer.as_ref().is_some_and(|answer| answer.get("usage").is_some());
+            let notice = match notice::end(&mut reply.held, quirks, answer.as_ref(), usage) {
+                Some(notice::HeldEnd::Notice(said)) => Some(said),
+                Some(notice::HeldEnd::Reply(text)) => {
+                    let _ = reply.text(&text).await;
                     None
                 }
-                (None, _) => None,
+                None => None,
             };
             let stop_reason = answer.as_ref().and_then(|answer| answer.get("stopReason").and_then(Value::as_str)).map(str::to_owned);
             let short = cut_short(stop_reason.as_deref());

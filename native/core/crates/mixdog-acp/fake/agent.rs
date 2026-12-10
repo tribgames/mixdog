@@ -329,6 +329,24 @@ impl Agent {
             answer(&id, json!({ "stopReason": "end_turn", "usage": { "inputTokens": 50, "outputTokens": 12 } }));
             return;
         }
+        // The official server's quota stop at the turn's start, its notice streamed in pieces and followed by a blank
+        // thought, closed with no usage.
+        if text.contains("FAKE_IMG_QUOTA_SPLIT") {
+            for piece in QUOTA_PIECES {
+                self.say(piece);
+            }
+            self.update(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": " " } }));
+            answer(&id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        // The notice held when the server cancels the prompt on its own, with no usage.
+        if text.contains("FAKE_IMG_QUOTA_CANCELLED") {
+            for piece in QUOTA_PIECES {
+                self.say(piece);
+            }
+            answer(&id, json!({ "stopReason": "cancelled" }));
+            return;
+        }
 
         // Extract any staged reference paths listed by AgentImageGen.
         let mut ref_paths: Vec<String> = Vec::new();
@@ -438,6 +456,36 @@ impl Agent {
                 "rawInput": { "query": query },
                 "content": [{ "type": "content", "content": { "type": "text", "text": url } }],
             }));
+            // `quotanoticesplit`: the quota stop mid-turn, its notice streamed in pieces after the search, followed by
+            // the search's late update and a blank chunk, closed as a `refusal` with the turn's usage.
+            if query == "quotanoticesplit" {
+                for piece in QUOTA_PIECES {
+                    self.say(piece);
+                }
+                self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "s1", "status": "completed" }));
+                self.say("\n");
+                answer(&id, json!({ "stopReason": "refusal", "usage": { "inputTokens": 50, "outputTokens": 12 } }));
+                return;
+            }
+            // `quotanoticequoted`: an answer ending on the quoted notice, its usage streamed as an update, closed with no
+            // usage of its own.
+            if query == "quotanoticequoted" {
+                self.say(&format!("[Result]({url}) answers {query}, quoting:\n"));
+                for piece in QUOTA_PIECES {
+                    self.say(piece);
+                }
+                self.update(json!({ "sessionUpdate": "usage_update", "used": 500, "size": 10000 }));
+                answer(&id, json!({ "stopReason": "end_turn" }));
+                return;
+            }
+            // `quotanoticecancelled`: the notice held when the server cancels the prompt on its own, with no usage.
+            if query == "quotanoticecancelled" {
+                for piece in QUOTA_PIECES {
+                    self.say(piece);
+                }
+                answer(&id, json!({ "stopReason": "cancelled" }));
+                return;
+            }
             self.say(&format!("[Result]({url}) answers {query}"));
             self.end(&id);
             return;

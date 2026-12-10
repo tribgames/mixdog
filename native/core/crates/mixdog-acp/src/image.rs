@@ -37,6 +37,9 @@ use crate::connection::Fault;
 use crate::connection::Incoming;
 use crate::connection::RpcError;
 use crate::files::TextFiles;
+use crate::notice;
+use crate::notice::Held;
+use crate::notice::HeldEnd;
 use crate::preset::AgentPreset;
 use crate::preset::Distribution;
 use crate::preset::OwnToolsOff;
@@ -810,7 +813,7 @@ impl AgentImageGen {
             TurnEnd::Completed { text, stop_reason, .. } => {
                 if let Some(reason) = stop_reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
                     let lower = reason.to_ascii_lowercase();
-                    if matches!(lower.as_str(), "cancelled" | "canceled" | "aborted") {
+                    if notice::cancelled(&lower) {
                         return Err(AcpImageError::cancelled("canceled").with_usage(usage));
                     }
                     if matches!(lower.as_str(), "refusal" | "refused" | "safety" | "content_filter") {
@@ -1330,13 +1333,15 @@ async fn run_image_turn(
     match ended {
         Ok(answer) => {
             let usage = media_usage_of(&answer);
-            if let Some(held) = state.held.take() {
-                let refused = answer.get("stopReason").and_then(Value::as_str) == Some("refusal");
-                if let Some(said) = quirks.trailing_failure_notice(&held, usage.is_some(), refused) {
+            // A cancelled prompt is a cancellation whatever it held.
+            let closed = Some(&answer).filter(|answer| !answer.get("stopReason").and_then(Value::as_str).is_some_and(notice::cancelled));
+            match notice::end(&mut state.held, quirks, closed, usage.is_some()) {
+                Some(HeldEnd::Notice(said)) => {
                     let end = classify_reported_failure(quirks, said, None, None);
                     return state.into_outcome(end, usage, cancelled_prompt);
                 }
-                state.answer.push_str(&held);
+                Some(HeldEnd::Reply(text)) => state.answer.push_str(&text),
+                None => {}
             }
             let final_text = state.answer.trim().to_owned();
             let tool_calls = state.order.len() as u64;
@@ -1368,7 +1373,7 @@ impl ImageTurnOutcome {
 #[derive(Default)]
 struct ImageTurnState {
     answer: String,
-    held: Option<String>,
+    held: Option<Held>,
     order: Vec<String>,
     tools: HashMap<String, AgentTool>,
     mcp_tools: HashSet<String>,
@@ -1377,12 +1382,6 @@ struct ImageTurnState {
 }
 
 impl ImageTurnState {
-    fn flush_held(&mut self) {
-        if let Some(held) = self.held.take() {
-            self.answer.push_str(&held);
-        }
-    }
-
     fn merge_tool(&mut self, update: &Value) -> Option<String> {
         let id = update.get("toolCallId").and_then(Value::as_str).filter(|id| !id.trim().is_empty())?.to_owned();
         if is_mcp_tool_call(update) {
@@ -1399,24 +1398,14 @@ impl ImageTurnState {
     }
 
     fn handle_update(&mut self, quirks: &Quirks, update: &Value) {
-        let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
-        if matches!(kind, "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan") {
-            self.flush_held();
-        }
-        match kind {
+        let tools = &self.tools;
+        notice::gather(&mut self.held, quirks, update, |id| tools.contains_key(id), &mut self.answer);
+        match update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default() {
             "agent_message_chunk" => {
-                if let Some(content) = update.get("content") {
-                    if content.get("type").and_then(Value::as_str) == Some("text") {
-                        if let Some(text) = content.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) {
-                            if quirks.may_be_failure_notice(text) {
-                                self.held = Some(text.to_owned());
-                            } else {
-                                self.answer.push_str(text);
-                            }
-                        }
-                    } else if let Some(text) = block_text(content) {
-                        self.answer.push_str(&text);
-                    }
+                if let Some(content) = update.get("content").filter(|content| content.get("type").and_then(Value::as_str) != Some("text"))
+                    && let Some(text) = block_text(content)
+                {
+                    self.answer.push_str(&text);
                 }
             }
             "tool_call" | "tool_call_update" => {
