@@ -98,6 +98,8 @@ pub struct IsolatedWorkerInfo {
     pub worker_id: String,
     pub worktree_root: String,
     pub effective_cwd: String,
+    /// The Lead's folder the copy was made from.
+    pub source_cwd: String,
     pub build_dir: String,
     /// Session id currently bound to this isolated checkout, if any.
     pub worker_session_id: Option<String>,

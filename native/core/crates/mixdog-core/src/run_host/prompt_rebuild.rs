@@ -160,6 +160,21 @@ impl Owned {
     }
 }
 
+/// The header key naming the folder an isolated worker's copy was made from.
+pub const ISOLATED_SOURCE_CWD: &str = "isolatedSourceCwd";
+
+/// The Core Memory a session's prompt carries at `cwd`, `None` when it carries none (a tool-free role, a profile that
+/// skips memory). The prompt composition and a workspace move both take it from here.
+pub async fn session_core_memory(memory: &CoreMemoryContext, header: &Header, cwd: &str, agent_id: &str, tool_free_role: bool) -> Option<String> {
+    let skipped = header.get("promptIdentity").and_then(|identity| identity.pointer("/profileSkip/memory")).and_then(Value::as_bool).unwrap_or(false);
+    if tool_free_role || skipped {
+        return None;
+    }
+    // An isolated copy holds no project marker: its project is the one it was copied from.
+    let source = header.get(ISOLATED_SOURCE_CWD).and_then(Value::as_str).map(str::trim).filter(|source| !source.is_empty());
+    Some(memory.load(source.unwrap_or(cwd), agent_id).await)
+}
+
 impl ComposedPrompt {
     async fn prepare_owned(&self, request: RebuildRequest) -> Result<(Arc<Owned>, Option<String>), String> {
         let header = &request.header;
@@ -175,7 +190,9 @@ impl ComposedPrompt {
         let config = (self.config)();
         // `delegationDisabled(session, ownerIsAgent)` reads the workflow the session holds now.
         let delegation_free = !owner_is_agent && header.get("workflow").is_some_and(|workflow| workflow_disallows_agent_tool(workflow, agent_mode));
-        let core_memory_fut = async { if owner_is_agent { String::new() } else { self.core_memory.load(&cwd, agent.as_deref().unwrap_or_default()).await } };
+        // A delegated worker acts as no agent (`resolveSessionMode`): it carries the common and project entries, never an agent's own pool.
+        let memory_agent = if owner_is_agent { "" } else { agent.as_deref().unwrap_or_default() };
+        let core_memory_fut = async { session_core_memory(&self.core_memory, header, &cwd, memory_agent, tool_free_role).await.unwrap_or_default() };
         // `opts.cwd || captureOriginalUserCwd()`.
         let prompt_cwd_fut = async {
             if cwd.is_empty() {
@@ -299,5 +316,138 @@ mod tests {
         let many: Vec<Skill> = (0..90).map(|n| skill(&format!("skill-{n:03}"), "use it when asked")).collect();
         let listed = manifest_of(&many);
         assert!(listed.contains("- skill-089: use it when asked") && !listed.contains("omitted"));
+    }
+
+    struct NoSkills;
+    #[async_trait]
+    impl PromptSkills for NoSkills {
+        async fn manifest(&self, _: &str) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+
+    struct Fixed;
+    impl mixdog_agent::env::Clock for Fixed {
+        fn now_ms(&self) -> i64 {
+            1_700_000_000_000
+        }
+    }
+
+    /// A prompt composer over the data folder `data`, whose core-memory snapshot holds a common entry and one of project `alpha`.
+    #[allow(clippy::disallowed_methods, reason = "the test writes its snapshot on the test thread")]
+    fn composer(data: &Path) -> ComposedPrompt {
+        std::fs::write(
+            data.join("core-memory.json"),
+            serde_json::json!({ "version": 1, "revision": 1, "updatedAt": 0, "curated": [
+                { "id": 1, "indexRevision": null, "summary": "prefers tabs", "projectId": null, "agentId": null, "updatedAt": 0 },
+                { "id": 2, "indexRevision": null, "summary": "alpha builds with make", "projectId": "alpha", "agentId": null, "updatedAt": 0 }
+            ] })
+            .to_string(),
+        )
+        .unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let io = ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io };
+        let processes: Arc<dyn mixdog_core_api::domain::process::ProcessManager> =
+            Arc::new(mixdog_spawn::LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
+        let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+        ComposedPrompt {
+            io,
+            probes: Arc::new(StartupProbes::new(io, tokens.cpu_interactive, processes)),
+            observed: Arc::new(StartupObservations::new(Arc::new(Fixed))),
+            facts: Arc::new(PromptFacts::from_process(plugin, data.to_path_buf(), None)),
+            config: Arc::new(|| serde_json::json!({})),
+            core_memory: CoreMemoryContext::new(tokens.durability_io, data.to_path_buf(), Arc::new(|| false)),
+            skills: Arc::new(NoSkills),
+            user_cwd: UserCwd::new(data, tokens.interactive_io),
+        }
+    }
+
+    /// A delegated worker's header in `cwd`, with `extra` keys over it.
+    fn worker_header(cwd: &Path, extra: Value) -> Header {
+        let mut header = serde_json::json!({
+            "id": "agent-1",
+            "owner": "agent",
+            "cwd": cwd.to_string_lossy(),
+            "promptIdentity": { "systemPrompt": "", "skipAgentRules": false, "profileSkip": {}, "agent": "worker" },
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        header.extend(extra.as_object().cloned().unwrap_or_default());
+        header
+    }
+
+    fn request(header: Header, allow: Option<Vec<String>>) -> RebuildRequest {
+        RebuildRequest {
+            header,
+            target: WorkflowTarget {
+                summary: Value::Null,
+                orchestration_mode: String::new(),
+                pack_context: String::new(),
+                orchestration_context: String::new(),
+                agent_catalog_context: String::new(),
+                contact_catalog_context: String::new(),
+            },
+            denied: Vec::new(),
+            allow,
+            provider: "anthropic".to_owned(),
+            model: "claude-sonnet-4-5".to_owned(),
+            has_git_tool: false,
+        }
+    }
+
+    #[allow(clippy::disallowed_methods, reason = "the test writes its marker on the test thread")]
+    fn mark_project(dir: &Path, id: &str) {
+        std::fs::create_dir_all(dir.join(".mixdog")).unwrap();
+        std::fs::write(dir.join(".mixdog").join("project.id"), id).unwrap();
+    }
+
+    /// A delegated worker's prompt carries the project's Core Memory as the Lead's does; a tool-free role still carries none.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agent_session_carries_the_core_memory() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let composer = composer(data.path());
+        let worker = composer.rebuild(request(worker_header(project.path(), Value::Null), None)).await.unwrap();
+        let core = worker.blocks.core.unwrap_or_default();
+        assert!(core.contains("# Core Memory\n- prefers tabs"), "{core}");
+        let tool_free = composer.rebuild(request(worker_header(project.path(), Value::Null), Some(Vec::new()))).await.unwrap();
+        assert!(!tool_free.blocks.core.unwrap_or_default().contains("# Core Memory"));
+    }
+
+    /// A worker whose profile skips memory carries none, composed or moved to another folder: the move hands its
+    /// prompt no memory slice to put in.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_worker_that_skips_memory_carries_none_after_a_workspace_move() {
+        let data = tempfile::tempdir().unwrap();
+        let (before, after) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        mark_project(after.path(), "alpha");
+        let composer = composer(data.path());
+        let skipping = serde_json::json!({
+            "promptIdentity": { "systemPrompt": "", "skipAgentRules": false, "profileSkip": { "memory": true }, "agent": "worker" }
+        });
+        let header = worker_header(before.path(), skipping.clone());
+        let composed = composer.rebuild(request(header.clone(), None)).await.unwrap();
+        assert!(!composed.blocks.core.unwrap_or_default().contains("# Core Memory"));
+        let moved = session_core_memory(&composer.core_memory, &header, &after.path().to_string_lossy(), "", false).await;
+        assert_eq!(moved, None);
+        let rerooted = composer.rebuild(request(worker_header(after.path(), skipping), None)).await.unwrap();
+        assert!(!rerooted.blocks.core.unwrap_or_default().contains("# Core Memory"));
+    }
+
+    /// A worker in an isolated copy, which holds no project marker, carries the memory of the project the copy was
+    /// made from, composed and moved alike.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_isolated_worker_carries_the_memory_of_the_project_it_was_copied_from() {
+        let data = tempfile::tempdir().unwrap();
+        let (project, copy) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        mark_project(project.path(), "alpha");
+        let composer = composer(data.path());
+        let header = worker_header(copy.path(), serde_json::json!({ "isolatedSourceCwd": project.path().to_string_lossy() }));
+        let composed = composer.rebuild(request(header.clone(), None)).await.unwrap();
+        let core = composed.blocks.core.unwrap_or_default();
+        assert!(core.contains("# Core Memory\n- prefers tabs\n- alpha builds with make"), "{core}");
+        let moved = session_core_memory(&composer.core_memory, &header, &copy.path().to_string_lossy(), "", false).await.unwrap_or_default();
+        assert!(moved.contains("- alpha builds with make"), "{moved}");
     }
 }

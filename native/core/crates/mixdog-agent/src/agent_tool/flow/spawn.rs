@@ -359,6 +359,7 @@ impl SpawnFlowImpl {
             spec.insert("isolatedWorkerId".into(), info.worker_id.clone().into());
             spec.insert("isolatedWorktreeRoot".into(), info.worktree_root.clone().into());
             spec.insert("isolatedBuildDir".into(), info.build_dir.clone().into());
+            spec.insert("isolatedSourceCwd".into(), info.source_cwd.clone().into());
         }
         spec.insert("mcpScopeId".into(), self.mcp_scope_id.clone().map_or(Value::Null, Value::from));
         spec

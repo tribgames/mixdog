@@ -38,7 +38,7 @@ pub struct LiveHostRuntime {
     pub board: mixdog_agent::agent_tool::board::JobBoard,
     /// wu-scm-10: the stored sessions that still hold a workspace, over the `StoreThreads` of `SessionDeps.store`.
     pub stored: mixdog_core_session::session::worktree::worktree_consumers::StoredConsumers,
-    /// `CoreMemoryContext::new(durability_io, data_dir, MIXDOG_BOOT_CORE_MEMORY off-switch)`, loaded for a Lead only.
+    /// `CoreMemoryContext::new(durability_io, data_dir, MIXDOG_BOOT_CORE_MEMORY off-switch)`, loaded as `session_core_memory` decides.
     pub core_memory: mixdog_services::memory::core::context::CoreMemoryContext,
     pub config: mixdog_core_config::config::Config,
     /// The prompt composition of ComposedPrompt (surface_host): the SAME lane tokens, probes, observations and host facts.
@@ -177,8 +177,8 @@ impl HostRuntime for LiveHostRuntime {
         let prompt = mixdog_core::run_host::prewarm::compose(&self.prompt_io, &self.probes, &self.observed, self.facts.clone(), &cancel, job)
             .await
             .map_err(ScmFailure::git)?;
-        // The Lead only (workers never carried project memory): `loadCoreMemoryContext()` is not called for an agent.
-        let core_memory_context = if owner_is_agent { None } else { Some(self.core_memory.load(cwd, &memory_agent_id).await) };
+        let core_memory_context =
+            mixdog_core::run_host::prompt_rebuild::session_core_memory(&self.core_memory, &header, cwd, &memory_agent_id, tool_free_role).await;
         Ok(WorkspaceContext {
             environment_context: prompt.environment_context,
             core_memory_context,

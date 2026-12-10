@@ -1367,7 +1367,8 @@ fn fresh_heir_state(header: &mut mixdog_store::schema::record::Header) {
 }
 
 fn root_heir_identity(header: &mut mixdog_store::schema::record::Header) {
-    for key in ["parentSessionId", "ownerSessionId", "visibility", "agentTag", "taskType", "permissionMode", "scopeKey"] {
+    // A root Lead's memory is its own folder's project, not the one an isolated source was copied from.
+    for key in ["parentSessionId", "ownerSessionId", "visibility", "agentTag", "taskType", "permissionMode", "scopeKey", "isolatedSourceCwd"] {
         header.shift_remove(key);
     }
     header.extend([
@@ -2395,6 +2396,7 @@ mod recovery_history_tests {
                 json!({
                     "cwd": "/ws", "provider": "source-provider", "model": "source-model", "contextTokens": 64000,
                     "owner": "agent", "agent": "builder", "visibility": "agent-only", "ownerSessionId": "sess_parent",
+                    "isolatedSourceCwd": "/lead-project",
                 })
                 .as_object()
                 .unwrap()
@@ -2423,6 +2425,7 @@ mod recovery_history_tests {
         assert_eq!(mixdog_store::summary::session_visibility(&header), "ordinary");
         assert!(mixdog_store::summary::is_root_lead_session(&header));
         assert_eq!(header["owner"], "cli");
+        assert!(header.get("isolatedSourceCwd").is_none(), "the root Lead loads memory from its own folder: {header:?}");
         assert_eq!(header["effort"], "high");
         assert_eq!(header["fast"], true);
         assert_eq!(header["effortAuto"], false);
