@@ -33,7 +33,7 @@ import {
   type ModelPreferenceChange,
   type ModelPreferenceState,
 } from '../model-visibility';
-import { modelDisplayName } from '../provider-display';
+import { agentServiceProvider, modelDisplayName, providerDisplayRank } from '../provider-display';
 import { record } from '../record-utils';
 import { ActionButton, Group, ListEmpty } from './capability-controls';
 import { DialogCloseGlyphs } from '../ui/primitives';
@@ -43,6 +43,7 @@ import { emptyStateHost } from '../empty-state-host';
 
 /** One model row of the card, with its saved state. */
 export interface ManagedModel {
+  provider?: string;
   model: string;
   name: string;
   /** Left out of /model by the family limit, with no explicit choice. */
@@ -53,6 +54,8 @@ export interface ManagedModel {
 /** A connected provider and its models, as Model management lists them. */
 interface ManagedProvider {
   id: string;
+  /** All provider ids grouped under this card when multiple presets share one agent. */
+  providerIds?: readonly string[];
   name: string;
   kind: string;
   models: ManagedModel[];
@@ -64,6 +67,20 @@ interface ManagedProvider {
   /** No model, and the listing answered with a cause that passes: it is asked again on its own. */
   unloaded: boolean;
   clientManagedVisibility?: boolean;
+}
+
+function agentGroupId(provider: string): string {
+  const service = agentServiceProvider(provider);
+  return service ? `acp:${service}` : provider;
+}
+
+function matchesManagedProvider(provider: ManagedProvider, id: string): boolean {
+  if (!id) return false;
+  return (
+    provider.id === id ||
+    (provider.providerIds?.includes(id) ?? false) ||
+    provider.id === agentGroupId(id)
+  );
 }
 
 /** The provider's console lists no model this account can use (`console_no_models`). */
@@ -115,7 +132,20 @@ export function modelManagementProviders(data: Record<string, unknown>): Managed
     return index < 0 ? order.length : index;
   };
   const connected = connectedProviderEntries(setup).sort((a, b) => rank(a) - rank(b));
-  return connected.map((entry) => {
+  const managedRow = (option: DesktopModelOption, hidden: boolean, hiddenFavorites: ReadonlySet<string>): ManagedModel => ({
+    provider: option.provider,
+    model: option.model,
+    name: modelDisplayName(option.model, option.provider, option.display),
+    autoHidden:
+      !hidden &&
+      autoHidden.has(modelKey(option.provider, option.model)) &&
+      explicitModelHidden(option, customFlags) === undefined,
+    saved: {
+      shown: !hidden && modelListed(option, autoHidden, customFlags),
+      favorite: hidden ? hiddenFavorites.has(option.model) : option.favorite === true,
+    },
+  });
+  const providers: ManagedProvider[] = connected.map((entry) => {
     const id = String(entry.id || entry.provider || '');
     const hiddenFavorites = new Set(Array.isArray(entry.hiddenFavoriteModels) ? entry.hiddenFavoriteModels : []);
     const hiddenModels = new Map<string, string>();
@@ -136,26 +166,13 @@ export function modelManagementProviders(data: Record<string, unknown>): Managed
     }
     const models: ManagedModel[] = catalog
       .filter((option) => option.provider === id)
-      .map((option) => {
-        const hidden = hiddenModels.has(option.model);
-        return {
-          model: option.model,
-          name: modelDisplayName(option.model, option.provider, option.display),
-          autoHidden:
-            !hidden &&
-            autoHidden.has(modelKey(option.provider, option.model)) &&
-            explicitModelHidden(option, customFlags) === undefined,
-          saved: {
-            shown: !hidden && modelListed(option, autoHidden, customFlags),
-            favorite: hidden ? hiddenFavorites.has(option.model) : option.favorite === true,
-          },
-        };
-      });
+      .map((option) => managedRow(option, hiddenModels.has(option.model), hiddenFavorites));
     // A hidden custom model leaves the runtime catalog; its override still
     // names it, so it can be checked again here.
     for (const [model, name] of hiddenModels) {
       if (models.some((row) => row.model === model)) continue;
       models.push({
+        provider: id,
         model,
         name,
         autoHidden: false,
@@ -181,6 +198,66 @@ export function modelManagementProviders(data: Record<string, unknown>): Managed
       clientManagedVisibility: entry.custom === true && record(setup).managedByClient === true,
     };
   });
+
+  const connectedIds = new Set(providers.map((provider) => provider.id));
+  const oauthIds = new Set(
+    connected.filter((entry) => entry.group === 'oauth').map((entry) => String(entry.id || entry.provider || ''))
+  );
+  // External ACP agents are not setup providers; group presets of one service into one card, as /model does.
+  const agentGroups = new Map<string, { id: string; primaryProvider: string; providers: string[]; options: DesktopModelOption[] }>();
+  for (const option of catalog) {
+    if (option.runner !== 'acp' || connectedIds.has(option.provider)) continue;
+    const key = agentGroupId(option.provider);
+    const existing = agentGroups.get(key);
+    if (existing) {
+      if (!existing.providers.includes(option.provider)) existing.providers.push(option.provider);
+      existing.options.push(option);
+    } else {
+      agentGroups.set(key, {
+        id: key,
+        primaryProvider: option.provider,
+        providers: [option.provider],
+        options: [option],
+      });
+    }
+  }
+  const emptyFavorites = new Set<string>();
+  const agentEntries = [...agentGroups.values()]
+    .map((group): ManagedProvider => {
+      const models = group.options.map((option) => managedRow(option, false, emptyFavorites));
+      const failures = state?.failed ?? null;
+      const reason = failures ? group.providers.map((pid) => failures.get(pid)).find((value) => value != null) : null;
+      return {
+        id: group.id,
+        providerIds: group.providers,
+        name: resolveProviderDisplayName(group.primaryProvider, names),
+        kind: 'ACP',
+        models,
+        shown: models.filter((row) => row.saved.shown).length,
+        catalogError: providerCatalogFailure({ catalogError: reason }),
+        loading: false,
+        unloaded: false,
+      };
+    })
+    .sort((left, right) => {
+      const leftProvider = left.providerIds?.[0] ?? left.id;
+      const rightProvider = right.providerIds?.[0] ?? right.id;
+      return (
+        providerDisplayRank(leftProvider) - providerDisplayRank(rightProvider) ||
+        left.name.localeCompare(right.name) ||
+        left.id.localeCompare(right.id)
+      );
+    });
+  for (const agent of agentEntries) {
+    const firstProvider = agent.providerIds?.[0] ?? agent.id;
+    const sibling = providers.findIndex((entry) => entry.id === agentServiceProvider(firstProvider));
+    const at =
+      sibling >= 0
+        ? sibling + 1
+        : providers.reduce((index, entry, idx) => (oauthIds.has(entry.id) ? idx + 1 : index), 0);
+    providers.splice(at, 0, agent);
+  }
+  return providers;
 }
 
 function shownLabel(shown: number, total: number): string {
@@ -217,11 +294,15 @@ export function ModelManagementPanel({ api, data, snapshot, run, openCategory }:
     lastProviders.current = new Map(next.map((provider) => [provider.id, provider]));
     return next;
   }, [data, models, catalogState, catalogUnread, ready, pendingSetup]);
-  const found = providers.find((provider) => provider.id === openId) || null;
+  const found = providers.find((provider) => matchesManagedProvider(provider, openId)) || null;
   const openSnapshot = useRef<ManagedProvider | null>(null);
   if (found) openSnapshot.current = found;
   // A provider that vanishes under an open card keeps the card (with a notice).
-  const open = found ?? (openId && openSnapshot.current?.id === openId ? openSnapshot.current : null);
+  const open =
+    found ??
+    (openId && openSnapshot.current && matchesManagedProvider(openSnapshot.current, openId)
+      ? openSnapshot.current
+      : null);
   if (!ready && !open) {
     return (
       <div className="settings-panel-placeholder mx-empty-state" ref={emptyStateHost} role="status" aria-busy="true">
@@ -230,6 +311,8 @@ export function ModelManagementPanel({ api, data, snapshot, run, openCategory }:
     );
   }
   const active = record(snapshot);
+  const activeProvider = String(active.provider || '');
+  const openMatchesActive = open != null && matchesManagedProvider(open, activeProvider);
   const refresh = async () => {
     setRefreshing(true);
     setRefreshError(null);
@@ -281,13 +364,17 @@ export function ModelManagementPanel({ api, data, snapshot, run, openCategory }:
           key={open.id}
           provider={open}
           disconnected={!found}
-          inUse={active.provider === open.id ? String(active.model || '') : ''}
+          inUse={openMatchesActive ? String(active.model || '') : ''}
+          inUseProvider={openMatchesActive ? activeProvider : ''}
           refreshing={refreshing}
           refreshError={refreshError}
           onRefresh={() => void refresh()}
           onOpenProviders={openCategory && (() => openCategory('providers'))}
-          onSave={async (changes) => {
-            await run('setModelPreferences', [open.id, changes], 'model-preferences', true, false, 'throw');
+          onSave={async (changes, byProvider) => {
+            const groups = byProvider ?? [{ provider: open.id, changes }];
+            for (const group of groups) {
+              await run('setModelPreferences', [group.provider, group.changes], 'model-preferences', true, false, 'throw');
+            }
           }}
           onClose={() => setOpenId('')}
         />
@@ -307,12 +394,18 @@ const FILTERS: ReadonlyArray<readonly [ModelFilter, string]> = [
 
 const PAGE_SIZE = 100;
 
+export interface ProviderModelPreferenceChanges {
+  provider: string;
+  changes: ModelPreferenceChange[];
+}
+
 /** The provider's card over the list (settings detail dialog): X / Cancel
  *  discard, Save applies every pending change at once. */
 export function ModelManagementCard({
   provider,
   disconnected = false,
   inUse,
+  inUseProvider = '',
   refreshing,
   refreshError,
   onRefresh,
@@ -325,12 +418,17 @@ export function ModelManagementCard({
   disconnected?: boolean;
   /** The model the current route runs on this provider, '' when none. */
   inUse: string;
+  /** Real provider id for `inUse` when a card groups multiple providers. */
+  inUseProvider?: string;
   refreshing: boolean;
   refreshError: unknown;
   onRefresh(): void;
   /** Opens the Providers page, where a sign-in is made; absent where the host has none. */
   onOpenProviders?: () => void;
-  onSave(changes: ModelPreferenceChange[]): Promise<void>;
+  onSave(
+    changes: ModelPreferenceChange[],
+    byProvider?: readonly ProviderModelPreferenceChanges[]
+  ): Promise<void>;
   onClose(): void;
 }) {
   const titleId = useId();
@@ -340,11 +438,27 @@ export function ModelManagementCard({
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const stateOf = (row: ManagedModel) => ({ ...row.saved, ...edits.get(row.model) });
-  const changes = modelPreferenceChanges(
-    new Map(provider.models.map((row) => [row.model, row.saved])),
-    new Map(provider.models.map((row) => [row.model, stateOf(row)]))
-  );
+  const rowProvider = (row: ManagedModel) => row.provider ?? provider.id;
+  const rowKey = (row: ManagedModel) => modelKey(rowProvider(row), row.model);
+  const stateOf = (row: ManagedModel) => ({ ...row.saved, ...edits.get(rowKey(row)) });
+  const isInUse = (row: ManagedModel) =>
+    Boolean(inUse) && row.model === inUse && (!inUseProvider || rowProvider(row) === inUseProvider);
+  const modelsByProvider = new Map<string, ManagedModel[]>();
+  for (const row of provider.models) {
+    const pid = rowProvider(row);
+    const list = modelsByProvider.get(pid);
+    if (list) list.push(row);
+    else modelsByProvider.set(pid, [row]);
+  }
+  const changesByProvider: ProviderModelPreferenceChanges[] = [];
+  for (const [pid, groupModels] of modelsByProvider) {
+    const groupChanges = modelPreferenceChanges(
+      new Map(groupModels.map((row) => [row.model, row.saved])),
+      new Map(groupModels.map((row) => [row.model, stateOf(row)]))
+    );
+    if (groupChanges.length > 0) changesByProvider.push({ provider: pid, changes: groupChanges });
+  }
+  const changes = changesByProvider.flatMap((group) => group.changes);
   const shown = provider.models.filter((row) => stateOf(row).shown).length;
   const failedEmpty = provider.catalogError != null && provider.models.length === 0;
   const remedy = provider.catalogError != null ? reasonRemedy(provider.catalogError) : undefined;
@@ -357,17 +471,18 @@ export function ModelManagementCard({
     if (needle && !`${row.name} ${row.model}`.toLocaleLowerCase().includes(needle)) return false;
     if (filter === 'shown') return stateOf(row).shown;
     if (filter === 'hidden') return !stateOf(row).shown;
-    if (filter === 'inuse') return row.model === inUse;
+    if (filter === 'inuse') return isInUse(row);
     return true;
   });
   const edit = (targets: readonly ManagedModel[], patch: Partial<ModelPreferenceState>) =>
     setEdits((current) => {
       const next = new Map(current);
       for (const row of targets) {
-        const draft = { ...current.get(row.model), ...patch };
+        const key = rowKey(row);
+        const draft = { ...current.get(key), ...patch };
         if (patch.shown === row.saved.shown) delete draft.shown;
         if (patch.favorite === row.saved.favorite) delete draft.favorite;
-        next.set(row.model, draft);
+        next.set(key, draft);
       }
       return next;
     });
@@ -375,7 +490,7 @@ export function ModelManagementCard({
     setSaving(true);
     setError('');
     try {
-      await onSave(changes);
+      await onSave(changes, changesByProvider);
       onClose();
     } catch (reason) {
       setError(errorMessage(reason));
@@ -509,7 +624,7 @@ export function ModelManagementCard({
                 const state = stateOf(row);
                 return (
                   <li
-                    key={row.model}
+                    key={rowKey(row)}
                     className="model-mgmt-row"
                     data-model-row={row.model}
                     data-shown={state.shown ? 'true' : 'false'}
@@ -526,7 +641,7 @@ export function ModelManagementCard({
                       {row.name !== row.model && <code className="model-mgmt-id">{row.model}</code>}
                     </span>
                     <span className="model-mgmt-badges">
-                      {row.model === inUse && (
+                      {isInUse(row) && (
                         <span className="model-mgmt-badge" data-tone="ok">
                           <i aria-hidden="true" />
                           {t('In use')}
