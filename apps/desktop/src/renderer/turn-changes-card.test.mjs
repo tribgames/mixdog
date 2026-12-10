@@ -986,6 +986,48 @@ test('focus lands on the header button when the confirmed row disappears', async
   assert.equal(view.document.activeElement, view.q('.turn-changes-summary'));
 });
 
+test('focus landing on a header scrolled out of view leaves the reader where they were', async (t) => {
+  const view = await mountCard(t, {
+    reply: (request) =>
+      request.capability === 'revertTurnChanges'
+        ? ready([file('a.ts'), file('c.ts')], { revision: 8 })
+        : ready([file('a.ts'), file('src/b.ts'), file('c.ts')]),
+  });
+  // The card sits in a 400 px scroller read past its header, which is 300 px above the scroller's top.
+  const scroller = view.q('#root');
+  let top = 1000;
+  Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => top, set: (value) => (top = value) });
+  const { HTMLElement } = view.dom.window;
+  const rectOf = HTMLElement.prototype.getBoundingClientRect;
+  const focus = HTMLElement.prototype.focus;
+  t.after(() => {
+    HTMLElement.prototype.getBoundingClientRect = rectOf;
+    HTMLElement.prototype.focus = focus;
+  });
+  HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
+    if (this === scroller) return { top: 0, bottom: 400, height: 400, left: 0, right: 600, width: 600 };
+    if (this.classList.contains('turn-changes-summary')) {
+      const y = 700 - top;
+      return { top: y, bottom: y + 30, height: 30, left: 0, right: 600, width: 600 };
+    }
+    return rectOf.call(this);
+  };
+  // As a browser does, a focus not told to stay put scrolls its element into view.
+  HTMLElement.prototype.focus = function focusIntoView(options) {
+    if (!options?.preventScroll && scroller.contains(this)) {
+      const rect = this.getBoundingClientRect();
+      if (rect.top < 0) scroller.scrollTop += rect.top;
+      else if (rect.bottom > 400) scroller.scrollTop += rect.bottom - 400;
+    }
+    return focus.call(this, options);
+  };
+  await view.click(view.q('[aria-label="Revert src/b.ts"]'));
+  await view.click(view.q('[aria-label="Confirm revert of src/b.ts"]'));
+  await settle();
+  assert.equal(view.document.activeElement, view.q('.turn-changes-summary'));
+  assert.equal(scroller.scrollTop, 1000, 'the transcript keeps the reader where they were');
+});
+
 test('an unmeasured file takes the transcript edit counts, so the card agrees with the pane and island', async () => {
   const { withTranscriptCounts } = await import('./turn-changes-model.ts');
   const outside = 'C:/Users/me/Temp/outside/outside-note.txt';

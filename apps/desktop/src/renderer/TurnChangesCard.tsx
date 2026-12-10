@@ -218,10 +218,11 @@ function FileActionControl({
     }
   });
   // The row went away (the file left the list) while focus was owed to it:
-  // land on the card's header button instead of the document.
+  // land on the card's header button instead of the document, without scrolling the reader up to a header above them.
   useEffect(
     () => () => {
-      if (restoreFocus.current) ownedFocus(cardRef.current?.querySelector<HTMLElement>('.turn-changes-summary'));
+      if (restoreFocus.current)
+        cardRef.current?.querySelector<HTMLElement>('.turn-changes-summary')?.focus({ preventScroll: true });
     },
     []
   );
