@@ -111,6 +111,14 @@ export function getCachedDesktopStatus<K extends StatusKey>(
   return api ? (held.get(api)?.get(key)?.visible as DesktopStatus[K] | undefined) : undefined;
 }
 
+/** The last value the core confirmed (a read's or a successful write's answer), without writes still in flight. */
+export function getConfirmedDesktopStatus<K extends StatusKey>(
+  api: StatusApi | undefined,
+  key: K
+): DesktopStatus[K] | undefined {
+  return api ? (held.get(api)?.get(key)?.confirmed as DesktopStatus[K] | undefined) : undefined;
+}
+
 /** Sends a write whose answer is the key's new value. `optimistic` (the write's own change) shows over the confirmed
  *  value while the write is in flight. When the write ends it leaves; a successful answer becomes the confirmed value
  *  if newer. A quota acknowledgement outranks reads started before it, but cannot undo a later acknowledged write.

@@ -75,6 +75,7 @@ pub(crate) fn registry() -> Vec<Key> {
         flag("desktop.browserAutoSignIn", true),
         flag("desktop.browserHidDevices", false),
         flag("desktop.saveChatLogins", true),
+        flag("desktop.autoCleanupFinished", true),
         key("desktop.computerInstalled", Kind::Bool, None),
         key("desktop.browserInstalled", Kind::Bool, None),
         key("desktop.notificationVolume", Kind::IntRange(0, NOTIFICATION_VOLUME_MAX), int(NOTIFICATION_VOLUME_DEFAULT)),
@@ -187,6 +188,7 @@ pub(crate) const SETTING_UPDATE_PATHS: &[&str] = &[
     "desktop.browserAutoSignIn",
     "desktop.browserHidDevices",
     "desktop.saveChatLogins",
+    "desktop.autoCleanupFinished",
     "desktop.computerInstalled",
     "desktop.browserInstalled",
 ];

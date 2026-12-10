@@ -776,14 +776,15 @@ const NO_ISLAND_ROWS: IslandAgentRow[] = [];
 
 /** The agents the composer island lists for one session: its group in the
  *  Agents window (same grouping, nesting and depth-first order) minus the
- *  session's own Lead row, finished agents included but agents the Lead
- *  closed (`released`) left out. Each top-level subtree stays whole, and
- *  siblings stand in the order they were first listed (agentPlace): work
- *  starting, ending or restarting moves no row.
+ *  session's own Lead row, finished agents included; agents the Lead closed
+ *  (`released`) are left out while `hideReleased`. Each top-level subtree
+ *  stays whole, and siblings stand in the order they were first listed
+ *  (agentPlace): work starting, ending or restarting moves no row.
  *  Built once per pool list and session: every surface of the session shares it. */
 export function islandAgentRows(
   pool: readonly DesktopAgentPoolRow[] | null | undefined,
-  ownerSessionId: string
+  ownerSessionId: string,
+  hideReleased = true
 ): IslandAgentRow[] {
   if (!pool) return NO_ISLAND_ROWS;
   let bySession = ISLAND_ROWS.get(pool);
@@ -791,15 +792,20 @@ export function islandAgentRows(
     bySession = new Map();
     ISLAND_ROWS.set(pool, bySession);
   }
-  let rows = bySession.get(ownerSessionId);
+  const key = hideReleased ? ownerSessionId : `${ownerSessionId}\0released`;
+  let rows = bySession.get(key);
   if (!rows) {
-    rows = buildIslandAgentRows(pool, ownerSessionId);
-    bySession.set(ownerSessionId, rows);
+    rows = buildIslandAgentRows(pool, ownerSessionId, hideReleased);
+    bySession.set(key, rows);
   }
   return rows;
 }
 
-function buildIslandAgentRows(pool: readonly DesktopAgentPoolRow[], ownerSessionId: string): IslandAgentRow[] {
+function buildIslandAgentRows(
+  pool: readonly DesktopAgentPoolRow[],
+  ownerSessionId: string,
+  hideReleased: boolean
+): IslandAgentRow[] {
   const group = agentActivityGroups(pool, (id) => id === ownerSessionId).find(
     (candidate) => candidate.ownerId === ownerSessionId
   );
@@ -817,9 +823,9 @@ function buildIslandAgentRows(pool: readonly DesktopAgentPoolRow[], ownerSession
     placed(nodes).flatMap((node) => {
       const waitingForTasks = descendantsHavePendingWork(node);
       const state = desktopAgentActivityState(node.agent, { waitingForTasks });
-      // The session's own Lead row and agents the Lead closed are not listed;
-      // a closed agent's subtree is still walked (a reused descendant shows).
-      const unlisted = node.sessionId === ownerSessionId || node.agent.released === true;
+      // The session's own Lead row and (while hidden) agents the Lead closed are
+      // not listed; a closed agent's subtree is still walked (a reused descendant shows).
+      const unlisted = node.sessionId === ownerSessionId || (hideReleased && node.agent.released === true);
       const row = { node, state, waitingForTasks, finished: !ISLAND_AGENT_STATES.has(state) };
       return [...(unlisted ? [] : [row]), ...walk(node.children)];
     });

@@ -70,6 +70,7 @@ export function desktopSettingsFromConfig(value: unknown): DesktopSettings {
     browserHidDevices: desktop.browserHidDevices === true,
     browserPermissions: normalizeBrowserPermissionPolicy(desktop.browserPermissions),
     saveChatLogins: desktop.saveChatLogins !== false,
+    autoCleanupFinished: desktop.autoCleanupFinished !== false,
     // Grandfather: a control that is already on predates the install marker.
     computerInstalled: desktop.computerInstalled === true || desktop.computerControl === true,
     browserInstalled: desktop.browserInstalled === true || desktop.browserControl === true,

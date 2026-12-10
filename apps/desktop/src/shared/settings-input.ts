@@ -39,6 +39,7 @@ export function requiredDesktopSettingKey(value: unknown): DesktopSettingKey {
     value === 'browserAutoSignIn' ||
     value === 'browserHidDevices' ||
     value === 'saveChatLogins' ||
+    value === 'autoCleanupFinished' ||
     value === 'computerInstalled' ||
     value === 'browserInstalled'
   )

@@ -78,6 +78,8 @@ import { MxIcon } from './MxIcon';
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
 import { quotaRemainingLabel, quotaResetLabel } from './quota-continue';
 import { useClock } from './use-clock';
+import { readDesktopStatus } from './settings/desktop-status-cache';
+import { useConfirmedDesktopStatus } from './settings/use-desktop-status';
 import { useSurfaceActive } from './surface-activity';
 import { releasePointerFocus, useSessionRailFolds } from './session-rail-folds';
 
@@ -645,26 +647,40 @@ function useShellRowsUntilFinished(sessionId: string, hostRows: JobRow[]): JobRo
   return result.rows;
 }
 
-/** Clears each finished shell and settled agent row whose result the core delivered or will never deliver, as their
- *  own dismiss does, whatever the outcome; a row whose delivery is still coming stays. */
+/** The "Auto cleanup" setting as the core confirmed it; `null` until a read answers, so nothing the user chose to
+ *  keep is cleared on an assumed default or on a toggle whose save has not succeeded. A host without a settings lane
+ *  stores no choice: the default (on) applies. */
+function useAutoCleanup(): boolean | null {
+  const api = window.mixdogDesktop;
+  const settings = useConfirmedDesktopStatus(api, 'settings', Boolean(api?.readSettings));
+  if (!api?.readSettings) return true;
+  return settings ? settings.autoCleanupFinished !== false : null;
+}
+
+/** With `enabled`, clears each finished shell and settled agent row whose result the core delivered or will never
+ *  deliver, as their own dismiss does, whatever the outcome; a row whose delivery is still coming stays. */
 function useAutoDismissConcluded(
   sessionId: string,
   rows: JobRow[],
   agents: IslandAgentRow[],
-  shellKeys: ReadonlySet<string> | null
+  shellKeys: ReadonlySet<string> | null,
+  enabled: boolean
 ): void {
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !enabled) return;
     const shells = concludedShellRows(rows);
     if (shells.length > 0) dismissShellRows(sessionId, shells, shellKeys);
     const settled = concludedAgentRows(agents);
     if (settled.length > 0) clearFinishedAgents(sessionId, settled, shellKeys);
-  }, [sessionId, rows, agents, shellKeys]);
+  }, [sessionId, rows, agents, shellKeys, enabled]);
 }
 
-/** The session's agent rows, finished ones included; polls the shared pool
- *  only while any of them is active. */
-function useIslandAgentRows(sessionId: string): {
+/** The session's agent rows, finished ones included (closed ones while `hideReleased` is off); polls the shared
+ *  pool only while any of them is active. */
+function useIslandAgentRows(
+  sessionId: string,
+  hideReleased: boolean
+): {
   agentRows: IslandAgentRow[];
   poolRows: DesktopAgentPoolRow[] | null;
 } {
@@ -675,7 +691,7 @@ function useIslandAgentRows(sessionId: string): {
   const readCue = () => islandUsageCue(poolStore.getSnapshot(), sessionId, 0);
   useSyncExternalStore(poolStore.subscribe, readCue, readCue);
   // Rows the user cleared ("Clear finished") are not listed.
-  const agentRows = islandAgentRows(useVisibleAgentPool(view), sessionId);
+  const agentRows = islandAgentRows(useVisibleAgentPool(view), sessionId, hideReleased);
   useEffect(() => {
     startAgentPool(poolStore);
   }, [poolStore]);
@@ -721,12 +737,21 @@ export function useSessionJobs(sessionId: string) {
   const dismissedShells = useDismissedShellJobs(sessionId);
   const hostJobRows = useMemo(() => backgroundJobRows(snapshot, dismissedShells), [snapshot, dismissedShells]);
   const jobRows = useShellRowsUntilFinished(sessionId, hostJobRows);
-  const { agentRows, poolRows } = useIslandAgentRows(sessionId);
+  const autoCleanup = useAutoCleanup();
+  // Off lists closed agents too, as before automatic cleanup; unknown keeps the default's list.
+  const { agentRows, poolRows } = useIslandAgentRows(sessionId, autoCleanup !== false);
   const shellKeys = useMemo(
     () => listedShellKeys(lane, [...backgroundJobRows(snapshot), ...jobRows]),
     [lane, snapshot, jobRows]
   );
-  useAutoDismissConcluded(sessionId, jobRows, agentRows, shellKeys);
+  useAutoDismissConcluded(sessionId, jobRows, agentRows, shellKeys, autoCleanup === true);
+  // A read that failed on a live connection is followed by no announcement: concluded work waiting on the answer
+  // asks again.
+  const awaitsAutoCleanup =
+    autoCleanup === null && (concludedShellRows(jobRows).length > 0 || concludedAgentRows(agentRows).length > 0);
+  useEffect(() => {
+    if (awaitsAutoCleanup) void readDesktopStatus(window.mixdogDesktop, 'settings')?.catch(() => undefined);
+  }, [awaitsAutoCleanup, jobRows, agentRows]);
   const runningShells = jobRows.filter((row) => !row.finished).length;
   const finishedShellCount = jobRows.length - runningShells;
   return {

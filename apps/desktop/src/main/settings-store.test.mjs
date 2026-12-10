@@ -29,6 +29,7 @@ test('desktop settings read the canonical agent section and desktop defaults', (
     browserHidDevices: false,
     browserPermissions: defaultBrowserPermissionPolicy(),
     saveChatLogins: true,
+    autoCleanupFinished: true,
     computerInstalled: false,
     browserInstalled: false,
   });
@@ -44,6 +45,7 @@ test('desktop settings read the canonical agent section and desktop defaults', (
         turnNotifications: false,
         notificationVolume: 250,
         usagePinned: false,
+        autoCleanupFinished: false,
       },
     }),
     {
@@ -68,6 +70,7 @@ test('desktop settings read the canonical agent section and desktop defaults', (
       browserHidDevices: false,
       browserPermissions: defaultBrowserPermissionPolicy(),
       saveChatLogins: true,
+      autoCleanupFinished: false,
       computerInstalled: false,
       browserInstalled: false,
     }

@@ -43,7 +43,18 @@ const boundTo = (client: Client): ClientSource => ({ client: () => client });
 async function configTree(source: ClientSource, subtree: string): Promise<unknown> {
   const value = held(source.client(), 'config', subtree);
   if (value !== null) return value;
+  return readConfigTree(source, subtree);
+}
+
+async function readConfigTree(source: ClientSource, subtree: string): Promise<unknown> {
   return record(record(await request(source, 'config/read', { keys: [subtree] })).config)[subtree];
+}
+
+/** A config subtree the core has answered: as `configTree`, but one not held (not received yet on a cold connection) is asked
+ *  for, never read as absent, so a setting's default stands only for a config that really lacks it. */
+async function answeredConfigTree(source: ClientSource, subtree: string): Promise<unknown> {
+  const value = held(source.client(), 'config', subtree);
+  return value === undefined ? readConfigTree(source, subtree) : configTree(source, subtree);
 }
 
 /** Node's phone read a refused call as an `Error` carrying the host's text (remote-shim-dispatch.ts:165-178). */
@@ -156,7 +167,10 @@ const call =
 const calls: Record<string, NodeCall> = {
   // ── settings (settingsRemoteMethods, remote-methods.ts:1086-1107) ──
   readSettings: call(async (_args, host) =>
-    desktopSettingsFromConfig({ agent: await configTree(host, 'agent'), desktop: await configTree(host, 'desktop') })
+    desktopSettingsFromConfig({
+      agent: await answeredConfigTree(host, 'agent'),
+      desktop: await answeredConfigTree(host, 'desktop'),
+    })
   ),
   // Node answered the desktop settings of the config its locked update saved; the core's write answers that config. Node then
   // announced `desktop` to every client whether or not anything changed (remote-methods.ts:1098): the write's `announce`.

@@ -19,6 +19,8 @@ const [
   { LiveActivity },
   { publishAgentModeSessions },
   { resetBotOrder, setGroupHidden },
+  { adapter: phoneSettings },
+  { AutoCleanupSetting },
 ] = await Promise.all([
   import('../shared/agent-activity.ts'),
   import('./agent-row-meta.ts'),
@@ -32,6 +34,8 @@ const [
   import('./transcript-status.tsx'),
   import('./agent-chat-mode.ts'),
   import('./bot-order-store.ts'),
+  import('./remote-protocol-settings.ts'),
+  import('./settings/auto-cleanup-setting.tsx'),
 ]);
 
 // The Agents pane lists agent-mode chats only (AgentActivityPane `visibleGroups`
@@ -73,13 +77,14 @@ function mount(t, host) {
   dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   dom.window.requestAnimationFrame = (callback) => dom.window.setTimeout(() => callback(Date.now()), 16);
   dom.window.cancelAnimationFrame = (id) => dom.window.clearTimeout(id);
-  let pushPool = () => {};
+  // Every subscriber of the window's sections hears the pool, as the core's pushes reach each one.
+  const poolListeners = new Set();
   let poolRows = [];
   dom.window.mixdogDesktop = {
     listAgentPool: async () => poolRows,
     subscribeAgentPool: (listener) => {
-      pushPool = listener;
-      return () => {};
+      poolListeners.add(listener);
+      return () => poolListeners.delete(listener);
     },
     ...host,
   };
@@ -89,7 +94,7 @@ function mount(t, host) {
   const publishPool = (rows) =>
     act(async () => {
       poolRows = rows;
-      pushPool(rows);
+      for (const listener of [...poolListeners]) listener(rows);
     });
   return { root, document: dom.window.document, window: dom.window, publishPool };
 }
@@ -238,6 +243,250 @@ test('a settled agent stays in the island while its report is coming, leaves onc
   assert.deepEqual(tags(), ['busy', 'owed']);
   await publishPool([lead, busy, { ...owed, delivered: true }]);
   assert.deepEqual(tags(), ['busy']);
+});
+
+/** A host whose stored "Auto cleanup" choice can change; `announce` re-reads it as a settings announcement does.
+ *  `answer` replaces how a settings read is answered; `extra` adds host calls. */
+function autoCleanupHost(autoCleanupFinished, extra = {}) {
+  const listeners = new Set();
+  let settings = { autoCleanupFinished };
+  let answer = () => Promise.resolve(settings);
+  let lastRead = Promise.resolve();
+  const api = {
+    readSettings: () => {
+      lastRead = answer();
+      return lastRead;
+    },
+    subscribeSettingsChanged: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    ...extra,
+  };
+  const readsAfter = (trigger) =>
+    act(async () => {
+      trigger();
+      await lastRead.catch(() => undefined);
+    });
+  return {
+    api,
+    answerWith: (next) => {
+      answer = next;
+    },
+    settled: () => readsAfter(() => {}),
+    readsAfter,
+    announce: (next) =>
+      readsAfter(() => {
+        settings = { autoCleanupFinished: next };
+        for (const listener of [...listeners]) listener({ scope: 'desktop' });
+      }),
+  };
+}
+
+const islandDock = () =>
+  React.createElement(
+    ComposerDock,
+    {
+      sessionId: 'lead-a',
+      goalSubmissionId: '',
+      showProjectSelector: false,
+      reviewItems: [],
+      reviewActive: true,
+      reviewBusy: false,
+      reviewSessionId: '',
+      reviewCwd: '',
+    },
+    React.createElement('form', { className: 'composer' })
+  );
+
+const finishedShell = (taskId, extra = {}) => ({
+  taskId,
+  command: `run ${taskId}`,
+  cwd: '',
+  startedAt: 1,
+  status: 'completed',
+  exitCode: 0,
+  finishedAt: 2,
+  ...extra,
+});
+
+const publishShells = (finished) =>
+  act(async () =>
+    defaultSessionLaneStore.apply({
+      sessionId: 'lead-a',
+      snapshot: { sessionId: 'lead-a', shellJobs: { count: 0, jobs: [], finished } },
+    })
+  );
+
+const islandAgentTags = (document) =>
+  [...document.querySelectorAll('.composer-island .agent-pool-row')].map((node) => node.dataset.agentTag);
+const islandCommands = (document) =>
+  [...document.querySelectorAll('.composer-island .composer-island-shell-command')].map((node) => node.textContent);
+
+test('with Auto cleanup off, a delivered command and settled or closed agents stay in the island until cleared by hand', async (t) => {
+  publishAgentModeOwner(t, 'lead-a');
+  const host = autoCleanupHost(false);
+  const { root, document, publishPool } = mount(t, host.api);
+  const sessions = [{ id: 'lead-a', title: 'Lead A', preview: '', updatedAt: 1, messageCount: 1 }];
+  await act(async () =>
+    root.render(
+      React.createElement(
+        React.Fragment,
+        null,
+        islandDock(),
+        React.createElement(AgentActivityPane, { active: false, sessions })
+      )
+    )
+  );
+  await host.settled();
+  await publishShells([finishedShell('told', { delivered: true })]);
+  await publishPool([
+    lead,
+    worker('busy', { status: 'running', stage: 'running', idleSince: null, settledAt: null }),
+    worker('told', { delivered: true }),
+    worker('closed', { delivered: true, released: true }),
+  ]);
+  await act(async () => document.querySelector('.composer-island-seg-agents').click());
+  assert.deepEqual(islandAgentTags(document), ['busy', 'told', 'closed']);
+
+  await act(async () => document.querySelector('[data-agent-owner-session-id="lead-a"] .row-overflow-trigger').click());
+  await act(async () => document.querySelector('[data-action-id="clear-finished-agents"]').click());
+  assert.deepEqual(islandAgentTags(document), ['busy'], 'Clear finished still clears');
+
+  await act(async () => document.querySelector('.composer-island-seg-shell').click());
+  assert.deepEqual(islandCommands(document), ['run told']);
+  await act(async () => document.querySelector('.composer-island-row-dismiss[aria-label="Dismiss: run told"]').click());
+  assert.deepEqual(islandCommands(document), [], 'Dismiss still clears');
+});
+
+test('turning Auto cleanup on clears what is then delivered, as it does by default; undelivered work stays', async (t) => {
+  const host = autoCleanupHost(false);
+  const { root, document, publishPool } = mount(t, host.api);
+  await act(async () => root.render(islandDock()));
+  await host.settled();
+  await publishShells([finishedShell('told', { delivered: true }), finishedShell('owed')]);
+  await publishPool([
+    lead,
+    worker('busy', { status: 'running', stage: 'running', idleSince: null, settledAt: null }),
+    worker('owed', { status: 'failed', stage: 'failed' }),
+    worker('told', { delivered: true }),
+  ]);
+  await act(async () => document.querySelector('.composer-island-seg-agents').click());
+  assert.deepEqual(islandAgentTags(document), ['busy', 'owed', 'told']);
+
+  await host.announce(true);
+  assert.deepEqual(islandAgentTags(document), ['busy', 'owed']);
+  await act(async () => document.querySelector('.composer-island-seg-shell').click());
+  assert.deepEqual(islandCommands(document), ['run owed']);
+});
+
+const busyWorker = () => worker('busy', { status: 'running', stage: 'running', idleSince: null, settledAt: null });
+
+test('a cold phone connection whose saved Auto cleanup is off keeps its delivered rows', async (t) => {
+  // The phone's settings read before the app snapshot arrived: no config subtree is held yet; the core answers it.
+  const sent = [];
+  const client = {
+    call: async (method, params) => {
+      sent.push(method);
+      return { config: params.keys.includes('desktop') ? { desktop: { autoCleanupFinished: false } } : {} };
+    },
+    store: { section: () => undefined, subscribe: () => () => {} },
+    on: () => () => {},
+  };
+  const phone = { ctx: {}, client: () => client, declareLane() {} };
+  const host = autoCleanupHost(true);
+  host.answerWith(() => phoneSettings.calls.readSettings([], phone));
+  const { root, document, publishPool } = mount(t, host.api);
+  await act(async () => root.render(islandDock()));
+  await host.settled();
+  await publishShells([finishedShell('told', { delivered: true })]);
+  await publishPool([lead, busyWorker(), worker('told', { delivered: true })]);
+  await act(async () => document.querySelector('.composer-island-seg-agents').click());
+  assert.deepEqual(islandAgentTags(document), ['busy', 'told']);
+  await act(async () => document.querySelector('.composer-island-seg-shell').click());
+  assert.deepEqual(islandCommands(document), ['run told']);
+  assert.ok(sent.includes('config/read'));
+});
+
+test('turning Auto cleanup on dismisses nothing until the save succeeds, and a rejected save shows its error', async (t) => {
+  let rejectSave;
+  const host = autoCleanupHost(false, {
+    updateSetting: () =>
+      new Promise((_resolve, reject) => {
+        rejectSave = reject;
+      }),
+  });
+  const { root, document, publishPool } = mount(t, host.api);
+  await act(async () =>
+    root.render(
+      React.createElement(React.Fragment, null, islandDock(), React.createElement(AutoCleanupSetting, { pending: '' }))
+    )
+  );
+  await host.settled();
+  await publishShells([finishedShell('told', { delivered: true })]);
+  await publishPool([lead, busyWorker(), worker('told', { delivered: true })]);
+  await act(async () => document.querySelector('.composer-island-seg-agents').click());
+  const toggle = document.querySelector('input[aria-label="Auto cleanup"]');
+  await act(async () => toggle.click());
+  assert.equal(toggle.checked, true, 'the choice shows while it saves');
+  assert.deepEqual(islandAgentTags(document), ['busy', 'told'], 'nothing is cleared while the save is in flight');
+  await act(async () => rejectSave(new Error('write failed')));
+  assert.deepEqual(islandAgentTags(document), ['busy', 'told']);
+  assert.equal(document.querySelector('.settings-error[role="alert"]')?.textContent, 'The setting could not be saved.');
+  await act(async () => document.querySelector('.composer-island-seg-shell').click());
+  assert.deepEqual(islandCommands(document), ['run told']);
+});
+
+test('a settings read that fails leaves cleanup waiting, and the read after a reconnect resumes it', async (t) => {
+  const pushes = new Set();
+  let poolEntry = { section: 'agentPool', key: null, revision: 1, value: [] };
+  const host = autoCleanupHost(true, {
+    sections: {
+      core: async () => false,
+      snapshot: async () => ({ status: 'ready', entries: [poolEntry] }),
+      subscribe: (listener) => {
+        pushes.add(listener);
+        return () => pushes.delete(listener);
+      },
+    },
+  });
+  host.answerWith(() => Promise.reject(new Error('core not up')));
+  const { root, document } = mount(t, host.api);
+  const push = (message) =>
+    act(async () => {
+      for (const listener of [...pushes]) listener(message);
+    });
+  await act(async () => root.render(islandDock()));
+  await host.settled();
+  await publishShells([finishedShell('told', { delivered: true })]);
+  poolEntry = { ...poolEntry, revision: 2, value: [lead, busyWorker(), worker('told', { delivered: true })] };
+  await push({ kind: 'sections', changes: [{ section: 'agentPool', key: null, entry: poolEntry }] });
+  await act(async () => document.querySelector('.composer-island-seg-agents').click());
+  assert.deepEqual(islandAgentTags(document), ['busy', 'told']);
+
+  host.answerWith(() => Promise.resolve({ autoCleanupFinished: true }));
+  await host.readsAfter(() => {
+    for (const listener of [...pushes]) listener({ kind: 'status', status: 'ready' });
+  });
+  assert.deepEqual(islandAgentTags(document), ['busy']);
+});
+
+test('a settings read that failed on a live connection is asked again when finished work waits on it', async (t) => {
+  const host = autoCleanupHost(true);
+  host.answerWith(() => Promise.reject(new Error('read timed out')));
+  const { root, document, publishPool } = mount(t, host.api);
+  await act(async () => root.render(islandDock()));
+  await host.settled();
+  await publishPool([lead, busyWorker(), worker('told', { delivered: true })]);
+  await host.settled();
+  await act(async () => document.querySelector('.composer-island-seg-agents').click());
+  assert.deepEqual(islandAgentTags(document), ['busy', 'told']);
+
+  // No reconnect and no announcement: the next finished agent is what asks.
+  host.answerWith(() => Promise.resolve({ autoCleanupFinished: true }));
+  await publishPool([lead, busyWorker(), worker('told', { delivered: true }), worker('next', { delivered: true })]);
+  await host.settled();
+  assert.deepEqual(islandAgentTags(document), ['busy']);
 });
 
 test('agent rows show no quiet or wait-reason line, however long a running agent is quiet', async (t) => {

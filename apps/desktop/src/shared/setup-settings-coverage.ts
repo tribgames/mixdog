@@ -10,6 +10,8 @@ export const DESKTOP_SETUP_SETTING_ACTIONS: Record<
   botHandoffLimit: 'status',
   // Site permissions are a person's to change (Settings → Browser); setup can only read them.
   browserPermissions: 'status',
+  // Auto cleanup of the status bar is set in Settings → General; setup can only read it.
+  autoCleanupFinished: 'status',
   notificationVolume: 'set_desktop_settings',
   sessionAutoArchiveDays: 'set_desktop_settings',
   sessionAutoDeleteDays: 'set_desktop_settings',

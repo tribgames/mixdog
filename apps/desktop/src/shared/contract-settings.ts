@@ -115,6 +115,7 @@ export type DesktopSettingKey =
   | 'browserAutoSignIn'
   | 'browserHidDevices'
   | 'saveChatLogins'
+  | 'autoCleanupFinished'
   | 'computerInstalled'
   | 'browserInstalled';
 
@@ -170,6 +171,10 @@ export interface DesktopSettings {
   /** Save a login typed into a chat input card to the vault (설정 › 인증 관리).
    *  Default on; it is the input card's save default. */
   saveChatLogins: boolean;
+  /** Settings → General: finished background commands and settled agents leave
+   *  the status bar once their result is delivered. Default on; off keeps them
+   *  until the user clears them. */
+  autoCleanupFinished: boolean;
   /** Extensions → Built-in install markers: the card presents Install first
    *  and only shows its toggle after activation. A profile that already had
    *  the control on is treated as installed (grandfathered). */

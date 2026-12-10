@@ -46,6 +46,7 @@ import { ActionButton, AutoSaveRow, Group, ResourceRow, SelectRow, ToggleRow } f
 import { label, rows, type PanelContext } from './capability-data';
 import { ImportConversationsDialog } from './import-conversations-dialog';
 import { SessionRetentionSettings } from './session-retention-settings';
+import { AutoCleanupSetting } from './auto-cleanup-setting';
 import { NARROW_SHELL_QUERY } from '../use-responsive-shell-bands';
 import { desktopBridge } from './desktop-bridge';
 
@@ -429,6 +430,7 @@ export function GeneralPanel({ data, pending, run }: PanelContext) {
       )}
       <TerminalScrollbackGroup pending={pending} />
       <SessionRetentionSettings pending={pending} />
+      <AutoCleanupSetting pending={pending} />
     </>
   );
 }
