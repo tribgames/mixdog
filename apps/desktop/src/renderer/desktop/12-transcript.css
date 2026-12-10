@@ -637,17 +637,21 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .response-footer {
   min-height: 24px;
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin-top: 6px;
+  color: var(--mx-text-faint);
+}
+.response-footer-main {
+  min-height: 24px;
+  max-width: 100%;
+  display: flex;
   flex-wrap: nowrap;
-  /* Centre — and every text in this row runs at ONE size (see
-     .message-time). Two different type sizes can share a row either by their
-     boxes or by their baselines, never by both, and the leftover fraction
-     snaps the clock a whole device pixel off at 125%/150% scaling. Same size = same box = same baseline. */
   align-items: center;
   /* Same 7px the status rows and the live band use, so the copy control sits
      on the row's own rhythm instead of a footer-only one. */
   gap: 7px;
-  margin-top: 6px;
-  color: var(--mx-text-faint);
 }
 .turn-changes-footer-pill {
   height: 24px;
@@ -683,17 +687,13 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
    turn (turn-status / compaction divider), so it always carries visible
    content and stays in flow — the 20px gap starts under it. Mid-turn parts
    render no footer at all, so nothing floats over the next row. */
-/* The clock is built exactly like the status row beside it: a 24px box, one
-   20px line inside it, and the SAME type size as the phrase. The 12px metadata
-   tier is what pulled it off the line — a smaller face centred in the same row
-   carries a different baseline, and the remainder landed on a half device
-   pixel at fractional display scaling. It stays quiet through colour instead. */
+/* Matches .message-user-time and .mx-chat-time on its own left-aligned line
+   under the status row so every conversation timestamp shares one type style. */
 .message-time {
-  min-height: 24px;
-  display: inline-flex;
-  align-items: center;
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-ui);
+  color: var(--mx-text-time);
+  font-size: var(--mx-font-micro);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--mx-line-meta);
   white-space: nowrap;
 }
 /* One status slot, 16px lead-in + a 24px row = 40px below the content above

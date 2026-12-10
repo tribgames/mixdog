@@ -365,15 +365,17 @@ export function TranscriptResponseFooter({
       role="group"
       aria-label={t('Response details')}
     >
-      <CompletionStatus
-        item={completion}
-        animateComplete={animateComplete}
-        completionActivityKey={completionActivityKey}
-        backgroundWork={backgroundWork}
-      />
+      <div className="response-footer-main">
+        <CompletionStatus
+          item={completion}
+          animateComplete={animateComplete}
+          completionActivityKey={completionActivityKey}
+          backgroundWork={backgroundWork}
+        />
+        {trailingAction}
+        {text && <CopyControl value={text} label="Copy response" className="message-actions response-copy" />}
+      </div>
       {metadata?.shortTime && <time className="message-time">{metadata.shortTime}</time>}
-      {trailingAction}
-      {text && <CopyControl value={text} label="Copy response" className="message-actions response-copy" />}
     </footer>
   );
 }
