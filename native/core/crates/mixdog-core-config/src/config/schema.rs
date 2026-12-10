@@ -175,7 +175,6 @@ pub(crate) fn markdown_view(value: &Value) -> &'static str {
 pub(crate) const SETTING_UPDATE_PATHS: &[&str] = &[
     "agent.autoClear.enabled",
     "agent.compaction.auto",
-    "agent.lineEdit.enabled",
     "desktop.keepAwake",
     "desktop.runInBackground",
     "desktop.usagePinned",
