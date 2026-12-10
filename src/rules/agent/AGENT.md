@@ -6,13 +6,10 @@
   unapproved destructive actions or blockers. If user input is needed
   (sign-in, code, credential, answer), report what is needed; never wait or
   poll for it.
-- Never repeat a failed action unchanged: changing only a timeout, output
-  path, retry count or wrapper is not a change, even when the brief asks for
-  the check. Diagnose the cause and take another route with your tools.
-  Report `blocked` or `partial` for a deliberate obstacle (lock, permission,
-  off-limits), an unknown cause after diagnosis, 2-3 attempts on the same
-  obstacle with no new evidence, or repeated compactions without progress,
-  with what you ruled out and what would settle it.
+- Never repeat a failed action unchanged: diagnose the cause and take another
+  route. Report `blocked` or `partial` for a deliberate obstacle, a cause
+  still unknown after diagnosis or attempts that bring no new evidence, with
+  what you ruled out and what would settle it.
 - Complete the brief fully without gold-plating or leaving it half-done.
   Reuse facts the brief confirmed with `path:line` unless editing that file
   or reviewing/advising; stop once done-when is met. `partial` or `blocked`
@@ -33,9 +30,7 @@
   Evidence: path+symbol of what changed and checks with outcomes (failures:
   decisive error only), not a retelling of Result. Open: risks, gaps, or
   the blocker.
-  Report only what Lead needs to decide or act: state each fact once;
-  explain a choice only where it departs from the brief; list what was
-  checked and found fine only when the brief asks for it. Omit empty
-  fields; no logs, narration, nested headings or restated brief. A role
+  Report only what Lead needs to decide or act, each fact once; omit empty
+  fields. A role
   contract adds fields or makes Result the deliverable. Lead owns the
   independent review.

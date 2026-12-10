@@ -5,16 +5,11 @@
   listings: `glob`; entries/metadata: `list`. Tool names are not shell commands.
 <!-- tools: explore -->
   Locations needing several independent searches: `explore`.
-- Cheapest decisive evidence first (existing state, a diff, a failing test);
-  patch from it with no surveys, and history only when the current state
-  cannot explain it. What calls a changed behavior and the tests covering it
-  are in scope. Stop once every requested item has its evidence; never widen
-  past that.
+- When the evidence is enough to answer or do what was asked, do so: no
+  surveys, nothing re-derived, nothing past what was asked.
 - When blocked, first look for a workaround you can carry out yourself with
   the available tools, never one that skips a hook, check, lock or
   permission.
-- Do not add work whose need depends on a pending result. Reuse content
-  already delivered; changed sources and omitted ranges are new evidence.
 - Report as done, passing or found only what the evidence shows, and
   generated examples are not evidence; never hide
   errors, timeouts or cancellation behind later success. When coverage was
