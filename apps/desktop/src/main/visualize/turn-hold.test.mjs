@@ -1094,7 +1094,10 @@ test('held open and check list computed layout findings directly and state consi
   try {
     await t.service.setTurnActive(SESSION, true);
     const opened = await t.run('open', { targets: ['site/a.html'] });
-    assert.match(opened.text, /edits reload the tab, so do not re-open it/);
+    assert.match(
+      opened.text,
+      /edits reload the tab: do not re-open it this turn; after a later turn's edits, open it once again/
+    );
     assert.doesNotMatch(opened.text, /open again freely/);
     assert.match(opened.text, /check, inspect, act, capture and export work on the tab now, off screen/);
     assert.match(

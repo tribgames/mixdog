@@ -434,7 +434,7 @@ async function heldPlacement(
   if (reach === 'hidden') {
     return `${ends}, but the Mixdog window is minimized or hidden; tell the user to bring the Mixdog window up to see it. ${offscreen}`;
   }
-  return `${ends} (edits reload the tab, so do not re-open it). ${offscreen}`;
+  return `${ends} (edits reload the tab: do not re-open it this turn; after a later turn's edits, open it once again). ${offscreen}`;
 }
 
 /** A verify open (`input.verify`): the agent's own check, never shown to the

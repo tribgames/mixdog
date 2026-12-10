@@ -29,8 +29,9 @@ the page.
 their own skills and only shown here. A local HTML page is checked with `open`
 then `act`, never through a server you start; `browser` is for web URLs.
 
-- _Show_: an artifact you produced or changed. `open` it once, when it is
-  ready to look at; edits reload the tab.
+- _Show_: an artifact you produced or changed. `open` it once a turn, when it
+  is ready to look at; edits reload the tab, and a closed panel stays closed
+  until the next `open`.
 - _Mockup_: a mockup or preview was asked for, or the look of a UI change is
   still the user's to decide (a settled look is built directly). §2.
 - _Options_: the direction is genuinely open. §3.
@@ -61,7 +62,7 @@ Read `references/craft.md` before the first mockup of a session.
    interaction.
 6. **Report** in chat: path, states shown, what to confirm; stop until approved.
 7. **Iterate in place.** Edit the same file (panel versions each save; never
-   copy). Answer `<visualize_feedback>` with `references/feedback.md`.
+   copy), then `open` it once after the turn's last edit. Answer `<visualize_feedback>` with `references/feedback.md`.
 8. **After approval** mockup values are the spec. `export` beside the page if
    needed, delete staging files, and say so.
 
