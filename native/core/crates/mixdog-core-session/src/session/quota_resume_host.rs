@@ -8,7 +8,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_core_api::call::CallContext;
 use mixdog_core_api::ids::ThreadId;
-use serde_json::Value;
+use mixdog_core_base::quota_resume::is_agent_only_session;
+use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
 use super::SessionDirectory;
@@ -38,6 +39,13 @@ impl SessionResumeHost {
     }
 }
 
+/// `isAgentOnlySession` of a session's header, which may not carry the session's own id.
+pub(super) fn agent_only(header: &Map<String, Value>, session_id: &str) -> bool {
+    let mut header = header.clone();
+    header.entry("id").or_insert_with(|| json!(session_id));
+    is_agent_only_session(&Value::Object(header))
+}
+
 fn caller() -> CallContext {
     CallContext::internal("quota-resume")
 }
@@ -59,6 +67,10 @@ impl ResumeHost for SessionResumeHost {
         let header = self.directory.handle(&ThreadId::from(session_id)).map(|handle| handle.cell.header.load_full());
         let field = |key: &str| header.as_ref().and_then(|header| header.get(key)).and_then(Value::as_str).unwrap_or_default().to_owned();
         SessionRoute { provider: field("provider"), model: field("model") }
+    }
+
+    fn agent_only(&self, session_id: &str) -> bool {
+        self.directory.handle(&ThreadId::from(session_id)).is_some_and(|handle| agent_only(&handle.cell.header.load_full(), session_id))
     }
 
     async fn usable(&self, provider: &str, model: &str) -> Result<bool, UsageError> {

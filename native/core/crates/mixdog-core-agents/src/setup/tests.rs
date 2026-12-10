@@ -1,5 +1,5 @@
 //! `SetupService`: the lead permission receipt does not promise the coding lead, and the quota switch going off through the config
-//! drops pending resumes.
+//! drops automatic resumes.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -204,7 +204,7 @@ async fn settings_call_on(service: &SetupService, thread: &str, args: &Value) ->
         Err(error) => Err(message(&error)),
     }
 }
-/// `config/value/write` of `quotaAutoResume: false` (or any writer) drops the pending resumes through the config follow, as
+/// `config/value/write` of `quotaAutoResume: false` (or any writer) drops the automatic resumes through the config follow, as
 /// Node's setter does; turning it on again drops nothing.
 #[tokio::test]
 async fn the_quota_switch_going_off_through_the_config_drops_pending_resumes() {

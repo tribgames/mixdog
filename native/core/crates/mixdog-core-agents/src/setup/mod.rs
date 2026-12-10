@@ -226,7 +226,7 @@ fn applies_to(action: &str) -> &'static str {
         "set_recap_enabled" => "background Memory cycles; no restart required",
         "set_auto_update" => "subsequent automatic update checks",
         "set_ai_session_titles" => "titles generated from now on; existing titles are unchanged",
-        "set_quota_auto_resume" => "subsequent usage-limit stops; turning it off cancels pending resumes",
+        "set_quota_auto_resume" => "subsequent usage-limit stops; turning it off cancels automatic resumes, not ones the user reserved",
         "set_model_preferences" => "the /model picker and model management lists",
         "set_heartbeat_enabled" => "Mixy's next heartbeat check; no restart required",
         "set_heartbeat_interval" => "Mixy's heartbeat from the next tick: the next check is due the new interval after the last one; no restart required",

@@ -7274,6 +7274,32 @@ async fn a_cancel_inside_the_quota_settling_window_keeps_the_suspension_unrecord
     assert!(rig.quota.entry(id).is_none());
 }
 
+/// A delegated agent that stops on a usage limit queues no resume of its own: its Lead hears of the stop and decides the
+/// retry, so the reset cannot run the work again beside the Lead's resend or respawn.
+#[tokio::test(start_paused = true)]
+async fn an_agents_quota_stop_queues_no_resume_of_its_own() {
+    use std::sync::atomic::Ordering;
+
+    let rig = Rig::new();
+    let release: Arc<tokio::sync::Notify> = Arc::default();
+    let settled: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.goals = Arc::new(HeldSettle { goals: rig.goals.clone(), release: release.clone(), settled: settled.clone() });
+    let directory = SessionDirectory::new(Arc::new(deps));
+    rig.set_script(quota_failure());
+    let handle = start_routed_thread(&directory).await;
+    let params = json!({ "threadId": handle.id, "set": { "visibility": "agent-only" }, "unset": [] });
+    handle.request(CoreRequest { method: Method("thread/header/patch"), params, op: None, ctx: CallContext::internal("test") }).await.expect("agent-only");
+    release.notify_one();
+    turn(&handle, "build the parser", "op-failed").await;
+    // The settlement queues on the session's quota lane ahead of its close, which lifts `retry_blocked` once the Goal settled.
+    eventually_on!(&[&handle.cell.stepped, &rig.quota_changed], || {
+        (settled.load(Ordering::SeqCst) == 1 && !handle.cell.retry_blocked.load(Ordering::SeqCst)).then_some(())
+    })
+    .await;
+    assert!(rig.quota.entry(handle.id.as_str()).is_none(), "the agent's stop is its Lead's to retry");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_scheduler_fire_replays_the_failed_turn_once() {
     use super::quota_resume_host::SessionResumeHost;

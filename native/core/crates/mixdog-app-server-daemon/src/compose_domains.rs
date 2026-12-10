@@ -197,7 +197,7 @@ pub struct DomainSeams {
     /// The live route, provider registry and session facts of the workflow, orchestration-mode,
     /// web-search-route, model-preference and onboarding methods: WP-SESSION, WP-AI-SVC.
     pub workflow_host: Arc<dyn WorkflowHost>,
-    /// The pending quota resumes (quota-resume.json): the setup action set_quota_auto_resume drops them when it turns the switch off.
+    /// The pending quota resumes (quota-resume.json): the setup action set_quota_auto_resume drops the automatic ones when it turns the switch off.
     pub quota_resume: Arc<mixdog_core_base::quota_resume::QuotaResumeStore>,
     /// Whether the desktop's browser, computer and terminal bridges are up (the MIXDOG_FEATURE_* overrides first, then the bridge
     /// discovery files) for a tool the core registered: the same fact the skill gate reads. The `features` status prints it.

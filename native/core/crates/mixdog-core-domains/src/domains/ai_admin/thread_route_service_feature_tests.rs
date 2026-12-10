@@ -136,7 +136,7 @@ async fn schedule_queues_the_latest_quota_failure_under_the_sessions_route() {
         entry.to_value(),
         json!({
             "sessionId": "t", "turnKey": "turn:abc", "provider": "openai", "model": "gpt-5", "resetAt": 1_750_000_000_000u64,
-            "attempts": 0, "generation": 1, "routeProvider": "anthropic", "routeModel": "claude-x",
+            "attempts": 0, "generation": 1, "routeProvider": "anthropic", "routeModel": "claude-x", "manual": true,
         })
     );
     // A duplicate op does not queue again under a new generation.

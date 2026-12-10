@@ -133,6 +133,9 @@ impl ResumeHost for GateHost {
     async fn route(&self, _session_id: &str) -> SessionRoute {
         SessionRoute { provider: "openai-oauth".to_owned(), model: "gpt-x".to_owned() }
     }
+    fn agent_only(&self, _session_id: &str) -> bool {
+        false
+    }
     async fn usable(&self, _provider: &str, _model: &str) -> Result<bool, UsageError> {
         Ok(true)
     }
@@ -180,6 +183,10 @@ impl ResumeHost for Host {
         *read += 1;
         let route = &routes[(*read).min(routes.len()) - 1];
         SessionRoute { provider: route["provider"].as_str().unwrap().to_owned(), model: route["model"].as_str().unwrap().to_owned() }
+    }
+
+    fn agent_only(&self, session_id: &str) -> bool {
+        self.spec["agentOnly"].as_array().is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(session_id)))
     }
 
     async fn usable(&self, provider: &str, model: &str) -> Result<bool, UsageError> {
@@ -291,6 +298,9 @@ impl ResumeHost for HungFireHost {
     async fn route(&self, _session_id: &str) -> SessionRoute {
         SessionRoute { provider: "openai-oauth".to_owned(), model: "gpt-x".to_owned() }
     }
+    fn agent_only(&self, _session_id: &str) -> bool {
+        false
+    }
     async fn usable(&self, _provider: &str, _model: &str) -> Result<bool, UsageError> {
         Ok(true)
     }
@@ -336,6 +346,9 @@ impl ResumeHost for OnceHost {
     }
     async fn route(&self, _session_id: &str) -> SessionRoute {
         SessionRoute { provider: "openai-oauth".to_owned(), model: "gpt-x".to_owned() }
+    }
+    fn agent_only(&self, _session_id: &str) -> bool {
+        false
     }
     async fn usable(&self, _provider: &str, _model: &str) -> Result<bool, UsageError> {
         Ok(true)
@@ -568,11 +581,11 @@ const CASES: &[Case] = &[
         steps: &[Step { advance: 0.0, log: &[FIRED], queue: &[], armed: None }],
     },
     Case {
-        name: "turning the setting off cancels every pending resume",
+        name: "turning the setting off cancels every automatic resume",
         spec: r#"{"autoResume":false}"#,
         entries: &[("s1", 0.0), ("s2", 100.0)],
         armed: Some(0),
-        steps: &[Step { advance: 0.0, log: &["quota resume off: pending resumes cancelled"], queue: &[], armed: None }],
+        steps: &[Step { advance: 0.0, log: &["quota resume off: automatic resumes cancelled"], queue: &[], armed: None }],
     },
     Case {
         name: "two entries due in one pass fire in order under their generations",
@@ -582,6 +595,53 @@ const CASES: &[Case] = &[
         steps: &[Step { advance: 0.0, log: &[FIRED, "quota resume session=s2 outcome=fired"], queue: &[], armed: None }],
     },
 ];
+
+/// The setting governs the automatic resume only: with it off, the resume the user reserved on the quota card still fires
+/// at the reset, and the one the stop queued by itself does not.
+#[tokio::test]
+async fn a_resume_the_user_reserved_fires_with_the_setting_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(dir.path()).await;
+    schedule(&store, "auto", NOW).await;
+    store
+        .schedule(&json!({ "sessionId": "reserved", "turnKey": "turn:reserved", "provider": "openai-oauth", "model": "gpt-x", "resetAt": NOW, "manual": true }))
+        .await
+        .unwrap();
+    let host = Arc::new(Host { spec: json!({}), calls: Mutex::default() });
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = log.clone();
+    let scheduler = QuotaResumeScheduler::new(
+        store.clone(),
+        host.clone(),
+        Arc::new(ManualClock::new(NOW)),
+        Arc::new(|| false),
+        Arc::new(move |line: &str| sink.lock().unwrap().push(line.to_owned())),
+    );
+    assert_eq!(scheduler.tick().await, None, "nothing is left to wait for");
+    assert_eq!(host.calls.lock().unwrap().fire, [json!({ "sessionId": "reserved", "generation": 2 })]);
+    assert_eq!(*log.lock().unwrap(), ["quota resume off: automatic resumes cancelled", "quota resume session=reserved outcome=fired"]);
+    assert!(store.list().is_empty());
+}
+
+/// An agent's resume queued by its own quota stop (one persisted before agents stopped queueing them) is dropped, not
+/// fired: its Lead decides the retry. One the user reserved for the agent still fires.
+#[tokio::test]
+async fn an_agents_own_resume_is_dropped_when_due_and_a_reserved_one_fires() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(dir.path()).await;
+    schedule(&store, "child", NOW).await;
+    store
+        .schedule(&json!({ "sessionId": "reserved-child", "turnKey": "turn:reserved-child", "provider": "openai-oauth", "model": "gpt-x", "resetAt": NOW, "manual": true }))
+        .await
+        .unwrap();
+    let host = Arc::new(Host { spec: json!({ "agentOnly": ["child", "reserved-child"] }), calls: Mutex::default() });
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let scheduler = scheduler_over(&store, host.clone(), &Arc::new(ManualClock::new(NOW)), &log);
+    assert_eq!(scheduler.tick().await, None, "nothing is left to wait for");
+    assert_eq!(host.calls.lock().unwrap().fire, [json!({ "sessionId": "reserved-child", "generation": 2 })]);
+    assert_eq!(*log.lock().unwrap(), ["quota resume session=child outcome=agent-only", "quota resume session=reserved-child outcome=fired"]);
+    assert!(store.list().is_empty());
+}
 
 #[tokio::test]
 async fn the_clock_arms_one_timer_and_each_tick_settles_entries_by_the_rules() {

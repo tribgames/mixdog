@@ -66,7 +66,7 @@ async fn turning_quota_auto_resume_off_drops_the_pending_resumes_and_on_keeps_th
     assert_eq!(store.list().len(), 1);
     let on = settings_call(&service, &json!({ "action": "set_quota_auto_resume", "enabled": true })).await.unwrap();
     assert_eq!(on["quotaAutoResume"], true);
-    assert_eq!(on["appliesTo"], "subsequent usage-limit stops; turning it off cancels pending resumes");
+    assert_eq!(on["appliesTo"], "subsequent usage-limit stops; turning it off cancels automatic resumes, not ones the user reserved");
     assert_eq!(store.list().len(), 1, "turning it on drops nothing");
     assert!(config.quota_auto_resume_enabled());
 

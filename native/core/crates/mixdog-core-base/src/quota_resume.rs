@@ -11,7 +11,8 @@
 //! Entry: `sessionId`, `turnKey`, `provider`, `model`, `resetAt` (when the scheduler next takes a
 //! usage reading), `attempts`, `generation`, and the session's own route when the resume was
 //! queued (`routeProvider`, `routeModel`): a fire on any other route is not the resume of this
-//! failure. The global auto-resume setting is the config's (`quotaResume.autoResume`).
+//! failure. `manual` marks a resume the user reserved: the global auto-resume setting (the config's
+//! `quotaResume.autoResume`) governs only the ones a quota stop queued by itself.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -50,15 +51,20 @@ pub struct Entry {
     pub generation: u64,
     pub route_provider: String,
     pub route_model: String,
+    pub manual: bool,
 }
 
 impl Entry {
     pub fn to_value(&self) -> Value {
-        json!({
+        let mut value = json!({
             "sessionId": self.session_id, "turnKey": self.turn_key, "provider": self.provider,
             "model": self.model, "resetAt": self.reset_at, "attempts": self.attempts,
             "generation": self.generation, "routeProvider": self.route_provider, "routeModel": self.route_model,
-        })
+        });
+        if self.manual {
+            value["manual"] = Value::Bool(true);
+        }
+        value
     }
 
     /// The session snapshot's `quotaResume` value (`publicQuotaResume`).
@@ -117,6 +123,7 @@ fn normalize_entry(value: &Value) -> Option<Entry> {
         generation: u64::try_from(safe_integer(get("generation")).filter(|g| *g >= 1)?).ok()?,
         route_provider: string_or_empty(get("routeProvider")),
         route_model: string_or_empty(get("routeModel")),
+        manual: get("manual") == Some(&Value::Bool(true)),
     };
     (!entry.session_id.is_empty() && !entry.turn_key.is_empty() && !entry.provider.is_empty()).then_some(entry)
 }
@@ -375,7 +382,9 @@ impl QuotaResumeStore {
 
     /// `scheduleQuotaResumeEntry`: queues (or replaces) the session's resume under a fresh
     /// generation. `request`: `sessionId`, `turnKey`, `provider`, `model`, `resetAt`,
-    /// `routeProvider`, `routeModel`.
+    /// `routeProvider`, `routeModel`, and `manual: true` for a resume the user reserved. An
+    /// automatic request for the failed turn a reservation was made for leaves it in place and
+    /// answers it; one for a newer failed turn replaces it.
     pub async fn schedule(&self, request: &Value) -> Result<Entry, QuotaError> {
         let mut request = request.clone();
         self.change(move |current| {
@@ -384,6 +393,11 @@ impl QuotaResumeStore {
                 map.insert("generation".into(), json!(current.generation + 1));
             }
             let entry = normalize_entry(&request).ok_or_else(|| QuotaError::Type("quota resume needs a session, turn, provider and reset time".into()))?;
+            if let Some(reserved) =
+                current.entries.iter().find(|e| e.session_id == entry.session_id && e.turn_key == entry.turn_key && e.manual && !entry.manual)
+            {
+                return Ok(Staged::unchanged(reserved.clone()));
+            }
             let mut next = current.clone();
             next.generation = entry.generation as i64;
             set_entry(&mut next.entries, entry.clone());
@@ -437,15 +451,16 @@ impl QuotaResumeStore {
         .await
     }
 
-    /// `cancelAllQuotaResumeEntries`: how many entries were dropped.
-    pub async fn cancel_all(&self) -> Result<usize, QuotaError> {
+    /// The auto-resume switch turned off: drops every entry a quota stop queued by itself, keeping the
+    /// ones the user reserved. How many entries were dropped.
+    pub async fn cancel_automatic(&self) -> Result<usize, QuotaError> {
         self.change(|current| {
-            let count = current.entries.len();
+            let mut next = current.clone();
+            next.entries.retain(|entry| entry.manual);
+            let count = current.entries.len() - next.entries.len();
             if count == 0 {
                 return Ok(Staged::unchanged(0));
             }
-            let mut next = current.clone();
-            next.entries.clear();
             Ok(Staged::changed(next, count, None))
         })
         .await

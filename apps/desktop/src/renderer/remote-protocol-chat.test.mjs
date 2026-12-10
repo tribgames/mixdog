@@ -121,6 +121,24 @@ test('base API / submitNewTask: a retry of an already accepted task (a reply wit
   assert.equal(reply.snapshot?.sessionId, 'sess_new');
 });
 
+test("the quota card's actions on the phone address the thread they were made on, as the desktop's do", async () => {
+  const route = { provider: 'p', model: 'm' };
+  const { api, sent } = adapterFor({
+    'thread/quotaResume/schedule': true,
+    'thread/quotaResume/cancel': true,
+    // The core answers the switch it made, not `true`; the call still succeeded.
+    'thread/continueInModel': { modelSwitch: { provider: 'p', model: 'm' } },
+  });
+  assert.equal(await api.scheduleQuotaResume(SESSION), true);
+  assert.equal(await api.cancelQuotaResume(SESSION), true);
+  assert.equal(await api.continueSessionInModel(SESSION, route), true);
+  assert.deepEqual(sent, [
+    { method: 'thread/quotaResume/schedule', params: { threadId: SESSION } },
+    { method: 'thread/quotaResume/cancel', params: { threadId: SESSION } },
+    { method: 'thread/continueInModel', params: { threadId: SESSION, route } },
+  ]);
+});
+
 test('prefetchSession of a thread the phone does not follow resumes it with the requested window of the last 40 items', async () => {
   const { api, sent } = adapterFor({});
   assert.equal(await api.prefetchSession(SESSION, 40, 'trace1'), true);

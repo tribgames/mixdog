@@ -66,6 +66,39 @@ async fn scheduling_a_session_again_replaces_its_entry_in_place_under_a_fresh_ge
     assert_eq!(order, [("s1".to_owned(), "turn:c".to_owned()), ("s2".to_owned(), "turn:b".to_owned())]);
 }
 
+/// A quota stop's own resume landing after the user reserved one (the card's reservation arrived while the stop was still
+/// settling) must not replace it: the reservation would lose its mark and be dropped when automatic resume is turned off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automatic_schedule_leaves_the_users_reservation_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).await;
+    let mut reserved = request("s1", "turn:a", 1);
+    reserved["manual"] = json!(true);
+    let reserved = store.schedule(&reserved).await.unwrap();
+    let (heard, _subscription) = heard_by(&store);
+    assert_eq!(store.schedule(&request("s1", "turn:a", 2)).await.unwrap(), reserved, "the reservation answers the automatic request");
+    assert_eq!(store.list(), vec![reserved.clone()]);
+    assert!(heard.lock().unwrap().is_empty(), "nothing changed, nothing announced");
+    assert_eq!(store.cancel_automatic().await.unwrap(), 0, "turning the setting off keeps it");
+    let mut again = request("s1", "turn:b", 3);
+    again["manual"] = json!(true);
+    assert_eq!(store.schedule(&again).await.unwrap().turn_key, "turn:b", "a new reservation replaces the old one");
+}
+
+/// A reservation made for failed turn A (landing after a prompt started turn B) must not keep B's own resume out when B
+/// hits the limit: A is stale at the reset, so neither would resume.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_newer_failed_turns_automatic_resume_replaces_a_reservation_for_an_older_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).await;
+    let mut reserved = request("s1", "turn:a", 1);
+    reserved["manual"] = json!(true);
+    store.schedule(&reserved).await.unwrap();
+    let newer = store.schedule(&request("s1", "turn:b", 2)).await.unwrap();
+    assert_eq!((newer.turn_key.as_str(), newer.manual), ("turn:b", false));
+    assert_eq!(store.list(), vec![newer]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_without_a_session_turn_provider_or_reset_time_is_refused_and_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -123,18 +156,24 @@ async fn a_deferral_moves_the_exact_entry_to_a_later_reading_keeping_its_generat
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cancelling_all_drops_every_entry_counts_them_and_tells_everyone_once() {
+async fn cancelling_the_automatic_resumes_keeps_the_reserved_ones_counts_the_rest_and_tells_everyone_once() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path()).await;
-    assert_eq!(store.cancel_all().await.unwrap(), 0);
+    assert_eq!(store.cancel_automatic().await.unwrap(), 0);
     store.schedule(&request("s1", "turn:a", 1)).await.unwrap();
-    store.schedule(&request("s2", "turn:b", 2)).await.unwrap();
+    let mut reserved = request("s2", "turn:b", 2);
+    reserved["manual"] = json!(true);
+    store.schedule(&reserved).await.unwrap();
+    store.schedule(&request("s3", "turn:c", 3)).await.unwrap();
     let (heard, _subscription) = heard_by(&store);
-    assert_eq!(store.cancel_all().await.unwrap(), 2);
-    assert!(store.list().is_empty());
+    assert_eq!(store.cancel_automatic().await.unwrap(), 2);
+    assert_eq!(store.list().iter().map(|e| e.session_id.as_str()).collect::<Vec<_>>(), ["s2"]);
     assert_eq!(*heard.lock().unwrap(), [None], "one notice that every entry changed");
-    assert_eq!(store.cancel_all().await.unwrap(), 0);
+    assert_eq!(store.cancel_automatic().await.unwrap(), 0);
     assert_eq!(heard.lock().unwrap().len(), 1, "nothing to drop, nothing announced");
+    let deferred = store.defer("s2", Some(store.entry("s2").unwrap().generation), &json!({ "resetAt": 9 })).await.unwrap().unwrap();
+    assert!(deferred.manual, "a deferral keeps the reservation");
+    assert_eq!(open(dir.path()).await.list(), vec![deferred], "a restart reads the reservation back");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

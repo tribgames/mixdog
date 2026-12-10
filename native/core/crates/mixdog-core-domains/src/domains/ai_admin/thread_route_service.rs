@@ -53,6 +53,7 @@ impl ThreadRouteService {
         let request = json!({
             "sessionId": params.thread_id.as_str(), "turnKey": failure.turn_key, "provider": failure.provider,
             "model": failure.model, "resetAt": reset_at, "routeProvider": facts.route_provider, "routeModel": facts.route_model,
+            "manual": true,
         });
         self.quota.schedule(&request).await.map_err(|error| failed(DOMAIN, error.to_string()))?;
         Ok(Value::Bool(true))

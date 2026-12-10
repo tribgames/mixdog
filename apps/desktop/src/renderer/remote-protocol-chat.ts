@@ -241,10 +241,14 @@ export function createChatApi(client: ChatClient, shared: ChatShared) {
     abandonUndo: async (sessionId: string, opId: string): Promise<DesktopUndoResult> =>
       (await send({ method: 'thread/undo/abandon', params: { threadId: sessionId, opId } })) as DesktopUndoResult,
     renameSession: (sessionId: string, title: string): Promise<void> => lane.renameSession(sessionId, title),
-    continueSessionInModel: (sessionId: string, route: DesktopModelSelection): Promise<boolean> =>
-      addressed('continueSessionInModel', [route], sessionId),
-    scheduleQuotaResume: (sessionId: string): Promise<boolean> => addressed('scheduleQuotaResume', [], sessionId),
-    cancelQuotaResume: (sessionId: string): Promise<boolean> => addressed('cancelQuotaResume', [], sessionId),
+    // The core answers the switch it made (`{ modelSwitch }`) and refuses with an error, as the desktop's call resolves or throws.
+    continueSessionInModel: async (sessionId: string, route: DesktopModelSelection): Promise<boolean> => {
+      await lane.invokeValue('continueSessionInModel', [sessionId, route], sessionId);
+      return true;
+    },
+    scheduleQuotaResume: (sessionId: string): Promise<boolean> =>
+      addressed('scheduleQuotaResume', [sessionId], sessionId),
+    cancelQuotaResume: (sessionId: string): Promise<boolean> => addressed('cancelQuotaResume', [sessionId], sessionId),
     stopShellJob: (sessionId: string, taskId: string) => lane.stopShellJob(sessionId, taskId),
     releaseShellJob: (sessionId: string, taskId: string) => lane.releaseShellJob(sessionId, taskId),
     readShellJobOutput: (sessionId: string, taskId: string, offset?: number, waitMs?: number) =>

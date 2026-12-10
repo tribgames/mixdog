@@ -683,11 +683,7 @@ impl SessionActor {
             return;
         }
         // An Agent's turn ended by its user is the live parent signal for the agent jobs it started (`abortSession`).
-        let mut header = (**self.cell.header.load()).clone();
-        if !header.contains_key("id") {
-            header.insert("id".into(), json!(self.id));
-        }
-        if mixdog_core_base::quota_resume::is_agent_only_session(&Value::Object(header)) {
+        if self.agent_only() {
             self.deps.agent_signals.agent_turn_aborted(self.id.as_str());
         }
     }

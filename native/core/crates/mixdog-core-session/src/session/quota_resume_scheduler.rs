@@ -113,6 +113,8 @@ pub trait ResumeHost: Send + Sync {
     async fn materialize(&self, session_id: &str) -> Result<(), String>;
     /// `snapshot.provider || snapshot.sessionProvider || runtime.session.provider`, and the model.
     async fn route(&self, session_id: &str) -> SessionRoute;
+    /// `isAgentOnlySession` of the loaded session.
+    fn agent_only(&self, session_id: &str) -> bool;
     async fn usable(&self, provider: &str, model: &str) -> Result<bool, UsageError>;
     /// The session's own lane runs the retry; an error is the rejection the lane raised.
     async fn fire(&self, session_id: &str, generation: u64) -> Result<FireOutcome, String>;
@@ -122,6 +124,7 @@ enum Outcome {
     Closed,
     Unavailable,
     Cancelled,
+    AgentOnly,
     RouteChanged,
     ExhaustedRetry,
     Exhausted,
@@ -134,6 +137,7 @@ impl Outcome {
             Self::Closed => "closed",
             Self::Unavailable => "unavailable",
             Self::Cancelled => "cancelled",
+            Self::AgentOnly => "agent-only",
             Self::RouteChanged => "route-changed",
             Self::ExhaustedRetry => "exhausted-retry",
             Self::Exhausted => "exhausted",
@@ -252,6 +256,12 @@ impl Pass {
         if !self.is_current(entry) {
             return Ok(Outcome::Cancelled);
         }
+        if !entry.manual && self.host.agent_only(id) {
+            // A delegated agent's stop is its Lead's to retry; an entry queued before that rule
+            // held must not replay work the Lead may have sent elsewhere.
+            self.store.cancel(id, Some(generation)).await.map_err(message)?;
+            return Ok(Outcome::AgentOnly);
+        }
         let route = bounded!(self, "route", self.host.route(id));
         let pick = |own: String, entry: &str| if own.is_empty() { entry.to_owned() } else { own };
         let (provider, model) = (pick(route.provider, &entry.provider), pick(route.model, &entry.model));
@@ -338,13 +348,9 @@ impl Pass {
 
     async fn run_due(&self) -> Result<(), String> {
         // The setting turned off anywhere (another process, a hand edit), not only through
-        // `setQuotaAutoResumeEnabled` here: nothing pending resumes.
-        if !(self.auto_resume)() {
-            if !self.store.list().is_empty() {
-                self.store.cancel_all().await.map_err(message)?;
-                (self.log)("quota resume off: pending resumes cancelled");
-            }
-            return Ok(());
+        // `setQuotaAutoResumeEnabled` here: no automatic resume runs; one the user reserved does.
+        if !(self.auto_resume)() && self.store.cancel_automatic().await.map_err(message)? > 0 {
+            (self.log)("quota resume off: automatic resumes cancelled");
         }
         for entry in self.store.list() {
             if self.closed() {

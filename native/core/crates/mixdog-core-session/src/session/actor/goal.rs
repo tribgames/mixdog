@@ -375,7 +375,10 @@ impl SessionActor {
         self.quota.before = Some(self.projected.sections.goal.as_ref().and_then(|goal| goal.as_object().cloned()));
         self.quota.settling += 1;
         let check = self.resume_check();
-        let (settlement, auto_resume) = (self.quota.settlement.clone(), (self.deps.quota.auto_resume)());
+        // A delegated agent's stop is reported to its Lead, which decides the retry: a resume of the agent's own would
+        // redo the work the Lead sent elsewhere.
+        let auto_resume = (self.deps.quota.auto_resume)() && !self.agent_only();
+        let settlement = self.quota.settlement.clone();
         let (jobs, turn) = (self.jobs_tx.clone(), turn.clone());
         self.quota.call(async move {
             let context = check.resume_context(auto_resume).await;
@@ -384,6 +387,11 @@ impl SessionActor {
                 let _ = jobs.send(JobDone::QuotaUnresumable(turn));
             }
         });
+    }
+
+    /// `isAgentOnlySession` of this session's header with its id.
+    pub(super) fn agent_only(&self) -> bool {
+        super::super::quota_resume_host::agent_only(&self.cell.header.load(), self.id.as_str())
     }
 
     /// `finishQuotaSettlement` once the Goal settled: the Goal the failure suspended is
