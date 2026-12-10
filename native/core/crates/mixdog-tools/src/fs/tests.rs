@@ -805,6 +805,9 @@ fn flat_png(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
 #[path = "read_delivery_tests.rs"]
 mod read_delivery_tests;
 
+#[path = "line_edit_tests.rs"]
+mod line_edit_tests;
+
 /// One entry of a summary: its path, its rows by line number, and the number of complete lines its output-cap footer says
 /// it delivered (`[lines a-B of N; output capped …]` or `…; B of N lines shown …`), which is how a recording shows that a
 /// row past `B` was cut at the byte cap.

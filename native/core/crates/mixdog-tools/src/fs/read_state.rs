@@ -1008,6 +1008,7 @@ impl Drop for Shared {
 }
 pub struct ReadState {
     shared: Arc<Shared>,
+    views: super::view::ViewStore,
 }
 impl Default for ReadState {
     fn default() -> Self {
@@ -1273,7 +1274,18 @@ impl ReadState {
                 marks,
                 cache_expiry_wake: Arc::new(tokio::sync::Notify::new()),
             }),
+            views: super::view::ViewStore::default(),
         }
+    }
+
+    /// The sessions' line views, which `read` issues and `edit` takes line numbers from.
+    pub(crate) fn views(&self) -> &super::view::ViewStore {
+        &self.views
+    }
+
+    /// The line-edit setting: on, `read` and `edit` results name their view and `edit` takes line ranges of one.
+    pub fn set_line_edits(&self, on: bool) {
+        self.views.set_enabled(on);
     }
 
     /// The changes' numbers: a barrier takes `accepted()` when it arrives, calls [`Self::flush_pending`], and waits for
@@ -1381,6 +1393,7 @@ impl ReadState {
     /// `releaseReadSnapshotScope(scope, { deletePersisted: true })`: a deleted session forgets its
     /// snapshots, in memory and in the store (the `read_cache` purge hook).
     pub fn forget_session(&self, scope: &str) {
+        self.views.forget_scope(scope);
         self.forget_snapshots(scope);
         self.notify_released(scope);
     }
@@ -1423,6 +1436,7 @@ impl ReadState {
     /// its snapshots leave memory and their last content is written, so a resumed session reads
     /// them back. (`forget_session` is the deleted session's: the stored copy goes too.)
     pub fn release_session(&self, scope: &str) {
+        self.views.forget_scope(scope);
         {
             let mut inner = self.shared.lock();
             match inner.scopes.iter().position(|s| s.key == scope) {

@@ -92,6 +92,7 @@ pub(crate) fn registry() -> Vec<Key> {
         key("desktop.unclassifiedWorkspaceRoot", Kind::String, None),
         flag("agent.autoClear.enabled", true),
         flag("agent.compaction.auto", true),
+        flag("agent.lineEdit.enabled", true),
         key("agents.greeted", Kind::Any, None),
         key("quotaAutoResume", Kind::Any, None),
         key("remote.enabled", Kind::Bool, None),
@@ -174,6 +175,7 @@ pub(crate) fn markdown_view(value: &Value) -> &'static str {
 pub(crate) const SETTING_UPDATE_PATHS: &[&str] = &[
     "agent.autoClear.enabled",
     "agent.compaction.auto",
+    "agent.lineEdit.enabled",
     "desktop.keepAwake",
     "desktop.runInBackground",
     "desktop.usagePinned",

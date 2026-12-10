@@ -3,6 +3,7 @@
 mod advisory;
 pub(crate) mod common;
 mod edit;
+mod edit_lines;
 mod edit_plan;
 mod grep_context;
 mod hints;
@@ -35,6 +36,7 @@ mod search_bounds_tests;
 mod search_paging_tests;
 #[cfg(test)]
 mod tests;
+mod view;
 
 pub use edit::EditTool;
 pub use edit::WriteTool;
@@ -50,6 +52,7 @@ pub use read_state::Persistence;
 pub use read_state::ReadState;
 pub use read_state::SnapshotMeta;
 pub use read_state::SnapshotPersist;
+pub use view::is_view_header;
 
 /// `err.message` of a failed atomic write of `target` (the step that failed, as Node words it).
 pub fn write_failure_message(error: &mixdog_core_api::domain::fs::FsError, target: &std::path::Path) -> String {

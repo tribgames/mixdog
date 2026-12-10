@@ -116,6 +116,12 @@ test('read cards and summaries show the same rows and count for tab-prefixed and
   }
 });
 
+test('the line naming a read view is not shown as file text', () => {
+  assert.equal(readRowsForDisplay('[src/a.rs#0A1B2C3D]\n3\tx\n4\ty'), '3→x\n4→y');
+  assert.equal(readRowsForDisplay('a.js [ok]\n[a.js#FF00FF00]\n1\tx'), 'a.js [ok]\n1→x');
+  assert.equal(readRowsForDisplay('[app/[id]/page.tsx#0A1B2C3D]\n3\tx'), '3→x');
+});
+
 test('text without numbered rows or markers is returned unchanged', () => {
   for (const text of ['[file unchanged: a.js]', 'Error: not found', '', '[lines 1-5]']) {
     assert.equal(readRowsForModel(text), text);

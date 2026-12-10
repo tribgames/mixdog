@@ -439,6 +439,16 @@ function presentationSubject(
   );
 }
 
+/** The new text of an `edit` by lines (`edits: [{lines|before|after, text}]`), which names lines instead of old text. */
+function lineEditText(args: Record<string, unknown>): string {
+  if (!Array.isArray(args.edits)) return '';
+  return args.edits
+    .map((edit) => (edit && typeof edit === 'object' ? (edit as Record<string, unknown>).text : undefined))
+    .filter((text): text is string => typeof text === 'string' && text.trim() !== '')
+    .join('\n')
+    .trim();
+}
+
 /** The texts an edit or write shows when the call carries no diff. A written
  *  file that already has a diff shows the diff alone: the preview would
  *  repeat every line of it. */
@@ -453,7 +463,9 @@ function presentationEditTexts(
   const beforeText =
     !diffPatch && normalizedName === 'edit' ? toolActivityFirstText(args, 'old_string', 'oldString', 'old_str') : '';
   const afterText =
-    !diffPatch && normalizedName === 'edit' ? toolActivityFirstText(args, 'new_string', 'newString', 'new_str') : '';
+    !diffPatch && normalizedName === 'edit'
+      ? toolActivityFirstText(args, 'new_string', 'newString', 'new_str') || lineEditText(args)
+      : '';
   const replacementLanguage = beforeText || afterText ? toolActivityCodeLanguage(targetPath) : '';
   return { previewText, beforeText, afterText, replacementLanguage };
 }

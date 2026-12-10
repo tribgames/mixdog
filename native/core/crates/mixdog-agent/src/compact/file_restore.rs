@@ -564,9 +564,13 @@ fn numbered_row(line: &str) -> Option<u64> {
     number.parse().ok()
 }
 
-/// The delivered lines of a single-file read: its leading `<n>\t<text>` rows, or in a result stored before numbered rows
-/// the `[lines start-end]` header on line 1.
+/// The delivered lines of a single-file read: its leading `<n>\t<text>` rows (under the `[path#TAG]` line that names the
+/// view), or in a result stored before numbered rows the `[lines start-end]` header on line 1.
 fn parse_delivered_lines_header(text: &str) -> Option<LineWindow> {
+    let text = match text.split_once('\n') {
+        Some((first, rest)) if mixdog_tools::fs::is_view_header(first) => rest,
+        _ => text,
+    };
     let (start, end) = match text.lines().next()?.trim().strip_prefix("[lines ") {
         Some(rest) => {
             let (a, b) = rest.split([']', ' ', ';']).next()?.split_once('-')?;
@@ -1500,4 +1504,13 @@ fn parse_grep_header_path(line: &str) -> Option<String> {
         return None;
     }
     normalize_path(path_part)
+}
+
+#[cfg(test)]
+mod view_header_tests {
+    #[test]
+    fn rows_under_the_view_line_of_a_bracketed_path_still_name_the_window() {
+        let window = super::parse_delivered_lines_header("[app/[id]/page.tsx#0A1B2C3D]\n7\tx\n8\ty").expect("window");
+        assert_eq!((window.offset, window.limit), (Some(7), Some(2)));
+    }
 }

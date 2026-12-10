@@ -1580,4 +1580,19 @@ mod early_tests {
         step.clear_prejudge(0);
         assert!(step.prejudge[0].lock().unwrap().is_none(), "clear_prejudge invalidates cached slot");
     }
+
+    #[test]
+    fn edits_by_lines_of_one_view_form_no_occurrence_group() {
+        let call = |id: &str, arguments: serde_json::Value| ToolCall { id: id.into(), name: "edit".into(), arguments, native_type: None };
+        let by_lines =
+            |id: &str, text: &str| call(id, serde_json::json!({ "file_path": "a.txt", "view": "ab12", "edits": [{ "lines": [3, 3], "text": text }] }));
+        let calls = [by_lines("l1", "x"), by_lines("l2", "y")];
+        assert!(edit_groups(&calls).is_empty());
+        assert!(calls.iter().all(|c| edit_key(c).is_none()));
+        let by_text = |id: &str, new: &str| call(id, serde_json::json!({ "file_path": "a.txt", "old_string": "o", "new_string": new }));
+        let mixed = [by_lines("l1", "x"), by_text("t1", "p"), by_text("t2", "q")];
+        let groups = edit_groups(&mixed);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[&edit_key(&mixed[1]).unwrap()].lock().unwrap().total, 2, "the range edit is no member");
+    }
 }

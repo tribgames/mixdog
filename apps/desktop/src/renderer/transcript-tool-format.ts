@@ -688,6 +688,7 @@ export const TOOL_ACTIVITY_BULK_ARGS = new Set([
   'new_str',
   'content',
   'patch',
+  'edits',
 ]);
 
 const TOOL_ACTIVITY_SECRET_ARG = /(?:password|secret|token|api[_-]?key|authorization|cookie)/i;

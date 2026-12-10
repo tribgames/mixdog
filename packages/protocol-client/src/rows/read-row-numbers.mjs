@@ -11,6 +11,13 @@ export const READ_LINE_NO_SEP = '→';
 const ROW_RE = /^(\d+)→/;
 const TAB_ROW_RE = /^(\d+)\t/;
 const RUN_MARKER_RE = /^\[lines (\d+)-(\d+)\]$/;
+// The `[path#TAG]` line naming the view the rows below it show, for `edit` by lines; not file text.
+const VIEW_HEADER_RE = /^\[[^\n]+#[0-9A-F]{8}\]$/;
+
+/** Whether `line` is the line naming a read's view (`[path#TAG]`). */
+export function isViewHeader(line) {
+  return VIEW_HEADER_RE.test(line);
+}
 
 /** Model-facing rows: bare content under one `[lines a-b]` marker per run. */
 export function readRowsForModel(text) {
@@ -53,7 +60,7 @@ export function readRowsForDisplay(text) {
     const start = m ? Number(m[1]) : 0;
     const count = m ? Number(m[2]) - start + 1 : 0;
     if (!m || count < 1 || i + count >= lines.length) {
-      out.push(lines[i].replace(TAB_ROW_RE, `$1${READ_LINE_NO_SEP}`));
+      if (!isViewHeader(lines[i])) out.push(lines[i].replace(TAB_ROW_RE, `$1${READ_LINE_NO_SEP}`));
       continue;
     }
     for (let k = 0; k < count; k++) out.push(`${start + k}${READ_LINE_NO_SEP}${lines[i + 1 + k]}`);

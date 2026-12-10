@@ -14,6 +14,7 @@ import {
   truncateToolText,
 } from './tool-primitives.mjs';
 import { isCancelAction, toolResultTerminalStatus } from './tool-status.mjs';
+import { isViewHeader } from './read-row-numbers.mjs';
 import { parseTaskNotification } from '../shared/task-notification-envelope.mjs';
 import { gitResultError, gitResultExitCode } from './tool-card-model/git-result.mjs';
 import { mediaResultSummary } from './tool-card-model/media-result.mjs';
@@ -479,7 +480,7 @@ function summarizeReadResult({ text, trimmed, translate }) {
   if (/^\[image:/i.test(trimmed)) return translate('Image', 'Image');
   if (!trimmed) return null;
   if (trimmed.startsWith('(no lines in range')) return countLabel(translate, 0, 'line');
-  const n = text.split('\n').length;
+  const n = text.split('\n').filter((line) => !isViewHeader(line)).length;
   return countLabel(translate, n, 'line');
 }
 

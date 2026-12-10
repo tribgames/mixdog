@@ -88,6 +88,8 @@ const NEAR_SCAN_ENTRIES: usize = 1_000;
 
 pub struct ReadTool {
     spec: ToolSpec,
+    /// The definition while the line-edit setting is on.
+    line_spec: ToolSpec,
     ext: Option<Arc<dyn ExtPool>>,
     /// The image resizer; `None` reads as Node without `sharp`.
     images: Option<Arc<dyn ImageResizer>>,
@@ -104,7 +106,9 @@ impl ReadTool {
     }
 
     pub fn new(ext: Option<Arc<dyn ExtPool>>, images: Option<Arc<dyn ImageResizer>>) -> Self {
-        Self { spec: spec_from_def(READ_SPEC, true, &[]), ext, images, state: None }
+        let spec = spec_from_def(READ_SPEC, true, &[]);
+        let line_spec = super::edit_lines::read_line_spec(&spec);
+        Self { spec, line_spec, ext, images, state: None }
     }
 }
 
@@ -423,11 +427,23 @@ fn parse_public(args: &JsonValue, cwd: &AbsPath) -> Result<Public, ToolError> {
 #[async_trait]
 impl Tool for ReadTool {
     fn spec(&self) -> &ToolSpec {
-        &self.spec
+        if self.views().is_some() { &self.line_spec } else { &self.spec }
     }
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
-        super::search::with_broad_times(self.respond(ctx, args)).await
+        let run = super::search::with_broad_times(self.respond(ctx, args));
+        if self.views().is_none() {
+            return run.await;
+        }
+        let (out, pending) = PENDING_VIEWS
+            .scope(std::cell::RefCell::default(), async {
+                let out = run.await;
+                (out, PENDING_VIEWS.with(std::cell::RefCell::take))
+            })
+            .await;
+        let mut out = out?;
+        self.settle_views(ctx, &mut out, &pending);
+        Ok(out)
     }
 }
 impl ReadTool {
@@ -1298,6 +1314,21 @@ fn glance_content(bytes: &[u8], len: u64, named: &str) -> Result<String, String>
     }
 }
 
+/// A view line placed above a body while the answer is put together; the view is kept only if the answer delivers it.
+struct PendingView {
+    header: String,
+    /// The view line and the body under it, as rendered and as the model reads them.
+    texts: [String; 2],
+    key: String,
+    lines: Arc<Vec<String>>,
+    rows: super::view::Shown,
+}
+
+tokio::task_local! {
+    /// The view lines a read call's answer may carry, settled once that answer is final.
+    static PENDING_VIEWS: std::cell::RefCell<Vec<PendingView>>;
+}
+
 /// A session's key in the read state: the call's thread id (Node's `sessionId`).
 fn scope_of(ctx: &ToolContext) -> String {
     ctx.thread_id.to_string()
@@ -1474,7 +1505,7 @@ enum RetainedChild {
     /// Output does not depend on `max_output` (error, glance mode, binary preview, empty path).
     Fixed,
     /// Nested single-file glob survey retained for in-memory re-budgeting.
-    SurveyOne { inner: Box<RetainedChild>, old_cap: usize, defer: bool },
+    SurveyOne { inner: Box<RetainedChild>, old_cap: usize, defer: bool, path: String },
     /// Nested multi-file glob survey retained for in-memory re-budgeting.
     SurveyMany(Box<SurveyBudgetState>),
     /// Fallback (huge >10 MiB file, PDF/OOXML/notebook/image): re-run `child` if trimmed.
@@ -1536,12 +1567,102 @@ impl ReadTool {
         }
         self.record(ctx, body.observed.as_ref());
         let meta = body.incomplete.then(|| serde_json::json!({ "complete": false }));
-        Ok(ToolOutput { parts: body.parts, meta, ..ToolOutput::default() })
+        let mut parts = body.parts;
+        if let (false, [ToolPart::Text(text)]) = (body.rich, parts.as_mut_slice())
+            && let Some(tagged) = self.tagged(ctx, &e.path, text).await
+        {
+            *text = tagged;
+        }
+        Ok(ToolOutput { parts, meta, ..ToolOutput::default() })
     }
 
     fn record(&self, ctx: &ToolContext, seen: Option<&Observed>) {
         if let (Some(state), Some(seen)) = (&self.state, seen) {
             state.record(Some(&scope_of(ctx)), &seen.path, Some(seen.version), seen.meta.clone());
+        }
+    }
+
+    /// The session's line views while the line-edit setting is on.
+    fn views(&self) -> Option<&super::view::ViewStore> {
+        self.state.as_deref().map(ReadState::views).filter(|views| views.enabled())
+    }
+
+    /// `body` under the `[path#TAG]` line of the view it shows of the file at `path`, in place of a view line it already
+    /// carries; `None` when it shows no numbered line of a text file. The rows are checked against the file as it is read
+    /// again here, so a file changed after the rendering gets no tag. The session keeps the view only once the call's
+    /// answer delivers these rows ([`Self::settle_views`]).
+    async fn tagged(&self, ctx: &ToolContext, path: &str, body: &str) -> Option<String> {
+        self.views()?;
+        PENDING_VIEWS.try_with(|_| ()).ok()?;
+        let body = body.split_once('\n').filter(|(first, _)| super::view::is_view_header(first)).map_or(body, |(_, rest)| rest);
+        if is_error_text(body) {
+            return None;
+        }
+        let (abs, stat) = resolve_stat(ctx, &normalize_read_path(path)).await.ok()?.ok()?;
+        if stat.ok()?.len > super::view::MAX_VIEW_FILE_BYTES {
+            return None;
+        }
+        let bytes = guarded(ctx, "read", ctx.files.read(ctx.io.interactive, abs.clone(), ReadRange::default())).await.ok()?.ok()?.bytes;
+        // `edit` refuses text that does not decode cleanly, so such a file gets no view.
+        let ReadText::Text { text, invalid_bytes: 0, .. } = decode_for_read(&bytes) else { return None };
+        let lines = Arc::new(super::view::text_lines(&text));
+        let rows = super::view::shown_by_rows(body, &lines)?;
+        let header = super::view::header(&read_display_path(abs.as_path(), &ctx.cwd), &super::view::tag_of_lines(&lines));
+        let tagged = format!("{header}\n{body}");
+        let pending =
+            PendingView { header, texts: [tagged.clone(), rows_for_model(&tagged)], key: super::read_state::canonical_key(&fwd(abs.as_path())), lines, rows };
+        PENDING_VIEWS.with(|views| views.borrow_mut().push(pending));
+        Some(tagged)
+    }
+
+    /// Keeps the views whose line and rows `out` delivers as they were tagged, and drops every view line it keeps no view
+    /// for: rows trimmed after tagging, an answer refused whole, a view the store cannot keep.
+    fn settle_views(&self, ctx: &ToolContext, out: &mut ToolOutput, pending: &[PendingView]) {
+        let Some(views) = self.views() else { return };
+        let scope = scope_of(ctx);
+        let delivered = |view: &PendingView| {
+            out.parts.iter().any(|part| {
+                let ToolPart::Text(text) = part else { return false };
+                view.texts
+                    .iter()
+                    .any(|shown| text.match_indices(shown.as_str()).any(|(at, _)| matches!(text.as_bytes().get(at + shown.len()), None | Some(b'\n'))))
+            })
+        };
+        let mut kept = std::collections::HashSet::new();
+        for view in pending {
+            if delivered(view) && views.record(&scope, &view.key, Arc::clone(&view.lines), &view.rows).is_some() {
+                kept.insert(view.header.as_str());
+            }
+        }
+        let dropped: std::collections::HashSet<&str> = pending.iter().map(|view| view.header.as_str()).filter(|header| !kept.contains(header)).collect();
+        for part in &mut out.parts {
+            if let ToolPart::Text(text) = part
+                && text.split('\n').any(|line| dropped.contains(line))
+            {
+                *text = text.split('\n').filter(|line| !dropped.contains(line)).collect::<Vec<_>>().join("\n");
+            }
+        }
+    }
+
+    /// `body` of the file at `path`, under its view line when it shows one.
+    async fn tag_one(&self, ctx: &ToolContext, path: &str, body: CBody) -> CBody {
+        match &body {
+            CBody::Str(text) => self.tagged(ctx, path, text).await.map_or(body, CBody::Str),
+            _ => body,
+        }
+    }
+
+    /// The views of a batch's text entries, each over its own file.
+    async fn tag_batch(&self, ctx: &ToolContext, slots: &[BEntry], firsts: &[usize], object: bool, resolved: &mut [Resolved]) {
+        if self.views().is_none() {
+            return;
+        }
+        for (i, r) in resolved.iter_mut().enumerate() {
+            let CBody::Str(text) = &r.body else { continue };
+            let source = if object { &slots[firsts[r.producer]] } else { &slots[i] };
+            if let Some(tagged) = self.tagged(ctx, &source.path, text).await {
+                r.body = CBody::Str(tagged);
+            }
         }
     }
 
@@ -1625,7 +1746,10 @@ impl ReadTool {
                 let mut seen = None;
                 let text = self.glance_text(ctx, &path, &mode, n.as_ref(), offset, &mut seen).await?;
                 self.record(ctx, seen.as_ref());
-                if text_incomplete(&text) { incomplete_text_output(rows_for_model(&text)) } else { text_output(rows_for_model(&text)) }
+                let incomplete = text_incomplete(&text);
+                let text = rows_for_model(&text);
+                let text = self.tagged(ctx, &path, &text).await.unwrap_or(text);
+                if incomplete { incomplete_text_output(text) } else { text_output(text) }
             }
             Plan::Window(mut e) => {
                 e.base = base;
@@ -1821,9 +1945,13 @@ impl ReadTool {
                     }
                 }
             }
-            let resolved = resolve_slots(ctx, &slots, &firsts, &map, &bodies, object, base);
+            let mut resolved = resolve_slots(ctx, &slots, &firsts, &map, &bodies, object, base);
             if object && record {
                 self.publish_batch(ctx, &resolved, &bodies);
+            }
+            // A survey nested in an object batch drops what its reads saw, so it shows no view either.
+            if !survey_defer {
+                self.tag_batch(ctx, &slots, &firsts, object, &mut resolved).await;
             }
             let rebudget = retain_budget.map(|retain_budget| SurveyBudgetState {
                 slots,
@@ -1863,27 +1991,28 @@ impl ReadTool {
                 let (body, seen, next_retained) = self.rerender_retained(ctx, retained, Mode::Child { max_output: share }, retain_budget).await?;
                 Ok(ChildResult { body, seen, pending_records: Vec::new(), retained: next_retained })
             }
-            RetainedChild::SurveyOne { inner, old_cap, defer } => {
+            RetainedChild::SurveyOne { inner, old_cap, defer, path } => {
                 let new_cap = share.min(SURVEY_BUDGET);
                 if new_cap >= old_cap {
-                    return Ok(ChildResult { body, seen, pending_records, retained: RetainedChild::SurveyOne { inner, old_cap, defer } });
+                    return Ok(ChildResult { body, seen, pending_records, retained: RetainedChild::SurveyOne { inner, old_cap, defer, path } });
                 }
                 match *inner {
                     RetainedChild::Fixed => Ok(ChildResult {
                         body,
                         seen,
                         pending_records,
-                        retained: RetainedChild::SurveyOne { inner: Box::new(RetainedChild::Fixed), old_cap: new_cap, defer },
+                        retained: RetainedChild::SurveyOne { inner: Box::new(RetainedChild::Fixed), old_cap: new_cap, defer, path },
                     }),
                     RetainedChild::Read(retained) => {
                         let mode = Mode::Single { max_output: new_cap, raw: true };
                         let (body, seen, next_inner) = self.rerender_retained(ctx, retained, mode, retain_budget).await?;
                         let pending_records = if defer { Vec::new() } else { seen.into_iter().collect() };
+                        let body = if defer { body } else { self.tag_one(ctx, &path, body).await };
                         Ok(ChildResult {
                             body,
                             seen: None,
                             pending_records,
-                            retained: RetainedChild::SurveyOne { inner: Box::new(next_inner), old_cap: new_cap, defer },
+                            retained: RetainedChild::SurveyOne { inner: Box::new(next_inner), old_cap: new_cap, defer, path },
                         })
                     }
                     _ => self.child(ctx, &slot.child(), base, share, object, false, retain_budget).await,
@@ -1959,7 +2088,10 @@ impl ReadTool {
                     }
                 }
             }
-            let results = resolve_slots(ctx, slots, firsts, map, bodies, false, *base);
+            let mut results = resolve_slots(ctx, slots, firsts, map, bodies, false, *base);
+            if !*defer {
+                self.tag_batch(ctx, slots, firsts, false, &mut results).await;
+            }
             let body = format_survey_many(&results, *capped, *partial);
             Ok((body, pending_records))
         })
@@ -2110,11 +2242,12 @@ impl ReadTool {
                     } else {
                         child.seen.into_iter().collect()
                     };
+                    let body = if defer { child.body } else { self.tag_one(ctx, &one.path, child.body).await };
                     return Ok(ChildResult {
-                        body: child.body,
+                        body,
                         seen: None,
                         pending_records,
-                        retained: RetainedChild::SurveyOne { inner: Box::new(child.retained), old_cap: eff_cap, defer },
+                        retained: RetainedChild::SurveyOne { inner: Box::new(child.retained), old_cap: eff_cap, defer, path: one.path.clone() },
                     });
                 }
                 None => {}
@@ -3336,7 +3469,7 @@ fn invalid_utf8_note(invalid_bytes: usize) -> String {
     format!("[note: non-UTF-8 text; {invalid_bytes} invalid byte{} replaced with U+FFFD]", if invalid_bytes == 1 { "" } else { "s" })
 }
 
-fn clip_line(line: &str) -> String {
+pub(super) fn clip_line(line: &str) -> String {
     let chars: Vec<char> = line.chars().collect();
     if chars.len() <= MAX_RENDERED_LINE_CHARS {
         return line.to_owned();

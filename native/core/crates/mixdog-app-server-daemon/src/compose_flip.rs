@@ -57,6 +57,11 @@ pub(crate) fn retirement_paths(
 
 /// The configuration file of the data directory the core is composed over (`configPath()` of `shared/config.mjs`, which reads
 /// `MIXDOG_DATA_DIR` when it is called: the core's data directory is the one it was started with).
+/// `agent.lineEdit.enabled`: `edit` by line ranges of a `read` view; on unless set false.
+fn line_edits_enabled(config: &Config) -> bool {
+    config.get("agent.lineEdit.enabled") != Some(serde_json::Value::Bool(false))
+}
+
 pub(crate) fn config_file(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join(mixdog_core_config::user_data::CONFIG_FILE)
 }
@@ -1883,6 +1888,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let snapshot_persist = Arc::new(mixdog_core::run_host::read_snapshots::FileSnapshotPersist::new(&b.data_dir));
     let read_state =
         Arc::new(mixdog_tools::fs::ReadState::new(Some(mixdog_tools::fs::read_state::Persistence::new(snapshot_persist.clone(), b.tokens.durability_io))));
+    // The line-edit setting (`agent.lineEdit.enabled`, on unless set false) switches the read and edit tools' line views. It is
+    // read once here: a run freezes its tool definitions and a session replays earlier reads, so a change mid-process would
+    // let definitions, read output and edit disagree; it applies from the next start.
+    read_state.set_line_edits(line_edits_enabled(&config));
     // The sessions' result caches (Node's `read-cache.mjs` maps): they live as long as the session, so one value serves every run, the manual
     // compaction and the workspace change; a session the read state releases or forgets loses them.
     let reuses: Arc<mixdog_core::run_host::result_reuse::LiveReuses> = Arc::default();
@@ -1964,7 +1973,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             .await
             .map_err(ComposeError::QuotaResume)?,
     );
-    // The `quotaAutoResume` switch going off, by whichever writer, drops every pending resume (Node's `setQuotaAutoResumeEnabled`); held for
+    // The `quotaAutoResume` switch going off, by whichever writer, drops every automatic resume (Node's `setQuotaAutoResumeEnabled`); held for
     // the daemon's life and stopped with the daemon's token.
     let _quota_follow = mixdog_core_agents::setup::QuotaAutoResume::new(config.clone(), quota_store.clone()).follow(b.cancel.child_token());
     // The one `AccountStore` over the data dir: `ProviderAdmin`, the provider layer's default credential files and the selected-account fact share it.

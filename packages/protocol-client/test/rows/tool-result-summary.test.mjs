@@ -314,6 +314,10 @@ test('translate callback never sees raw content as keys', () => {
   assert.deepEqual(calls, []);
 });
 
+test("a read's view line is not counted as a line of the file", () => {
+  assert.equal(summarizeToolResult('read', {}, '[a.txt#AB12CD34]\n1\ta\n2\tb'), '2 lines');
+});
+
 test('default translate preserves English output', () => {
   assert.equal(summarizeToolResult('read', {}, '[image: x.png]'), 'Image');
   assert.equal(summarizeToolResult('skill', { name: 'x' }, 'ok'), 'Loaded x');

@@ -314,7 +314,7 @@ re!(C_SHELL_RUN, r"^\[shell-run-failed\](?:\s|$)", "i");
 re!(C_TIMEOUT, r"\[timeout:|cause:\s*(?:timeout|cancellation)\b", "i");
 re!(C_RUNTIME_CAUSE, r"cause:\s*(?:output-limit|output-capture-error|background-promotion-failed)\b", "i");
 re!(C_SIGNAL, r"\[signal:\s*[^\]]+", "i");
-re!(C_EDIT_MISS, r"^edit failed \(old_string (?:not found|found \d+ times)\b", "i");
+re!(C_EDIT_MISS, r"^edit (?:failed \(old_string (?:not found|found \d+ times)|by lines rejected)\b", "i");
 re!(C_COMPACTED, r"compacted-history placeholder", "");
 re!(C_VALIDATION, r"\[tool-input-validation\]", "");
 re!(C_SCHEMA_LEADING_A, r"^The arguments provided to `[^`]+` are invalid JSON and could not be parsed:", "i");

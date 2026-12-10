@@ -814,6 +814,9 @@ mod tests {
         assert_eq!(surface("apply_patch", json!({ "dry_run": true })).0, "Check");
         assert_eq!(surface("edit", json!({ "file_path": "a.txt", "op": "delete" })).0, surface("apply_patch", json!({ "patch": "*** Delete File: a.txt" })).0);
         assert_eq!(tool_work_unit("edit", &json!({ "file_path": "a.txt", "op": "delete" }), "").done, "Deleted");
+        let by_lines = json!({ "file_path": "a.txt", "view": "ab12", "edits": [{ "lines": [2, 4], "text": "" }] });
+        let unit = tool_work_unit("edit", &by_lines, "");
+        assert_eq!((unit.done.as_str(), unit.count), ("Edited", 1.0), "emptied lines are an edited file, not a deleted one");
         assert_eq!(surface("bash", json!({ "description": "list files", "command": "ls" })).1, "list files");
     }
 

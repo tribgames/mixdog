@@ -292,6 +292,7 @@ pub(super) fn replace(
     utf8: bool,
     occupation: Option<EditOccurrence>,
     shown: Option<&str>,
+    views: bool,
 ) -> Result<(String, usize, bool), ToolError> {
     let attempt = |old: &str, new: &str| -> Result<(String, usize, bool), ToolError> {
         // A same-anchor batch member skips dialect normalization: its occurrence count is bound to the original
@@ -306,14 +307,24 @@ pub(super) fn replace(
         let (next, applied, applied_typographic) = apply(content, &old, &new, replace_all, utf8, occupation, shown)?;
         Ok((next, applied, dialect_typographic || applied_typographic))
     };
-    let (old_body, new_body) = (old.strip_suffix('\n').unwrap_or(old), new.strip_suffix('\n').unwrap_or(new));
+    let exact = |old: &str, new: &str| !plan_eol(content, old, new).positions.is_empty();
+    // While views are shown, a `[path#TAG]` line above numbered rows names the view they came from: it goes with their
+    // prefixes, or stays text.
+    fn headless(text: &str) -> Option<&str> {
+        text.split_once('\n').filter(|(first, _)| super::view::is_view_header(first)).map(|(_, rest)| rest)
+    }
+    let (rows_old, rows_new) = match headless(old) {
+        Some(rest) if views && !exact(old, new) => (rest, headless(new).unwrap_or(new)),
+        _ => (old, new),
+    };
+    let (old_body, new_body) = (rows_old.strip_suffix('\n').unwrap_or(rows_old), rows_new.strip_suffix('\n').unwrap_or(rows_new));
     let lines: Vec<(Side, &str)> = old_body.split('\n').map(|l| (Side::Old, l)).chain(new_body.split('\n').map(|l| (Side::New, l))).collect();
-    match unnumbered(&lines, |_| !plan_eol(content, old, new).positions.is_empty()) {
+    match unnumbered(&lines, |_| exact(old, new) || exact(rows_old, rows_new)) {
         None => attempt(old, new),
         Some(Err(why)) => Err(super::common::invalid("new_string", "line_numbers", format!("Error: {why}"))),
         Some(Ok(texts)) => {
             let (old_texts, new_texts) = texts.split_at(old_body.split('\n').count());
-            attempt(&(old_texts.join("\n") + &old[old_body.len()..]), &(new_texts.join("\n") + &new[new_body.len()..]))
+            attempt(&(old_texts.join("\n") + &rows_old[old_body.len()..]), &(new_texts.join("\n") + &rows_new[new_body.len()..]))
         }
     }
 }
@@ -902,7 +913,7 @@ mod tests {
     use super::*;
 
     fn run_full(content: &str, preserve_blanks: bool, old: &str, new: &str, replace_all: bool) -> Result<(String, usize, bool), ToolError> {
-        replace(content, preserve_blanks, old, new, replace_all, true, None, None)
+        replace(content, preserve_blanks, old, new, replace_all, true, None, None, false)
     }
 
     fn run(content: &str, preserve_blanks: bool, old: &str, new: &str, replace_all: bool) -> Result<(String, usize), ToolError> {

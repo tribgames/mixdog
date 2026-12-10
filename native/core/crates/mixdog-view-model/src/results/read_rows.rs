@@ -24,6 +24,13 @@ static FOOTER: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\[lin
 static EMPTY_FILE: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new_static(r"^<system-reminder>File exists but has empty contents: [^\n]*</system-reminder>$", ""));
 static EMPTY_RANGE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\(no lines in range; file has (\d+) lines\)$", ""));
+/// The `[path#TAG]` line naming the view the rows below it show, for `edit` by lines; not file text.
+static VIEW_HEADER: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\[[^\n]+#[0-9A-F]{8}\]$", ""));
+
+/// Whether `line` is the line naming a read's view (`[path#TAG]`).
+pub fn is_view_header(line: &str) -> bool {
+    VIEW_HEADER.is_match(line)
+}
 
 /// The row number a line opens with and the length of its `<n>→` prefix in bytes.
 fn row_prefix(line: &str) -> Option<(f64, usize)> {
@@ -96,6 +103,7 @@ pub fn read_rows_for_display(text: &str) -> String {
                 }
                 i += count;
             }
+            _ if is_view_header(lines[i]) => {}
             _ => out.push(numbered_row_for_display(lines[i])),
         }
         i += 1;
@@ -139,6 +147,10 @@ pub fn read_source_window(text: &str) -> Option<SourceWindow> {
         let total = string_to_number(caps.get(1).unwrap_or_default());
         return Some(SourceWindow { content: String::new(), total_lines: Some(total), start_line: None, end_line: None, truncated: false });
     }
+    let text = match text.split_once('\n') {
+        Some((first, rest)) if is_view_header(first) => rest,
+        _ => text,
+    };
     let first = text.split('\n').next().unwrap_or_default();
     if !RUN_MARKER.is_match(first) && !TAB_ROW.is_match(first) {
         return None;
@@ -223,6 +235,16 @@ mod tests {
         assert_eq!(window.content, "x\ny");
         assert_eq!((window.start_line, window.end_line, window.total_lines, window.truncated), (Some(3.0), Some(4.0), Some(9.0), true));
         assert!(read_source_window("3\tx\n5\ty").is_none(), "disjoint rows");
+    }
+
+    #[test]
+    fn a_view_header_is_no_file_text() {
+        let tagged = "[src/a.rs#0A1B2C3D]\n3\tx\n4\ty\n[lines 3-4 of 9; offset:5 for more]";
+        assert_eq!(read_rows_for_display(tagged), "3→x\n4→y\n[lines 3-4 of 9; offset:5 for more]");
+        assert_eq!(read_source_window(tagged).expect("window").content, "x\ny");
+        let bracketed = "[app/[id]/page.tsx#0A1B2C3D]\n3\tx";
+        assert_eq!(read_rows_for_display(bracketed), "3→x", "a path with brackets and a lengthened tag");
+        assert_eq!(read_source_window(bracketed).expect("window").content, "x");
     }
 
     #[test]

@@ -626,7 +626,8 @@ fn summarize_read_result(input: &ResultInput<'_>) -> Option<String> {
     if input.trimmed.starts_with("(no lines in range") {
         return Some(count_label_s(input.translate, 0.0, "line"));
     }
-    Some(count_label_s(input.translate, input.text.split('\n').count() as f64, "line"))
+    let shown = input.text.split('\n').filter(|line| !crate::results::read_rows::is_view_header(line)).count();
+    Some(count_label_s(input.translate, shown as f64, "line"))
 }
 
 /// `summarizeEditResult`: an `edit` update shows its diff instead; only a delete or move reads its outcome line (`Deleted a`,
@@ -1054,6 +1055,7 @@ mod tests {
     #[test]
     fn read_and_listing_counts() {
         assert_eq!(summary("read", json!({}), "a\nb\nc"), Some("3 lines".into()));
+        assert_eq!(summary("read", json!({}), "[a.txt#AB12CD34]\n1\ta\n2\tb"), Some("2 lines".into()), "the view line is no line of the file");
         assert_eq!(summary("read", json!({}), "[image: image/png]"), Some("Image".into()));
         assert_eq!(summary("read", json!({}), "(no lines in range; file has 3 lines)"), Some("0 lines".into()));
         assert_eq!(summary("glob", json!({}), "a.rs\nb.rs"), Some("2 files".into()));
