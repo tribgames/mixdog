@@ -546,11 +546,7 @@ pub(crate) fn spawn_observed_until(
     observe(Stage::Created);
     let started = if joined_at_creation {
         observe(Stage::Joined);
-        if abandoned() {
-            Err(io::Error::new(io::ErrorKind::Interrupted, "spawn abandoned"))
-        } else {
-            Ok(())
-        }
+        if abandoned() { Err(io::Error::new(io::ErrorKind::Interrupted, "spawn abandoned")) } else { Ok(()) }
     } else if unsafe { AssignProcessToJobObject(job, info.hProcess) } == 0 {
         Err(io::Error::last_os_error())
     } else {

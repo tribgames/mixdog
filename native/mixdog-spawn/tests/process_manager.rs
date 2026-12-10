@@ -1376,11 +1376,7 @@ async fn windows_extensionless_name_prefers_exe_over_earlier_bat_on_path() {
     let _cleanup = Cleanup(base.clone());
 
     let marker = base.join("bat-shim-ran.txt");
-    std::fs::write(
-        shim_dir.join("node.bat"),
-        format!("@echo off\r\necho shim>\"{}\"\r\necho from-bat\r\n", marker.display()),
-    )
-    .unwrap();
+    std::fs::write(shim_dir.join("node.bat"), format!("@echo off\r\necho shim>\"{}\"\r\necho from-bat\r\n", marker.display())).unwrap();
 
     let host_path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{};{host_path}", shim_dir.display());

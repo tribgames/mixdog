@@ -55,12 +55,9 @@ fn windows_directory(get: unsafe extern "system" fn(*mut u16, u32) -> u32) -> Op
 
 #[cfg(windows)]
 fn system_cmd_exe() -> Result<String, ProcessError> {
-    let mut path = windows_directory(GetSystemDirectoryW)
-        .ok_or_else(|| ProcessError::Io { os_code: std::io::Error::last_os_error().raw_os_error() })?;
+    let mut path = windows_directory(GetSystemDirectoryW).ok_or_else(|| ProcessError::Io { os_code: std::io::Error::last_os_error().raw_os_error() })?;
     path.push("cmd.exe");
-    path.into_os_string()
-        .into_string()
-        .map_err(|_| ProcessError::InvalidArgument { reason: "Windows system directory path is not valid UTF-8".to_owned() })
+    path.into_os_string().into_string().map_err(|_| ProcessError::InvalidArgument { reason: "Windows system directory path is not valid UTF-8".to_owned() })
 }
 
 #[cfg(windows)]
@@ -100,14 +97,9 @@ fn resolves_directly_via_winspawn(program: &str, env: &[(OsString, OsString)]) -
         .chain(windows_directory(GetSystemDirectoryW))
         .chain(windows_directory(GetWindowsDirectoryW))
         .chain(
-            std::env::var_os("PATH")
-                .into_iter()
-                .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
-                .filter(|dir| !dir.as_os_str().is_empty()),
+            std::env::var_os("PATH").into_iter().flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>()).filter(|dir| !dir.as_os_str().is_empty()),
         );
-    directories
-        .map(|dir| dir.join(&file))
-        .any(|candidate| std::fs::symlink_metadata(&candidate).is_ok() && std::path::absolute(&candidate).is_ok())
+    directories.map(|dir| dir.join(&file)).any(|candidate| std::fs::symlink_metadata(&candidate).is_ok() && std::path::absolute(&candidate).is_ok())
 }
 
 /// Resolves a Windows `CommandSpec::Argv` program to an absolute batch script path when it targets
@@ -183,18 +175,18 @@ fn resolve_windows_batch_script(program: &str, env: &[(OsString, OsString)]) -> 
 }
 
 impl Launch {
-    pub fn of(command: &CommandSpec, default_shell: &str, #[cfg_attr(not(windows), allow(unused_variables))] env: &[(OsString, OsString)]) -> Result<Self, ProcessError> {
+    pub fn of(
+        command: &CommandSpec,
+        default_shell: &str,
+        #[cfg_attr(not(windows), allow(unused_variables))] env: &[(OsString, OsString)],
+    ) -> Result<Self, ProcessError> {
         match command {
             CommandSpec::Argv { program, args } => {
                 #[cfg(windows)]
                 if let Some(script) = resolve_windows_batch_script(program, env)? {
                     let shell = system_cmd_exe()?;
                     let tail = encode_windows_batch_command(&script, args).map_err(|reason| ProcessError::InvalidArgument { reason })?;
-                    let launch = Self {
-                        program: shell,
-                        args: WINDOWS_BATCH_SWITCHES.iter().map(|s| (*s).to_owned()).collect(),
-                        raw_tail: Some(tail),
-                    };
+                    let launch = Self { program: shell, args: WINDOWS_BATCH_SWITCHES.iter().map(|s| (*s).to_owned()).collect(), raw_tail: Some(tail) };
                     if launch.command_line().encode_utf16().count() > WINDOWS_BATCH_MAX_COMMAND_LINE_UTF16 {
                         return Err(ProcessError::InvalidArgument {
                             reason: format!("Windows batch command line exceeds cmd.exe's {WINDOWS_BATCH_MAX_COMMAND_LINE_UTF16}-character limit"),
