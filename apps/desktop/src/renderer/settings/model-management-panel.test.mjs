@@ -11,6 +11,7 @@ test.after(restore);
 const { createRoot } = await import('react-dom/client');
 const { ModelManagementPanel } = await import('./model-management-panel.tsx');
 const { readModelManagementCatalog } = await import('../model-catalog-cache.ts');
+const { requestModelManagementProvider } = await import('../model-visibility.ts');
 
 const REQUEST_REFUSED = { kind: 'invalid_request', code: '', status: 0, retryAfterMs: null, resetAt: null };
 const SIGNED_OUT = { kind: 'auth', code: '', status: 401, retryAfterMs: null, resetAt: null };
@@ -316,4 +317,156 @@ test('providers are listed in the Providers page order', async (t) => {
     __loadedSections: ['providerSetup', 'models'],
   });
   assert.deepEqual(providerIds(), ['a-oauth', 'b-oauth', 'zeta-api', 'alpha-api', 'custom-z']);
+});
+
+test('Antigravity ACP models appear as one grouped card and save under each real provider', async (t) => {
+  const calls = [];
+  const root = createRoot(document.querySelector('main'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+  });
+  const acpData = {
+    providerSetup: {
+      oauth: [
+        { id: 'openai-oauth', name: 'OpenAI', group: 'oauth', authenticated: true },
+        { id: 'antigravity-oauth', name: 'Antigravity', group: 'oauth', authenticated: true },
+      ],
+      api: [{ id: 'openai-api', name: 'OpenAI API', group: 'api', authenticated: true }],
+      local: [],
+    },
+    models: [
+      option('openai-oauth', 'gpt-5.5'),
+      option('antigravity-oauth', 'gemini-3.8-flash'),
+      option('openai-api', 'gpt-5.4'),
+      option('acp-antigravity', 'gemini-4-neon', { display: 'Antigravity · Gemini 4 Neon', runner: 'acp' }),
+      option('acp-antigravity', 'gemini-3.8-flash', {
+        display: 'Antigravity · Gemini 3.8 Flash',
+        runner: 'acp',
+        savedHidden: true,
+      }),
+      option('acp-antigravity-cli', 'claude-opus-5-5', {
+        display: 'Antigravity · Claude Opus 5.5',
+        runner: 'acp',
+      }),
+      option('acp-antigravity-cli', 'claude-sonnet-4-6', {
+        display: 'Antigravity · Claude Sonnet 4.6',
+        runner: 'acp',
+        savedHidden: true,
+      }),
+    ],
+    __loadedSections: ['providerSetup', 'models'],
+  };
+  await act(async () =>
+    root.render(
+      React.createElement(ModelManagementPanel, {
+        api: {},
+        data: acpData,
+        snapshot: { provider: 'acp-antigravity-cli', model: 'claude-opus-5-5' },
+        pending: '',
+        run: async (...args) => calls.push(args),
+        confirm: () => {},
+      })
+    )
+  );
+  assert.deepEqual(providerIds(), ['openai-oauth', 'antigravity-oauth', 'acp:antigravity-oauth', 'openai-api']);
+  const acpRow = document.querySelector('[data-model-provider="acp:antigravity-oauth"]');
+  assert.match(acpRow.textContent, /Antigravity ACP/);
+  assert.match(acpRow.textContent, /Agent/);
+  assert.match(acpRow.textContent, /2 \/ 4 shown/);
+
+  await click(acpRow);
+  assert.equal(card().dataset.modelCard, 'acp:antigravity-oauth');
+  assert.match(card().querySelector('[data-model-row="claude-opus-5-5"]').textContent, /In use/);
+  assert.equal(card().querySelector('[data-model-row="gemini-4-neon"]').textContent.includes('In use'), false);
+
+  await click(card().querySelector('[data-model-row="gemini-4-neon"] .model-mgmt-star'));
+  await click(card().querySelector('[data-model-row="claude-opus-5-5"] .model-mgmt-star'));
+  await click(checkbox('claude-sonnet-4-6'));
+  assert.match(card().textContent, /3 changed/);
+
+  await click(button('Save', card()));
+  assert.deepEqual(
+    calls.map((call) => call.slice(0, 2)),
+    [
+      ['setModelPreferences', ['acp-antigravity', [{ model: 'gemini-4-neon', favorite: true }]]],
+      [
+        'setModelPreferences',
+        [
+          'acp-antigravity-cli',
+          [
+            { model: 'claude-opus-5-5', favorite: true },
+            { model: 'claude-sonnet-4-6', hidden: false },
+          ],
+        ],
+      ],
+    ]
+  );
+  assert.equal(card(), null);
+});
+
+test('Open model management deep-link for a secondary ACP provider opens its grouped card', async (t) => {
+  requestModelManagementProvider('acp-antigravity-cli');
+  await mountLive(t, {
+    providerSetup: {
+      oauth: [{ id: 'openai-oauth', name: 'OpenAI', group: 'oauth', authenticated: true }],
+      api: [{ id: 'openai-api', name: 'OpenAI API', group: 'api', authenticated: true }],
+      local: [],
+    },
+    models: [
+      option('openai-oauth', 'gpt-5.5'),
+      option('openai-api', 'gpt-5.4'),
+      option('acp-antigravity', 'gemini-4-neon', { display: 'Antigravity · Gemini 4 Neon', runner: 'acp' }),
+      option('acp-antigravity-cli', 'claude-opus-5-5', {
+        display: 'Antigravity · Claude Opus 5.5',
+        runner: 'acp',
+      }),
+    ],
+    __loadedSections: ['providerSetup', 'models'],
+  });
+  assert.deepEqual(providerIds(), ['openai-oauth', 'acp:antigravity-oauth', 'openai-api']);
+  assert.equal(card()?.dataset.modelCard, 'acp:antigravity-oauth');
+  assert.ok(card().querySelector('[data-model-row="gemini-4-neon"]'));
+  assert.ok(card().querySelector('[data-model-row="claude-opus-5-5"]'));
+});
+
+test('an open Antigravity ACP card keeps its edits when the other preset arrives later', async (t) => {
+  const initial = {
+    providerSetup: {
+      oauth: [{ id: 'openai-oauth', name: 'OpenAI', group: 'oauth', authenticated: true }],
+      api: [],
+      local: [],
+    },
+    models: [
+      option('openai-oauth', 'gpt-5.5'),
+      option('acp-antigravity-cli', 'claude-opus-5-5', {
+        display: 'Antigravity · Claude Opus 5.5',
+        runner: 'acp',
+      }),
+    ],
+    __loadedSections: ['providerSetup', 'models'],
+  };
+  const render = await mountLive(t, initial);
+  await click(document.querySelector('[data-model-provider="acp:antigravity-oauth"]'));
+  await click(card().querySelector('[data-model-row="claude-opus-5-5"] .model-mgmt-star'));
+  assert.match(card().textContent, /1 changed/);
+
+  // Official preset rows arrive ahead of CLI rows on a later catalog update.
+  await render({
+    ...initial,
+    models: [
+      option('openai-oauth', 'gpt-5.5'),
+      option('acp-antigravity', 'gemini-4-neon', { display: 'Antigravity · Gemini 4 Neon', runner: 'acp' }),
+      option('acp-antigravity-cli', 'claude-opus-5-5', {
+        display: 'Antigravity · Claude Opus 5.5',
+        runner: 'acp',
+      }),
+    ],
+  });
+  assert.equal(card()?.dataset.modelCard, 'acp:antigravity-oauth');
+  assert.ok(card().querySelector('[data-model-row="gemini-4-neon"]'));
+  assert.equal(
+    card().querySelector('[data-model-row="claude-opus-5-5"] .model-mgmt-star').getAttribute('aria-pressed'),
+    'true'
+  );
+  assert.match(card().textContent, /1 changed/);
 });
