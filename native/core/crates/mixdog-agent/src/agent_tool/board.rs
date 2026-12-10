@@ -1511,7 +1511,7 @@ impl JobBoard {
             } else if respect_cancel_block && task.block_task_cancel {
                 already_settled = Some(AgentTaskCancellation::Refused {
                     reason: format!(
-                        "Error: task {task_id} is waiting for user input and cannot be cancelled with `task cancel`; only the user can answer or dismiss it. End your turn and wait for the user's response."
+                        "Error: task {task_id} is waiting for user input and cannot be cancelled with `task cancel`; only the user can answer or dismiss it."
                     ),
                 });
                 (None, String::new())

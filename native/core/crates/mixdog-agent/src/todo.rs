@@ -274,7 +274,10 @@ impl TurnGuards for TodoGuards {
             check.awaiting_progress = true;
             let mut lines = vec![format!("You ended the turn with {} open todo item(s):", open.len())];
             lines.extend(open.iter().map(|t| format!("- {}", t.content)));
-            lines.push("Continue them, or close each with the todo tool (done or drop).".to_owned());
+            lines.push(
+                "Continue them. Mark finished steps done; drop a step only if its requirement was withdrawn or is covered elsewhere; leave blocked steps open."
+                    .to_owned(),
+            );
             lines.push(format!("(Reminder {}/{MAX_REMINDERS})", check.reminders));
             return Some(reminder(lines));
         }
