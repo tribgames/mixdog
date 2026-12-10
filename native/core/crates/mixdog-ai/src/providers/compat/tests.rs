@@ -215,6 +215,37 @@ fn effort_reaches_the_body_by_dialect_not_by_provider_name() {
     assert_eq!(cc_basic["reasoning_effort"], "medium");
 }
 
+/// Each DeepSeek effort reaches both wires: off disables thinking with no effort, any level enables it with that level
+/// (`reasoning_effort` on Chat, `output_config.effort` on Messages); an undocumented model's Messages body gets neither.
+#[test]
+fn deepseek_efforts_reach_the_chat_and_messages_bodies() {
+    use crate::providers::anthropic::{AnthropicCodec, AnthropicConfig, Flavor};
+    let chat = CompatChatCodec::new(CompatProfile::deepseek(), CompatConfig::default());
+    let mut config = AnthropicConfig::new(std::sync::Arc::new(|_: &str| None));
+    config.custom_reasoning = Some(std::sync::Arc::new(super::chat::deepseek_messages_reasoning));
+    let messages = AnthropicCodec::new(Flavor::ApiKey, config);
+    let request = |model: &str, effort: &str| {
+        let mut request = base_request(model);
+        request.options.effort = Some(effort.into());
+        request
+    };
+    let messages_body = |request: &ModelRequest| -> JsonValue { serde_json::from_slice(&messages.encode(request).expect("encodes").body).expect("json body") };
+    for (effort, thinking, level) in
+        [("none", "disabled", None), ("low", "enabled", Some("low")), ("high", "enabled", Some("high")), ("max", "enabled", Some("max"))]
+    {
+        let sent = body_of(&chat, &request("deepseek-v4-pro", effort));
+        assert_eq!(sent["thinking"], json!({"type": thinking}), "chat {effort}");
+        assert_eq!(sent.get("reasoning_effort"), level.map(JsonValue::from).as_ref(), "chat {effort}");
+        for model in ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"] {
+            let sent = messages_body(&request(model, effort));
+            assert_eq!(sent["thinking"], json!({"type": thinking}), "messages {model} {effort}");
+            assert_eq!(sent.get("output_config"), level.map(|l| json!({"effort": l})).as_ref(), "messages {model} {effort}");
+        }
+    }
+    let unknown = messages_body(&request("deepseek-v9-preview", "high"));
+    assert!(unknown.get("thinking").is_none() && unknown.get("output_config").is_none(), "{unknown}");
+}
+
 #[test]
 fn tool_choice_is_sent_only_where_documented() {
     let choose = |profile: CompatProfile, choice: &str, effort: Option<&str>| {

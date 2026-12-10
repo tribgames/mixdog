@@ -1152,7 +1152,8 @@ impl DefaultProviderBuilder {
             "muse-code-oauth" => (vec![(Wire::Responses, responses())], WirePick::Fixed(Wire::Responses), false),
             "deepseek" => {
                 let base = format!("{}/anthropic", messages_base(&chat_base));
-                let engine = self.gateway_messages_engine(name, base, keyed("x-api-key", false), identifying.clone(), Arc::new(anthropic_http()), &untuned);
+                let tune = |config: &mut AnthropicConfig| config.custom_reasoning = Some(Arc::new(crate::providers::compat::chat::deepseek_messages_reasoning));
+                let engine = self.gateway_messages_engine(name, base, keyed("x-api-key", false), identifying.clone(), Arc::new(anthropic_http()), &tune);
                 (vec![(Wire::Messages, Arc::new(engine))], WirePick::Routed, false)
             }
             "openrouter" => {
@@ -1604,7 +1605,7 @@ impl DefaultProviderBuilder {
         config.custom_endpoint = true;
         // The model row's thinking and effort, never the catalog's by-id capabilities (`applyRequestReasoning`).
         let resolver = reasoning.clone();
-        config.custom_reasoning = Some(Arc::new(move |request: &ModelRequest| resolver.resolve(&Protocol::Anthropic, request).fields));
+        config.custom_reasoning = Some(Arc::new(move |request: &ModelRequest| Some(resolver.resolve(&Protocol::Anthropic, request).fields)));
         // The Anthropic SDK's own `accept`.
         config.extra_headers = vec![("accept".to_owned(), "application/json".to_owned())];
         let rewriter = CustomRewriter { config: request.clone(), wire: Protocol::Anthropic, reasoning: reasoning.clone() };

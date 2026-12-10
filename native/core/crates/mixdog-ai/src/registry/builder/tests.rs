@@ -1852,6 +1852,36 @@ mod engine_recoveries {
         assert_eq!(reissued.lock().unwrap()[0]["messages"], attempt["messages"]);
     }
 
+    /// The registry's DeepSeek provider sends a documented model's chosen effort on its Messages wire, and any other
+    /// model's body exactly as the gateway's untuned engine encodes it.
+    #[tokio::test]
+    async fn the_deepseek_provider_sends_its_models_effort_on_messages_and_leaves_other_models_alone() {
+        use mixdog_core_api::domain::provider::RequestOptions;
+        let dir = tempfile::tempdir().unwrap();
+        let sent_to = |http: &Replay| -> Vec<u8> {
+            let sent = http.requests.lock().unwrap();
+            sent.iter().rev().find(|request| request.url.ends_with("/anthropic/v1/messages")).expect("a Messages request").body.to_vec()
+        };
+        let turn_at = |model: &str, effort: &str| Arc::new(custom_turn(model, RequestOptions { effort: Some(effort.into()), ..RequestOptions::default() }));
+        let http = Arc::new(Replay::new(|_| (200, TURN.as_bytes().to_vec())));
+        let b = builder_over(&dir, Arc::new(ProcessEnv), Some(http.clone() as Arc<dyn HttpSend>), Arc::new(SessionContext::new()));
+        let cfg = json!({ "enabled": true, "apiKey": "k", "modelWires": { "deepseek-v4-pro": "messages", "claude-sonnet-4-6": "messages" } });
+        let gateway = b.build("deepseek", &cfg).await.unwrap();
+        for (effort, thinking, level) in
+            [("none", "disabled", None), ("low", "enabled", Some("low")), ("high", "enabled", Some("high")), ("max", "enabled", Some("max"))]
+        {
+            text_of(gateway.attempt(turn_at("deepseek-v4-pro", effort)).await.expect("the turn answers")).await;
+            let body: Value = serde_json::from_slice(&sent_to(&http)).expect("a JSON body");
+            assert_eq!(body["thinking"], json!({ "type": thinking }), "{effort}");
+            assert_eq!(body.get("output_config"), level.map(|l| json!({ "effort": l })).as_ref(), "{effort}");
+        }
+        text_of(gateway.attempt(turn_at("claude-sonnet-4-6", "high")).await.expect("the turn answers")).await;
+        let untuned_http = endpoint(vec![(200, TURN)]);
+        let untuned = gateway_engine(&dir, "deepseek", untuned_http.clone());
+        text_of(untuned.attempt(turn_at("claude-sonnet-4-6", "high")).await.expect("the turn answers")).await;
+        assert_eq!(String::from_utf8(sent_to(&http)).unwrap(), String::from_utf8(sent_to(&untuned_http)).unwrap());
+    }
+
     /// The first-party-only features (`anthropicFirstPartyRoute`: turn-scoped `clear_at` reminders and their beta, eager
     /// tool input streaming, mid-conversation effort updates and their beta) go out on the native API-key route at
     /// Anthropic's endpoint and on none of a custom engine's requests at the same endpoint.

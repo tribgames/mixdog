@@ -105,8 +105,8 @@ pub struct AnthropicConfig {
 }
 
 /// A custom endpoint's reasoning fields for a request, from its own model row (`resolveCustomReasoning` on the
-/// `anthropic` protocol).
-pub type CustomReasoningFields = Arc<dyn Fn(&ModelRequest) -> serde_json::Map<String, Value> + Send + Sync>;
+/// `anthropic` protocol); `None` leaves the request to the engine's own effort handling.
+pub type CustomReasoningFields = Arc<dyn Fn(&ModelRequest) -> Option<serde_json::Map<String, Value>> + Send + Sync>;
 
 /// Layers `extra` over `headers`: a same-named header (any case) is replaced,
 /// and a request's own `anthropic-beta` is kept over an extra one.
@@ -401,7 +401,7 @@ impl AnthropicCodec {
         let capability = self.config.capability_model.as_ref().and_then(|map| map(&request.model));
         let caps = (self.config.caps)(capability.as_deref().unwrap_or(&request.model));
         let gateway_effort = self.config.gateway_effort.as_ref().and_then(|control| control(request));
-        let custom_reasoning = self.config.custom_reasoning.as_ref().map(|resolve| resolve(request));
+        let custom_reasoning = self.config.custom_reasoning.as_ref().and_then(|resolve| resolve(request));
         let cfg = BodyConfig {
             gateway_effort: gateway_effort.as_deref(),
             custom_reasoning: custom_reasoning.as_ref(),
@@ -428,7 +428,7 @@ impl AnthropicCodec {
         let capability = self.config.capability_model.as_ref().and_then(|map| map(&request.model));
         let caps = (self.config.caps)(capability.as_deref().unwrap_or(&request.model));
         let gateway_effort = self.config.gateway_effort.as_ref().and_then(|control| control(request));
-        let custom_reasoning = self.config.custom_reasoning.as_ref().map(|resolve| resolve(request));
+        let custom_reasoning = self.config.custom_reasoning.as_ref().and_then(|resolve| resolve(request));
         let cfg = BodyConfig {
             gateway_effort: gateway_effort.as_deref(),
             custom_reasoning: custom_reasoning.as_ref(),
@@ -464,7 +464,7 @@ impl AnthropicCodec {
         let capability = self.config.capability_model.as_ref().and_then(|map| map(&request.model));
         let caps = (self.config.caps)(capability.as_deref().unwrap_or(&request.model));
         let gateway_effort = self.config.gateway_effort.as_ref().and_then(|control| control(request));
-        let custom_reasoning = self.config.custom_reasoning.as_ref().map(|resolve| resolve(request));
+        let custom_reasoning = self.config.custom_reasoning.as_ref().and_then(|resolve| resolve(request));
         let cfg = BodyConfig {
             gateway_effort: gateway_effort.as_deref(),
             custom_reasoning: custom_reasoning.as_ref(),

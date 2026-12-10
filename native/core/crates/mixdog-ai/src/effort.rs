@@ -44,6 +44,25 @@ fn provider_options(provider: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+/// The ladder of a DeepSeek model whose thinking switch and effort levels its endpoint documents.
+pub fn deepseek_effort_ladder(model: &str) -> Option<&'static [&'static str]> {
+    match model {
+        "deepseek-flash" | "deepseek-v4-flash" | "deepseek-v4-pro" => Some(&["none", "low", "high", "max"]),
+        _ => None,
+    }
+}
+
+/// The DeepSeek thinking level a lowercase effort runs at: `ultra` is its alias for max, `minimal` for low,
+/// `medium`/`xhigh` for high; `low` is never promoted.
+pub fn deepseek_effort_level(effort: &str) -> Option<&'static str> {
+    match effort {
+        "max" | "ultra" => Some("max"),
+        "low" | "minimal" => Some("low"),
+        "medium" | "high" | "xhigh" => Some("high"),
+        _ => None,
+    }
+}
+
 /// The ladder of a model family when its catalog row declares none.
 fn family_options(family: &str) -> Option<&'static [&'static str]> {
     Some(match family {
@@ -467,6 +486,11 @@ fn catalog_effort_options(provider: &str, model: &Value) -> Vec<String> {
     if model.get("supportsReasoning") == Some(&Value::Bool(false)) {
         return Vec::new();
     }
+    if provider == "deepseek"
+        && let Some(list) = deepseek_effort_ladder(&clean(model.get("id")))
+    {
+        return list.iter().map(|s| (*s).to_owned()).collect();
+    }
     if matches!(provider, "anthropic" | "anthropic-oauth")
         && crate::claude_floors::claude_generation(&clean(model.get("id"))).is_some_and(|g| g < crate::claude_floors::ADAPTIVE_FLOOR)
     {
@@ -644,7 +668,9 @@ pub fn resolve_route_effort(input: &EffortResolveInput<'_>) -> Option<String> {
     if matches!(input.provider, "xai" | "xai-api") && crate::providers::compat::profile::xai_rejects_effort(input.model) {
         return None;
     }
-    let resolved_meta = input.model_meta.filter(|meta| meta_resolved_for_effort(input.provider, Some(*meta)));
+    // A documented DeepSeek model's ladder is known from its id alone, so a cold row coerces as the wire will.
+    let known_ladder = (input.provider == "deepseek" && deepseek_effort_ladder(input.model).is_some()).then(|| serde_json::json!({ "id": input.model }));
+    let resolved_meta = input.model_meta.filter(|meta| meta_resolved_for_effort(input.provider, Some(*meta))).or(known_ladder.as_ref());
     let coerce_or_keep = |raw: &str| -> Option<String> {
         let level = raw.to_lowercase();
         if let Some(meta) = resolved_meta {
@@ -716,6 +742,12 @@ pub fn coerce_effort_for(provider: &str, model: &Value, effort: &str, rejected: 
     }
     if allowed.iter().any(|l| l == effort) {
         return Some(effort.to_owned());
+    }
+    if provider == "deepseek"
+        && deepseek_effort_ladder(&clean(model.get("id"))).is_some()
+        && let Some(level) = deepseek_effort_level(effort).filter(|level| allowed.iter().any(|l| l == level))
+    {
+        return Some(level.to_owned());
     }
     fallbacks(effort).iter().find(|c| allowed.iter().any(|l| l == **c)).map(|c| (*c).to_owned())
 }

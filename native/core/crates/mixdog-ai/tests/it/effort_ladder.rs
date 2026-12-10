@@ -81,6 +81,56 @@ fn a_row_that_declares_nothing_takes_its_families_ladder_then_its_providers_then
 }
 
 #[test]
+fn deepseeks_documented_models_offer_off_and_three_levels_and_an_unknown_one_nothing() {
+    for id in ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"] {
+        assert_eq!(effort_options_for("deepseek", &json!({"id": id}), None), ["none", "low", "high", "max"], "{id}");
+    }
+    assert!(effort_options_for("deepseek", &json!({"id": "deepseek-v9-preview"}), None).is_empty(), "nothing is inferred for an unknown model");
+    let pro = |extra: Value| {
+        let mut row = json!({"id": "deepseek-v4-pro"});
+        row.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        row
+    };
+    assert_eq!(effort_options_for("deepseek", &pro(json!({"reasoningLevels": ["high"]})), None), ["high"], "a catalog declaration wins");
+    assert!(effort_options_for("deepseek", &pro(json!({"supportsReasoning": false})), None).is_empty(), "a non-reasoning flag wins");
+    assert_eq!(effort_options_for("deepseek", &pro(json!({})), Some(&refused(&["max"]))), ["none", "low", "high"]);
+}
+
+#[test]
+fn a_stored_deepseek_level_the_ladder_lacks_runs_where_deepseek_ran_it_before() {
+    let pro = json!({"id": "deepseek-v4-pro"});
+    let coerce = |effort: &str| coerce_effort_for("deepseek", &pro, effort, None);
+    for kept in ["none", "low", "high", "max"] {
+        assert_eq!(coerce(kept).as_deref(), Some(kept), "{kept}");
+    }
+    for (stored, runs) in [("medium", "high"), ("xhigh", "high"), ("minimal", "low"), ("ultra", "max")] {
+        assert_eq!(coerce(stored).as_deref(), Some(runs), "{stored}");
+    }
+    assert_eq!(coerce_effort_for("deepseek", &pro, "medium", Some(&refused(&["high"]))).as_deref(), Some("low"), "a refused high is not chosen");
+}
+
+/// A route whose row is still cold (its id alone, or none) reports the level DeepSeek's wire sends, not the stored one.
+#[test]
+fn a_cold_deepseek_row_reports_the_effort_its_wire_sends() {
+    let cold = json!({"id": "deepseek-v4-pro"});
+    let resolve = |model: &str, meta: Option<&Value>, effort: &str| {
+        mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+            provider: "deepseek",
+            model,
+            route_effort: Some(effort),
+            model_meta: meta,
+            ..mixdog_ai::effort::EffortResolveInput::default()
+        })
+    };
+    for meta in [Some(&cold), None] {
+        assert_eq!(resolve("deepseek-v4-pro", meta, "medium").as_deref(), Some("high"), "{meta:?}");
+        assert_eq!(resolve("deepseek-v4-pro", meta, "none").as_deref(), Some("none"), "{meta:?}");
+    }
+    let unknown = json!({"id": "deepseek-v9-preview"});
+    assert_eq!(resolve("deepseek-v9-preview", Some(&unknown), "medium").as_deref(), Some("medium"), "an undocumented model is not coerced");
+}
+
+#[test]
 fn a_custom_providers_row_is_authoritative_and_gets_no_family_or_provider_ladder() {
     let undeclared = json!({"id": "m", "family": "opus", "customReasoning": true});
     assert!(effort_options_for("openai", &undeclared, None).is_empty());

@@ -67,6 +67,29 @@ fn deepseek_thinking(request: &ModelRequest) -> Option<ThinkingMode> {
     Some(if disabled { ThinkingMode::Disabled } else { ThinkingMode::Enabled })
 }
 
+/// DeepSeek's thinking switch (`enabled`/`disabled`) and effort, shared by its Chat and Messages wires: `None` when the
+/// request sets neither; the effort only while thinking is on.
+pub fn deepseek_reasoning(request: &ModelRequest) -> Option<(&'static str, Option<&'static str>)> {
+    if deepseek_thinking(request)? == ThinkingMode::Disabled {
+        return Some(("disabled", None));
+    }
+    Some(("enabled", effort(request).map(lower).and_then(|level| crate::effort::deepseek_effort_level(&level))))
+}
+
+/// DeepSeek's Messages reasoning fields (`AnthropicConfig::custom_reasoning`): for a model with a known effort ladder,
+/// `thinking` and, while it is on, `output_config.effort`; `None` for any other model or a request choosing neither, whose body the engine encodes as
+/// it would without this hook.
+pub fn deepseek_messages_reasoning(request: &ModelRequest) -> Option<JsonObject> {
+    crate::effort::deepseek_effort_ladder(&request.model)?;
+    let (kind, level) = deepseek_reasoning(request)?;
+    let mut fields = JsonObject::new();
+    fields.insert("thinking".into(), json!({ "type": kind }));
+    if let Some(level) = level {
+        fields.insert("output_config".into(), json!({ "effort": level }));
+    }
+    Some(fields)
+}
+
 use mixdog_js::json_number as number_value;
 
 /// `late` selects the effort fields that follow the sampling and output-limit
@@ -89,23 +112,12 @@ fn apply_effort(dialect: &ChatDialect, request: &ModelRequest, info: Option<&Com
             }
         }
         EffortDialect::DeepSeek => {
-            let Some(mode) = deepseek_thinking(request) else {
+            let Some((kind, level)) = deepseek_reasoning(request) else {
                 return;
             };
-            let kind = if mode == ThinkingMode::Enabled { "enabled" } else { "disabled" };
             body.insert("thinking".into(), json!({ "type": kind }));
-            if mode == ThinkingMode::Enabled {
-                // `ultra` is DeepSeek's alias for max; `minimal` for low;
-                // `medium`/`xhigh` for high. `low` is never promoted.
-                let mapped = match requested.map(lower).as_deref() {
-                    Some("max" | "ultra") => Some("max"),
-                    Some("low" | "minimal") => Some("low"),
-                    Some("medium" | "high" | "xhigh") => Some("high"),
-                    _ => None,
-                };
-                if let Some(level) = mapped {
-                    body.insert("reasoning_effort".into(), level.into());
-                }
+            if let Some(level) = level {
+                body.insert("reasoning_effort".into(), level.into());
             }
         }
         EffortDialect::OpenRouter => {

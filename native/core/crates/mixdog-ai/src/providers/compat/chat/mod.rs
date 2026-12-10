@@ -5,6 +5,7 @@
 mod decode;
 mod encode;
 mod options;
+pub use options::deepseek_messages_reasoning;
 pub use options::openrouter_provider;
 pub use options::openrouter_reasoning;
 pub(crate) mod reasoning;
