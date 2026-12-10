@@ -93,6 +93,13 @@ pub fn inject(merged: Merged, stage: DrainStage, injected_at: i64, fresh_message
     message.originals_missing = merged.originals_missing;
     message.typed = merged.transcript_meta.as_ref().and_then(|meta| meta.get(crate::message_row::TYPED)) == Some(&JsonValue::Bool(true));
     message.transcript_meta = merged.transcript_meta.clone();
+    // The user's message keeps when it was sent, as a prompt that opens a turn does (`meta.transcript.at`).
+    if let (false, Some(at)) = (merged.task_notification, merged.submitted_at) {
+        let meta = message.transcript_meta.get_or_insert_with(|| serde_json::json!({}));
+        if let Some(fields) = meta.as_object_mut() {
+            fields.entry("at").or_insert_with(|| serde_json::json!(at));
+        }
+    }
     let event = SteerInjected {
         text,
         ids: merged.ids,
@@ -147,6 +154,19 @@ mod tests {
         assert_eq!(crate::message_row::row_of(&message)["meta"]["transcript"]["originalImagesMissing"], 2);
         let (message, _) = inject(normalize(&entry("look")).unwrap(), DrainStage::PreSend, 5, || "m2".into());
         assert!(crate::message_row::row_of(&message)["meta"]["transcript"].get("originalImagesMissing").is_none());
+    }
+
+    /// A message sent into a running turn is stored with the time it was sent, not the time the turn took it; a task
+    /// notification, which nobody sent, with none.
+    #[test]
+    fn a_steered_message_is_stored_with_the_time_it_was_sent() {
+        let mut sent = entry("look");
+        sent.submitted_at = Some(1_700_000_000_000);
+        let (message, _) = inject(normalize(&sent).unwrap(), DrainStage::PreSend, 1_700_000_300_000, || "m1".into());
+        assert_eq!(crate::message_row::row_of(&message)["meta"]["transcript"]["at"], 1_700_000_000_000_i64);
+        sent.mode = SteerMode::TaskNotification;
+        let (message, _) = inject(normalize(&sent).unwrap(), DrainStage::PreSend, 1_700_000_300_000, || "m2".into());
+        assert!(crate::message_row::row_of(&message)["meta"]["transcript"].get("at").is_none());
     }
 
     #[test]

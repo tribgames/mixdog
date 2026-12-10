@@ -15,7 +15,7 @@ const CARD = (id, cls) =>
 const PAGE = `
   <div class="app-shell"><div class="desktop-body"><main class="main-panel">
     <div class="workspace" style="width: var(--qa-width, 1100px)"><div class="conversation"><div class="thread">
-      ${row('UserMessage', '<article class="message user"><div class="message-body">Do the thing</div></article>')}
+      ${row('UserMessage', '<div class="transcript-time-gap"><time id="gap-time"><b id="gap-day">Today</b> 3:42 PM</time></div><article class="message user"><div class="message-body">Do the thing</div></article>')}
       ${row('AssistantPart', '<article class="message assistant settled" id="plate"><div class="message-body"><p id="reply-text">Here is the answer.</p></div></article>')}
       ${row('AssistantPart', CARD('card-changes', 'turn-changes-card'))}
       ${row('ToolActivity', CARD('card-question', 'ask-user-card'))}
@@ -63,6 +63,8 @@ const TEXTS = [
   'compact-text',
   'compact-meta',
   'error-text',
+  'gap-day',
+  'gap-time',
 ];
 const ICONS = ['tools-closed-icon', 'tools-open-icon', 'live-icon', 'done-icon', 'compact-icon', 'error-icon'];
 const PLATED = ['tools-closed', 'tools-open', 'live', 'done', 'compact', 'error'];

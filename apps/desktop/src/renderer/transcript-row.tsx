@@ -18,8 +18,8 @@ import { useAttachmentContextMenu } from './attachment-context-menu';
 import { MarkdownOpenFileContext, MarkdownSessionContext, MarkdownTranscriptItemContext } from './MarkdownLink';
 import type { TranscriptItem } from './desktop-types';
 import { isOtherDevice } from '../shared/session-devices';
-import { t, uiFormatLocale } from './i18n';
-import { timeFormatOptions } from './time-format-preference';
+import { t } from './i18n';
+import { TranscriptTimeGap } from './transcript-time-gap';
 import { useRoomContacts } from './agent-room-parts';
 import { stripAgentMessageEnvelope } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
 import { NoticeDetailDisclosure } from './ErrorNotice';
@@ -160,18 +160,6 @@ export function transcriptItemsEqual(previous: TranscriptItem | undefined, next:
   return previous === next;
 }
 
-// toLocaleTimeString builds a new Intl formatter on every call; footers mount
-// on every range change of a fling, so one formatter per locale + options.
-let shortTimeFormat: { key: string; format: Intl.DateTimeFormat } | null = null;
-
-function shortTimeText(at: number): string {
-  const locale = uiFormatLocale();
-  const options: Intl.DateTimeFormatOptions = { timeStyle: 'short', ...timeFormatOptions() };
-  const key = `${locale}|${JSON.stringify(options)}`;
-  if (shortTimeFormat?.key !== key) shortTimeFormat = { key, format: new Intl.DateTimeFormat(locale, options) };
-  return shortTimeFormat.format.format(at);
-}
-
 /** The note under a sent message that lost the full-size original of some images (`originalImagesMissing`, the count the core
  *  recorded on the message itself): the same sentence on every reload and device, in the reader's language. Null when the
  *  message lost none. */
@@ -188,12 +176,6 @@ function gitRequestIcon(action: string) {
   if (action === 'pr') return GitPullRequest;
   if (action === 'commit-push') return Upload;
   return GitCommitHorizontal;
-}
-
-function messageMetadata(item: TranscriptItem) {
-  const shortTime =
-    typeof item.at === 'number' && Number.isFinite(item.at) && item.at > 0 ? shortTimeText(item.at) : '';
-  return { shortTime };
 }
 
 const WEBHOOK_FENCE_RE =
@@ -310,7 +292,7 @@ export function showsResponseFooter(item: TranscriptItem, completion?: Transcrip
   return item.kind === 'assistant' && !item.streaming && Boolean(completion) && isVisibleTranscriptItem(item);
 }
 
-/** The response footer: the turn's status line, time and copy control. One
+/** The response footer: the turn's status line and copy control. One
  *  element for waiting and complete alike, so the swap never remounts it. */
 export function TranscriptResponseFooter({
   item,
@@ -348,9 +330,6 @@ export function TranscriptResponseFooter({
   );
   const rowStreaming = useSyncExternalStore(subscribe, getStreaming, () => false);
   if (rowStreaming) return null;
-  // Only the footer shows the time. Formatting it per render cost the live
-  // row a locale lookup on every streamed commit.
-  const metadata = messageMetadata(item);
   const text = copyText ?? String(item.text || '');
   return (
     // biome-ignore lint/a11y/useSemanticElements: the footer names a group of response details; a <fieldset> would restyle it.
@@ -365,7 +344,6 @@ export function TranscriptResponseFooter({
         completionActivityKey={completionActivityKey}
         backgroundWork={backgroundWork}
       />
-      {metadata?.shortTime && <time className="message-time">{metadata.shortTime}</time>}
       {trailingAction}
       {text && <CopyControl value={text} label="Copy response" className="message-actions response-copy" />}
     </footer>
@@ -571,7 +549,10 @@ export const TranscriptRow = memo(
     paced = false,
     footerAfterCards = false,
     responseCopyText,
+    timeGapAt,
   }: {
+    /** The conversation paused before this message: the time shown above it (transcriptTimeGapAt). */
+    timeGapAt?: number;
     /** What the response footer copies: the turn's replies (TranscriptResponseFooter `copyText`). */
     responseCopyText?: string;
     /** The turn's cards follow this row: its response footer is rendered by the
@@ -626,16 +607,19 @@ export const TranscriptRow = memo(
     if (gitRequest) {
       const RequestIcon = gitRequestIcon(gitRequest.action);
       return (
-        <article className={`message user ${item.pending ? 'pending' : ''}`}>
-          <div className="message-body island-git-request">
-            <RequestIcon size={15} aria-hidden="true" />
-            <b>{gitRequest.label}</b>
-            {gitRequest.meta ? <span className="island-git-request-meta">{gitRequest.meta}</span> : null}
-          </div>
-          <div className="message-user-foot">
-            <UserMessageActions copyText={gitRequest.label} />
-          </div>
-        </article>
+        <>
+          {timeGapAt ? <TranscriptTimeGap at={timeGapAt} /> : null}
+          <article className={`message user ${item.pending ? 'pending' : ''}`}>
+            <div className="message-body island-git-request">
+              <RequestIcon size={15} aria-hidden="true" />
+              <b>{gitRequest.label}</b>
+              {gitRequest.meta ? <span className="island-git-request-meta">{gitRequest.meta}</span> : null}
+            </div>
+            <div className="message-user-foot">
+              <UserMessageActions copyText={gitRequest.label} />
+            </div>
+          </article>
+        </>
       );
     }
     const showFooter = !user && !streaming && Boolean(completion);
@@ -649,6 +633,7 @@ export const TranscriptRow = memo(
     const originalMissingNote = user ? originalImagesMissingText(item.originalImagesMissing) : null;
     return (
       <>
+        {timeGapAt ? <TranscriptTimeGap at={timeGapAt} /> : null}
         <article
           ref={rowRef}
           className={`message ${user ? 'user' : 'assistant'} ${sourceLabel || (user && item.fromAgent) ? 'sourced-message' : ''} ${streaming || live ? 'streaming' : 'settled'} ${item.pending ? 'pending' : ''} ${user && attachedUser ? 'attached-user' : ''}`}
@@ -763,6 +748,7 @@ export const TranscriptRow = memo(
     previous.attachedUser === next.attachedUser &&
     previous.footerAfterCards === next.footerAfterCards &&
     previous.responseCopyText === next.responseCopyText &&
+    previous.timeGapAt === next.timeGapAt &&
     previous.revealKey === next.revealKey &&
     previous.paced === next.paced &&
     previous.disclosureScope === next.disclosureScope

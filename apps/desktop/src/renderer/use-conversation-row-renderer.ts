@@ -69,7 +69,7 @@ import type { DesktopPromptContent, DesktopSubmitOptions } from '../shared/contr
 import type { ConversationProps } from './conversation-pane-props';
 import { type TurnCardsSeat, transcriptRowNode } from './conversation-support';
 import type { Snapshot, TranscriptItem } from './desktop-types';
-import type { TranscriptRowModel } from './transcript-rows';
+import { type TranscriptRowModel, transcriptTimeGapAt } from './transcript-rows';
 import { backgroundWorkCounts } from './transcript-status';
 import { ToolVisualizeCards, type TurnPreviewContext } from './transcript-visualize-card';
 import { turnCardsRevealed, turnOf, turnRowsRevealOf } from './conversation-turn-index';
@@ -388,9 +388,12 @@ export function useConversationRowRenderer({
   submit,
   questionCard,
   agentMode = false,
+  historyStart = false,
 }: {
   /** Agent mode frames each row as a chat line (agent-chat-row.tsx). */
   agentMode?: boolean;
+  /** The rows begin with the conversation's first message: no older history is left to load above them. */
+  historyStart?: boolean;
   snapshot: Snapshot;
   disclosureScope: string;
   readOnly: boolean;
@@ -457,6 +460,9 @@ export function useConversationRowRenderer({
     : '';
   const liveShellOutput = typeof snapshot.progressHint?.outputTail === 'string' ? snapshot.progressHint.outputTail : '';
   const [spinnerFeed] = useState(() => createSpinnerFeed(snapshot.spinner));
+  // Each message's pause time, by row key, as it was decided when its row first appeared: a reply stamped after it
+  // started streaming, or a prompt whose row replaces its waiting bubble, keeps the line it was drawn with.
+  const [timeGaps] = useState(() => new Map<string, number>());
   useLayoutEffect(() => spinnerFeed.set(snapshot.spinner), [spinnerFeed, snapshot.spinner]);
   const roomTypingKey = roomTyping ? `${roomTyping.speaker}\0${roomTyping.name}\0${roomTyping.deciding ? 1 : 0}` : '';
   const askingKey = asking.length ? asking.join('\0') : '';
@@ -507,8 +513,9 @@ export function useConversationRowRenderer({
         roomTyping: currentRoomTyping,
         asking: currentAsking,
       } = latestRef.current;
-      const rowNode = (targetRow: TranscriptRowModel, seat?: TurnCardsSeat): ReactNode => {
+      const rowNode = (targetRow: TranscriptRowModel, seat?: TurnCardsSeat, timeGapAt?: number): ReactNode => {
         const options: TranscriptRowNodeOptions = {
+          timeGapAt,
           turnCards: seat,
           quietTools: agentMode,
           disclosureScope,
@@ -546,7 +553,17 @@ export function useConversationRowRenderer({
           // turn's hand-off lines sit under its reply (or its working row while
           // it runs), as in a chat.
           if (taskReportHidden(targetRows, targetIndex, waiting)) return null;
-          const node = rowNode(targetRow, seat);
+          // A chat dates its own bubbles (agentChatPlace); the coding transcript marks only its pauses.
+          let timeGap = timeGaps.get(targetRow.key);
+          if (timeGap === undefined) {
+            timeGap = transcriptTimeGapAt(targetRows, targetIndex, {
+              now: Date.now(),
+              historyStart,
+              hidden: (back) => taskReportHidden(targetRows, back, waiting),
+            });
+            if (timeGap !== undefined) timeGaps.set(targetRow.key, timeGap);
+          }
+          const node = rowNode(targetRow, seat, timeGap);
           const block = handoffBlock(targetRows, targetIndex);
           return connectorCards || block ? createElement(Fragment, null, node, block, connectorCards) : node;
         }
@@ -610,6 +627,7 @@ export function useConversationRowRenderer({
       cardKey,
       childPeeks,
       disclosureScope,
+      historyStart,
       homeAgent,
       inRoom,
       latestCompletion,

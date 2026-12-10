@@ -1022,3 +1022,88 @@ export function turnPromptText(items: readonly TranscriptItem[], turnKeys: reado
   }
   return '';
 }
+
+/** How long the conversation must have paused before a prompt, or before a reply, for the time to show above it. */
+export const TIME_GAP_BEFORE_PROMPT_MS = 60 * 60_000;
+export const TIME_GAP_BEFORE_REPLY_MS = 10 * 60_000;
+
+const stamp = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0);
+
+/** A round's calls: its own stamps name only the call listed last, which need not be the last to finish. */
+const callsOf = (item: TranscriptItem): TranscriptItem[] =>
+  item.aggregate === true && Array.isArray(item.toolMembers) ? [item, ...(item.toolMembers as TranscriptItem[])] : [item];
+
+/** When an item last showed the user something: a tool call's completion, else its latest stamp (0: none). */
+function itemEnd(item: TranscriptItem | undefined): number {
+  if (!item) return 0;
+  return Math.max(
+    ...callsOf(item).map((call) =>
+      Math.max(stamp(call.at), stamp(call.startedAt), stamp(call.completedAt), stamp(call.submittedAt))
+    )
+  );
+}
+
+/** A tool round with a call still out: it has not ended. */
+function rowRunning(row: TranscriptRowModel): boolean {
+  if (row._tag !== 'ToolActivity') return false;
+  return row.items.some((item) => {
+    if (!isVisibleTranscriptItem(item)) return false;
+    const calls = callsOf(item);
+    return (calls.length > 1 ? calls.slice(1) : calls).some((call) => !stamp(call.completedAt) && call.result == null);
+  });
+}
+
+/** When a shown row ended (0: unknown): its message, the turn end folded onto a reply, every call of a tool round, a
+ *  failure's every marker. */
+function rowEnd(row: TranscriptRowModel): number {
+  if (row._tag === 'UserMessage') return itemEnd(row.item);
+  if (row._tag === 'AssistantPart') return Math.max(itemEnd(row.item), itemEnd(row.completion));
+  if (row._tag === 'ToolActivity')
+    return Math.max(0, ...row.items.filter((item) => isVisibleTranscriptItem(item)).map(itemEnd));
+  if (row._tag === 'Error') return Math.max(itemEnd(row.item), ...row.failures.map((failure) => itemEnd(failure.item)));
+  return 0;
+}
+
+/** Whether a row shows the user an item: the gap between turns and the working band show none. */
+function rowShowsItem(row: TranscriptRowModel): boolean {
+  if (row._tag === 'UserMessage' || row._tag === 'AssistantPart') return isVisibleTranscriptItem(row.item);
+  if (row._tag === 'ToolActivity') return row.items.some((item) => isVisibleTranscriptItem(item));
+  return row._tag === 'Error';
+}
+
+export interface TimeGapContext {
+  now: number;
+  /** The rows begin with the conversation's first message: no older history lies above them unloaded. */
+  historyStart: boolean;
+  /** A row the transcript paints nothing for (a task report its hand-off line already shows). */
+  hidden?: (index: number) => boolean;
+}
+
+/** The time shown above `rows[index]`: a prompt sent more than an hour after the shown item before it ended, a reply more
+ *  than ten minutes after; 0 for none. A message waiting behind a call still out follows no pause. The conversation's
+ *  first message measures its pause up to `now`. Undefined while it cannot be told: what came before is not loaded, or
+ *  carries no time, or a settled reply has none of its own. */
+export function transcriptTimeGapAt(
+  rows: readonly TranscriptRowModel[],
+  index: number,
+  { now, historyStart, hidden }: TimeGapContext
+): number | undefined {
+  const row = rows[index];
+  if (row?._tag !== 'UserMessage' && !(row?._tag === 'AssistantPart' && row.item.kind === 'assistant')) return 0;
+  const prompt = row._tag === 'UserMessage';
+  const item = row.item;
+  const waiting = prompt && Boolean(item.steer || item.queuedBehindTurn);
+  // A prompt waiting for its row has its submit time; a reply streams before the core stamps it, so its row appears now.
+  const at = prompt ? stamp(item.at) || stamp(item.submittedAt) : stamp(item.at) || (row._tag === 'AssistantPart' && row.live ? now : 0);
+  if (!at) return prompt ? 0 : undefined;
+  for (let back = index - 1; back >= 0; back -= 1) {
+    const before = rows[back] as TranscriptRowModel;
+    if (!rowShowsItem(before) || hidden?.(back)) continue;
+    if (waiting && rowRunning(before)) return 0;
+    const ended = rowEnd(before);
+    if (!ended) return undefined;
+    return at - ended > (prompt ? TIME_GAP_BEFORE_PROMPT_MS : TIME_GAP_BEFORE_REPLY_MS) ? at : 0;
+  }
+  if (!historyStart) return undefined;
+  return now - at > TIME_GAP_BEFORE_PROMPT_MS ? at : 0;
+}

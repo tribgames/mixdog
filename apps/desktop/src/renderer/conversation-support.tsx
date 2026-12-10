@@ -677,6 +677,7 @@ function assistantRowNode(
     snapshot,
     quietTools,
     turnCards,
+    timeGapAt,
   }: {
     disclosureScope: string;
     renderAssistantRow?: (props: TranscriptAssistantRowProps) => ReactNode;
@@ -684,6 +685,7 @@ function assistantRowNode(
     snapshot: Snapshot;
     quietTools: boolean;
     turnCards?: TurnCardsSeat;
+    timeGapAt?: number;
   }
 ): ReactNode {
   const completionRow = row.completion ?? (row.item?.kind === 'turndone' ? row.item : undefined);
@@ -706,6 +708,7 @@ function assistantRowNode(
     completionActivityKey: completionActivityKey(sessionId, turnIdentity),
     disclosureScope,
     ...(row.copyText !== undefined ? { responseCopyText: row.copyText } : {}),
+    ...(timeGapAt ? { timeGapAt } : {}),
   };
   // Coding mode: a turn's status line is the last thing of the turn, so with
   // cards the footer follows them instead of sitting inside the message, and
@@ -776,7 +779,10 @@ export function transcriptRowNode(
     questionCard,
     quietTools = false,
     turnCards,
+    timeGapAt,
   }: {
+    /** The time shown above the row's message (transcriptTimeGapAt). */
+    timeGapAt?: number;
     /** Coding mode: the turn's visualize cards, seated above its changed-files card. */
     turnCards?: TurnCardsSeat;
     /** Agent mode: no tool rows; only a question that needs the user shows. */
@@ -827,7 +833,14 @@ export function transcriptRowNode(
     );
   }
   if (row._tag === 'UserMessage') {
-    return <TranscriptRow item={row.item} disclosureScope={disclosureScope} attachedUser={row.attachedUser} />;
+    return (
+      <TranscriptRow
+        item={row.item}
+        disclosureScope={disclosureScope}
+        attachedUser={row.attachedUser}
+        timeGapAt={timeGapAt}
+      />
+    );
   }
   if (row._tag === 'ToolActivity') {
     return toolActivityRowNode(row, {
@@ -848,6 +861,7 @@ export function transcriptRowNode(
     snapshot,
     quietTools,
     turnCards,
+    timeGapAt,
   });
 }
 

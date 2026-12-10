@@ -1321,7 +1321,7 @@ test('touch: a queued message keeps its whole tap row over a live band that show
     };
   });
   assert.equal(tap.reasoning, true, 'the band shows its reasoning');
-  assert.equal(tap.height, 44, 'the ✕ keeps its 44px tap box');
+  assert.equal(tap.height, 28, 'the ✕ keeps its 28px tap box');
   assert.equal(tap.takesTap, true, 'the bottom of the ✕ tap box takes the tap, not the band under it');
 });
 

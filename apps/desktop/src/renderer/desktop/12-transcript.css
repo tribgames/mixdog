@@ -640,10 +640,10 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   min-height: 24px;
   display: flex;
   flex-wrap: nowrap;
-  /* Centre — and every text in this row runs at ONE size (see
-     .message-time). Two different type sizes can share a row either by their
-     boxes or by their baselines, never by both, and the leftover fraction
-     snaps the clock a whole device pixel off at 125%/150% scaling. Same size = same box = same baseline. */
+  /* Centre — and every text in this row runs at ONE size. Two different type
+     sizes can share a row either by their boxes or by their baselines, never
+     by both, and the leftover fraction snaps one a whole device pixel off at
+     125%/150% scaling. Same size = same box = same baseline. */
   align-items: center;
   /* Same 7px the status rows and the live band use, so the copy control sits
      on the row's own rhythm instead of a footer-only one. */
@@ -685,19 +685,6 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
    turn (turn-status / compaction divider), so it always carries visible
    content and stays in flow — the 20px gap starts under it. Mid-turn parts
    render no footer at all, so nothing floats over the next row. */
-/* The clock is built exactly like the status row beside it: a 24px box, one
-   20px line inside it, and the SAME type size as the phrase. The 12px metadata
-   tier is what pulled it off the line — a smaller face centred in the same row
-   carries a different baseline, and the remainder landed on a half device
-   pixel at fractional display scaling. It stays quiet through colour instead. */
-.message-time {
-  min-height: 24px;
-  display: inline-flex;
-  align-items: center;
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-ui);
-  white-space: nowrap;
-}
 /* One status slot, 16px lead-in + a 24px row = 40px below the content above
    it: the completion footer here and the live band row (TranscriptList: the
    row above a band takes no step, the band row leads in 16px). Swapping one
@@ -792,6 +779,28 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   font-size: var(--mx-font-micro);
   opacity: 0.8;
 }
+/* The time above a message the conversation paused before (transcript-time-gap.tsx). It is part of that
+   message's row, so the row is measured, pinned and anchored with it. */
+.transcript-time-gap {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 14px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+  line-height: var(--mx-line-meta);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+/* Flex: the space between day and clock stays in the text and the gap sets the room. */
+.transcript-time-gap > time {
+  display: inline-flex;
+  gap: 4px;
+}
+.transcript-time-gap b {
+  color: var(--mx-text);
+  font-weight: 600;
+  opacity: 0.8;
+}
 /* The one 24px line under a user bubble: the actions (hidden at rest, revealed by the
    .message hover/focus rule), then the steer line, which ends on the bubble's right edge. Taller touch targets
    centre on it and hang past it, so it stays 24px. */
@@ -848,8 +857,10 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   /* The ✓ ends flush with the bubble's right edge like the ✕ box does. */
   place-items: center end;
 }
+/* Touch: the ✕ takes the compact 28px tier Copy and Undo use, so Copy, ✕ and
+   Send now read as one group; the slot keeps the row's 44px height. */
 .message-steer[data-touch] .message-steer-slot {
-  width: 44px;
+  width: 28px;
   height: 44px;
 }
 /* The ✓ is no tap target: its box stays narrow, so it sits beside the row's actions. */
@@ -886,13 +897,9 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .message-steer[data-touch] .message-steer-cancel {
   opacity: 1;
 }
-/* The ✕ sits at its tap box's inner end, next to Send now; the rest of the
-   box reaches out to the left, where nothing else is. */
 .message-steer[data-touch] .message-steer-cancel {
-  width: 44px;
-  height: 44px;
-  justify-items: end;
-  padding-right: 2px;
+  width: 28px;
+  height: 28px;
 }
 /* The 44px tap row centres on the 24px foot line, its extra 10px hanging
    past it on each side. */

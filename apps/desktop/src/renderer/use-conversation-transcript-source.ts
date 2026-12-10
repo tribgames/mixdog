@@ -75,6 +75,10 @@ export function useConversationTranscriptSource({
     transcriptReaderAt,
     resetTranscriptToLive,
     transcriptHistoryActive,
+    /** Older rows exist above the ones shown (undefined: the host does not say). */
+    transcriptHasOlder: history.hasOlder,
+    /** The rows shown begin with the conversation's first item (false while that is not known). */
+    transcriptHistoryStart: history.atStart,
     /** A read of older rows is out: its page lands above the rows shown. */
     transcriptOlderReading: history.olderReading,
     /** Bot room only: older history exists above the window retention bound while no visible rows fill the pane. */

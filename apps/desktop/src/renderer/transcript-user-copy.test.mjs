@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { installTestDom } from './test-support/test-dom.mjs';
 
@@ -15,6 +16,7 @@ const { createRoot } = await import('react-dom/client');
 const { TranscriptRow } = await import('./transcript-row.tsx');
 const { MarkdownSessionContext } = await import('./MarkdownLink.tsx');
 const { registerSentAttachments } = await import('./attachment-menu.ts');
+const { SteerContext } = await import('./steer-actions.ts');
 const { islandGitRequestDisplayText, ISLAND_GIT_INSTRUCTIONS_HEAD } = await import('./island-git-request-text.ts');
 
 const writes = [];
@@ -101,6 +103,49 @@ test('user rows carry no live region at rest; a copy is announced through the on
   } finally {
     await first.unmount();
     await second.unmount();
+  }
+});
+
+test('on touch a queued message’s Copy and its 28px ✕ stand together: Copy copies, ✕ cancels', async (t) => {
+  const cancelled = [];
+  const actions = { sendNow() {}, retry() {}, cancel: (id) => cancelled.push(id) };
+  window.mixdogDesktop = {};
+  const style = document.createElement('style');
+  style.textContent = readFileSync(new URL('./desktop/12-transcript.css', import.meta.url), 'utf8');
+  document.head.append(style);
+  const matchMedia = window.matchMedia;
+  window.matchMedia = (query) => ({ matches: query === '(pointer: coarse)', media: query });
+  t.after(() => {
+    window.matchMedia = matchMedia;
+    style.remove();
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const item = { kind: 'user', id: 'q1', text: 'Also check the legend', steer: 'pending' };
+  await act(async () =>
+    root.render(
+      React.createElement(
+        SteerContext.Provider,
+        { value: { actions, draft: { current: null }, canSendNow: true } },
+        React.createElement(TranscriptRow, { item })
+      )
+    )
+  );
+  try {
+    const copy = host.querySelector('.message-user-actions button');
+    const cancel = host.querySelector('.message-steer-cancel');
+    assert.equal(copy.closest('.message-user-foot'), cancel.closest('.message-user-foot'), 'one foot line');
+    const box = (element) => window.getComputedStyle(element);
+    assert.deepEqual([box(cancel).width, box(cancel).height], ['28px', '28px'], 'the ✕ takes the 28px touch tier');
+    assert.equal(box(cancel.parentElement).width, '28px', 'no empty tap box between Copy and the ✕');
+    writes.length = 0;
+    await act(async () => copy.click());
+    assert.deepEqual(writes, ['Also check the legend']);
+    await act(async () => cancel.click());
+    assert.deepEqual(cancelled, ['q1']);
+  } finally {
+    await act(async () => root.unmount());
   }
 });
 

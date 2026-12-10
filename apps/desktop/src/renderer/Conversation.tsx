@@ -143,6 +143,7 @@ export function Conversation(props: ConversationProps) {
     submit: actions.composerSubmit,
     questionCard: readOnly ? null : approvals.questionCard,
     agentMode,
+    historyStart: source.transcriptHistoryStart,
   });
   const reveal = turnRowsRevealOf(timeline.transcriptRows);
   const links = useConversationLinkSurfaces(props, {

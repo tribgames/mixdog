@@ -528,7 +528,8 @@ function mountSteerStatus(t, { coarse = false } = {}) {
   document.head.append(style);
   const window = document.defaultView;
   window.matchMedia = (query) => ({ matches: query === '(pointer: coarse)' && coarse, media: query });
-  const actions = { sendNow() {}, cancel() {}, retry() {} };
+  const calls = [];
+  const actions = { sendNow() {}, cancel: (id) => calls.push(['cancel', id]), retry() {} };
   const pending = { kind: 'user', id: 'q1', text: 'x', steer: 'pending' };
   const bubble = (item) =>
     React.createElement(
@@ -543,7 +544,7 @@ function mountSteerStatus(t, { coarse = false } = {}) {
   const render = (item = pending) => act(async () => root.render(bubble(item)));
   const cancel = () => document.querySelector('.message-steer-cancel');
   const shown = () => window.getComputedStyle(cancel()).opacity;
-  return { document, window, pending, render, cancel, shown };
+  return { document, window, pending, render, cancel, shown, calls };
 }
 
 test('✕ with a mouse is hidden until hover yet stays in the tab order', async (t) => {
@@ -555,18 +556,21 @@ test('✕ with a mouse is hidden until hover yet stays in the tab order', async 
   assert.notEqual(window.getComputedStyle(cancel()).visibility, 'hidden', 'focusable while transparent');
 });
 
-test('✕ on a coarse pointer is always shown beside Send now as a 44px target', async (t) => {
-  const { document, window, render, cancel, shown } = mountSteerStatus(t, { coarse: true });
+test('✕ on a coarse pointer is always shown beside Send now as a 28px target, and it cancels', async (t) => {
+  const { document, window, render, cancel, shown, calls } = mountSteerStatus(t, { coarse: true });
   await render();
   const line = document.querySelector('.message-steer');
   assert.equal(line.hasAttribute('data-touch'), true);
   assert.equal(shown(), '1');
-  assert.equal(window.getComputedStyle(cancel()).width, '44px');
-  assert.equal(window.getComputedStyle(cancel()).height, '44px');
+  assert.equal(window.getComputedStyle(cancel()).width, '28px');
+  assert.equal(window.getComputedStyle(cancel()).height, '28px');
+  // Its slot is no wider than the ✕: no empty tap box parts it from Copy.
+  assert.equal(window.getComputedStyle(cancel().parentElement).width, '28px');
   assert.equal(window.getComputedStyle(line.querySelector('.message-steer-action')).minHeight, '44px');
   assert.equal(cancel().parentElement.nextElementSibling.textContent, 'Send now');
-  // That the 44px targets take no extra room is measured in a real layout (user-message-foot.slow.test.mjs).
-  assert.equal(window.getComputedStyle(cancel()).justifyItems, 'end', 'the ✕ sits next to Send now');
+  // That the touch targets take no extra room is measured in a real layout (user-message-foot.slow.test.mjs).
+  await act(async () => cancel().click());
+  assert.deepEqual(calls, [['cancel', 'q1']]);
 });
 
 test('✕ on the phone client shows without a coarse pointer report', async (t) => {
@@ -621,9 +625,10 @@ test('the steer line keeps one box through every state: waiting, failed, sending
       const slot = line.firstElementChild;
       assert.equal(slot.className, 'message-steer-slot', `${label}: the control slot leads the line`);
       assert.equal(window.getComputedStyle(line).height, height, `${label}: line height`);
-      // The read ✓ is no tap target: its slot stays narrow, beside the row's actions.
+      // The read ✓ is no tap target: its slot stays narrow, beside the row's actions. Touch's ✕ takes the 28px tier.
       const read = line.dataset.steer === 'read';
-      assert.equal(window.getComputedStyle(slot).width, read ? '20px' : height, `${label}: slot width`);
+      const width = read || !isCoarse ? '20px' : '28px';
+      assert.equal(window.getComputedStyle(slot).width, width, `${label}: slot width`);
       assert.equal(window.getComputedStyle(slot).height, height, `${label}: slot height`);
     }
   }
