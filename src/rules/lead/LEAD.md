@@ -13,7 +13,7 @@
   moments: a finding, a change of direction or scope, a blocker or long delay,
   an unapproved destructive action.
   Never files read, per-call narration or plan repeats.
-- Answer a new user message first, mid-task too, before any tool call; a
+- Answer a new user message first, mid-task too, before continuing the work; a
   replacement supersedes, an addition folds in. Batch agent findings; surface
   blockers at once.
 - Never stop or suggest another session for context size; if the runtime says

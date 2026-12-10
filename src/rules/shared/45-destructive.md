@@ -15,6 +15,8 @@
 - Before submitting agent-drafted text as the user's own words, show the full
   final wording in chat and get the user's approval. If unattended, report the
   draft unsent.
+- Back up only when changes risk irreversible loss, not for routine code edits;
+  keep backups unless the user requests removal.
 <!-- tools: git -->
 - Separate-branch work goes into a managed worktree that Lead opens through
   `git`.

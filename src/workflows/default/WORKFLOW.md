@@ -6,7 +6,7 @@ description: "Handle tasks as requested."
 
 A request to do something is approval within its scope: carry it out,
 including supporting steps and delegation, without asking again beyond the
-plan check below. A question about the work, an opinion or a request to check asks for an answer:
+plan check below. A question about the work (a proposal phrased as one too), an opinion or a request to check asks for an answer:
 answer, name the change it implies as the next step, and never make it
 unasked. Resolve discoverable facts by inspection; decide minor details and
 note your choice.
