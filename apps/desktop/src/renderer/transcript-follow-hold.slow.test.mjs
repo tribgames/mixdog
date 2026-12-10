@@ -2,7 +2,7 @@
 // (text streaming, tool rows growing and folding, rows leaving the top of the window, the pane's width and height
 // changing, at fractional display scales too) and lets go only when the reader scrolls; a click on the text does not,
 // and a selection holds it, writing no end under the selected text; a selection that collapses above the end leaves
-// the view there with follow off.
+// the view there with follow off. Off the end, a long paste the reader folds or unfolds stays under the pointer.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,7 @@ const HARNESS = `
   import { useTranscriptRows } from './use-conversation-rows';
   import { useTranscriptFollow } from './use-transcript-follow';
   import { SteerContext } from './steer-actions';
+  import { registerSentAttachments } from './attachment-menu';
 
   const releases = [];
   window.mixdogDesktop = {
@@ -109,6 +110,33 @@ const HARNESS = `
       selected: selection && !selection.isCollapsed ? selection.getRangeAt(0).getBoundingClientRect().top : null,
     };
   };
+  // The last paste's "Show more"/"Show less" control: where it, its row and the row under it stand in the view.
+  const pasteState = () => {
+    const view = document.querySelector('.transcript');
+    const control = [...view.querySelectorAll('.message-pasted-toggle')].at(-1);
+    const row = control.closest('.transcript-virtual-row');
+    const next = row.nextElementSibling?.matches('.transcript-virtual-row') ? row.nextElementSibling : null;
+    const viewTop = view.getBoundingClientRect().top;
+    const box = control.getBoundingClientRect();
+    return {
+      label: control.textContent,
+      x: box.left + box.width / 2,
+      y: box.top + box.height / 2,
+      top: box.top - viewTop,
+      bottom: box.bottom - viewTop,
+      rowBottom: row.getBoundingClientRect().bottom - viewTop,
+      next: next ? next.getBoundingClientRect().top - viewTop : null,
+      pasted: control.previousElementSibling.getBoundingClientRect().height,
+      viewHeight: view.clientHeight,
+      exactTop: view.scrollTop,
+      firstRow: view.querySelector('.transcript-virtual-row').getBoundingClientRect().top - viewTop,
+      // A wheel or touch scroll in progress holds the list's corrections off the offset.
+      holding: pane.follow.holdsScrollCorrections(),
+      ...sample(),
+    };
+  };
+  const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  let watchedClick;
   // Every frame of a change until it settles: follow, and how far the end is.
   const watch = async (count) => {
     const out = [];
@@ -167,6 +195,39 @@ const HARNESS = `
       return watch(20);
     },
     sample,
+    // The text the message \`id\` sent for its paste \`token\`.
+    paste(id, token, text) {
+      registerSentAttachments(id, [{ token, kind: 'text', name: 'Pasted text', mimeType: 'text/plain', data: text, paste: true }]);
+    },
+    pasteState,
+    // The reader scrolls the paste's control \`top\` px under the view's top, its row's bottom \`rowBottom\` px under it,
+    // or the view \`gap\` px above the end.
+    async placePaste({ top, rowBottom, gap }) {
+      const view = document.querySelector('.transcript');
+      const state = pasteState();
+      if (gap !== undefined) view.scrollTop = view.scrollHeight - view.clientHeight - gap;
+      else view.scrollTop += top !== undefined ? state.top - top : state.rowBottom - rowBottom;
+      await watch(6);
+      return pasteState();
+    },
+    // Where the paste stands now, then every frame after.
+    async watchPaste(count = 30) {
+      const frames = [pasteState()];
+      for (let at = 0; at < count; at += 1) { await nextFrame(); frames.push(pasteState()); }
+      return frames;
+    },
+    // Where the paste stands as the next click's dispatch ends, before anything paints, then every frame after.
+    // Armed in its own call, so the listener stands before the click is sent; clicked() then waits for the frames.
+    watchClick(count = 30) {
+      watchedClick = new Promise((resolve) => {
+        document.addEventListener('click', async () => {
+          const frames = [pasteState()];
+          for (let at = 0; at < count; at += 1) { await nextFrame(); frames.push(pasteState()); }
+          resolve(frames);
+        }, { once: true });
+      });
+    },
+    clicked: () => watchedClick,
   };
 `;
 
@@ -856,5 +917,166 @@ test('holding the scrollbar thumb at the end while a turn streams keeps visible 
   assert.ok(held.gap > 100, 'streamed rows grew below the held viewport');
   await page.mouse.up();
   assertHeld(await page.evaluate((s) => window.fixture.step(s), states[7]), 'after releasing scrollbar at end');
+  assert.deepEqual(errors, []);
+});
+
+const PASTE = '[Pasted text #1 +200 lines]';
+const pasteText = Array.from({ length: 200 }, (_, at) => `pasted log line ${at}`).join('\n');
+const pasteMessage = { kind: 'user', id: 'u-paste', text: `Read this log\n${PASTE}`, at: 1_000 };
+
+/** Mounted with `items` settled and a paste sent, then scrolled off the end by the reader. */
+async function readingPaste(t, items, layout) {
+  const { page, errors } = await openPage(t);
+  await page.evaluate((token, text) => window.fixture.paste('u-paste', token, text), PASTE, pasteText);
+  const mounted = await page.evaluate((s) => window.fixture.mount(s), { items, busy: false });
+  assert.ok(mounted.at(-1).following, 'mounted at the end, following');
+  if (layout) await page.evaluate((l) => window.fixture.layout(l), layout);
+  await page.mouse.move(600, 150);
+  await page.mouse.wheel({ deltaY: -240 });
+  // The reader leaves the end, and the wheel's scroll goes quiet before they go on.
+  await page.waitForFunction(
+    () => {
+      const state = window.fixture.pasteState();
+      return !state.armed && !state.holding;
+    },
+    { polling: 'raf', timeout: 5_000 }
+  );
+  return { page, errors };
+}
+
+/** The reader clicks the paste's control while it reads `label`: where the paste stood, and every frame after. */
+async function clickPaste(page, label) {
+  const before = await page.evaluate(() => window.fixture.pasteState());
+  assert.equal(before.label, label);
+  assert.ok(before.top >= 0 && before.bottom <= before.viewHeight, `the control is in view at ${before.top}`);
+  await page.evaluate(() => window.fixture.watchClick());
+  await page.mouse.click(before.x, before.y);
+  const frames = await page.evaluate(() => window.fixture.clicked());
+  assert.notEqual(frames.at(-1).label, label, 'the click toggled the paste');
+  return { before, frames, change: frames.at(-1).pasted - before.pasted };
+}
+
+function assertKept({ before, frames }, label) {
+  for (const [at, frame] of frames.entries()) {
+    assert.ok(
+      Math.abs(frame.top - before.top) < 1,
+      `${label} frame ${at}: the control moved from ${before.top} to ${frame.top}`
+    );
+    if (before.next !== null) {
+      assert.ok(
+        Math.abs(frame.next - before.next) < 1,
+        `${label} frame ${at}: the row under the paste moved from ${before.next} to ${frame.next}`
+      );
+    }
+    assert.ok(!frame.armed, `${label} frame ${at}: follow came back`);
+  }
+}
+
+test('a long paste folded off the end by more than the room left below the view stays under the pointer, and unfolds again in place', async (t) => {
+  const { page, errors } = await readingPaste(t, [...history, pasteMessage, reply('r0', 200, 1_100)]);
+  await page.evaluate(() => window.fixture.placePaste({ gap: 120 }));
+  assertKept(await clickPaste(page, 'Show more'), 'opened');
+  const near = await page.evaluate(() => window.fixture.placePaste({ gap: 120 }));
+  const folded = await clickPaste(page, 'Show less');
+  assert.ok(-folded.change > near.gap, `the fold (${-folded.change}px) takes more than the ${near.gap}px below the view`);
+  assertKept(folded, 'folded');
+  assertKept(await clickPaste(page, 'Show more'), 'opened again');
+  assert.deepEqual(errors, []);
+});
+
+test('a paste folded with more taken away than lies above the view ends the view at the top, with no space left to scroll into', async (t) => {
+  const { page, errors } = await readingPaste(t, [pasteMessage, reply('r0', 400, 1_100)]);
+  await page.evaluate(() => window.fixture.placePaste({ top: 300 }));
+  await clickPaste(page, 'Show more');
+  // The paste's row runs from above the view to just past its bottom, the control in view.
+  const { viewHeight } = await page.evaluate(() => window.fixture.pasteState());
+  await page.evaluate((rowBottom) => window.fixture.placePaste({ rowBottom }), viewHeight + 4);
+  const { before, frames, change } = await clickPaste(page, 'Show less');
+  const fold = -change;
+  assert.ok(fold > before.exactTop, `the fold (${fold}px) takes more than the ${before.exactTop}px above the view`);
+  assert.ok(fold > before.gap, `and more than the ${before.gap}px below it`);
+  for (const [at, frame] of frames.entries()) {
+    assert.equal(frame.exactTop, 0, `frame ${at}: the view stands at the top`);
+    const kept = before.top + before.exactTop - fold;
+    assert.ok(Math.abs(frame.top - kept) < 1, `frame ${at}: the control stands at ${frame.top}, not ${kept}`);
+    assert.ok(
+      Math.abs(frame.scrollHeight - (before.scrollHeight - fold)) <= 1,
+      `frame ${at}: the scroll range is ${frame.scrollHeight}, not the ${before.scrollHeight - fold} the rows take`
+    );
+    assert.ok(!frame.armed, `frame ${at}: follow came back`);
+  }
+  assert.deepEqual(errors, []);
+});
+
+/** The reader wheels up and clicks "Show less" while that wheel still holds the list's corrections, then wheels on up
+ *  to the top: the rows never stand below the list's top. `place` puts the open paste before the wheel starts. */
+async function foldUnderWheel(t, place, checkFold, firstWheel = -40) {
+  const { page, errors } = await readingPaste(t, [pasteMessage, reply('r0', 400, 1_100)]);
+  await page.evaluate(() => window.fixture.placePaste({ top: 300 }));
+  const opened = await clickPaste(page, 'Show more');
+  await place(page, opened.change);
+  await page.mouse.move(600, 150);
+  await page.mouse.wheel({ deltaY: firstWheel });
+  const before = await page.evaluate(() => window.fixture.pasteState());
+  assert.equal(before.label, 'Show less');
+  assert.ok(before.top >= 0 && before.bottom <= before.viewHeight, `the control is in view at ${before.top}`);
+  await page.evaluate(() => window.fixture.watchClick(1));
+  await page.mouse.click(before.x, before.y);
+  const clicked = await page.evaluate(() => window.fixture.clicked());
+  assert.ok(clicked[0].holding, 'the click came while the wheel held the corrections');
+  assert.equal(clicked[0].label, 'Show more', 'the click folded the paste');
+  checkFold(before.pasted - clicked[0].pasted, before.exactTop);
+  // The wheel goes on up, then ends.
+  const wheeling = page.evaluate(() => window.fixture.watchPaste(40));
+  for (let at = 0; at < 4; at += 1) await page.mouse.wheel({ deltaY: -200 });
+  const wheeled = await wheeling;
+  const rest = await page.evaluate(() => window.fixture.watchPaste(30));
+  const end = rest.at(-1);
+  assert.ok(!end.holding && end.exactTop === 0, `the view ends at the top, not ${end.exactTop}`);
+  for (const [at, frame] of [...clicked, ...wheeled, ...rest].entries()) {
+    assert.ok(
+      frame.firstRow <= end.firstRow + 0.5,
+      `frame ${at}: the first row stands ${frame.firstRow - end.firstRow}px below the list's top`
+    );
+    assert.ok(!frame.armed, `frame ${at}: follow came back`);
+  }
+  assert.deepEqual(errors, []);
+}
+
+test('a paste folded under a wheel still scrolling up, by more than lies above the view, ends the view at the top: the rows never drop below the list top as the wheel goes on', async (t) => {
+  await foldUnderWheel(
+    t,
+    async (page) => {
+      const { viewHeight } = await page.evaluate(() => window.fixture.pasteState());
+      await page.evaluate((rowBottom) => window.fixture.placePaste({ rowBottom }), viewHeight - 80);
+    },
+    (fold, above) => assert.ok(fold > above, `the fold (${fold}px) takes more than the ${above}px above the view`)
+  );
+});
+
+test('a paste folded under a wheel still scrolling up, to a few pixels short of the top: the rows never drop below the list top as the wheel goes on', async (t) => {
+  await foldUnderWheel(
+    t,
+    async (page, fold) => {
+      await page.evaluate(async (top) => {
+        document.querySelector('.transcript').scrollTop = top;
+        await window.fixture.watchPaste(6);
+      }, fold + 30);
+    },
+    (fold, above) =>
+      assert.ok(above > fold && above - fold < 40, `the fold (${fold}px) leaves the view ${above - fold}px short of the top`),
+    // One pixel of travel: the wheel holds corrections, and the view is short of the top however far it has gone.
+    -1
+  );
+});
+
+test('a paste unfolded from a row that fills the view stays under the pointer', async (t) => {
+  const { page, errors } = await readingPaste(t, [...history, pasteMessage, reply('r0', 40, 1_100)], { height: 400 });
+  const { viewHeight } = await page.evaluate(() => window.fixture.pasteState());
+  // The row runs from above the view to just past its bottom: no row starts inside the view.
+  await page.evaluate((rowBottom) => window.fixture.placePaste({ rowBottom }), viewHeight + 4);
+  const opened = await clickPaste(page, 'Show more');
+  assert.ok(opened.before.top > 0 && opened.change > viewHeight, 'the control is in view and the paste opens past it');
+  assertKept(opened, 'opened');
   assert.deepEqual(errors, []);
 });

@@ -110,14 +110,21 @@ export function createTouchScrollDeviation({
     return true;
   };
   /** A wheel ramp blocked by a native scroll edge with held offset beyond it:
-   *  no native travel remains in that direction, so land immediately. A positive
-   *  hold at the bottom already aligns the visual end via negative marginBottom
-   *  and waits for the wheel ramp to settle. */
+   *  no native travel remains in that direction, so land immediately. A negative
+   *  hold also lands once the wheel carries the logical offset past the top:
+   *  the rows would stand below the list's top. A positive hold at the bottom
+   *  already aligns the visual end via negative marginBottom and waits for the
+   *  wheel ramp to settle. */
   const wheelAtEdge = (): boolean => {
     const element = getViewport();
     if (!element || clampAtEdge()) return false;
     if (amount > 0) return element.scrollTop <= TOP_EDGE_PX;
-    if (amount < 0) return element.scrollTop >= element.scrollHeight - element.clientHeight - TOP_EDGE_PX;
+    if (amount < 0) {
+      return (
+        element.scrollTop + amount < 0 ||
+        element.scrollTop >= element.scrollHeight - element.clientHeight - TOP_EDGE_PX
+      );
+    }
     return false;
   };
   const settle = () => {

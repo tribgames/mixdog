@@ -57,6 +57,7 @@ import { routineNoticeText } from './routine-notice';
 import { RoomAddressChip, RoomTranscriptRow } from './agent-room-transcript';
 import { HeldRequestCard } from './ApprovalCard';
 import { HeightSeat } from './transcript-height-motion';
+import { useKeepReadingPoint } from './transcript-reading-point';
 import { AgentTaskLine } from './agent-task-line';
 import { MessageReactions, messageReactionsOf } from './message-reactions';
 import { asRecord } from './text-format';
@@ -90,6 +91,7 @@ const SENT_PASTE_PREVIEW_LINES = 20;
 function SentPasteBlock({ text }: { text?: string }) {
   const id = useId();
   const [expanded, setExpanded] = useState(false);
+  const keepReadingPoint = useKeepReadingPoint();
   const full = text ?? '';
   const lines = full.split('\n');
   const long = lines.length > SENT_PASTE_PREVIEW_LINES;
@@ -105,7 +107,7 @@ function SentPasteBlock({ text }: { text?: string }) {
           className="message-pasted-toggle"
           aria-expanded={expanded}
           aria-controls={id}
-          onClick={() => setExpanded((value) => !value)}
+          onClick={(event) => keepReadingPoint(event.currentTarget, () => setExpanded((value) => !value))}
         >
           {t(expanded ? 'Show less' : 'Show more')}
           <ChevronDown size={12} aria-hidden="true" />

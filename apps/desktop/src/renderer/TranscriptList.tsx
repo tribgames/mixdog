@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { holdsWaitingAskUser } from './ask-user-record';
 import { keptFrom } from './list-carry';
 import { useSessionAttentionIndex } from './session-attention-index';
@@ -37,6 +38,7 @@ import { createTranscriptRowNodes, paintsNothing, type TranscriptRowNodes } from
 import { useSelectionDrag, useSelectionPin } from './transcript-list-selection-pin';
 import { useTouchScrollDeviation } from './transcript-list-touch-deviation';
 import { BandDividerContext, isCompactionDivider, isThreadDivider } from './transcript-primitives';
+import { type KeepReadingPoint, ReadingPointContext } from './transcript-reading-point';
 import type { TranscriptRowSurface } from './transcript-row-estimates';
 import type { TranscriptRowModel } from './transcript-rows';
 import { logTranscriptScroll, transcriptScrollDiagnosticsEnabled } from './transcript-scroll-diagnostics';
@@ -901,6 +903,39 @@ export function TranscriptList({
         return;
       }
       scrollReaderBy(element, logicalTop, drift, forceNative, anchor.index);
+      captureLiveAnchor();
+    },
+    [captureLiveAnchor, deviation, scrollReaderBy, viewport]
+  );
+
+  // Only the point's own move on screen is corrected: an offset the browser clamped as the content shrank is in it
+  // already, and a document-space drift would count it twice.
+  const keepReadingPoint = useCallback<KeepReadingPoint>(
+    (point, commit) => {
+      const element = viewport.current;
+      if (
+        followingRef.current ||
+        heldEndRef.current ||
+        pendingPlaceRef.current ||
+        !element?.isConnected ||
+        !element.contains(point)
+      ) {
+        flushSync(commit);
+        return;
+      }
+      const before = point.getBoundingClientRect().top;
+      flushSync(commit);
+      const after = point.getBoundingClientRect();
+      if (point.isConnected && (after.width > 0 || after.height > 0)) {
+        const held = deviation.amount();
+        const logicalTop = element.scrollTop + held;
+        const maxTop = Math.max(0, element.scrollHeight + Math.max(0, held) - element.clientHeight);
+        const target = Math.min(Math.max(logicalTop + after.top - before, 0), maxTop);
+        if (Math.abs(target - logicalTop) >= 0.5) {
+          const index = Number(point.closest<HTMLElement>('.transcript-virtual-row')?.dataset.index);
+          scrollReaderBy(element, logicalTop, target - logicalTop, false, index);
+        }
+      }
       captureLiveAnchor();
     },
     [captureLiveAnchor, deviation, scrollReaderBy, viewport]
@@ -2076,20 +2111,23 @@ export function TranscriptList({
         aria-hidden="true"
       />
       <HeightMotionHostContext.Provider value={motionHost}>
-        {mountedRows.map(({ index, pinnedOutside }) => {
-          const isOffscreen =
-            pinnedOutside ||
-            (renderWindow.visibleStart >= 0 && (index < renderWindow.visibleStart || index > renderWindow.visibleEnd));
-          const parseMode: MarkdownParseOffscreenMode =
-            isOffscreen &&
-            enteringRender &&
-            !pinnedOutside &&
-            renderWindow.visibleStart >= 0 &&
-            index < renderWindow.visibleStart
-              ? 'blocking'
-              : isOffscreen;
-          return renderFlowRow(index, rows, bindRowElement, rowNodes, isOffscreen, parseMode, pinnedOutside, waiting);
-        })}
+        <ReadingPointContext.Provider value={keepReadingPoint}>
+          {mountedRows.map(({ index, pinnedOutside }) => {
+            const isOffscreen =
+              pinnedOutside ||
+              (renderWindow.visibleStart >= 0 &&
+                (index < renderWindow.visibleStart || index > renderWindow.visibleEnd));
+            const parseMode: MarkdownParseOffscreenMode =
+              isOffscreen &&
+              enteringRender &&
+              !pinnedOutside &&
+              renderWindow.visibleStart >= 0 &&
+              index < renderWindow.visibleStart
+                ? 'blocking'
+                : isOffscreen;
+            return renderFlowRow(index, rows, bindRowElement, rowNodes, isOffscreen, parseMode, pinnedOutside, waiting);
+          })}
+        </ReadingPointContext.Provider>
       </HeightMotionHostContext.Provider>
       <div
         className="transcript-virtual-spacer-bottom"
