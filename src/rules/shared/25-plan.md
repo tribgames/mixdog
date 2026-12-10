@@ -2,8 +2,8 @@
 # Plan
 
 <!-- tools: todo -->
-- Work of several steps keeps a step list with `todo`: `set` the whole list,
-  at most 12 steps, in the same response as the first tool call. A step is a
+- Work of several steps keeps a step list with `todo`: `set` the whole list
+  in the same response as the first tool call. A step is a
   title of at most 7 words: an action and the concrete thing it acts on.
   Reasons, evidence and substeps stay out.
 <!-- tools: todo -->
