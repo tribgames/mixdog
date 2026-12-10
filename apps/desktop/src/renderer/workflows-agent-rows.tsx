@@ -1,6 +1,6 @@
 // The Workflows panel's agent rows (WorkflowsView.tsx): each agent's model
 // route summarized, its leading mark, and the row itself.
-import { Bot, ChevronRight, Globe, PencilOff } from 'lucide-react';
+import { Bot, ChevronRight, Globe } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import type { DesktopModelOption } from '../shared/contract';
 import { isContactAgentRow } from '../shared/agent-contacts';
@@ -120,8 +120,6 @@ export interface AgentSummary {
   userOverride: boolean;
   /** A bot (agent-mode contact), listed on the Bots page instead. */
   contact: boolean;
-  /** Its sessions get no file-editing tools (`agent.json` `noFileEdits`). */
-  noFileEdits: boolean;
 }
 
 // Shared services, not delegation targets: they run behind a tool (web_search,
@@ -139,7 +137,6 @@ export function agentRosterOf(agents: readonly RecordValue[]): AgentSummary[] {
       custom: agent.custom === true,
       userOverride: agent.userOverride === true,
       contact: isContactAgentRow(agent),
-      noFileEdits: record(agent.definition).noFileEdits === true,
     }))
     .filter((agent) => agent.id);
 }
@@ -187,13 +184,7 @@ export function AgentRouteRow({
     >
       <AgentRowIcon route={route} />
       <span className="schedules-row-copy utilities-row-copy">
-        <SidebarResourceTitle label={agent.label} tag={disabled ? { label: t('Disabled'), tone: 'muted' } : null}>
-          {agent.noFileEdits && (
-            <span className="workflows-agent-no-edits" role="img" aria-label={t('Read-only')} title={t('Read-only')}>
-              <PencilOff size={12} aria-hidden="true" />
-            </span>
-          )}
-        </SidebarResourceTitle>
+        <SidebarResourceTitle label={agent.label} tag={disabled ? { label: t('Disabled'), tone: 'muted' } : null} />
         <AgentRouteSummaryView summary={agentRouteSummary(route, models)} />
       </span>
       <ChevronRight className="utilities-row-chevron" size={16} aria-hidden="true" />

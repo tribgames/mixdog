@@ -1329,12 +1329,6 @@ html[data-mixdog-mobile-tabs] .settings-oauth-code button {
 .workflows-dialog-check:has(> input:disabled) {
   cursor: default;
 }
-/* The agent row's "Read-only" mark, right after its name. */
-.workflows-agent-no-edits {
-  flex: none;
-  display: inline-flex;
-  color: var(--mx-text-muted);
-}
 
 /* New agent (the Agents pane "+"): the face and name on top, then the model
    and the job; AGENT.md waits behind "Advanced". */
