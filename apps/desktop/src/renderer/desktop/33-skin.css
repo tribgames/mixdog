@@ -440,6 +440,7 @@ html[data-mixdog-skin]
   .transcript-virtual-row-content
   :is(
     .question-card:not([data-agent-mode]),
+    .question-card[data-agent-mode],
     .ask-user-record,
     .turn-changes-card,
     .transcript-visualize-turn,
