@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { installTestDom } from './test-dom.mjs';
+import { TranscriptList } from '../TranscriptList.tsx';
 import { MarkdownProjectContext } from '../MarkdownLink.tsx';
 import { TurnCardsDrawnContext, TurnChangesContext, TurnRowsContext } from '../TurnChangesCard.tsx';
 import { createDrawnTurnChanges, resetTurnChangesCache } from '../turn-changes-model.ts';
@@ -75,11 +76,18 @@ function Pane({
     optimisticActivityStartedAt: 0,
     submit: async () => true,
     questionCard,
-    agentMode: false,
+    agentMode: view.agentMode,
   });
   const drawnCards = React.useMemo(createDrawnTurnChanges, []);
+  const viewport = React.useRef(null);
+  const content = React.useRef(null);
+  const scrollToEndRef = React.useRef(() => {});
   view.rows = transcriptRows;
   const rowsOf = () => view.rows;
+  const keyed = (row, index, rows) => {
+    const node = renderTranscriptRow(row, index, rows);
+    return node == null ? node : h('div', { 'data-row-key': row.key }, node);
+  };
   return h(
     MarkdownProjectContext.Provider,
     { value: view.rootDir },
@@ -92,9 +100,25 @@ function Pane({
         h(
           TurnCardsDrawnContext.Provider,
           { value: drawnCards },
-          transcriptRows.map((row, index) =>
-            h('div', { key: row.key, 'data-row-key': row.key }, renderTranscriptRow(row, index, transcriptRows))
-          )
+          view.list
+            ? h(
+                'div',
+                { className: 'transcript', ref: viewport },
+                h(TranscriptList, {
+                  sessionKey: 's1',
+                  rows: transcriptRows,
+                  viewport,
+                  content,
+                  shouldAnchorBottom: true,
+                  scrollToEndRef,
+                  renderRow: keyed,
+                  hasScrollGesture: () => false,
+                  onSelectionAutoScroll() {},
+                })
+              )
+            : transcriptRows.map((row, index) =>
+                h('div', { key: row.key, 'data-row-key': row.key }, renderTranscriptRow(row, index, transcriptRows))
+              )
         )
       )
     )
@@ -102,8 +126,10 @@ function Pane({
 }
 
 /** Mounts a pane over `props` (`items`, `busy`, `liveItem`, `steerItems`, `pendingItems`, `activityAt`, `questionCard`).
- *  The record of a turn's changes answers `pending` until `view.sealed`. Every render is kept as a frame. */
-export async function mountTranscriptPane(t) {
+ *  The record of a turn's changes answers `pending` until `view.sealed`. Every render is kept as a frame. `list`: the
+ *  rows are the transcript list's (TranscriptList), as the session pane mounts them, not a plain stack. `agentMode`: the
+ *  rows as an agent's chat draws them. */
+export async function mountTranscriptPane(t, { list = false, agentMode = false } = {}) {
   resetTurnChangesCache();
   resetTurnPreviews();
   releaseTranscriptRowLifecycle('s1');
@@ -117,6 +143,8 @@ export async function mountTranscriptPane(t) {
   ];
   const heldResolvers = [];
   const view = {
+    list,
+    agentMode,
     sealed: true,
     holdReads: false,
     failReads: null,

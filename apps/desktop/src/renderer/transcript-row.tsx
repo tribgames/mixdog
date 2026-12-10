@@ -56,11 +56,13 @@ import { stripInjectedDisplayText, stripSessionEnvelope } from '../shared/sessio
 import { routineNoticeText } from './routine-notice';
 import { RoomAddressChip, RoomTranscriptRow } from './agent-room-transcript';
 import { HeldRequestCard } from './ApprovalCard';
+import { HeightSeat } from './transcript-height-motion';
 import { AgentTaskLine } from './agent-task-line';
 import { MessageReactions, messageReactionsOf } from './message-reactions';
 import { asRecord } from './text-format';
 import { draftWithReplyQuotes, splitLeadingQuotes } from './reply-quotes';
 import { isUndoTarget, useMessageUndo } from './message-undo';
+import { workerOpenOf } from './visualize-card-model';
 
 export { routineNoticeText };
 export { loadAttachmentThumbnail, ReturnedAttachments } from './transcript-attachments';
@@ -214,7 +216,9 @@ const visibleItems = new WeakMap<TranscriptItem, boolean>();
 
 function readsVisible(item: TranscriptItem): boolean {
   if (item.kind === 'tool') {
-    const hiddenTool = (entry: TranscriptItem) => entry.provisional === true || isTranscriptHiddenToolRow(entry);
+    // Another session's open shows as a card of the turn that launched its work (`withWorkerOpens`), not where it arrived.
+    const hiddenTool = (entry: TranscriptItem) =>
+      entry.provisional === true || isTranscriptHiddenToolRow(entry) || workerOpenOf(entry) !== null;
     const members = Array.isArray(item.toolMembers) ? item.toolMembers : [];
     const hiddenAggregate = item.aggregate === true && members.length > 0 && members.every(hiddenTool);
     return !hiddenTool(item) && !hiddenAggregate;
@@ -360,9 +364,20 @@ function NoticeRow({ item, sessionId }: { item: TranscriptItem; sessionId: strin
       </>
     );
   }
-  // A held request of an unattended run waits as an approval card.
+  // A held request of an unattended run waits as an approval card; decided, the row eases to the notice recording it.
   const held = asRecord(item.heldRequest);
-  if (held?.status === 'pending') return <HeldRequestCard held={held} sessionId={sessionId} />;
+  if (held) {
+    const waiting = held.status === 'pending';
+    return (
+      <HeightSeat motionKey={waiting}>
+        {waiting ? <HeldRequestCard held={held} sessionId={sessionId} /> : noticeBody(item)}
+      </HeightSeat>
+    );
+  }
+  return noticeBody(item);
+}
+
+function noticeBody(item: TranscriptItem): ReactNode {
   const task = asRecord(item.routine);
   // A task report's files stay in its session: the card says how many.
   if (task?.kind === 'task') return <AgentTaskLine routine={task} />;

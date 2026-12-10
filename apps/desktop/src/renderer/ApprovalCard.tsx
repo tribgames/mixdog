@@ -45,6 +45,7 @@ import {
 import { PixelIcon, type PixelIconName } from './pixel-icon';
 import { carriedLatest } from './list-carry';
 import { asRecord, textOf } from './text-format';
+import { HeightSeat } from './transcript-height-motion';
 import { ownedFocus } from './own-scroll-writes';
 import {
   type CardRow,
@@ -1602,25 +1603,30 @@ export function HeldRequestCard({ held, sessionId }: { held: Record<string, unkn
     const timer = window.setTimeout(() => setShownSettled(null), 4_000);
     return () => window.clearTimeout(timer);
   }, [settledKey]);
-  if (!pending && !shownSettled) return null;
   const run = asRecord(held.run);
   const routine = String(run?.name || '') || (run?.kind === 'webhook' ? t('Webhook') : t('Schedule'));
+  // Waiting, then (answered elsewhere) saying who answered, then gone: the card eases between them.
+  const shown = pending ? 'pending' : shownSettled ? 'settled' : 'gone';
   return (
-    <ApprovalCard
-      approval={heldApproval(held)}
-      agentMode
-      settled={shownSettled}
-      meta={
-        expiresAt
-          ? t('{{routine}} run · {{left}} left', { routine, left: clock(expiresAt - now) })
-          : t('{{routine}} run', { routine })
-      }
-      resolve={async (decision) => {
-        decidedHere.current = true;
-        const accepted = await window.mixdogDesktop.resolveToolApprovalForSession(sessionId, id, decision);
-        if (accepted !== true) decidedHere.current = false;
-        return accepted;
-      }}
-    />
+    <HeightSeat motionKey={shown}>
+      {shown === 'gone' ? null : (
+        <ApprovalCard
+          approval={heldApproval(held)}
+          agentMode
+          settled={shownSettled}
+          meta={
+            expiresAt
+              ? t('{{routine}} run · {{left}} left', { routine, left: clock(expiresAt - now) })
+              : t('{{routine}} run', { routine })
+          }
+          resolve={async (decision) => {
+            decidedHere.current = true;
+            const accepted = await window.mixdogDesktop.resolveToolApprovalForSession(sessionId, id, decision);
+            if (accepted !== true) decidedHere.current = false;
+            return accepted;
+          }}
+        />
+      )}
+    </HeightSeat>
   );
 }

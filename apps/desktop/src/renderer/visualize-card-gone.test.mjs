@@ -3,6 +3,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { flushSync } from 'react-dom';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { easedAt, installHeightMotion } from './test-support/height-motion.mjs';
 import { TurnChangesContext, TurnRowsContext } from './TurnChangesCard.tsx';
 import {
   ToolVisualizeCards,
@@ -223,6 +224,61 @@ test('sessions are isolated: another session’s records never close, or open, a
     state: state('iso-b', [tabView('v4', '실제 CSS 확인', TARGET)], { history: historyOf('y') }),
   });
   assert.deepEqual(view.tiles('iso-a'), [['실제 CSS 확인', 'closed']]);
+});
+
+test('a card a later open of its tab in the same turn takes eases out of its row', async (t) => {
+  resetVisualizeCardMemory();
+  resyncVisualizeStates([]);
+  resetVisualizePanelMemory();
+  const { dom, document, root } = installTestDom(t, {
+    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent'],
+    rootId: 'root',
+  });
+  dom.window.mixdogDesktop = { visualizeCommand: async () => {} };
+  // The card is 100px; the seat holding it is as tall as what it shows.
+  const motion = installHeightMotion(dom.window, (element) =>
+    element.classList.contains('transcript-visualize-turn') ? 100 : undefined
+  );
+  t.after(() => {
+    motion.restore();
+    resetVisualizeCardMemory();
+    resyncVisualizeStates([]);
+    resetVisualizePanelMemory();
+  });
+  const sessionId = 'gone-ease';
+  await act(async () => applyVisualizeEvent({ sessionId, state: state(sessionId, [tabView('v7', 'Page', TARGET)]) }));
+  const first = openItem('o-first', 'v7', TARGET, 10, 'Page');
+  const again = openItem('o-again', 'v7', TARGET, 20, 'Page');
+  const render = (groups) =>
+    act(async () =>
+      root.render(
+        h(
+          TurnChangesContext.Provider,
+          { value: { sessionId, busy: false, turnRunning: false, onOpenSessionDiff() {}, onOpenFile() {} } },
+          groups.map((items) =>
+            h(
+              'div',
+              { key: items[0].id, 'data-slot': items[0].id },
+              h(ToolVisualizeCards, { items, sessionId, turnKey: 't1' })
+            )
+          )
+        )
+      )
+    );
+  const seat = (slot) => motion.heightOf(document.querySelector(`[data-slot="${slot}"] .height-seat`));
+  await render([[first]]);
+  assert.equal(seat('o-first'), 100, 'the first open’s card');
+
+  await render([[first], [again]]);
+  assert.equal(document.querySelector('[data-slot="o-first"] .transcript-visualize-turn'), null, 'it goes at once');
+  assert.equal(seat('o-first'), 100, 'its row starts at the card’s height');
+  await act(async () => motion.frame(90));
+  assert.ok(Math.abs(seat('o-first') - easedAt(100, 0, 90)) < 0.01, 'halfway it is where the curve puts it');
+  await act(async () => motion.frame(90));
+  assert.equal(seat('o-first'), 0, 'it ends shut');
+  assert.equal(seat('o-again'), 100, 'the later open holds the card');
+  assert.equal(motion.queued(), 0);
+  await act(async () => root.render(null));
 });
 
 test('ToolVisualizeCards holds agent opens while its turn is still running even before held IPC arrives', async (t) => {

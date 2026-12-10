@@ -21,7 +21,7 @@ import {
 } from './transcript-row';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
 import type { TurnChangesRef } from './turn-changes-model';
-import { visualizeCardCalls } from './visualize-card-model';
+import { visualizeCardCalls, withWorkerOpens } from './visualize-card-model';
 
 const NO_PLACES: readonly number[] = [];
 
@@ -710,7 +710,9 @@ export function useTranscriptRows({
     if (!showsResponseFooter(closingRow.item, closingRow.completion)) return false;
     const turn = turnOf(settledProjection.rows, closingRow.turnKey);
     if (turn?.cardOwnerRow !== closingAt) return false;
-    const carries = Boolean(closingRow.turnChanges || turn.changes) || visualizeCardCalls(turn.toolItems()).length > 0;
+    const carries =
+      Boolean(closingRow.turnChanges || turn.changes) ||
+      visualizeCardCalls(withWorkerOpens(turn.toolItems(), settledRowItems)).length > 0;
     return carries && !turnCardsRevealed(turn, closingAt, { trailingTurnRunning, trailingCheckpointShown });
   })();
   const thinking = Boolean(

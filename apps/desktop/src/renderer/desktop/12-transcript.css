@@ -343,6 +343,16 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row:has([data-transcript-pending]) {
   min-height: var(--transcript-measured-height, 0px);
 }
+/* A card's height seat (transcript-height-motion.tsx): the box its owner's changes ease, over its content, a formatting
+   root that keeps its children's margins, so the box is exactly as tall as the content it shows. While it eases (or
+   stays shut for its owner to take the content away), what does not fit is cut top to bottom only. */
+.height-seat-content {
+  display: flow-root;
+}
+[data-height-seat][data-disclosure-animating] {
+  overflow-x: visible;
+  overflow-y: clip;
+}
 .transcript-virtual-row:has(.live-activity-reasoning) {
   overflow: visible;
   z-index: 2;
@@ -714,8 +724,8 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 }
 .message.assistant:hover .response-footer .message-actions,
 .message.assistant:focus-within .response-footer .message-actions,
-.transcript-live-part:hover ~ .response-footer-trailing .message-actions,
-.transcript-live-part:focus-within ~ .response-footer-trailing .message-actions,
+.transcript-live-part:hover ~ [data-height-seat] .response-footer-trailing .message-actions,
+.transcript-live-part:focus-within ~ [data-height-seat] .response-footer-trailing .message-actions,
 .response-footer-trailing:hover .message-actions,
 .response-footer-trailing:focus-within .message-actions,
 .message.assistant .response-footer .message-actions:hover,

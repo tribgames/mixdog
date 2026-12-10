@@ -63,6 +63,7 @@ import { TerminalPeekLines } from './terminal-peek-line';
 import { ChildSurfacePeekLines, childSurfacePeeksAt, useChildSurfacePeeks } from './child-surface-peeks';
 import { desktopToolActivityTerminalRuns } from './transcript-tool-core';
 import { ConnectorChatCard } from './connector-card';
+import { HeightSeat } from './transcript-height-motion';
 import { connectorCardIds } from './connectors-model';
 import { useRoomContacts } from './agent-room-parts';
 import type { DesktopPromptContent, DesktopSubmitOptions } from '../shared/contract';
@@ -75,7 +76,7 @@ import { ToolVisualizeCards, type TurnPreviewContext } from './transcript-visual
 import { turnCardsRevealed, turnOf, turnRowsRevealOf } from './conversation-turn-index';
 import { carriedLast } from './list-carry';
 import { runningTurnKeyOf } from './turn-preview-model';
-import { visualizeCardCalls } from './visualize-card-model';
+import { visualizeCardCalls, visualizedTargets, withWorkerOpens } from './visualize-card-model';
 import { useConversationRetry } from './use-conversation-retry';
 
 const NO_TOOL_ITEMS: readonly TranscriptItem[] = [];
@@ -132,6 +133,12 @@ function asideRow(children: ReactNode): ReactNode {
   return createElement(AgentChatRow, { place: null, member: null }, children);
 }
 
+/** A card a chat adds under a row already shown (a connect card, a member's handed-off questions): it eases in, and
+ *  eases as `motionKey` changes (transcript-height-motion.tsx). */
+function arrivingAside(children: ReactNode, motionKey: unknown): ReactNode {
+  return createElement(HeightSeat, { motionKey, arrives: true }, asideRow(children));
+}
+
 /** What a room's band shows: the core's trailing typing row as supplied. A member's name, or nobody's while the
  *  supervisor chooses the next speaker (`room.speaker` empty), which keeps the band's footprint through the hand-off. The
  *  core publishes the row with the rows it goes with, so there is nothing to hold or infer here: no row, no band. */
@@ -177,17 +184,17 @@ function turnCards(
   // The turn's changed-files card (on its reply or error row) lists no file
   // its visualize cards showed; Undo moves onto them when none is left.
   const turn = turnOf(rows, row.turnKey);
+  // Its rounds, with the cards of opens made by work they launched.
+  const toolItems = turn ? withWorkerOpens(turn.toolItems(), settledItems) : NO_TOOL_ITEMS;
   const changesRef = turn?.changes;
-  const visualized = turn && changesRef ? turn.visualized() : undefined;
+  const visualized = turn && changesRef ? visualizedTargets(toolItems) : undefined;
   const reveal = turnRowsRevealOf(rows) ?? {
     trailingTurnRunning: snapshotBusy,
     trailingCheckpointShown: undefined,
   };
   const revealed = row._tag !== 'Thinking' && turnCardsRevealed(turn, index, reveal);
-  const carries = Boolean(
-    turn && turn.cardOwnerRow === index && (changesRef || visualizeCardCalls(turn.toolItems()).length)
-  );
-  const rounds = revealed && turn ? turn.toolItems() : NO_TOOL_ITEMS;
+  const carries = Boolean(turn && turn.cardOwnerRow === index && (changesRef || visualizeCardCalls(toolItems).length));
+  const rounds = revealed ? toolItems : NO_TOOL_ITEMS;
   // A turn that changed files gets the card too, tool rounds or not: its
   // previews (the changed files the panel can show) fill it at its end.
   const bareCard = changesRef && revealed ? NO_TOOL_ITEMS : null;
@@ -204,7 +211,7 @@ function turnCards(
     revealed && turn && changesRef
       ? {
           sessionId: disclosureScope,
-          toolItems: turn.toolItems(),
+          toolItems,
           replyText: turn.replyText,
         }
       : undefined;
@@ -240,7 +247,7 @@ function toolRoundAside(
     cardKey,
     disclosureScope,
   }: {
-    connectorCards: ReactNode;
+    connectorCards: readonly ReactNode[] | null;
     handoffLines: ReactNode;
     asideRow: (children: ReactNode) => ReactNode;
     /** The call holding the live card (askUserCardKey); undefined: no card. */
@@ -254,17 +261,14 @@ function toolRoundAside(
     handoffLines ? createElement(Fragment, null, handoffLines, node) : node;
   const terminalRuns = desktopToolActivityTerminalRuns(items).length > 0;
   if (connectorCards) {
-    // A round that connected an account and ran a command keeps both.
+    // A round that connected an account and ran a command keeps both; the command's line, there before the card, is
+    // not part of what arrives.
     return withLines(
-      asideRow(
-        terminalRuns
-          ? createElement(
-              Fragment,
-              null,
-              connectorCards,
-              createElement(TerminalPeekLines, { items, sessionId: disclosureScope })
-            )
-          : connectorCards
+      createElement(
+        Fragment,
+        null,
+        arrivingAside(connectorCards, connectorCards.length),
+        terminalRuns ? asideRow(createElement(TerminalPeekLines, { items, sessionId: disclosureScope })) : null
       )
     );
   }
@@ -565,7 +569,12 @@ export function useConversationRowRenderer({
           }
           const node = rowNode(targetRow, seat, timeGap);
           const block = handoffBlock(targetRows, targetIndex);
-          return connectorCards || block ? createElement(Fragment, null, node, block, connectorCards) : node;
+          // A round's connect card coming in place eases the row open to it.
+          const connectorSeat =
+            targetRow._tag === 'ToolActivity' && !readOnly
+              ? createElement(HeightSeat, { motionKey: connectorIds.length }, connectorCards)
+              : null;
+          return connectorSeat || block ? createElement(Fragment, null, node, block, connectorSeat) : node;
         }
         return agentChatRow(targetRow, targetIndex, targetRows, seat, {
           rowNode,
@@ -611,7 +620,10 @@ export function useConversationRowRenderer({
             Fragment,
             null,
             carded,
-            asideRow(seated.map((speaker) => createElement(RoomHandoffQuestions, { key: speaker, speaker })))
+            arrivingAside(
+              seated.map((speaker) => createElement(RoomHandoffQuestions, { key: speaker, speaker })),
+              seated.join('\n')
+            )
           )
         : carded;
       // A child's line follows the row recorded last before its reveal.
@@ -685,7 +697,7 @@ function agentChatRow(
     questionCard: ReactNode;
     cardKey: string | undefined;
     disclosureScope: string;
-    connectorCards: ReactNode;
+    connectorCards: readonly ReactNode[] | null;
     waiting: ReadonlySet<string>;
   }
 ): ReactNode {
@@ -777,5 +789,7 @@ function agentChatRow(
   const line = showChanges ? createElement(Fragment, null, bubble, seat.cards) : bubble;
   // A round that held an answered question: its connect card goes under the
   // question summary (a card-only round returned it above).
-  return withLines(connectorCards ? createElement(Fragment, null, line, asideRow(connectorCards)) : line);
+  return withLines(
+    connectorCards ? createElement(Fragment, null, line, arrivingAside(connectorCards, connectorCards.length)) : line
+  );
 }

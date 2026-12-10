@@ -1,0 +1,326 @@
+import { Component, type ContextType, createContext, createRef, type ReactNode } from 'react';
+
+/** One box's step in a frame, as the list holding it is told. */
+export interface HeightMotionStep {
+  box: HTMLElement;
+  /** The height written this frame (the content's own once landed). */
+  height: number;
+  /** The height the box had when `target` was read, before this frame's write. */
+  before: number;
+  /** The height the box lands at, as read this frame. */
+  target: number;
+  /** The motion's end is a set height (a collapse), not the content's: what moves inside it does not count. */
+  fixed: boolean;
+  landed: boolean;
+}
+
+/** The list a seat sits in. After each frame's heights are written it is told how each moved box stands, so the rows
+ *  holding them are known at the height they paint in that same frame and at the height they land at. */
+export interface HeightMotionHost {
+  frame(steps: readonly HeightMotionStep[]): void;
+  /** `box` stops moving before landing (its seat left, or the change it eased was laid out only to be measured). */
+  drop(box: HTMLElement): void;
+  /** The row a seat mounted now in `box` comes into: one already shown, one that has just arrived live, or neither (a
+   *  row drawn from history, a virtualized row mounted again, a transcript opened again). */
+  rowOf(box: HTMLElement): 'shown' | 'arrived' | null;
+}
+
+export const HeightMotionHostContext = createContext<HeightMotionHost | null>(null);
+
+/** The approved row-height motion (design/mockups/smooth-row-height, "height only"): the shell's slow clock on its
+ *  emphasized curve (--mx-motion-slow, --mx-ease-emphasized). */
+export const HEIGHT_MOTION_MS = 180;
+const ease = cubicBezier(0.2, 0.8, 0.2, 1);
+
+/** The progress a CSS `cubic-bezier(x1, y1, x2, y2)` timing function gives at `x` of its clock. */
+function cubicBezier(x1: number, y1: number, x2: number, y2: number): (x: number) => number {
+  const cx = 3 * x1;
+  const bx = 3 * (x2 - x1) - cx;
+  const ax = 1 - cx - bx;
+  const cy = 3 * y1;
+  const by = 3 * (y2 - y1) - cy;
+  const ay = 1 - cy - by;
+  const sampleX = (t: number) => ((ax * t + bx) * t + cx) * t;
+  const sampleY = (t: number) => ((ay * t + by) * t + cy) * t;
+  const slopeX = (t: number) => (3 * ax * t + 2 * bx) * t + cx;
+  return (x) => {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    let t = x;
+    for (let round = 0; round < 8; round += 1) {
+      const off = sampleX(t) - x;
+      if (Math.abs(off) < 1e-7) return sampleY(t);
+      const slope = slopeX(t);
+      if (Math.abs(slope) < 1e-7) break;
+      t -= off / slope;
+    }
+    let low = 0;
+    let high = 1;
+    t = x;
+    while (high - low > 1e-7) {
+      const value = sampleX(t);
+      if (Math.abs(value - x) < 1e-7) break;
+      if (value < x) low = t;
+      else high = t;
+      t = (low + high) / 2;
+    }
+    return sampleY(t);
+  };
+}
+
+interface Motion {
+  box: HTMLElement;
+  content: HTMLElement;
+  from: number;
+  /** null: the height the content takes, read each frame, so content that changes meanwhile is where it lands. */
+  to: number | null;
+  /** The height last written to the box. */
+  shown: number;
+  start: number;
+  host: HeightMotionHost | null;
+  /** Keeps the end height on the box: a collapse whose owner then takes the content away. */
+  hold: boolean;
+  onLand?: () => void;
+}
+
+const MOTION_MARK = 'data-disclosure-animating';
+/** On every seat's box: a seat mounting inside another that is new or moving comes with it. */
+const SEAT_MARK = 'data-height-seat';
+/** Boxes of seats whose mount has been handled: a seat whose ancestor seat is not here yet mounts with it. */
+const placedSeats = new WeakSet<Element>();
+const motions = new Map<HTMLElement, Motion>();
+let scheduled: { view: Window; id: number } | null = null;
+
+function reducedMotion(view: Window): boolean {
+  return view.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+}
+
+function release(box: HTMLElement, hold: number | null): void {
+  if (hold === null) {
+    box.style.removeProperty('height');
+    box.removeAttribute(MOTION_MARK);
+    if (!box.style.cssText) box.removeAttribute('style');
+    return;
+  }
+  box.style.height = `${hold}px`;
+  box.setAttribute(MOTION_MARK, 'held');
+}
+
+function schedule(view: Window): void {
+  if (scheduled) return;
+  scheduled = { view, id: view.requestAnimationFrame(step) };
+}
+
+function step(now: number): void {
+  scheduled = null;
+  // Every target is read before any height is written: one layout for the reads, one for the list after the writes.
+  const due = [...motions.values()].map((motion) => ({
+    motion,
+    target: motion.to ?? motion.content.getBoundingClientRect().height,
+  }));
+  const moved = new Map<HeightMotionHost, HeightMotionStep[]>();
+  const landed: Motion[] = [];
+  let view: Window | null = null;
+  for (const { motion, target } of due) {
+    const { box } = motion;
+    if (!box.isConnected) {
+      motions.delete(box);
+      motion.host?.drop(box);
+      continue;
+    }
+    const before = motion.shown;
+    const progress = Math.min(1, Math.max(0, (now - motion.start) / HEIGHT_MOTION_MS));
+    const done = progress >= 1;
+    if (done) {
+      motions.delete(box);
+      release(box, motion.hold ? target : null);
+      motion.shown = target;
+      landed.push(motion);
+    } else {
+      motion.shown = motion.from + (target - motion.from) * ease(progress);
+      box.style.height = `${motion.shown}px`;
+      view = box.ownerDocument.defaultView;
+    }
+    if (motion.host) {
+      const step = { box, height: motion.shown, before, target, fixed: motion.to !== null, landed: done };
+      const steps = moved.get(motion.host);
+      if (steps) steps.push(step);
+      else moved.set(motion.host, [step]);
+    }
+  }
+  for (const [host, steps] of moved) host.frame(steps);
+  for (const motion of landed) motion.onLand?.();
+  if (motions.size > 0) {
+    const next = view ?? [...motions.values()][0]?.box.ownerDocument.defaultView;
+    if (next) schedule(next);
+  }
+}
+
+/** Eases `box` from `from` px to `to` px (null: the height `content` takes) on the approved clock, starting from the
+ *  height painted now. A box already moving is taken over where it is. Reduced motion, a box with nowhere to move, or a
+ *  page with no frame clock lands at once. */
+export function easeHeight(
+  box: HTMLElement,
+  content: HTMLElement,
+  {
+    from,
+    to = null,
+    hold = false,
+    host = null,
+    onLand,
+  }: { from: number; to?: number | null; hold?: boolean; host?: HeightMotionHost | null; onLand?: () => void }
+): void {
+  const view = box.ownerDocument.defaultView;
+  // Held first, so the read below lays the page out with the row still at the height it painted.
+  box.style.height = `${from}px`;
+  const target = to ?? content.getBoundingClientRect().height;
+  if (
+    !view ||
+    typeof view.requestAnimationFrame !== 'function' ||
+    reducedMotion(view) ||
+    Math.abs(target - from) < 0.5
+  ) {
+    motions.delete(box);
+    release(box, hold ? target : null);
+    host?.frame([{ box, height: target, before: from, target, fixed: to !== null, landed: true }]);
+    onLand?.();
+    return;
+  }
+  box.setAttribute(MOTION_MARK, 'true');
+  motions.set(box, { box, content, from, to, shown: from, start: view.performance.now(), host, hold, onLand });
+  schedule(view);
+}
+
+/** Drops `box`'s motion (its seat is leaving, or its change is only being measured), leaving no frame queued once
+ *  nothing moves. */
+export function stopHeight(box: HTMLElement): void {
+  const motion = motions.get(box);
+  if (!motion) return;
+  motions.delete(box);
+  motion.host?.drop(box);
+  if (motions.size > 0 || !scheduled) return;
+  scheduled.view.cancelAnimationFrame(scheduled.id);
+  scheduled = null;
+}
+
+export interface HeightSeatProps {
+  /** The owner's state the content shows: a change eases the seat from the height it painted to the content's. */
+  motionKey: unknown;
+  /** Eases to nothing and stays there with the content still drawn, so the owner takes it away once landed. */
+  collapsed?: boolean;
+  /** Mounted by a change of a box already shown (a body opened in place): grows from nothing. In a transcript a seat
+   *  in a row that has just arrived live does so without being told. One inside another seat that is new or moving
+   *  comes with that one instead. */
+  appear?: boolean;
+  /** Content added under a transcript row's own: mounted into a row already shown it grows from nothing; mounted with
+   *  its row it is drawn as it is. */
+  arrives?: boolean;
+  /** The content is laid out only to be measured, before any paint: the box takes its height at once and no motion
+   *  starts. The state kept after it eases from the height painted before the trial. */
+  trial?: boolean;
+  /** Called once a change has landed (at once under reduced motion). */
+  onLanded?: () => void;
+  /** The box's classes; default `height-seat`. The box takes no padding, border or margin: its height is the motion. */
+  className?: string;
+  /** The content's classes; default `height-seat-content`, a formatting root that keeps its children's margins. */
+  contentClassName?: string;
+  id?: string;
+  children?: ReactNode;
+}
+
+/** One in-flow box whose height its owner's state changes ease: the height is read right before the change reaches
+ *  the page and eased to the content's own on the approved clock, frame by frame, the list told each frame. */
+export class HeightSeat extends Component<HeightSeatProps> {
+  static override contextType = HeightMotionHostContext;
+  declare context: ContextType<typeof HeightMotionHostContext>;
+  private readonly box = createRef<HTMLDivElement>();
+  private readonly content = createRef<HTMLDivElement>();
+  private readonly landed = () => this.props.onLanded?.();
+  /** The height painted before a trial began. */
+  private beforeTrial: number | null = null;
+
+  override componentDidMount(): void {
+    const box = this.box.current;
+    if (!box) return;
+    const appears = this.appears(box);
+    placedSeats.add(box);
+    if (!appears) return;
+    // Mounted by a trial: once kept, it grows from nothing.
+    if (this.props.trial) this.beforeTrial = 0;
+    else this.ease(0);
+  }
+
+  /** Whether this seat, mounting now, grows from nothing: told so, come into a transcript row that arrived live, or
+   *  added to a row already shown; and not inside another seat that is new (mounted with it) or moving (it takes this
+   *  one in as it goes). */
+  private appears(box: HTMLElement): boolean {
+    const row = this.context?.rowOf(box) ?? null;
+    if (!this.props.appear && row !== 'arrived' && !(this.props.arrives && row === 'shown')) return false;
+    for (let node = box.parentElement; node; node = node.parentElement) {
+      if (node.classList.contains('transcript-virtual-row')) break;
+      if (node.hasAttribute(SEAT_MARK) && (!placedSeats.has(node) || node.style.height)) return false;
+    }
+    return true;
+  }
+
+  override getSnapshotBeforeUpdate(previous: HeightSeatProps): number | null {
+    const box = this.box.current;
+    if (this.props.trial) {
+      if (!previous.trial && box?.isConnected) {
+        this.beforeTrial = box.getBoundingClientRect().height;
+        stopHeight(box);
+        release(box, null);
+      }
+      return null;
+    }
+    const fromTrial = previous.trial ? this.beforeTrial : null;
+    this.beforeTrial = null;
+    if (
+      fromTrial === null &&
+      Object.is(previous.motionKey, this.props.motionKey) &&
+      Boolean(previous.collapsed) === Boolean(this.props.collapsed)
+    ) {
+      return null;
+    }
+    if (!box?.isConnected) return null;
+    const from = fromTrial ?? box.getBoundingClientRect().height;
+    // Held before the change reaches the page: no layout in between (a seat inside, the list) sees the row at its new
+    // height, which near the end would pull the view's offset in with it.
+    box.style.height = `${from}px`;
+    return from;
+  }
+
+  override componentDidUpdate(_previous: HeightSeatProps, _state: unknown, from: number | null): void {
+    if (from !== null) this.ease(from);
+  }
+
+  override componentWillUnmount(): void {
+    const box = this.box.current;
+    if (box) stopHeight(box);
+  }
+
+  private ease(from: number): void {
+    const box = this.box.current;
+    const content = this.content.current;
+    if (!box || !content) return;
+    const collapsed = Boolean(this.props.collapsed);
+    easeHeight(box, content, {
+      from,
+      to: collapsed ? 0 : null,
+      hold: collapsed,
+      host: this.context,
+      onLand: this.landed,
+    });
+  }
+
+  override render(): ReactNode {
+    const { className = 'height-seat', contentClassName = 'height-seat-content', id, children } = this.props;
+    return (
+      <div ref={this.box} className={className} id={id} data-height-seat="">
+        <div ref={this.content} className={contentClassName}>
+          {children}
+        </div>
+      </div>
+    );
+  }
+}

@@ -30,10 +30,11 @@ import { showsResponseFooter, TranscriptResponseFooter, TranscriptRow } from './
 import { backgroundWorkCounts, completionActivityKey, hadLiveActivity, LiveActivity } from './transcript-status';
 import { dropTranscriptScrollDeviation } from './transcript-follow-rules';
 import { ToolActivityGroup } from './transcript-tool-ui';
+import { HeightSeat } from './transcript-height-motion';
 import { AskUserRecord, askUserCardKey, questionCardCallId, splitAskUser, toolCallsOf } from './ask-user-record';
 import { PreviewedTurnChangesCard, type TurnPreviewContext } from './transcript-visualize-card';
 import { ToolTurnProvider, TurnChangesFooterPill } from './TurnChangesCard';
-import { turnRecordOf } from './turn-changes-model';
+import { turnRecordOf, type TurnChangesRef } from './turn-changes-model';
 import { desktopPromptDisplayText, pendingPromptImages, type PendingPromptItem } from './conversation-prompt-items';
 import { nextComposerSubmissionId } from './composer-draft';
 
@@ -563,21 +564,39 @@ function errorRowNode(
       />
     );
   }
-  const cardsRevealed = turnCards?.revealed !== false;
-  return row.turnChanges || turnCards ? (
+  return seatsTurnEnd(row.turnChanges, turnCards) ? (
     <>
       {notice}
+      {turnEndCards(row.turnChanges, turnCards)}
+    </>
+  ) : (
+    notice
+  );
+}
+
+/** A turn's end cards under the row that ends it: its visualize cards, then its changed-files card. They come in one
+ *  frame when the transcript shows the turn ended, and the row eases open to them; a row that arrives live with them
+ *  grows from nothing (transcript-height-motion.tsx). The turn's status line follows the seat, where the working band
+ *  it replaces stood: the row keeps that height through the change. */
+/** Whether a row holds the seat of its turn's end cards: the row that carries them, shown or still held. Every other
+ *  row holds none. */
+function seatsTurnEnd(turnChanges: TurnChangesRef | undefined, turnCards: TurnCardsSeat | undefined): boolean {
+  return Boolean(turnChanges || turnCards?.carries);
+}
+
+function turnEndCards(turnChanges: TurnChangesRef | undefined, turnCards: TurnCardsSeat | undefined): ReactNode {
+  const cardsRevealed = turnCards?.revealed !== false;
+  return (
+    <HeightSeat motionKey={cardsRevealed}>
       {cardsRevealed ? seatTurnCards(turnCards) : null}
-      {row.turnChanges && cardsRevealed ? (
+      {turnChanges && cardsRevealed ? (
         <PreviewedTurnChangesCard
-          turnChanges={row.turnChanges}
+          turnChanges={turnChanges}
           visualized={turnCards?.visualized}
           previewContext={turnCards?.previewContext}
         />
       ) : null}
-    </>
-  ) : (
-    notice
+    </HeightSeat>
   );
 }
 
@@ -630,16 +649,20 @@ function toolActivityRowNode(
     typeof snapshot.progressHint?.outputTail === 'string' && snapshot.progressHint.outputTail
       ? snapshot.progressHint.outputTail
       : undefined;
+  // The row's questions as it shows them: a card coming, leaving or turning into its record eases the row.
+  const shape = parts.map((part) => (part.tools ? 't' : part.asked ? 'a' : 'w')).join('');
   if (parts.length === 1 && parts[0]?.tools) {
     return quietTools ? null : (
       <ToolTurnProvider {...record} visualized={turnCards?.visualized}>
-        <ToolActivityGroup
-          items={row.items}
-          disclosureScope={disclosureScope}
-          turnKey={row.turnKey}
-          running={row.open === true}
-          liveOutput={row.open === true ? liveShellOutput : undefined}
-        />
+        <HeightSeat motionKey={shape}>
+          <ToolActivityGroup
+            items={row.items}
+            disclosureScope={disclosureScope}
+            turnKey={row.turnKey}
+            running={row.open === true}
+            liveOutput={row.open === true ? liveShellOutput : undefined}
+          />
+        </HeightSeat>
       </ToolTurnProvider>
     );
   }
@@ -647,23 +670,25 @@ function toolActivityRowNode(
   const seenKeys = new Map<string, number>();
   return (
     <ToolTurnProvider {...record} visualized={turnCards?.visualized}>
-      {parts.map((part) => {
-        const key = toolActivityPartKey(part, cardKey, seenKeys);
-        if (part.tools) {
-          return quietTools ? null : (
-            <ToolActivityGroup
-              key={key}
-              items={part.tools}
-              disclosureScope={disclosureScope}
-              turnKey={row.turnKey}
-              running={row.open === true && part === lastPart}
-              liveOutput={row.open === true && part === lastPart ? liveShellOutput : undefined}
-            />
-          );
-        }
-        if (part.asked) return <AskUserRecord key={key} item={part.asked} />;
-        return <Fragment key={key}>{questionCard}</Fragment>;
-      })}
+      <HeightSeat motionKey={shape}>
+        {parts.map((part) => {
+          const key = toolActivityPartKey(part, cardKey, seenKeys);
+          if (part.tools) {
+            return quietTools ? null : (
+              <ToolActivityGroup
+                key={key}
+                items={part.tools}
+                disclosureScope={disclosureScope}
+                turnKey={row.turnKey}
+                running={row.open === true && part === lastPart}
+                liveOutput={row.open === true && part === lastPart ? liveShellOutput : undefined}
+              />
+            );
+          }
+          if (part.asked) return <AskUserRecord key={key} item={part.asked} />;
+          return <Fragment key={key}>{questionCard}</Fragment>;
+        })}
+      </HeightSeat>
     </ToolTurnProvider>
   );
 }
@@ -727,18 +752,11 @@ function assistantRowNode(
     <TranscriptAssistantRow {...assistantProps} />
   );
   const cardsRevealed = turnCards?.revealed !== false;
-  return row.turnChanges || turnCards ? (
+  return seatsTurnEnd(row.turnChanges, turnCards) ? (
     <>
       {assistant}
-      {cardsRevealed ? seatTurnCards(turnCards) : null}
-      {row.turnChanges && cardsRevealed ? (
-        <PreviewedTurnChangesCard
-          turnChanges={row.turnChanges}
-          visualized={turnCards?.visualized}
-          previewContext={turnCards?.previewContext}
-        />
-      ) : null}
-      {footerAfterCards && cardsRevealed && row.item && row.completion && (
+      {turnEndCards(row.turnChanges, turnCards)}
+      {footerAfterCards && cardsRevealed && row.item && row.completion ? (
         <TranscriptResponseFooter
           trailing
           revealKey={assistantProps.revealKey}
@@ -752,7 +770,7 @@ function assistantRowNode(
             row.turnChanges ? <TurnChangesFooterPill checkpointId={row.turnChanges.checkpointId} /> : undefined
           }
         />
-      )}
+      ) : null}
     </>
   ) : (
     assistant

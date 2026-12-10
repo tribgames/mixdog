@@ -1617,9 +1617,11 @@ div.diff-tailwindcss-wrapper .diff-line {
   color: var(--mx-text-muted);
 }
 .turn-changes-files {
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+}
+.turn-changes-file-rows {
   margin: 0;
   padding: 0;
-  border-top: var(--mx-hairline) solid var(--mx-border-muted);
   list-style: none;
 }
 .turn-changes-file {
@@ -1633,7 +1635,8 @@ div.diff-tailwindcss-wrapper .diff-line {
 .turn-changes-file:hover {
   background: var(--mx-hover);
 }
-.turn-changes-files > li:last-child {
+.turn-changes-files > .turn-changes-more-row,
+.turn-changes-files > [data-height-seat]:last-child .turn-changes-file:last-child {
   border-radius: 0 0 var(--mx-radius-lg) var(--mx-radius-lg);
 }
 .turn-changes-file-main {

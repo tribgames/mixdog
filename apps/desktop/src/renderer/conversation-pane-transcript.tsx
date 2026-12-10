@@ -353,6 +353,7 @@ export function ConversationTranscript({
                 scrollToEndRef={view.scrollToEndRef}
                 renderRow={rowsWithCut.renderRow}
                 surface={agentMode ? agentSurface : 'coding'}
+                history={source.transcriptHistoryActive}
               />
             )}
           </TranscriptRowContexts>

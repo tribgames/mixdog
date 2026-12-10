@@ -3,6 +3,7 @@ import { CarriedFacts, keptFrom, noteCarried } from './list-carry';
 import type { TurnChangesRef } from './turn-changes-model';
 import { completionTone, isTakenOverTurnEnd } from './transcript-primitives';
 import { isVisibleTranscriptItem } from './transcript-row';
+import { workerOpenOf } from './visualize-card-model';
 import { streamingTextPaints } from './use-transcript-text-reveal';
 import { isLiveOnlyTranscriptRow } from '../../../../packages/protocol-client/src/rows.ts';
 // biome-ignore format: @ts-expect-error must precede the specifier
@@ -757,6 +758,8 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
       flushToolActivity();
       pushContentItem(item, index, turnKey);
     };
+    // Another session's open has no row of its own: the card it adds to an earlier turn is drawn from a new list of rows.
+    let workerOpens = false;
     for (let index = from; index < items.length; index += 1) {
       // A mark: no group is open, and the last row is not a status row a later failure joins.
       if (
@@ -771,6 +774,7 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
       }
       const item = items[index] as TranscriptItem;
       const turnKey = keyAt(index);
+      if (workerOpenOf(item)) workerOpens = true;
       placeItem(item, index, turnKey);
       // A turn that failed without ever emitting a completion marker still owes
       // the reader one status row where it ends, whatever its last item shows.
@@ -782,7 +786,7 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
     flushToolActivity();
 
     // The rows placed again that are the rows held leave the list as it was.
-    let unchanged = prior !== null && builder.rows.length === priorRows.length;
+    let unchanged = prior !== null && !workerOpens && builder.rows.length === priorRows.length;
     for (let at = rowsKept; unchanged && at < priorRows.length; at += 1) unchanged = builder.rows[at] === priorRows[at];
     const rows = unchanged ? priorRows : builder.rows;
     if (prior && !unchanged) noteCarried(rows, priorRows, rowsKept);
@@ -998,7 +1002,8 @@ function openTailToolActivity(rows: TranscriptRowModel[]): number {
 const TURN_CHROME_KINDS = new Set(['user', 'turndone', 'statusdone', 'notice']);
 
 /** Whether the turn produced assistant or tool output before it ended — a
- *  retry then continues from that output instead of resubmitting the prompt. */
+ *  retry then continues from that output instead of resubmitting the prompt.
+ *  Another session's open arriving among its rows is none of its output. */
 export function turnSampledOutput(
   items: readonly TranscriptItem[],
   turnKeys: readonly string[],
@@ -1006,7 +1011,8 @@ export function turnSampledOutput(
 ): boolean {
   for (let index = 0; index < items.length; index += 1) {
     if ((turnKeys[index] || '') !== turnKey) continue;
-    if (!TURN_CHROME_KINDS.has(String(items[index]?.kind || ''))) return true;
+    const item = items[index];
+    if (!TURN_CHROME_KINDS.has(String(item?.kind || '')) && !workerOpenOf(item)) return true;
   }
   return false;
 }

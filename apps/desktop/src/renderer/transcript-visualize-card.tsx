@@ -67,6 +67,7 @@ import {
   TurnRowsContext,
 } from './TurnChangesCard';
 import type { TranscriptRowModel } from './transcript-rows';
+import { HeightSeat } from './transcript-height-motion';
 import {
   type TurnChangesFile,
   type TurnChangesRef,
@@ -358,47 +359,54 @@ function VisualizeTurnCard({
           </button>
         </span>
       </div>
-      <div className="transcript-visualize-tiles">
-        {view.items.map((call) => (
-          <VisualizeTile
-            key={call.id}
-            call={call}
-            sessionId={sessionId}
-            state={state}
-            statePending={statePending}
-            heldSince={heldSince}
-            heldCalls={heldCalls}
-            onOpen={(one) => run([one])}
-          />
-        ))}
-      </div>
-      {view.pages > 1 ? (
-        <div className="transcript-visualize-pager">
-          <button
-            type="button"
-            className="transcript-visualize-page"
-            aria-label={t('Previous page')}
-            disabled={view.page === 0}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={() => setPage(view.page - 1)}
-          >
-            <ChevronLeft size={14} aria-hidden="true" />
-          </button>
-          <span className="transcript-visualize-page-label">
-            {view.page + 1} / {view.pages}
-          </span>
-          <button
-            type="button"
-            className="transcript-visualize-page"
-            aria-label={t('Next page')}
-            disabled={view.page === view.pages - 1}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={() => setPage(view.page + 1)}
-          >
-            <ChevronRight size={14} aria-hidden="true" />
-          </button>
+      {/* A page of fewer tiles, or a tile more, eases the card to its height. */}
+      <HeightSeat motionKey={`${view.page}|${view.items.length}`}>
+        <div className="transcript-visualize-tiles">
+          {view.items.map((call) => (
+            <VisualizeTile
+              key={call.id}
+              call={call}
+              sessionId={sessionId}
+              state={state}
+              statePending={statePending}
+              heldSince={heldSince}
+              heldCalls={heldCalls}
+              onOpen={(one) => run([one])}
+            />
+          ))}
         </div>
-      ) : null}
+      </HeightSeat>
+      {/* The pager coming with a seventh tile, or going, eases the card; it stays out of the tiles' seat, so a pager
+          button pressed stays in view as a page eases to its height. */}
+      <HeightSeat motionKey={view.pages > 1}>
+        {view.pages > 1 ? (
+          <div className="transcript-visualize-pager">
+            <button
+              type="button"
+              className="transcript-visualize-page"
+              aria-label={t('Previous page')}
+              disabled={view.page === 0}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={() => setPage(view.page - 1)}
+            >
+              <ChevronLeft size={14} aria-hidden="true" />
+            </button>
+            <span className="transcript-visualize-page-label">
+              {view.page + 1} / {view.pages}
+            </span>
+            <button
+              type="button"
+              className="transcript-visualize-page"
+              aria-label={t('Next page')}
+              disabled={view.page === view.pages - 1}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={() => setPage(view.page + 1)}
+            >
+              <ChevronRight size={14} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+      </HeightSeat>
     </section>
   );
 }
@@ -553,8 +561,8 @@ export function ToolVisualizeCards({
   }, [sessionId, turnKey, calls]);
   const kept = superseded ? calls.filter((call) => !superseded.split('\n').includes(call.id)) : calls;
   const shown = useMemo(() => kept.map(previews.marked), [kept, previews.marked]);
-  if (!sessionId || !shown.length) return null;
-  const cards = (
+  const drawn = Boolean(sessionId) && shown.length > 0;
+  const cards = drawn ? (
     <VisualizeTurnCard
       calls={shown}
       sessionId={sessionId}
@@ -565,8 +573,15 @@ export function ToolVisualizeCards({
       compact={compact}
       undo={turnChanges ? <TurnChangesUndo turnChanges={turnChanges} visualized={previews.visualized} /> : undefined}
     />
-  );
-  return frame ? frame(cards) : cards;
+  ) : null;
+  // The coding transcript's card comes and goes in place (a later open of the same tab takes it): the row eases.
+  if (!frame) return <HeightSeat motionKey={drawn}>{cards}</HeightSeat>;
+  // A chat's card comes in its own row under the turn's reply: added to a row already shown, it eases in.
+  return cards ? (
+    <HeightSeat motionKey={drawn} arrives>
+      {frame(cards)}
+    </HeightSeat>
+  ) : null;
 }
 
 const NO_CHANGED_FILES: readonly TurnChangesFile[] = [];

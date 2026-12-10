@@ -64,6 +64,11 @@ export class TranscriptFlowModel {
   private cachedMeasurements: TranscriptVirtualMeasurement[] | null = null;
   private indexByKey = new Map<unknown, number>();
   private keyIndexDirty = true;
+  /** Rows easing their height (transcript-height-motion.tsx): what each paints this frame less the size it lands at,
+   *  which is its measurement. Kept beside the offsets, so a frame costs as many steps as rows move, not as rows exist;
+   *  a row that stops before landing keeps the size it lands at. */
+  private easing = new Map<unknown, number>();
+  private easingAt: { index: number; delta: number }[] | null = [];
 
   get count(): number {
     return this.rows.length;
@@ -81,11 +86,15 @@ export class TranscriptFlowModel {
       this.offsetsDirty = true;
       this.keyIndexDirty = true;
       this.cachedMeasurements = null;
+      this.easingAt = null;
       if (this.measured.size > rows.length) {
         const liveKeys = new Set<unknown>(rows.map((row) => row.key));
         for (const key of [...this.measured.keys()]) {
           if (!liveKeys.has(key)) this.measured.delete(key);
         }
+      }
+      for (const key of [...this.easing.keys()]) {
+        if (this.indexOfKey(key) < 0) this.easing.delete(key);
       }
     }
   }
@@ -109,6 +118,8 @@ export class TranscriptFlowModel {
   /** Clears cached measurements for rows not in `keepKeys` when pane width changes. */
   clearMeasuredExcept(keepKeys?: ReadonlySet<unknown>): void {
     if (!keepKeys || keepKeys.size === 0) {
+      this.easing.clear();
+      this.easingAt = null;
       if (this.measured.size > 0) {
         this.measured.clear();
         this.offsetsDirty = true;
@@ -120,6 +131,7 @@ export class TranscriptFlowModel {
     for (const key of [...this.measured.keys()]) {
       if (!keepKeys.has(key)) {
         this.measured.delete(key);
+        if (this.easing.delete(key)) this.easingAt = null;
         removed = true;
       }
     }
@@ -147,6 +159,52 @@ export class TranscriptFlowModel {
     return true;
   }
 
+  /** Row `key` paints at `painted` px this frame and lands at `landing` px, which is kept as its measurement: only a
+   *  change of `landing` rebuilds the offsets. Returns whether the row's size moved. */
+  setEasingSize(key: unknown, landing: number, painted: number): boolean {
+    const landed = this.setMeasuredSize(key, landing);
+    const delta = ceilRowHeight(painted) - (this.measured.get(key) ?? 0);
+    const previous = this.easing.get(key) ?? 0;
+    if (Math.abs(previous - delta) < 0.01) return landed;
+    if (Math.abs(delta) < 0.01) this.easing.delete(key);
+    else this.easing.set(key, delta);
+    this.easingAt = null;
+    this.cachedMeasurements = null;
+    return true;
+  }
+
+  /** Row `key` stops easing: its size is the one it lands at. */
+  clearEasing(key: unknown): boolean {
+    if (!this.easing.delete(key)) return false;
+    this.easingAt = null;
+    this.cachedMeasurements = null;
+    return true;
+  }
+
+  private easingRows(): readonly { index: number; delta: number }[] {
+    if (this.easingAt) return this.easingAt;
+    const rows: { index: number; delta: number }[] = [];
+    for (const [key, delta] of this.easing) {
+      const index = this.indexOfKey(key);
+      if (index >= 0) rows.push({ index, delta });
+    }
+    rows.sort((a, b) => a.index - b.index);
+    this.easingAt = rows;
+    return rows;
+  }
+
+  /** The top of row `index` (`count` for the end) as painted: the offsets, with each easing row above it at the size
+   *  it paints. */
+  private at(index: number): number {
+    const offsets = this.ensureOffsets();
+    let value = offsets[index] ?? 0;
+    for (const row of this.easingRows()) {
+      if (row.index >= index) break;
+      value += row.delta;
+    }
+    return value;
+  }
+
   indexOfKey(key: unknown, hint = -1): number {
     if (hint >= 0 && hint < this.rows.length && Object.is(this.rows[hint]?.key, key)) {
       return hint;
@@ -162,6 +220,13 @@ export class TranscriptFlowModel {
   }
 
   sizeAt(index: number): number {
+    const row = this.rows[index];
+    if (!row) return 0;
+    return this.landingSizeAt(index) + (this.easing.get(row.key) ?? 0);
+  }
+
+  /** Row `index`'s size once whatever eases in it has landed. */
+  private landingSizeAt(index: number): number {
     const row = this.rows[index];
     if (!row) return 0;
     const known = this.measured.get(row.key);
@@ -181,7 +246,7 @@ export class TranscriptFlowModel {
     let acc = 0;
     this.offsets[0] = 0;
     for (let i = 0; i < n; i += 1) {
-      acc += this.sizeAt(i);
+      acc += this.landingSizeAt(i);
       this.offsets[i + 1] = acc;
     }
     this.offsetsDirty = false;
@@ -190,20 +255,15 @@ export class TranscriptFlowModel {
   }
 
   rowStart(index: number): number {
-    const offsets = this.ensureOffsets();
-    const clamped = Math.max(0, Math.min(index, this.rows.length));
-    return offsets[clamped] ?? 0;
+    return this.at(Math.max(0, Math.min(index, this.rows.length)));
   }
 
   rowEnd(index: number): number {
-    const offsets = this.ensureOffsets();
-    const clamped = Math.max(0, Math.min(index + 1, this.rows.length));
-    return offsets[clamped] ?? 0;
+    return this.at(Math.max(0, Math.min(index + 1, this.rows.length)));
   }
 
   totalRowsHeight(): number {
-    const offsets = this.ensureOffsets();
-    return offsets[this.rows.length] ?? 0;
+    return this.at(this.rows.length);
   }
 
   totalExtent(bottomInset: number): number {
@@ -212,30 +272,28 @@ export class TranscriptFlowModel {
 
   topSpacerHeight(mountStart: number): number {
     if (this.rows.length === 0 || mountStart <= 0) return 0;
-    const offsets = this.ensureOffsets();
-    return offsets[Math.min(mountStart, this.rows.length)] ?? 0;
+    return this.at(Math.min(mountStart, this.rows.length));
   }
 
   bottomSpacerHeight(mountEnd: number, bottomInset: number): number {
     const tailPad = TRANSCRIPT_BOTTOM_SPACER + Math.max(0, bottomInset);
     const n = this.rows.length;
     if (n === 0) return tailPad;
-    const offsets = this.ensureOffsets();
-    if (mountEnd < 0) return (offsets[n] ?? 0) + tailPad;
+    const total = this.at(n);
+    if (mountEnd < 0) return total + tailPad;
     const after = Math.min(mountEnd + 1, n);
-    return Math.max(0, (offsets[n] ?? 0) - (offsets[after] ?? 0)) + tailPad;
+    return Math.max(0, total - this.at(after)) + tailPad;
   }
 
   /** First row index `0 .. n-1` whose bottom edge exceeds `y`. */
   findRowEndingAfter(y: number): number {
     const n = this.rows.length;
     if (n === 0) return -1;
-    const offsets = this.ensureOffsets();
     let low = 0;
     let high = n - 1;
     while (low < high) {
       const mid = (low + high) >> 1;
-      if ((offsets[mid + 1] ?? 0) <= y) low = mid + 1;
+      if (this.at(mid + 1) <= y) low = mid + 1;
       else high = mid;
     }
     return low;
@@ -245,12 +303,11 @@ export class TranscriptFlowModel {
   findRowStartingBefore(y: number, fromIndex = 0): number {
     const n = this.rows.length;
     if (n === 0) return -1;
-    const offsets = this.ensureOffsets();
     let low = Math.max(0, Math.min(fromIndex, n - 1));
     let high = n - 1;
     while (low < high) {
       const mid = (low + high + 1) >> 1;
-      if ((offsets[mid] ?? 0) < y) low = mid;
+      if (this.at(mid) < y) low = mid;
       else high = mid - 1;
     }
     return low;
@@ -260,19 +317,20 @@ export class TranscriptFlowModel {
     if (!this.offsetsDirty && this.cachedMeasurements) {
       return this.cachedMeasurements;
     }
-    const offsets = this.ensureOffsets();
+    this.ensureOffsets();
     const n = this.rows.length;
     const items: TranscriptVirtualMeasurement[] = new Array(n);
+    let start = 0;
     for (let i = 0; i < n; i += 1) {
-      const start = offsets[i]!;
-      const end = offsets[i + 1]!;
+      const size = this.sizeAt(i);
       items[i] = {
         key: this.rows[i]!.key,
         index: i,
         start,
-        end,
-        size: end - start,
+        end: start + size,
+        size,
       };
+      start += size;
     }
     this.cachedMeasurements = items;
     return items;
@@ -334,7 +392,7 @@ export class TranscriptFlowModel {
   }): FlowWindow {
     const n = this.rows.length;
     if (n === 0) return EMPTY_FLOW_WINDOW;
-    const offsets = this.ensureOffsets();
+    const at = (index: number): number => this.at(index);
     const last = n - 1;
 
     if (!surfaceActive) {
@@ -348,7 +406,7 @@ export class TranscriptFlowModel {
       };
     }
 
-    const total = offsets[n]!;
+    const total = at(n);
     const shownHeight = viewportHeight > 0 ? Math.max(1, viewportHeight - Math.max(0, bottomInset)) : 0;
 
     let visibleStart: number;
@@ -381,14 +439,14 @@ export class TranscriptFlowModel {
       viewportHeight > 0 ? Math.ceil(viewportHeight / TRANSCRIPT_MIN_ROW_PX) : TRANSCRIPT_VIRTUAL_OVERSCAN;
     if (viewportHeight > 0) {
       const overscanExtent = overscanPx !== undefined ? Math.max(0, overscanPx) : viewportHeight;
-      const firstStart = offsets[visibleStart]!;
-      const lastEnd = offsets[visibleEnd + 1]!;
+      const firstStart = at(visibleStart);
+      const lastEnd = at(visibleEnd + 1);
       start = visibleStart;
-      while (start > 0 && visibleStart - start < maxOverscanRows && offsets[start]! > firstStart - overscanExtent) {
+      while (start > 0 && visibleStart - start < maxOverscanRows && at(start) > firstStart - overscanExtent) {
         start -= 1;
       }
       end = visibleEnd;
-      while (end < last && end - visibleEnd < maxOverscanRows && offsets[end + 1]! < lastEnd + overscanExtent) {
+      while (end < last && end - visibleEnd < maxOverscanRows && at(end + 1) < lastEnd + overscanExtent) {
         end += 1;
       }
     } else {
@@ -425,8 +483,8 @@ export class TranscriptFlowModel {
       const maxMargin = viewportHeight > 0 ? Math.max(viewportHeight * 2.5, 1600) : Number.POSITIVE_INFINITY;
       const maxExtraRows =
         viewportHeight > 0 ? Math.ceil((viewportHeight * 2.5) / TRANSCRIPT_MIN_ROW_PX) : TRANSCRIPT_VIRTUAL_OVERSCAN * 3;
-      const topMargin = offsets[visibleStart]! - offsets[previous.start]!;
-      const bottomMargin = offsets[previous.end + 1]! - offsets[visibleEnd + 1]!;
+      const topMargin = at(visibleStart) - at(previous.start);
+      const bottomMargin = at(previous.end + 1) - at(visibleEnd + 1);
       const topCovered =
         previous.start === 0 || topMargin >= minMargin || visibleStart - previous.start >= maxOverscanRows;
       const bottomCovered =

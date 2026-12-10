@@ -2,105 +2,217 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act, useRef } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { MOTION_MS, easedAt, installHeightMotion } from './test-support/height-motion.mjs';
 
-function makeTransitionEndEvent(window, propertyName) {
-  const event = new window.Event('transitionend', { bubbles: true });
-  Object.defineProperty(event, 'propertyName', { value: propertyName });
-  return event;
+const LINE = 20;
+const OUTPUT_LINES = 12;
+/** The round's boxes in px: its summary line, a call's line, a call's body (18px of insets, its output lines, and a
+ *  live line of `#`s wrapping every 40 of them), and the call list's 8px + 2px of room around its frame. */
+function roundLayout(element, stacked) {
+  const classes = element.classList;
+  if (classes.contains('tool-activity-header')) return 40;
+  if (classes.contains('tool-activity-item-header')) return 34;
+  if (classes.contains('tool-activity-item-body-inner')) {
+    const live = element.textContent.match(/#+/)?.[0].length ?? 0;
+    return 18 + LINE * (new Set(element.textContent.match(/out-line-\d+\b/g)).size + Math.ceil(live / 40));
+  }
+  if (classes.contains('tool-activity-reveal-clip')) return 10 + stacked();
+  return undefined;
 }
+const shellCall = (id, status = 'done') => ({
+  id,
+  kind: 'tool',
+  name: 'shell',
+  args: { command: `npm test ${id}` },
+  result: Array.from({ length: OUTPUT_LINES }, (_, index) => `out-line-${index + 1}`).join('\n'),
+  status,
+});
 
-test('ToolActivityGroup commits 0fr via double-rAF and unmounts on grid-template-rows transitionend', async (t) => {
+const assertNear = (actual, expected, message) =>
+  assert.ok(Math.abs(actual - expected) < 0.01, `${message}: ${actual} is not ${expected}`);
+
+/** A tool round in a page with a held frame clock and the round's layout. */
+async function mountRound(t, { expansion = 'collapsed', reduced = false } = {}) {
+  // Before the page's own teardown: the setting is put back while the page is still there.
+  let cleanup = async () => {};
+  t.after(() => cleanup());
   const { root, document, window } = installTestDom(t, {
     rootId: 'root',
-    expose: ['Node', 'Element', 'HTMLElement', 'MouseEvent', 'Event'],
+    expose: ['Node', 'Element', 'HTMLElement', 'MouseEvent', 'Event', 'CustomEvent'],
   });
-  const frames = [];
-  window.requestAnimationFrame = (cb) => {
-    frames.push(cb);
-    return frames.length;
-  };
-  window.cancelAnimationFrame = () => {};
-  window.matchMedia = () => ({ matches: false });
-
+  const motion = installHeightMotion(window, roundLayout, { reduced });
+  const { setToolActivityExpansion } = await import('./tool-activity-expansion.ts');
   const { ToolActivityGroup, resetToolDisclosureScope } = await import('./transcript-tool-ui.tsx');
-  const scope = 'test-disclosure-group';
-  resetToolDisclosureScope(scope);
-  t.after(() => resetToolDisclosureScope(scope));
-
-  const items = [
-    {
-      id: 'call-group-1',
-      kind: 'tool',
-      name: 'shell',
-      args: { command: 'echo hello' },
-      result: 'hello\n',
-      status: 'done',
-    },
-  ];
-
-  await act(async () => {
-    root.render(React.createElement(ToolActivityGroup, { items, disclosureScope: scope }));
+  const { TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT } = await import('./transcript-disclosure-toggle.ts');
+  const scope = `test-round-${Math.random().toString(36).slice(2)}`;
+  setToolActivityExpansion(expansion);
+  const toggles = [];
+  // The toggles whose change the round has said landed, as a transcript hears it (it lets go of the row then).
+  const landed = [];
+  document.addEventListener(TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT, (event) => {
+    const { detail } = event;
+    toggles.push(detail.opening);
+    detail.release = () => landed.push(detail.opening);
   });
+  cleanup = async () => {
+    await act(async () => setToolActivityExpansion('collapsed'));
+    resetToolDisclosureScope(scope);
+    motion.restore();
+  };
+  const height = (selector) => {
+    const element = document.querySelector(selector);
+    return element ? motion.heightOf(element) : null;
+  };
+  return {
+    document,
+    motion,
+    toggles,
+    landed,
+    height,
+    /** The height the open call's body content takes: where its body comes to rest. */
+    content: () => height('.tool-activity-item-body-inner'),
+    show: (items, props = {}) =>
+      act(async () => root.render(React.createElement(ToolActivityGroup, { items, disclosureScope: scope, ...props }))),
+    click: (selector) => act(async () => document.querySelector(selector).click()),
+    /** Lets `ms` of the clock pass and paints the frame there. */
+    run: (ms) => act(async () => motion.frame(ms)),
+  };
+}
 
-  const article = document.querySelector('article.tool-activity');
-  assert.equal(article.dataset.open, 'false');
-  assert.equal(article.dataset.rendered, 'false');
-  assert.equal(document.querySelector('.tool-activity-reveal'), null);
+test('a call opened by hand eases its body open from nothing; closed, it eases shut as it was, then goes', async (t) => {
+  const round = await mountRound(t);
+  await round.show([shellCall('c-open')]);
+  await round.click('.tool-activity-header');
+  await round.run(MOTION_MS);
 
-  // Open: mounts at 0fr and marks in-flight disclosure before the second rAF.
-  await act(async () => {
-    document.querySelector('.tool-activity-header').click();
-  });
-  const reveal = document.querySelector('.tool-activity-reveal');
-  assert.ok(reveal, 'reveal container mounts on open');
-  assert.equal(article.dataset.open, 'true');
-  assert.equal(article.dataset.rendered, 'true');
-  assert.equal(reveal.dataset.expanded, 'false', 'initial 0fr frame is committed before expanding');
-  assert.equal(reveal.dataset.disclosureAnimating, 'true');
+  await round.click('.tool-activity-item-toggle');
+  assert.ok(round.document.querySelector('.tool-activity-item-body'), 'the body is drawn at once');
+  assert.match(round.document.querySelector('.tool-activity-item-body').textContent, /out-line-12\b/, 'in full');
+  const full = round.content();
+  assert.ok(full > LINE * OUTPUT_LINES);
+  assert.equal(round.height('.tool-activity-item-body'), 0, 'from nothing');
+  await round.run(45);
+  assertNear(round.height('.tool-activity-item-body'), easedAt(0, full, 45), 'a quarter of the clock in');
+  await round.run(45);
+  assertNear(round.height('.tool-activity-item-body'), easedAt(0, full, 90), 'halfway');
+  await round.run(90);
+  assert.equal(round.height('.tool-activity-item-body'), full, 'it lands open in full');
+  assert.equal(round.document.querySelector('.tool-activity-item-body').getAttribute('style'), null, 'nothing held');
+  assert.equal(round.motion.queued(), 0, 'no frame is asked for once it rests');
+  assert.deepEqual(round.toggles, [true, true], 'the reader’s toggles are announced');
 
-  // First rAF schedules the second rAF; still at 0fr.
-  assert.equal(frames.length, 1);
-  await act(async () => {
-    frames.shift()();
-  });
-  assert.equal(reveal.dataset.expanded, 'false', 'first rAF keeps 0fr until the next frame');
-  assert.equal(frames.length, 1);
+  await round.click('.tool-activity-item-toggle');
+  assert.equal(round.height('.tool-activity-item-body'), full, 'closing starts where it stood');
+  await round.run(60);
+  assertNear(round.height('.tool-activity-item-body'), easedAt(full, 0, 60), 'a third of the way shut');
+  assert.match(
+    round.document.querySelector('.tool-activity-item-body').textContent,
+    /out-line-12\b/,
+    'drawn as it was'
+  );
+  await round.run(120);
+  assert.equal(round.document.querySelector('.tool-activity-item-body'), null, 'shut, the body goes');
+  assert.equal(round.motion.queued(), 0);
+});
 
-  // Second rAF flips to 1fr.
-  await act(async () => {
-    frames.shift()();
-  });
-  assert.equal(reveal.dataset.expanded, 'true');
-  assert.equal(reveal.dataset.disclosureAnimating, 'true');
+test('a call toggled again mid-motion turns back from the height it had reached', async (t) => {
+  const round = await mountRound(t);
+  await round.show([shellCall('c-rapid')]);
+  await round.click('.tool-activity-header');
+  await round.run(MOTION_MS);
 
-  // Unrelated property transitionend must not clear animating.
-  await act(async () => {
-    reveal.dispatchEvent(makeTransitionEndEvent(window, 'opacity'));
-  });
-  assert.equal(reveal.dataset.disclosureAnimating, 'true');
+  await round.click('.tool-activity-item-toggle');
+  const full = round.content();
+  await round.run(60);
+  const opened = easedAt(0, full, 60);
+  assertNear(round.height('.tool-activity-item-body'), opened, 'part way open');
+  await round.click('.tool-activity-item-toggle');
+  assertNear(round.height('.tool-activity-item-body'), opened, 'closing starts where opening was');
+  await round.run(45);
+  const shutting = easedAt(opened, 0, 45);
+  assertNear(round.height('.tool-activity-item-body'), shutting, 'it eases shut from there');
+  await round.click('.tool-activity-item-toggle');
+  await round.run(90);
+  assertNear(round.height('.tool-activity-item-body'), easedAt(shutting, full, 90), 'and open again from there');
+  await round.run(90);
+  assert.equal(round.height('.tool-activity-item-body'), full);
+  assert.equal(round.motion.queued(), 0);
+});
 
-  // Matching grid-template-rows transitionend settles the open transition.
-  await act(async () => {
-    reveal.dispatchEvent(makeTransitionEndEvent(window, 'grid-template-rows'));
-  });
-  assert.equal(reveal.dataset.disclosureAnimating, undefined);
-  assert.equal(article.dataset.rendered, 'true');
+test('a round opened again while it closes keeps the reader’s row held until it is open again', async (t) => {
+  const round = await mountRound(t);
+  await round.show([shellCall('c-back')]);
+  await round.click('.tool-activity-header');
+  await round.run(MOTION_MS);
+  assert.deepEqual(round.landed, [true], 'the opening lands once open');
 
-  // Collapse: keeps mounted (data-rendered="true") until grid-template-rows transitionend.
-  await act(async () => {
-    document.querySelector('.tool-activity-header').click();
-  });
-  assert.equal(article.dataset.open, 'false');
-  assert.equal(article.dataset.rendered, 'true');
-  assert.equal(reveal.dataset.expanded, 'false');
-  assert.equal(reveal.dataset.disclosureAnimating, 'true');
-  assert.ok(document.querySelector('.tool-activity-reveal'));
+  await round.click('.tool-activity-header');
+  await round.run(60);
+  assert.deepEqual(round.landed, [true], 'closing, part way');
+  await round.click('.tool-activity-header');
+  assert.deepEqual(round.toggles, [true, false, true]);
+  assert.deepEqual(round.landed, [true, false], 'the closing gives way to the opening, which is not open yet');
+  await round.run(60);
+  assert.deepEqual(round.landed, [true, false], 'still on its way back');
+  await round.run(MOTION_MS);
+  assert.deepEqual(round.landed, [true, false, true], 'it lands once open again');
+});
 
-  await act(async () => {
-    reveal.dispatchEvent(makeTransitionEndEvent(window, 'grid-template-rows'));
-  });
-  assert.equal(document.querySelector('.tool-activity-reveal'), null);
-  assert.equal(article.dataset.rendered, 'false');
+test('a running command’s one line growing until it wraps eases the call’s body to the line’s new height', async (t) => {
+  const round = await mountRound(t, { expansion: 'commands' });
+  const call = { id: 'c-wrap', kind: 'tool', name: 'shell', args: { command: 'npm run build' }, status: 'running' };
+  // The live line wraps every 40 characters.
+  const tailLines = () => {
+    const run = round.document.querySelector('.tool-activity-item-body-inner')?.textContent.match(/#+/);
+    return run ? Math.ceil(run[0].length / 40) : 0;
+  };
+  const body = () => round.height('.tool-activity-item-body');
+  await round.show([call], { running: true, liveOutput: '#'.repeat(30) });
+  await round.run(MOTION_MS);
+  await round.run(MOTION_MS);
+  assert.equal(tailLines(), 1);
+  const oneLine = body();
+
+  await round.show([call], { running: true, liveOutput: '#'.repeat(60) });
+  assert.equal(tailLines(), 2, 'the line has wrapped');
+  assert.equal(body(), oneLine, 'from the height it had');
+  await round.run(90);
+  assertNear(body(), easedAt(oneLine, oneLine + LINE, 90), 'halfway');
+  await round.run(90);
+  assert.equal(body(), oneLine + LINE);
+});
+
+test('the round’s call list eases open, and eases on as the round gains a call', async (t) => {
+  const round = await mountRound(t);
+  await round.show([shellCall('c-list-1')]);
+  assert.equal(round.document.querySelector('.tool-activity-reveal'), null);
+  await round.click('.tool-activity-header');
+  const list = 10 + 34;
+  assert.equal(round.height('.tool-activity-reveal'), 0, 'the list opens from nothing');
+  await round.run(90);
+  assertNear(round.height('.tool-activity-reveal'), easedAt(0, list, 90), 'halfway');
+  await round.run(90);
+  assert.equal(round.height('.tool-activity-reveal'), list);
+
+  await round.show([shellCall('c-list-1'), shellCall('c-list-2', 'running')], { running: true });
+  assert.equal(round.height('.tool-activity-reveal'), list, 'the new call’s line starts hidden');
+  await round.run(90);
+  assertNear(round.height('.tool-activity-reveal'), easedAt(list, list + 34, 90), 'the list grows to it');
+  await round.run(90);
+  assert.equal(round.height('.tool-activity-reveal'), list + 34);
+  assert.equal(round.motion.queued(), 0);
+});
+
+test('with reduced motion a call opens and closes at once', async (t) => {
+  const round = await mountRound(t, { reduced: true });
+  await round.show([shellCall('c-still')]);
+  await round.click('.tool-activity-header');
+  assert.equal(round.height('.tool-activity-reveal'), 10 + 34, 'the list is open at once');
+  await round.click('.tool-activity-item-toggle');
+  assert.equal(round.height('.tool-activity-item-body'), round.content(), 'the body is open at once');
+  await round.click('.tool-activity-item-toggle');
+  assert.equal(round.document.querySelector('.tool-activity-item-body'), null, 'and gone at once');
+  assert.equal(round.motion.queued(), 0, 'no frame is asked for');
 });
 
 test('ToolActivityItem keeps header flex children invariant and places FullToolOutputButton inside body-inner', async (t) => {
@@ -323,222 +435,53 @@ test('useTranscriptRowEstimates skips recording heights while a disclosure is mi
   assert.equal(transcriptRowHeightStore().estimate(rows[1], WIDTH, 'coding', ''), 210);
 });
 
-test('re-opening mid-collapse keeps data-disclosure-animating set across stale collapse transitionend and double-rAF', async (t) => {
-  const { root, document, window } = installTestDom(t, {
-    rootId: 'root',
-    expose: ['Node', 'Element', 'HTMLElement', 'MouseEvent', 'Event'],
-  });
-  const frames = [];
-  window.requestAnimationFrame = (cb) => {
-    frames.push(cb);
-    return frames.length;
-  };
-  window.cancelAnimationFrame = () => {};
-  window.matchMedia = () => ({ matches: false });
-
-  const { ToolActivityGroup, resetToolDisclosureScope } = await import('./transcript-tool-ui.tsx');
-  const scope = 'test-disclosure-reopen-race';
-  resetToolDisclosureScope(scope);
-  t.after(() => resetToolDisclosureScope(scope));
-
-  const items = [
-    {
-      id: 'call-reopen-1',
-      kind: 'tool',
-      name: 'shell',
-      args: { command: 'echo reopen' },
-      result: 'reopen\n',
-      status: 'done',
-    },
-  ];
-
-  await act(async () => {
-    root.render(React.createElement(ToolActivityGroup, { items, disclosureScope: scope }));
-  });
-
-  const header = document.querySelector('.tool-activity-header');
-  // Open and settle via double-rAF + transitionend.
-  await act(async () => {
-    header.click();
-  });
-  await act(async () => {
-    frames.shift()();
-  });
-  await act(async () => {
-    frames.shift()();
-  });
-  const reveal = document.querySelector('.tool-activity-reveal');
-  await act(async () => {
-    reveal.dispatchEvent(makeTransitionEndEvent(window, 'grid-template-rows'));
-  });
-  assert.equal(reveal.dataset.expanded, 'true');
-  assert.equal(reveal.dataset.disclosureAnimating, undefined);
-
-  // Start collapsing (expanded -> false, animating -> true).
-  await act(async () => {
-    header.click();
-  });
-  assert.equal(reveal.dataset.expanded, 'false');
-  assert.equal(reveal.dataset.disclosureAnimating, 'true');
-
-  // Re-open before collapse transitionend arrives.
-  await act(async () => {
-    header.click();
-  });
-  assert.equal(reveal.dataset.expanded, 'false', 'waiting for double-rAF');
-  assert.equal(reveal.dataset.disclosureAnimating, 'true');
-  assert.equal(frames.length, 1);
-
-  // Finishing collapse fires grid-template-rows transitionend before double-rAF runs.
-  await act(async () => {
-    reveal.dispatchEvent(makeTransitionEndEvent(window, 'grid-template-rows'));
-  });
-  assert.equal(reveal.dataset.disclosureAnimating, 'true', 'stale collapse transitionend must not clear animating');
-  assert.ok(document.querySelector('.tool-activity-reveal'), 'reveal stays mounted for pending re-open');
-
-  // Flush double-rAF to start expand.
-  await act(async () => {
-    frames.shift()();
-  });
-  await act(async () => {
-    frames.shift()();
-  });
-  assert.equal(reveal.dataset.expanded, 'true');
-  assert.equal(reveal.dataset.disclosureAnimating, 'true', 'animating stays set during the expand transition');
-
-  // Expand transition finishes cleanly.
-  await act(async () => {
-    reveal.dispatchEvent(makeTransitionEndEvent(window, 'grid-template-rows'));
-  });
-  assert.equal(reveal.dataset.disclosureAnimating, undefined);
-});
-
-test('a previewed call closed by hand keeps its preview until it has closed, and opens in full', async (t) => {
-  const { root, document, window } = installTestDom(t, {
-    rootId: 'root',
-    expose: ['Node', 'Element', 'HTMLElement', 'MouseEvent', 'Event', 'CustomEvent'],
-  });
-  const frames = [];
-  window.requestAnimationFrame = (cb) => {
-    frames.push(cb);
-    return frames.length;
-  };
-  window.cancelAnimationFrame = () => {};
-  window.matchMedia = () => ({ matches: false });
-
-  const { setToolActivityExpansion } = await import('./tool-activity-expansion.ts');
-  const { ToolActivityGroup, resetToolDisclosureScope } = await import('./transcript-tool-ui.tsx');
-  const scope = 'test-preview-close';
-  setToolActivityExpansion('commands');
-  resetToolDisclosureScope(scope);
-  try {
-    await closePreviewedCall(document, window, root, frames, ToolActivityGroup, scope);
-  } finally {
-    setToolActivityExpansion('collapsed');
-    resetToolDisclosureScope(scope);
-  }
-});
-
-async function closePreviewedCall(document, window, root, frames, ToolActivityGroup, scope) {
-  const lines = Array.from({ length: 12 }, (_, index) => `out-line-${index + 1}`);
-  const call = {
-    id: 'call-preview-close',
-    kind: 'tool',
-    name: 'shell',
-    args: { command: 'npm test' },
-    result: lines.join('\n'),
-    status: 'done',
-  };
-  await act(async () => {
-    root.render(React.createElement(ToolActivityGroup, { items: [call], disclosureScope: scope }));
-  });
-
-  const item = document.querySelector('article.tool-activity-item');
+test('a previewed call closed by hand eases shut from its preview, and opens again in full', async (t) => {
+  const round = await mountRound(t, { expansion: 'commands' });
+  await round.show([shellCall('c-preview')]);
+  const item = round.document.querySelector('article.tool-activity-item');
   const shown = () => item.textContent;
   assert.match(shown(), /out-line-5\b/, 'the preview shows the head of the output');
   assert.doesNotMatch(shown(), /out-line-6\b/, 'the preview stops after five lines');
   assert.match(shown(), /\+7 lines/, 'the preview says how much it leaves out');
+  const preview = round.content();
+  assert.equal(round.height('.tool-activity-item-body'), preview);
 
-  const toggle = item.querySelector('[aria-expanded="true"]');
-  assert.ok(toggle, 'the previewed call reads as open');
-  await act(async () => {
-    toggle.click();
-  });
-  assert.equal(item.querySelector('[aria-expanded="true"]'), null, 'the call reads as closed at once');
-  assert.match(shown(), /out-line-5\b/, 'the closing body is still drawn');
-  assert.doesNotMatch(shown(), /out-line-6\b/, 'the closing body is the preview, not the full output');
-  assert.match(shown(), /\+7 lines/);
-
-  await act(async () => {
-    item.dispatchEvent(makeTransitionEndEvent(window, 'grid-template-rows'));
-  });
+  await round.click('[aria-expanded="true"].tool-activity-item-toggle');
+  assert.equal(item.querySelector('.tool-activity-item-toggle[aria-expanded="true"]'), null, 'it reads closed at once');
+  await round.run(90);
+  assertNear(round.height('.tool-activity-item-body'), easedAt(preview, 0, 90), 'the preview eases shut');
+  assert.match(shown(), /out-line-5\b/, 'the closing body is still the preview');
+  assert.doesNotMatch(shown(), /out-line-6\b/, 'not the full output');
+  await round.run(90);
   assert.doesNotMatch(shown(), /out-line-1\b/, 'the closed call draws no body');
 
-  await act(async () => {
-    item.querySelector('[aria-expanded="false"]').click();
-  });
-  while (frames.length) {
-    await act(async () => {
-      frames.shift()();
-    });
-  }
+  await round.click('.tool-activity-item-toggle');
   assert.match(shown(), /out-line-12\b/, 'a call opened by hand shows its whole output');
   assert.doesNotMatch(shown(), /\+7 lines/);
-}
+  const full = round.content();
+  assert.ok(full > preview);
+  await round.run(90);
+  assertNear(round.height('.tool-activity-item-body'), easedAt(0, full, 90), 'and eases open to it');
+  await round.run(90);
+  assert.equal(round.height('.tool-activity-item-body'), full);
+});
 
-test('automatic ToolActivityGroup open from incoming live call bypasses 2-rAF while user clicks still animate', async (t) => {
-  const { root, document, window } = installTestDom(t, {
-    rootId: 'root',
-    expose: ['Node', 'Element', 'HTMLElement', 'MouseEvent', 'Event', 'CustomEvent'],
-  });
-  const frames = [];
-  window.requestAnimationFrame = (cb) => {
-    frames.push(cb);
-    return frames.length;
-  };
-  window.cancelAnimationFrame = () => {};
-  window.matchMedia = () => ({ matches: false });
+test('a live call that opens its round eases the list open without taking the reader’s place', async (t) => {
+  const round = await mountRound(t, { expansion: 'commands' });
+  const readCall = { id: 'c1', kind: 'tool', name: 'read', args: { path: 'a.ts' }, result: 'ok', status: 'done' };
+  const liveCall = { id: 'c2', kind: 'tool', name: 'shell', args: { command: 'echo hi' }, status: 'running' };
+  await round.show([readCall], { running: true });
+  assert.equal(round.document.querySelector('.tool-activity')?.getAttribute('data-open'), 'false');
+  assert.equal(round.document.querySelector('.tool-activity-reveal'), null);
 
-  const { setToolActivityExpansion } = await import('./tool-activity-expansion.ts');
-  const { ToolActivityGroup, resetToolDisclosureScope } = await import('./transcript-tool-ui.tsx');
-  const scope = 'test-auto-open-instant';
-  setToolActivityExpansion('commands');
-  resetToolDisclosureScope(scope);
-
-  try {
-    const readCall = { id: 'c1', kind: 'tool', name: 'read', args: { path: 'a.ts' }, result: 'ok', status: 'done' };
-    const shellCall = { id: 'c2', kind: 'tool', name: 'shell', args: { command: 'echo hi' }, status: 'running' };
-
-    await act(async () => {
-      root.render(React.createElement(ToolActivityGroup, { items: [readCall], disclosureScope: scope, running: true }));
-    });
-    assert.equal(document.querySelector('.tool-activity')?.getAttribute('data-open'), 'false');
-    assert.equal(document.querySelector('.tool-activity-reveal'), null);
-
-    // Incoming expanding live call opens immediately without scheduling 2-rAF.
-    await act(async () => {
-      root.render(
-        React.createElement(ToolActivityGroup, { items: [readCall, shellCall], disclosureScope: scope, running: true })
-      );
-    });
-    const reveal = document.querySelector('.tool-activity-reveal');
-    assert.ok(reveal, 'group body mounts immediately on automatic live open');
-    assert.equal(reveal.getAttribute('data-expanded'), 'true', 'expanded immediately without 2-rAF');
-    assert.equal(reveal.getAttribute('data-disclosure-animating'), null, 'no disclosure animation flag on auto open');
-    assert.equal(frames.length, 0, 'no rAF frames queued for automatic open');
-
-    // User click collapse and re-open still animates via 2-rAF.
-    const header = document.querySelector('.tool-activity-header');
-    await act(async () => {
-      header.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-    });
-    assert.equal(document.querySelector('.tool-activity-reveal')?.getAttribute('data-disclosure-animating'), 'true');
-    await act(async () => {
-      header.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-    });
-    assert.ok(frames.length > 0, 'user click re-open still schedules rAF animation');
-  } finally {
-    setToolActivityExpansion('collapsed');
-    resetToolDisclosureScope(scope);
-  }
+  await round.show([readCall, liveCall], { running: true });
+  assert.ok(round.document.querySelector('.tool-activity-reveal'), 'the list is drawn at once');
+  const open = round.height('.tool-activity-reveal-clip');
+  assert.ok(open > 10, 'with its calls in it');
+  assert.equal(round.height('.tool-activity-reveal'), 0, 'from nothing');
+  await round.run(90);
+  assertNear(round.height('.tool-activity-reveal'), easedAt(0, open, 90), 'halfway');
+  await round.run(90);
+  assert.equal(round.height('.tool-activity-reveal'), open);
+  assert.deepEqual(round.toggles, [], 'an opening the reader did not make holds no row for them');
 });

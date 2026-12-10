@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
+import { easedAt, installHeightMotion } from './test-support/height-motion.mjs';
 
 // react-dom decides at import time whether a DOM exists, so the globals come first.
 const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://mixdog.test/', pretendToBeVisual: true });
@@ -218,6 +219,50 @@ test('drafts start empty for a new approval id; a composer answer after the expl
     assert.deepEqual(decisions, [{ approved: true, answers: [null], reply: 'typed' }]);
   } finally {
     await ui.done();
+  }
+});
+
+/** A tool row's boxes in px: its call roll-up, a waiting question's card, an answered question's record. */
+const questionLayout = (element) => {
+  if (element.classList.contains('tool-activity')) return 40;
+  if (element.classList.contains('question-card')) return 300;
+  if (element.classList.contains('ask-user-record')) return 80;
+  return undefined;
+};
+
+const near = (actual, expected, message) =>
+  assert.ok(Math.abs(actual - expected) < 0.01, `${message}: ${actual} is not ${expected}`);
+
+test('a question’s card coming into its row and turning into its record eases the row each time', async () => {
+  const motion = installHeightMotion(dom.window, questionLayout);
+  const approval = { id: 'ap-ease', kind: 'question', args: { questions } };
+  const base = { sessionId: 's', busy: true };
+  const ui = await mountRows({ ...base, items: [askUser('c-ease', null)] });
+  try {
+    // The row's own box: the first seat in it (the card has one of its own inside).
+    const row = () => motion.heightOf(ui.doc.querySelector('.height-seat'));
+    assert.equal(row(), 40, 'the question waits in its row’s roll-up');
+
+    await ui.show({ ...base, items: [askUser('c-ease', null)], toolApproval: approval });
+    assert.equal(ui.doc.querySelectorAll('.question-card').length, 1, 'the card shows at once');
+    assert.equal(row(), 40, 'the row starts at the roll-up’s height');
+    await act(async () => motion.frame(90));
+    near(row(), easedAt(40, 300, 90), 'halfway through the clock the row is where the curve puts it');
+    await act(async () => motion.frame(90));
+    assert.equal(row(), 300);
+
+    await ui.show({ ...base, items: [askUser('c-ease', 'User has answered your questions: "Which?"="A".')] });
+    assert.equal(ui.doc.querySelectorAll('.question-card').length, 0, 'the card is gone at once');
+    assert.equal(ui.doc.querySelectorAll('.ask-user-record').length, 1, 'its record shows at once');
+    assert.equal(row(), 300, 'the row starts at the card’s height');
+    await act(async () => motion.frame(60));
+    near(row(), easedAt(300, 80, 60), 'a third of the way');
+    await act(async () => motion.frame(120));
+    assert.equal(row(), 80, 'it ends at the record’s height');
+    assert.equal(motion.queued(), 0, 'nothing is left moving');
+  } finally {
+    await ui.done();
+    motion.restore();
   }
 });
 

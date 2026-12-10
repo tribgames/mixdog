@@ -4,6 +4,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { ExtensionAction, ExtensionItemList, ExtensionItemRow } from './settings/extension-detail';
+import { HeightSeat } from './transcript-height-motion';
 import { desktopToolComputerReadinessNotice, desktopToolComputerWindowSuccessAt } from './transcript-tool-core';
 
 /** The window-helper notice is asked once per task: the first refused call of
@@ -73,8 +74,17 @@ export function ToolComputerReadinessCard({ items, taskKey }: { items: readonly 
   }, [taskKey, groupKey, successAt]);
   if (!notice) return null;
   const entry = claim(taskKey, notice.refusalId);
-  if (entry.owner !== notice.refusalId || entry.dismissed) return null;
+  if (entry.owner !== notice.refusalId) return null;
   const ready = notice.ready || succeededAfter(taskKey, groupKey, notice.refusalAt);
+  // Dismissed by its own button, which changes nothing of the round: the card eases away.
+  return (
+    <HeightSeat motionKey={entry.dismissed ? 'dismissed' : ready ? 'ready' : 'relogin'}>
+      {entry.dismissed ? null : readinessCard(ready, taskKey)}
+    </HeightSeat>
+  );
+}
+
+function readinessCard(ready: boolean, taskKey: string) {
   return (
     <div className="transcript-computer-readiness" data-computer-readiness-card={ready ? 'ready' : 'relogin'}>
       <ExtensionItemList>

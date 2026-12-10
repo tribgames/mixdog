@@ -27,6 +27,7 @@ import { isAbsolutePath } from './session-diff-model';
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
 import { MarkdownProjectContext } from './MarkdownLink';
 import { transcriptDockInset } from './transcript-list-dock-inset';
+import { HeightSeat } from './transcript-height-motion';
 import type { TranscriptRowModel } from './transcript-rows';
 import {
   decodeTurnEndChanges,
@@ -279,21 +280,28 @@ function TurnChangesLine({ notice, onDismiss }: { notice: ScreenNotice; onDismis
   const { summary, failed, error } = screenNoticeProps(notice);
   const raw = error ? errorMessageText(error) : '';
   return (
-    <div className="turn-changes-line" data-tone="warn" role="alert">
-      <div className="turn-changes-line-row">
-        <span>{summary || failed || raw}</span>
-        {raw && (summary || failed) && (
-          <button type="button" className="turn-changes-line-more" aria-expanded={open} onClick={() => setOpen(!open)}>
-            <ChevronRight size={11} aria-hidden="true" data-open={open} />
-            {t('More details')}
+    <HeightSeat motionKey={open}>
+      <div className="turn-changes-line" data-tone="warn" role="alert">
+        <div className="turn-changes-line-row">
+          <span>{summary || failed || raw}</span>
+          {raw && (summary || failed) && (
+            <button
+              type="button"
+              className="turn-changes-line-more"
+              aria-expanded={open}
+              onClick={() => setOpen(!open)}
+            >
+              <ChevronRight size={11} aria-hidden="true" data-open={open} />
+              {t('More details')}
+            </button>
+          )}
+          <button type="button" className="turn-changes-line-close" aria-label={t('Dismiss')} onClick={onDismiss}>
+            <X size={12} aria-hidden="true" />
           </button>
-        )}
-        <button type="button" className="turn-changes-line-close" aria-label={t('Dismiss')} onClick={onDismiss}>
-          <X size={12} aria-hidden="true" />
-        </button>
+        </div>
+        {open && raw && <p className="turn-changes-line-detail">{raw}</p>}
       </div>
-      {open && raw && <p className="turn-changes-line-detail">{raw}</p>}
-    </div>
+    </HeightSeat>
   );
 }
 
@@ -303,37 +311,44 @@ function TurnUndoResultLine({ summary, onDismiss }: { summary: TurnUndoSummary; 
   const [open, setOpen] = useState(false);
   const hasDetail = summary.leftAlone.length > 0 || Boolean(summary.snapshotFailed || summary.notCovered);
   return (
-    <div
-      className="turn-changes-line turn-changes-result"
-      data-tone={summary.tone === 'warn' ? 'warn' : undefined}
-      role="status"
-    >
-      <div className="turn-changes-line-row">
-        <span>{summary.text}</span>
-        {hasDetail && (
-          <button type="button" className="turn-changes-line-more" aria-expanded={open} onClick={() => setOpen(!open)}>
-            <ChevronRight size={11} aria-hidden="true" data-open={open} />
-            {summary.leftAlone.length > 0 ? t('Show files') : t('More details')}
+    <HeightSeat motionKey={open}>
+      <div
+        className="turn-changes-line turn-changes-result"
+        data-tone={summary.tone === 'warn' ? 'warn' : undefined}
+        role="status"
+      >
+        <div className="turn-changes-line-row">
+          <span>{summary.text}</span>
+          {hasDetail && (
+            <button
+              type="button"
+              className="turn-changes-line-more"
+              aria-expanded={open}
+              onClick={() => setOpen(!open)}
+            >
+              <ChevronRight size={11} aria-hidden="true" data-open={open} />
+              {summary.leftAlone.length > 0 ? t('Show files') : t('More details')}
+            </button>
+          )}
+          <button type="button" className="turn-changes-line-close" aria-label={t('Dismiss')} onClick={onDismiss}>
+            <X size={12} aria-hidden="true" />
           </button>
+        </div>
+        {open && summary.snapshotFailed && <p className="turn-changes-result-scope">{summary.snapshotFailed}</p>}
+        {open && summary.leftAlone.length > 0 && (
+          <ul className="turn-changes-result-files">
+            {summary.leftAlone.map((entry) => (
+              <li key={entry.path}>
+                <span className="turn-changes-result-path">{entry.path}</span>
+                <span className="turn-changes-result-reason">{entry.reason}</span>
+                {entry.detail && <span className="turn-changes-result-detail">{entry.detail}</span>}
+              </li>
+            ))}
+          </ul>
         )}
-        <button type="button" className="turn-changes-line-close" aria-label={t('Dismiss')} onClick={onDismiss}>
-          <X size={12} aria-hidden="true" />
-        </button>
+        {open && summary.notCovered && <p className="turn-changes-result-scope">{summary.notCovered}</p>}
       </div>
-      {open && summary.snapshotFailed && <p className="turn-changes-result-scope">{summary.snapshotFailed}</p>}
-      {open && summary.leftAlone.length > 0 && (
-        <ul className="turn-changes-result-files">
-          {summary.leftAlone.map((entry) => (
-            <li key={entry.path}>
-              <span className="turn-changes-result-path">{entry.path}</span>
-              <span className="turn-changes-result-reason">{entry.reason}</span>
-              {entry.detail && <span className="turn-changes-result-detail">{entry.detail}</span>}
-            </li>
-          ))}
-        </ul>
-      )}
-      {open && summary.notCovered && <p className="turn-changes-result-scope">{summary.notCovered}</p>}
-    </div>
+    </HeightSeat>
   );
 }
 
@@ -478,22 +493,28 @@ function moreFilesLabel(expanded: boolean, hidden: number): string {
   return t('Show {{count}} more files', { count: hidden });
 }
 
-/** The listed rows plus the Show more / Collapse toggle. */
+/** The listed rows plus the Show more / Collapse toggle. The rows ease open and shut; the toggle sits under them, so
+ *  a focused toggle stays in view as they move. */
 function TurnChangesFileList({
   files,
   renderRow,
+  trial,
 }: {
   files: readonly TurnChangesFile[];
   renderRow(file: TurnChangesFile): ReactNode;
+  /** Laid out only to be measured (a read tried on the card): no motion starts. */
+  trial: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const { rows, hidden } = visibleTurnChangeRows(files, expanded);
   if (rows.length === 0) return null;
   return (
-    <ul className="turn-changes-files">
-      {rows.map((file) => renderRow(file))}
+    <div className="turn-changes-files">
+      <HeightSeat motionKey={rows.length} trial={trial}>
+        <ul className="turn-changes-file-rows">{rows.map((file) => renderRow(file))}</ul>
+      </HeightSeat>
       {(hidden > 0 || expanded) && (
-        <li className="turn-changes-more-row">
+        <div className="turn-changes-more-row">
           <button
             type="button"
             className="turn-changes-more"
@@ -503,9 +524,9 @@ function TurnChangesFileList({
             {moreFilesLabel(expanded, hidden)}
             <ChevronDown size={11} aria-hidden="true" data-open={expanded ? 'true' : 'false'} />
           </button>
-        </li>
+        </div>
       )}
-    </ul>
+    </div>
   );
 }
 
@@ -872,10 +893,21 @@ function TurnChangesCardBody({
       };
     });
   }, [superseded, read, listed, reply?.root]);
-  if (running) return null;
+  // The card coming (revealed from its turn's footer), going, taking a read with more or fewer files, or gaining or
+  // losing its undo line eases its row. A read laid out only to be measured is measured at its own height and moves
+  // nothing; kept, it eases from the card painted before it.
+  const shownLine = mutation.error ? 'error' : mutation.result ? 'result' : '';
+  const shownKey = `${!running && reply ? displayedListed.length : 0}|${undoLocked}|${shownLine}`;
+  const seated = (shown: ReactNode): ReactNode => (
+    <HeightSeat motionKey={shownKey} trial={trying}>
+      {shown}
+    </HeightSeat>
+  );
+  if (running) return frame ? null : seated(null);
   // No card shown, and one that may come: the row is found from here.
   if (!reply || listed.length === 0) {
-    return superseded || trying ? <span hidden ref={seat} /> : null;
+    const marker = superseded || trying ? <span hidden ref={seat} /> : null;
+    return frame ? marker : seated(marker);
   }
 
   const actionReply = superseded && read ? read : reply;
@@ -972,6 +1004,7 @@ function TurnChangesCardBody({
       </div>
       <TurnChangesFileList
         files={displayedListed}
+        trial={trying}
         renderRow={(file) => (
           <TurnChangesFileRow
             key={file.path}
@@ -1001,7 +1034,7 @@ function TurnChangesCardBody({
       )}
     </section>
   );
-  return frame ? frame(card) : card;
+  return frame ? frame(card) : seated(card);
 }
 
 /** Inline 24px footer button shown inside `.response-footer` when a held read found changed files on a row that

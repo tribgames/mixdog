@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { act } from 'react';
+import { mountTranscriptPane } from './test-support/transcript-pane.mjs';
+import { resetVisualizeCardMemory } from './visualize-card-model.ts';
+import { applyVisualizeEvent, releaseVisualizeSession, resetVisualizePanelMemory } from './visualize-store.ts';
 import { transcriptTurnKeys } from './renderer-logic.mjs';
 import { createSettledProjector, projectSettledTranscriptRows } from './transcript-rows.ts';
 import { transcriptRowNode } from './conversation-support.tsx';
-// The changes card under a turn's row, listing none of its preview card's files.
-import { PreviewedTurnChangesCard as TurnChangesCard } from './transcript-visualize-card.tsx';
 
 /** Turn keys follow the prompt that opened each turn, like transcriptTurnKeys. */
 function project(items, failed = []) {
@@ -125,88 +127,93 @@ test('hidden continuation failures on the same checkpoint still coalesce into on
   assert.equal(placed[0].boundary, 'd2');
 });
 
-test('the row node renders the card after its row', () => {
-  const rows = project([
-    { kind: 'user', id: 'u1', text: 'one', checkpointId: 'cp-1' },
-    { kind: 'assistant', id: 'a1', text: 'done' },
-    { kind: 'turndone', id: 'd1', status: 'complete' },
-  ]);
-  const row = rows.find((candidate) => candidate.turnChanges);
-  const node = transcriptRowNode(row, {
-    disclosureScope: 's',
-    optimisticActivityStartedAt: 0,
-    readOnly: false,
-    renderAssistantRow: () => 'assistant',
-    retryDisabled: false,
-    settledItems: [],
-    settledTurnKeys: [],
-    snapshot: { sessionId: 's' },
-    onRetryTurn() {},
-    onOpenSettings() {},
-  });
-  const children = node.props.children;
-  assert.equal(children[0], 'assistant');
-  const card = children.find((child) => child?.type === TurnChangesCard);
-  assert.equal(card.props.turnChanges, row.turnChanges);
-  const plain = rows.find((candidate) => candidate._tag === 'UserMessage');
-  assert.equal(plain.turnChanges, undefined);
-});
-
-/** The row node's children for `row`, with the turn's visualize cards seated. */
-function seatedChildren(row, turnCards) {
-  const node = transcriptRowNode(row, {
-    disclosureScope: 's',
-    optimisticActivityStartedAt: 0,
-    readOnly: false,
-    renderAssistantRow: () => 'assistant',
-    retryDisabled: false,
-    settledItems: [],
-    settledTurnKeys: [],
-    snapshot: { sessionId: 's' },
-    onRetryTurn() {},
-    onOpenSettings() {},
-    turnCards,
-  });
-  return node.props.children;
+/** A finished turn in a session pane whose visualize panel shows site/a.html, the turn's record naming src/a.ts and
+ *  site/a.html: what the row holding the changes card paints, top to bottom. */
+async function paintedTurnEnd(t, items, failedTurnKeys = []) {
+  const view = await mountTranscriptPane(t);
+  resetVisualizeCardMemory();
+  resetVisualizePanelMemory();
+  t.after(() =>
+    act(() => {
+      releaseVisualizeSession('s1');
+      resetVisualizeCardMemory();
+      resetVisualizePanelMemory();
+    })
+  );
+  const changed = (path) => ({ path, status: 'M', additions: 2, deletions: 1, state: 'applied', revertable: true });
+  view.files = [changed('src/a.ts'), changed('site/a.html')];
+  const panes = [{ kind: 'html', target: 'site/a.html', url: '' }];
+  const state = { sessionId: 's1', tabs: [{ id: 'v1', label: 'v1', revision: 1, panes }], active: 'v1' };
+  await act(async () => applyVisualizeEvent({ sessionId: 's1', state }));
+  await view.render({ items, busy: false, failedTurnKeys });
+  const row = view.document.querySelector('.turn-changes-card')?.closest('[data-row-key]');
+  assert.ok(row, 'a row holds the changes card');
+  const parts = [
+    ['preview', '.transcript-visualize-turn'],
+    ['changes', '.turn-changes-card'],
+    ['end line', '.response-footer-trailing'],
+  ];
+  // First the row's own part: its reply, or the notice of the failure that ended the turn.
+  const lead = row.firstElementChild;
+  const leads = [
+    ['reply', '.message.assistant'],
+    ['notice', '.transcript-error-notice'],
+  ];
+  const order = leads
+    .filter(([, selector]) => lead.matches(selector) || lead.querySelector(selector))
+    .map(([name]) => name);
+  for (const element of row.querySelectorAll('*')) {
+    const part = parts.find(([, selector]) => element.matches(selector));
+    if (part && !order.includes(part[0])) order.push(part[0]);
+  }
+  return { order, changes: row.querySelector('.turn-changes-card') };
 }
 
-test('coding order: reply, then the visualize cards, then the changes card', () => {
-  const rows = project([
-    { kind: 'user', id: 'u1', text: 'one', checkpointId: 'cp-1' },
-    { kind: 'assistant', id: 'a1', text: 'done' },
-    { kind: 'turndone', id: 'd1', status: 'complete' },
-  ]);
-  const row = rows.find((candidate) => candidate.turnChanges);
-  const seat = { cards: 'VISUALIZE', placed: false };
-  const children = seatedChildren(row, seat);
-  const changesAt = children.findIndex((child) => child?.type === TurnChangesCard);
-  assert.deepEqual(children.slice(0, changesAt), ['assistant', 'VISUALIZE']);
-  assert.equal(seat.placed, true);
+const visualized = {
+  kind: 'tool',
+  id: 'vis1',
+  name: 'visualize',
+  args: { action: 'open', input: { targets: ['site/a.html'], label: 'Page' } },
+  result: 'Showing site/a.html (html) in the side panel as tab v1.',
+  status: 'done',
+};
+const wrote = (id, path) => ({
+  kind: 'tool',
+  id,
+  name: 'write',
+  args: { path, content: 'one\ntwo\n' },
+  result: 'ok',
+  status: 'done',
 });
 
-test('the changes card is handed the files the turn visualized, on reply and error rows alike', () => {
-  const visualized = ['design/mockups/app-skins/index.html'];
-  const reply = project([
+test('coding order: the reply, then the preview card, then the changes card, then the turn’s end line', async (t) => {
+  const { order, changes } = await paintedTurnEnd(t, [
     { kind: 'user', id: 'u1', text: 'one', checkpointId: 'cp-1' },
+    visualized,
+    wrote('w1', 'src/a.ts'),
+    wrote('w2', 'site/a.html'),
     { kind: 'assistant', id: 'a1', text: 'done' },
-    { kind: 'turndone', id: 'd1', status: 'complete' },
-  ]).find((row) => row.turnChanges);
-  const card = seatedChildren(reply, { cards: 'VISUALIZE', placed: false, visualized }).find(
-    (child) => child?.type === TurnChangesCard
-  );
-  assert.equal(card.props.visualized, visualized);
-  const failed = project(
+    { kind: 'turndone', id: 'd1', status: 'complete', checkpointId: 'cp-1', finalAssistantId: 'a1' },
+  ]);
+  assert.deepEqual(order, ['reply', 'preview', 'changes', 'end line']);
+  assert.equal(changes.dataset.fileCount, '1', 'the file the preview card shows is not listed again');
+});
+
+test('coding order on an error row: the notice, then the preview card, then the changes card', async (t) => {
+  const { order, changes } = await paintedTurnEnd(
+    t,
     [
       { kind: 'user', id: 'u1', text: 'one', checkpointId: 'cp-1' },
+      visualized,
+      wrote('w1', 'src/a.ts'),
+      wrote('w2', 'site/a.html'),
       { kind: 'error', id: 'e1', text: 'boom' },
-      { kind: 'turndone', id: 'd1', status: 'failed' },
+      { kind: 'turndone', id: 'd1', status: 'failed', checkpointId: 'cp-1' },
     ],
-    ['turn:u1']
-  ).find((row) => row._tag === 'Error' && row.turnChanges);
-  const errorCard = seatedChildren(failed, { cards: 'VISUALIZE', placed: false, visualized }).find(
-    (child) => child?.type === TurnChangesCard
+    ['checkpoint:cp-1']
   );
-  assert.equal(errorCard.props.visualized, visualized);
+  assert.deepEqual(order, ['notice', 'preview', 'changes']);
+  assert.equal(changes.dataset.fileCount, '1', 'the file the preview card shows is not listed again');
 });
 
 test('a sign-in-expired failure offers Sign in again and a retry for after signing in', () => {
@@ -276,26 +283,6 @@ test("Sign in again opens Providers, for an agent route's card as for a provider
   } finally {
     globalThis.window = previous;
   }
-});
-
-test('coding order on an error row: notice, then the visualize cards, then the changes card', () => {
-  const rows = project(
-    [
-      { kind: 'user', id: 'u1', text: 'one', checkpointId: 'cp-1' },
-      { kind: 'tool', id: 't1', name: 'apply_patch', args: {}, result: 'ok' },
-      { kind: 'error', id: 'e1', text: 'boom' },
-      { kind: 'turndone', id: 'd1', status: 'failed' },
-    ],
-    ['turn:u1']
-  );
-  const row = rows.find((candidate) => candidate._tag === 'Error' && candidate.turnChanges);
-  assert.ok(row, 'the error row holds the changes card');
-  const seat = { cards: 'VISUALIZE', placed: false };
-  const children = seatedChildren(row, seat);
-  const changesAt = children.findIndex((child) => child?.type === TurnChangesCard);
-  assert.equal(changesAt, children.length - 1);
-  assert.equal(children[changesAt - 1], 'VISUALIZE');
-  assert.equal(seat.placed, true);
 });
 
 test('a tool round names its recorded turn and the files that turn’s card leaves out', async () => {

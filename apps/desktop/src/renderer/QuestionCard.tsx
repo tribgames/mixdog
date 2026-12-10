@@ -7,6 +7,7 @@ import {
   type MutableRefObject,
 } from 'react';
 import { ErrorNotice } from './ErrorNotice';
+import { HeightSeat } from './transcript-height-motion';
 import { t } from './i18n';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import { bindCardKeys, focusCardWhenIdle, isImeKey, isTypingTarget } from './question-card-keys';
@@ -268,70 +269,73 @@ export function QuestionCard({
           ✕
         </button>
       </div>
-      <div className="question-text">{question.question}</div>
-      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is group or radiogroup, both of which take aria-label */}
-      <div className="question-options" role={multi ? 'group' : 'radiogroup'} aria-label={t('Options')}>
-        {question.options.map((option, i) => {
-          const on = draft.selected.includes(i);
-          return (
-            // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is checkbox or radio, both of which take aria-checked
-            <button
-              // biome-ignore lint/suspicious/noArrayIndexKey: options are positional and never reorder
-              key={i}
-              ref={(node) => {
-                rowRefs.current[i] = node;
-              }}
-              type="button"
-              className="question-option"
-              role={multi ? 'checkbox' : 'radio'}
-              aria-checked={on}
-              data-selected={on || undefined}
-              disabled={resolving}
-              onClick={() => choose(i)}
-            >
-              <span className="question-box" data-kind={multi ? 'check' : 'radio'} aria-hidden="true">
-                {multi && on ? '✓' : ''}
-              </span>
-              <span className="question-option-text">
-                <span className="question-option-label">
-                  {option.label}
-                  {question.recommended === i && <span className="question-rec">{t('Recommended')}</span>}
+      {/* Another question of the card, or an error coming or going, eases the card to its height. */}
+      <HeightSeat motionKey={`${index}|${error ? 'error' : ''}`}>
+        <div className="question-text">{question.question}</div>
+        {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is group or radiogroup, both of which take aria-label */}
+        <div className="question-options" role={multi ? 'group' : 'radiogroup'} aria-label={t('Options')}>
+          {question.options.map((option, i) => {
+            const on = draft.selected.includes(i);
+            return (
+              // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is checkbox or radio, both of which take aria-checked
+              <button
+                // biome-ignore lint/suspicious/noArrayIndexKey: options are positional and never reorder
+                key={i}
+                ref={(node) => {
+                  rowRefs.current[i] = node;
+                }}
+                type="button"
+                className="question-option"
+                role={multi ? 'checkbox' : 'radio'}
+                aria-checked={on}
+                data-selected={on || undefined}
+                disabled={resolving}
+                onClick={() => choose(i)}
+              >
+                <span className="question-box" data-kind={multi ? 'check' : 'radio'} aria-hidden="true">
+                  {multi && on ? '✓' : ''}
                 </span>
-                {option.description && <span className="question-option-desc">{option.description}</span>}
-              </span>
-              {i < 9 && <span className="question-key">{i + 1}</span>}
-            </button>
-          );
-        })}
-      </div>
-      <label className="question-other" data-typed={typed || undefined}>
-        <input
-          ref={(node) => {
-            inputRef.current = node;
-            rowRefs.current[question.options.length] = node;
-          }}
-          type="text"
-          value={draft.text}
-          maxLength={4000}
-          disabled={resolving}
-          placeholder={t('Type your own answer')}
-          aria-label={t('Type your own answer')}
-          autoComplete="off"
-          spellCheck={false}
-          onChange={(event) => apply({ type: 'text', value: event.target.value })}
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-          }}
-          onBlur={() => {
-            composingRef.current = false;
-          }}
-          onKeyDown={moveFromInput}
-        />
-      </label>
-      {error && <ErrorNotice summary={error} />}
+                <span className="question-option-text">
+                  <span className="question-option-label">
+                    {option.label}
+                    {question.recommended === i && <span className="question-rec">{t('Recommended')}</span>}
+                  </span>
+                  {option.description && <span className="question-option-desc">{option.description}</span>}
+                </span>
+                {i < 9 && <span className="question-key">{i + 1}</span>}
+              </button>
+            );
+          })}
+        </div>
+        <label className="question-other" data-typed={typed || undefined}>
+          <input
+            ref={(node) => {
+              inputRef.current = node;
+              rowRefs.current[question.options.length] = node;
+            }}
+            type="text"
+            value={draft.text}
+            maxLength={4000}
+            disabled={resolving}
+            placeholder={t('Type your own answer')}
+            aria-label={t('Type your own answer')}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={(event) => apply({ type: 'text', value: event.target.value })}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
+            onBlur={() => {
+              composingRef.current = false;
+            }}
+            onKeyDown={moveFromInput}
+          />
+        </label>
+        {error && <ErrorNotice summary={error} />}
+      </HeightSeat>
       <div className="question-foot">
         <span className="question-hint">{hint}</span>
         {index > 0 && (

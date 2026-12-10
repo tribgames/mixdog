@@ -5,7 +5,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 import { projectSettledTranscriptRows } from './transcript-rows.ts';
 import { transcriptRowNode } from './conversation-support.tsx';
 import { TranscriptResponseFooter, TranscriptRow } from './transcript-row.tsx';
-import { PreviewedTurnChangesCard } from './transcript-visualize-card.tsx';
+import { mountTranscriptPane } from './test-support/transcript-pane.mjs';
 
 const complete = { kind: 'turndone', id: 'd1', status: 'complete' };
 const reply = { kind: 'assistant', id: 'a1', text: 'done' };
@@ -36,16 +36,31 @@ function rowChildren(row, extra = {}) {
   return node;
 }
 
-test('a row with a changed-files card puts the response footer after the card', () => {
-  const row = project([{ kind: 'user', id: 'u1', text: 'one', checkpointId: 'cp-1' }, reply, complete]).find(
-    (candidate) => candidate.turnChanges
-  );
-  const children = rowChildren(row, { turnCards: { cards: 'VISUALIZE', placed: false } }).props.children;
-  const changesAt = children.findIndex((child) => child?.type === PreviewedTurnChangesCard);
-  assert.ok(changesAt > 0);
-  assert.equal(children.at(-1)?.type, TranscriptResponseFooter);
-  assert.equal(children.length - 1, changesAt + 1);
-  assert.equal(children[0].assistantProps.footerAfterCards, true);
+test('a reply with a changed-files card shows the turn’s end line under the card, not in the message', async (t) => {
+  const view = await mountTranscriptPane(t);
+  await view.render({
+    items: [
+      { kind: 'user', id: 'u1', text: 'one', checkpointId: 'cp-1' },
+      {
+        kind: 'tool',
+        id: 'w1',
+        name: 'write',
+        args: { path: 'src/a.ts', content: 'a\n' },
+        result: 'ok',
+        status: 'done',
+      },
+      reply,
+      { ...complete, checkpointId: 'cp-1', finalAssistantId: 'a1' },
+    ],
+    busy: false,
+  });
+  const row = view.document.querySelector('[data-row-key="s1:a1"]');
+  const card = row.querySelector('.turn-changes-card');
+  const footer = row.querySelector('.response-footer-trailing');
+  assert.ok(card, 'the card is shown');
+  assert.ok(footer?.querySelector('.turn-status'), 'the end line is shown');
+  assert.ok(card.compareDocumentPosition(footer) & view.dom.window.Node.DOCUMENT_POSITION_FOLLOWING, 'under the card');
+  assert.equal(row.querySelector('article.message .response-footer'), null, 'not in the message');
 });
 
 test('a row without cards keeps its footer inside the message', () => {
@@ -111,9 +126,12 @@ test('the trailing footer copies every reply of a text, tool, text turn', async 
   const row = project(splitTurn({ kind: 'user', id: 'u1', text: 'go', checkpointId: 'cp-1' })).findLast(
     (candidate) => candidate.completion
   );
-  const footer = rowChildren(row, { turnCards: { cards: 'VISUALIZE', placed: false } }).props.children.at(-1);
-  assert.equal(footer.type, TranscriptResponseFooter);
-  await act(async () => root.render(footer));
+  // The row as it is drawn: its reply, and the turn's end line under the turn's cards.
+  const node = rowChildren(row, {
+    renderAssistantRow: (props) => React.createElement(TranscriptRow, props),
+    turnCards: { cards: null, placed: false },
+  });
+  await act(async () => root.render(node));
   await act(async () => document.querySelector('.response-footer-trailing .response-copy').click());
   assert.deepEqual(writes, ['First part.\n\nSecond part.']);
 });

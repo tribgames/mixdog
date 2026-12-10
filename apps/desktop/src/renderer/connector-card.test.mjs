@@ -8,6 +8,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { easedAt, installHeightMotion } from './test-support/height-motion.mjs';
 
 const { dom } = installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
@@ -158,6 +159,44 @@ test('another account is judged on its own client, not on a sibling that has one
   assert.deepEqual(calls.find(([capability]) => capability === 'beginMcpOAuthLogin')[1], ['google-calendar']);
   const { cancelConnectorLogin } = await import('./connector-connect.ts');
   cancelConnectorLogin('google-calendar');
+});
+
+test('the chat card eases to the height its new status line takes', async (t) => {
+  const long = 'The connection failed because the server answered with a long explanation to read whole.';
+  calls.length = 0;
+  handlers = {
+    mcpStatus: () => ({
+      servers: [{ name: 'linear', connector: 'linear', enabled: true, connected: false, authRequired: true }],
+    }),
+    beginMcpOAuthLogin: () => {
+      throw new Error(long);
+    },
+  };
+  // The card is 20px of insets and a 20px line for each 50 characters its status wraps to.
+  const motion = installHeightMotion(dom.window, (element) =>
+    element.classList.contains('connector-chat-card')
+      ? 20 + 20 * Math.ceil(element.querySelector('.connector-chat-copy > small').textContent.length / 50)
+      : undefined
+  );
+  const pane = await render(React.createElement(ConnectorChatCard, { id: 'linear' }));
+  t.after(async () => {
+    await pane.unmount();
+    motion.restore();
+  });
+  const seat = () => motion.heightOf(pane.host.querySelector('.height-seat'));
+  assert.match(pane.host.textContent, /Sign-in required/);
+  assert.equal(seat(), 40);
+
+  await act(async () => startConnectorLogin('linear', 'Linear', { connector: 'linear' }));
+  const small = pane.host.querySelector('.connector-chat-copy > small');
+  assert.ok(small.textContent.includes('long explanation'), 'the failure shows at once');
+  const failed = 20 + 20 * Math.ceil(small.textContent.length / 50);
+  assert.equal(seat(), 40, 'from the height it had');
+  await act(async () => motion.frame(90));
+  assert.ok(Math.abs(seat() - easedAt(40, failed, 90)) < 0.01, 'halfway it is where the curve puts it');
+  await act(async () => motion.frame(90));
+  assert.equal(seat(), failed, 'it ends at the failure’s height');
+  assert.equal(motion.queued(), 0);
 });
 
 test('the chat card keeps failure text whole: the status is one <small> the CSS lets wrap', async (t) => {

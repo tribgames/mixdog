@@ -20,6 +20,7 @@ import { ConnectorIcon } from './connector-icon';
 import { ConnectorLoginDialogs } from './connector-login-dialogs';
 import { connectorIdentity, connectorRowView } from './connectors-model';
 import { ConnectorStep } from './connector-step';
+import { HeightSeat } from './transcript-height-motion';
 import { t } from './i18n';
 import { showDesktopToast, showLocalizedErrorToast } from './notifications';
 import { subscribeSetupChanges } from './setup-change-refresh';
@@ -104,33 +105,36 @@ export function ConnectorChatCard({ id }: { id: string }) {
   else if (entry.backend.kind === 'oauth') line = t('Sign in in the browser');
   else line = t('Finish on the Connectors tab');
   return (
-    // biome-ignore lint/a11y/useSemanticElements: a <div> card; role="group" names it.
-    <div
-      className="connector-chat-card"
-      role="group"
-      aria-label={t('Connect {{name}}', { name: entry.name })}
-      data-connector-card={id}
-    >
-      <ConnectorIcon id={entry.id} name={entry.name} className="connector-tile-card" />
-      <span className="connector-chat-copy">
-        <b>{t('Connect {{name}}', { name: entry.name })}</b>
-        <small title={rawError || undefined}>{line}</small>
-      </span>
-      {connected ? (
-        <span className="sidebar-resource-tag" data-tone="ok">
-          {t('Connected')}
+    // Its state line changing (waiting, connected, a failure's text) eases the card to its height.
+    <HeightSeat motionKey={`${view.status}|${view.step ?? ''}|${typeof line === 'string' ? line : ''}`}>
+      {/* biome-ignore lint/a11y/useSemanticElements: a <div> card; role="group" names it. */}
+      <div
+        className="connector-chat-card"
+        role="group"
+        aria-label={t('Connect {{name}}', { name: entry.name })}
+        data-connector-card={id}
+      >
+        <ConnectorIcon id={entry.id} name={entry.name} className="connector-tile-card" />
+        <span className="connector-chat-copy">
+          <b>{t('Connect {{name}}', { name: entry.name })}</b>
+          <small title={rawError || undefined}>{line}</small>
         </span>
-      ) : waiting ? (
-        <button type="button" className="extensions-action" onClick={() => cancelConnectorLogin(name, id)}>
-          {t('Cancel')}
-        </button>
-      ) : (
-        <button type="button" className="extensions-action" onClick={connect}>
-          {view.status === 'failed' ? t('Try again') : t('Connect')}
-        </button>
-      )}
-      <ConnectorLoginDialogs />
-    </div>
+        {connected ? (
+          <span className="sidebar-resource-tag" data-tone="ok">
+            {t('Connected')}
+          </span>
+        ) : waiting ? (
+          <button type="button" className="extensions-action" onClick={() => cancelConnectorLogin(name, id)}>
+            {t('Cancel')}
+          </button>
+        ) : (
+          <button type="button" className="extensions-action" onClick={connect}>
+            {view.status === 'failed' ? t('Try again') : t('Connect')}
+          </button>
+        )}
+        <ConnectorLoginDialogs />
+      </div>
+    </HeightSeat>
   );
 }
 

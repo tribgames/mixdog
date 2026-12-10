@@ -44,6 +44,8 @@ const {
   retainHeldSettlements,
 } = await import('./ApprovalCard.tsx');
 const { QuestionCard } = await import('./QuestionCard.tsx');
+const { TranscriptRow } = await import('./transcript-row.tsx');
+const { easedAt, installHeightMotion } = await import('./test-support/height-motion.mjs');
 
 mock.timers.enable({ apis: ['Date'] });
 const settle = () =>
@@ -59,6 +61,8 @@ async function mount(element) {
   const buttons = () => [...doc.querySelectorAll('.approval-prompt .approval-buttons .approval-button')];
   return {
     doc,
+    /** Renders `next` in the same root, as a parent rendering again would. */
+    show: (next) => act(async () => root.render(next)),
     /** The decision buttons' labels, left to right. */
     rows: () => buttons().map((button) => button.querySelector('.approval-button-label').textContent),
     row: (index) => buttons()[index],
@@ -3201,5 +3205,71 @@ test('sign-in (secret & login takeover) and browser hand-off cards render page t
     }
   } finally {
     dom.window.mixdogDesktop = previous;
+  }
+});
+
+/** A held request's boxes in px: the card waiting with its buttons, the card saying who answered, the notice that
+ *  records the decision. */
+const heldLayout = (element) => {
+  if (element.classList.contains('approval-prompt')) return element.querySelector('.approval-status') ? 120 : 200;
+  if (element.classList.contains('notice')) return 24;
+  return undefined;
+};
+const near = (actual, expected, message) =>
+  assert.ok(Math.abs(actual - expected) < 0.01, `${message}: ${actual} is not ${expected}`);
+
+test('a held request answered on another device eases its card to the line saying so', async () => {
+  const motion = installHeightMotion(dom.window, heldLayout);
+  const session = 'sess_home_ease';
+  const release = retainHeldSettlements(session);
+  const held = { id: 'held-ease', status: 'pending', tool: 'shell', reason: 'Run', expiresAt: Date.now() + 60_000 };
+  const ui = await mount(React.createElement(HeldRequestCard, { held, sessionId: session }));
+  try {
+    const seat = () => motion.heightOf(ui.doc.querySelector('.height-seat'));
+    assert.equal(seat(), 200);
+    await act(async () =>
+      publishHeldSettlements(session, [
+        { id: 'row-ease', kind: 'tool', heldRequest: { id: 'held-ease', status: 'approved', device: 'Phone' } },
+      ])
+    );
+    assert.ok(ui.doc.querySelector('.approval-status'), 'the card says who answered at once');
+    assert.equal(seat(), 200, 'from the height it had');
+    await act(async () => motion.frame(90));
+    near(seat(), easedAt(200, 120, 90), 'halfway');
+    await act(async () => motion.frame(90));
+    assert.equal(seat(), 120);
+    assert.equal(motion.queued(), 0);
+  } finally {
+    await ui.done();
+    release();
+    motion.restore();
+  }
+});
+
+test('a held request decided in its row eases from its card to the notice recording it', async () => {
+  const motion = installHeightMotion(dom.window, heldLayout);
+  const held = { id: 'held-row', status: 'pending', tool: 'shell', reason: 'Run', expiresAt: Date.now() + 60_000 };
+  const notice = (heldRequest, text) =>
+    React.createElement(TranscriptRow, {
+      item: { kind: 'notice', id: 'n-held', text, heldRequest },
+      disclosureScope: 'sess_home_row',
+    });
+  const ui = await mount(notice(held, 'Waiting'));
+  try {
+    // The row's own box: the first seat in it (the card has one of its own inside).
+    const row = () => motion.heightOf(ui.doc.querySelector('.height-seat'));
+    assert.equal(row(), 200);
+    await ui.show(notice({ ...held, status: 'approved' }, 'Allowed'));
+    assert.equal(ui.doc.querySelector('.approval-prompt'), null, 'the card is gone at once');
+    assert.equal(ui.doc.querySelector('.notice')?.textContent, 'Allowed', 'the notice shows at once');
+    assert.equal(row(), 200, 'from the card’s height');
+    await act(async () => motion.frame(60));
+    near(row(), easedAt(200, 24, 60), 'a third of the way');
+    await act(async () => motion.frame(120));
+    assert.equal(row(), 24, 'it ends at the notice’s height');
+    assert.equal(motion.queued(), 0);
+  } finally {
+    await ui.done();
+    motion.restore();
   }
 });
