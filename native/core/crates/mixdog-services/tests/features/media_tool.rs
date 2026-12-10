@@ -595,8 +595,7 @@ async fn a_pinned_default_applies_unless_the_call_names_a_lane_or_model_and_a_pi
     r.graph.pins.lock().unwrap().insert("image".into(), json!({"lane": "gemini"}));
     let refused = failed(&r, json!({"action": "generate", "kind": "image", "prompt": "p", "path": "o"})).await;
     assert_eq!(
-        refused["error"],
-        "The Settings default for image (Google Gemini (gemini)) cannot run now: not signed in.",
+        refused["error"], "The Settings default for image (Google Gemini (gemini)) cannot run now: not signed in.",
         "a signed-out pin names the Settings default and never falls back"
     );
     r.graph.pins.lock().unwrap().insert("image".into(), json!({"lane": "xai", "model": "grok-imagine-image"}));
@@ -640,8 +639,7 @@ async fn model_only_call_prefers_pinned_lane_or_unique_lane_and_refuses_ambiguit
     // Model-only prefers the last-used (remembered) lane when no pin covers it.
     r.graph.pins.lock().unwrap().clear();
     r.graph.remembered.lock().unwrap().insert("image".into(), json!({"lane": "xai", "model": "grok-imagine-image"}));
-    let (rem_model, is_error) =
-        r.run(json!({"action": "generate", "kind": "image", "model": "shared-model", "prompt": "p", "path": "o", "wait": false})).await;
+    let (rem_model, is_error) = r.run(json!({"action": "generate", "kind": "image", "model": "shared-model", "prompt": "p", "path": "o", "wait": false})).await;
     assert!(!is_error, "{rem_model}");
     assert_eq!((rem_model["lane"].as_str(), rem_model["laneSource"].as_str()), (Some("xai"), Some("remembered")));
 
@@ -1550,7 +1548,8 @@ async fn auto_last_used_pin_unset_ask_and_unattended_end_to_end_for_image_and_vi
 
     // 1. Nothing set -> interactive omitted-model generate refuses with coded ask-first and short lane list in catalog order.
     for kind in ["image", "video"] {
-        let env = interactive.execute(&json!({ "action": "generate", "kind": kind, "prompt": "p" }), project_dir.path(), "sess_1", &CancellationToken::new()).await;
+        let env =
+            interactive.execute(&json!({ "action": "generate", "kind": kind, "prompt": "p" }), project_dir.path(), "sess_1", &CancellationToken::new()).await;
         assert_eq!(env["isError"], json!(true), "{env}");
         let body: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!((body["ok"].clone(), body["code"].clone()), (json!(false), json!("MEDIA_DEFAULT_NOT_SET")));
@@ -1572,7 +1571,8 @@ async fn auto_last_used_pin_unset_ask_and_unattended_end_to_end_for_image_and_vi
         assert!(jobs.list().is_empty(), "must not start a job when default is unset");
 
         // Unattended with nothing set -> clear error naming Settings › Media generation and reporting back, never listing generators.
-        let env = unattended.execute(&json!({ "action": "generate", "kind": kind, "prompt": "p" }), project_dir.path(), "sched_1", &CancellationToken::new()).await;
+        let env =
+            unattended.execute(&json!({ "action": "generate", "kind": kind, "prompt": "p" }), project_dir.path(), "sched_1", &CancellationToken::new()).await;
         assert_eq!(env["isError"], json!(true), "{env}");
         let err: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(err["code"], "MEDIA_DEFAULT_NOT_SET");
@@ -1612,34 +1612,58 @@ async fn auto_last_used_pin_unset_ask_and_unattended_end_to_end_for_image_and_vi
         "unattended generation must never record last-used"
     );
 
-    let env = interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "second" }), project_dir.path(), "sess_1", &CancellationToken::new()).await;
+    let env = interactive
+        .execute(&json!({ "action": "generate", "kind": "image", "prompt": "second" }), project_dir.path(), "sess_1", &CancellationToken::new())
+        .await;
     assert_ne!(env["isError"], json!(true), "{env}");
     let reply: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("dreamina"), Some("jm_image_model_gg_bp_3"), Some("remembered")));
+    assert_eq!(
+        (reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()),
+        (Some("dreamina"), Some("jm_image_model_gg_bp_3"), Some("remembered"))
+    );
 
     // 3. Studio generation with X -> Auto resolves X and Studio/get_default shows X (image and video).
     let img_job = jobs.start(&json!({ "kind": "image", "lane": "grok-oauth", "model": "grok-imagine-image", "prompt": "lantern" })).await.unwrap();
     assert_eq!(wait_job(&jobs, img_job["id"].as_str().unwrap()).await["status"], "done");
     assert_eq!(store.get_default(Some(&json!("image"))), json!({ "kind": "image", "lane": "grok-oauth", "model": "grok-imagine-image" }));
-    let env = interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "fox" }), project_dir.path(), "sess_2", &CancellationToken::new()).await;
+    let env =
+        interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "fox" }), project_dir.path(), "sess_2", &CancellationToken::new()).await;
     let reply: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("grok-oauth"), Some("grok-imagine-image"), Some("remembered")));
+    assert_eq!(
+        (reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()),
+        (Some("grok-oauth"), Some("grok-imagine-image"), Some("remembered"))
+    );
 
     let vid_job = jobs.start(&json!({ "kind": "video", "lane": "dreamina", "model": "seedance-2-mini", "prompt": "waves" })).await.unwrap();
     assert_eq!(wait_job(&jobs, vid_job["id"].as_str().unwrap()).await["status"], "done");
     assert_eq!(store.get_default(Some(&json!("video"))), json!({ "kind": "video", "lane": "dreamina", "model": "seedance-2-mini" }));
-    let env = interactive.execute(&json!({ "action": "generate", "kind": "video", "prompt": "clouds" }), project_dir.path(), "sess_2", &CancellationToken::new()).await;
+    let env = interactive
+        .execute(&json!({ "action": "generate", "kind": "video", "prompt": "clouds" }), project_dir.path(), "sess_2", &CancellationToken::new())
+        .await;
     let reply: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("dreamina"), Some("seedance-2-mini"), Some("remembered")));
+    assert_eq!(
+        (reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()),
+        (Some("dreamina"), Some("seedance-2-mini"), Some("remembered"))
+    );
 
     // 4. Agent media generation with Y -> Auto resolves Y and Studio/get_default shows Y (image and video).
     let env = interactive
-        .execute(&json!({ "action": "generate", "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2", "prompt": "cup" }), project_dir.path(), "sess_3", &CancellationToken::new())
+        .execute(
+            &json!({ "action": "generate", "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2", "prompt": "cup" }),
+            project_dir.path(),
+            "sess_3",
+            &CancellationToken::new(),
+        )
         .await;
     assert_ne!(env["isError"], json!(true), "{env}");
     assert_eq!(store.get_default(Some(&json!("image"))), json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2" }));
     let env = interactive
-        .execute(&json!({ "action": "generate", "kind": "video", "lane": "grok-oauth", "model": "grok-imagine-video", "prompt": "rain" }), project_dir.path(), "sess_3", &CancellationToken::new())
+        .execute(
+            &json!({ "action": "generate", "kind": "video", "lane": "grok-oauth", "model": "grok-imagine-video", "prompt": "rain" }),
+            project_dir.path(),
+            "sess_3",
+            &CancellationToken::new(),
+        )
         .await;
     assert_ne!(env["isError"], json!(true), "{env}");
     assert_eq!(store.get_default(Some(&json!("video"))), json!({ "kind": "video", "lane": "grok-oauth", "model": "grok-imagine-video" }));
@@ -1649,16 +1673,27 @@ async fn auto_last_used_pin_unset_ask_and_unattended_end_to_end_for_image_and_vi
     let img_job = jobs.start(&json!({ "kind": "image", "lane": "dreamina", "model": "jm_image_model_gg_bp_3", "prompt": "under pin" })).await.unwrap();
     assert_eq!(wait_job(&jobs, img_job["id"].as_str().unwrap()).await["status"], "done");
     assert_eq!(store.get_pins()["image"], json!({ "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2", "account": "" }), "pin stays fixed");
-    assert_eq!(store.get_default(Some(&json!("image"))), json!({ "kind": "image", "lane": "dreamina", "model": "jm_image_model_gg_bp_3" }), "last-used updates underneath");
-    let env = interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "uses pin" }), project_dir.path(), "sess_4", &CancellationToken::new()).await;
+    assert_eq!(
+        store.get_default(Some(&json!("image"))),
+        json!({ "kind": "image", "lane": "dreamina", "model": "jm_image_model_gg_bp_3" }),
+        "last-used updates underneath"
+    );
+    let env = interactive
+        .execute(&json!({ "action": "generate", "kind": "image", "prompt": "uses pin" }), project_dir.path(), "sess_4", &CancellationToken::new())
+        .await;
     let reply: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("openai-oauth"), Some("gpt-image-2"), Some("pinned")));
 
     // Returning Settings to Auto resumes using last-used: the generation the pin just ran.
     store.set_pin(&json!({ "kind": "image", "lane": "" })).unwrap();
-    let env = interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "back to auto" }), project_dir.path(), "sess_4", &CancellationToken::new()).await;
+    let env = interactive
+        .execute(&json!({ "action": "generate", "kind": "image", "prompt": "back to auto" }), project_dir.path(), "sess_4", &CancellationToken::new())
+        .await;
     let reply: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!((reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()), (Some("openai-oauth"), Some("gpt-image-2"), Some("remembered")));
+    assert_eq!(
+        (reply["lane"].as_str(), reply["model"].as_str(), reply["laneSource"].as_str()),
+        (Some("openai-oauth"), Some("gpt-image-2"), Some("remembered"))
+    );
 
     // A Studio generation makes Dreamina the last-used generator again.
     let again = jobs.start(&json!({ "kind": "image", "lane": "dreamina", "model": "jm_image_model_gg_bp_3", "prompt": "studio again" })).await.unwrap();
@@ -1674,7 +1709,9 @@ async fn auto_last_used_pin_unset_ask_and_unattended_end_to_end_for_image_and_vi
     *generator.fail.lock().unwrap() = false;
     generator.lanes.lock().unwrap()[2]["authenticated"] = json!(false);
     generator.lanes.lock().unwrap()[2]["kinds"] = json!([]);
-    let env = interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "signed out last-used" }), project_dir.path(), "sess_5", &CancellationToken::new()).await;
+    let env = interactive
+        .execute(&json!({ "action": "generate", "kind": "image", "prompt": "signed out last-used" }), project_dir.path(), "sess_5", &CancellationToken::new())
+        .await;
     assert_eq!(env["isError"], json!(true), "{env}");
     let signed_out: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(signed_out["error"], "The last-used image generator (Dreamina (dreamina/jm_image_model_gg_bp_3)) cannot run now: not signed in.");
@@ -1685,7 +1722,14 @@ async fn auto_last_used_pin_unset_ask_and_unattended_end_to_end_for_image_and_vi
     generator.lanes.lock().unwrap()[2]["authenticated"] = json!(true);
     generator.lanes.lock().unwrap()[2]["catalogError"] = json!("Token expired");
     generator.lanes.lock().unwrap()[2]["catalogErrorCode"] = json!("AUTH_EXPIRED");
-    let env = interactive.execute(&json!({ "action": "generate", "kind": "image", "prompt": "catalog failed last-used" }), project_dir.path(), "sess_6", &CancellationToken::new()).await;
+    let env = interactive
+        .execute(
+            &json!({ "action": "generate", "kind": "image", "prompt": "catalog failed last-used" }),
+            project_dir.path(),
+            "sess_6",
+            &CancellationToken::new(),
+        )
+        .await;
     assert_eq!(env["isError"], json!(true), "{env}");
     let broken: Value = serde_json::from_str(env["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(

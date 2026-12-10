@@ -88,7 +88,9 @@ pub enum ApprovalError {
 pub fn browser_not_approved(reason: &str) -> String {
     let why = reason.trim().trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     let why = if why.is_empty() { String::new() } else { format!(": {why}") };
-    format!("tool \"browser\" was not approved{why}. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it.")
+    format!(
+        "tool \"browser\" was not approved{why}. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it."
+    )
 }
 
 impl fmt::Display for ApprovalError {
@@ -1483,7 +1485,10 @@ mod tests {
 
     #[test]
     fn a_denial_is_worded_as_every_tool_denial_with_the_persons_note() {
-        assert_eq!(browser_not_approved(""), "tool \"browser\" was not approved. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it.");
+        assert_eq!(
+            browser_not_approved(""),
+            "tool \"browser\" was not approved. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it."
+        );
         assert_eq!(
             browser_not_approved("  not now. "),
             "tool \"browser\" was not approved: not now. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it."

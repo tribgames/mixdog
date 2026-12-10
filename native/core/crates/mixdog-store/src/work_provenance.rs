@@ -842,9 +842,7 @@ mod tests {
         let write_path = path.clone();
         tokens
             .durability_io
-            .submit(&CancellationToken::new(), move |proof| {
-                mixdog_statefile::write_file(proof, &write_path, &bom_bytes, &state_opts()).map(drop)
-            })
+            .submit(&CancellationToken::new(), move |proof| mixdog_statefile::write_file(proof, &write_path, &bom_bytes, &state_opts()).map(drop))
             .unwrap()
             .await
             .unwrap()

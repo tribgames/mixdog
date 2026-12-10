@@ -1480,12 +1480,10 @@ impl Agents {
                     handed: make_handed(),
                     temp: None,
                 };
-                AgentSession::open(self.parts.processes.clone(), self.parts.files.clone(), open, wake, make_on_exit())
-                    .await
-                    .map(|session| {
-                        let use_guard = session.try_enter_use().ok().flatten();
-                        (session, use_guard)
-                    })
+                AgentSession::open(self.parts.processes.clone(), self.parts.files.clone(), open, wake, make_on_exit()).await.map(|session| {
+                    let use_guard = session.try_enter_use().ok().flatten();
+                    (session, use_guard)
+                })
             }
             ProcessScope::PerSessionServer => {
                 // Wait for any previous tree of this thread still closing before spawning a replacement so stopping

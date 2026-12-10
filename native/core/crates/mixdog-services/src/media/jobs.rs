@@ -768,8 +768,7 @@ impl MediaJobs {
             let (this, id, cancel) = (self.clone(), id.clone(), cancel.clone());
             let who = Who { account, session_id, source_type };
             // Studio edits, Dreamina reworks, and unattended runs never update last-used.
-            let record_last_used =
-                allow_record && edit.is_none() && !(resolved.lane == dreamina::DREAMINA_LANE && dreamina::is_edit(&resolved.model));
+            let record_last_used = allow_record && edit.is_none() && !(resolved.lane == dreamina::DREAMINA_LANE && dreamina::is_edit(&resolved.model));
             Box::pin(async move {
                 this.run(id, resolved, prompt, (work, clips), board_id, who, edit_name, area_mask, record_last_used, cancel).await;
             })

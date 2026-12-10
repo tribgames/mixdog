@@ -877,14 +877,8 @@ mod tests {
             now_ms: Arc::new(move || clock.load(Ordering::SeqCst)),
             pid: 77,
         };
-        let mut telemetry = Telemetry::new(
-            seams,
-            store.clone(),
-            PathBuf::from("data/profiles"),
-            tokens().maintenance_io,
-            CancellationToken::new(),
-            Arc::new(|| Value::Null),
-        );
+        let mut telemetry =
+            Telemetry::new(seams, store.clone(), PathBuf::from("data/profiles"), tokens().maintenance_io, CancellationToken::new(), Arc::new(|| Value::Null));
         Arc::get_mut(&mut telemetry).expect("unique").heap = || Some(HeapUse { in_use_bytes: 123, committed_bytes: 456 });
 
         // Flags already 24 h old at start are ignored.

@@ -34,14 +34,11 @@ impl Recovery {
         if source.name.is_empty() && source.href.is_empty() {
             return Refind::Stopped("the original element has no stable semantic name or link target".into());
         }
-        let same_identity =
-            |candidate: &&RefFingerprint| candidate.role == source.role && candidate.name == source.name && candidate.href == source.href;
+        let same_identity = |candidate: &&RefFingerprint| candidate.role == source.role && candidate.name == source.name && candidate.href == source.href;
         if let Some(origin) = origin {
             let source_count = origin.iter().filter(same_identity).count();
             if source_count > 1 {
-                return Refind::Stopped(format!(
-                    "{source_count} elements in the original snapshot share that semantic identity, making recovery ambiguous"
-                ));
+                return Refind::Stopped(format!("{source_count} elements in the original snapshot share that semantic identity, making recovery ambiguous"));
             }
         }
         let mut matches = fresh.iter().filter(same_identity);

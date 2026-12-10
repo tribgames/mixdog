@@ -11505,11 +11505,8 @@ async fn release_idle_loaded_preserves_pending_approval_reaps_both_builtin_prese
     let cli = World::new(&[("FAKE_AGENT_CHILD_PID_FILE", &cli_pid_file.to_string_lossy())]);
     let cli_s1 = Surface::default();
     cli_s1.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true, "remember": "session" })));
-    let cli_end1 = within(
-        "cli permission turn",
-        cli.serve(&cli_s1, json!({ "role": "user", "content": "permission" }), None, "default", CancellationToken::new()),
-    )
-    .await;
+    let cli_end1 =
+        within("cli permission turn", cli.serve(&cli_s1, json!({ "role": "user", "content": "permission" }), None, "default", CancellationToken::new())).await;
     assert!(matches!(cli_end1, TurnEnd::Completed { .. }), "{cli_end1:?}");
     let cli_live = cli.agents.running(&thread()).expect("cli session");
     cli_live.keep_call("shell".into(), json!({ "command": "lint" }), "task-11".into());
@@ -11530,11 +11527,9 @@ async fn release_idle_loaded_preserves_pending_approval_reaps_both_builtin_prese
     .await;
 
     let cli_s2 = Surface::default();
-    let cli_end2 = within(
-        "resumed cli turn",
-        cli.serve(&cli_s2, json!({ "role": "user", "content": "permission" }), Some("sess-1"), "default", CancellationToken::new()),
-    )
-    .await;
+    let cli_end2 =
+        within("resumed cli turn", cli.serve(&cli_s2, json!({ "role": "user", "content": "permission" }), Some("sess-1"), "default", CancellationToken::new()))
+            .await;
     assert!(matches!(cli_end2, TurnEnd::Completed { .. }), "{cli_end2:?}");
     assert_eq!(cli_s2.0.asks.lock().unwrap().len(), 0, "cli session grant survived loaded idle reap");
     let cli_resumed = cli.agents.running(&thread()).expect("resumed cli session");

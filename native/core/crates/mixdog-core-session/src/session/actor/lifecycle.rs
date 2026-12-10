@@ -293,11 +293,9 @@ impl SessionActor {
     /// Arms the idle deadline for releasing an external (ACP) agent process while this session stays loaded.
     /// Does nothing when no external agent process is currently running for this thread.
     pub(super) fn arm_agent_idle(&mut self) {
-        self.agent_idle_at = (!self.tombstoned
-            && !self.shutting_down
-            && !self.cell.closed.load(SeqCst)
-            && self.deps.deletion.has_running_agent_process(self.id.as_str()))
-        .then(|| tokio::time::Instant::now() + AGENT_PROCESS_IDLE);
+        self.agent_idle_at =
+            (!self.tombstoned && !self.shutting_down && !self.cell.closed.load(SeqCst) && self.deps.deletion.has_running_agent_process(self.id.as_str()))
+                .then(|| tokio::time::Instant::now() + AGENT_PROCESS_IDLE);
     }
 
     /// Local idle predicate for releasing an external (ACP) agent process without unloading session state:

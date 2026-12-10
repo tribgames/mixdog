@@ -311,9 +311,7 @@ pub async fn probe_page_payment(
     cancel: &CancellationToken,
 ) -> PaymentProbe {
     let mut reader = DirectRefReader { host, page_id, cancel };
-    probe_page_payment_with(host, page_id, targets, child_sessions, cancel, &mut reader)
-        .await
-        .unwrap_or(PaymentProbe { payment: false, failed: true })
+    probe_page_payment_with(host, page_id, targets, child_sessions, cancel, &mut reader).await.unwrap_or(PaymentProbe { payment: false, failed: true })
 }
 
 /// [`probe_page_payment`] using a caller-supplied [`PaymentRefReader`] so ref targets can run under stale-ref recovery.

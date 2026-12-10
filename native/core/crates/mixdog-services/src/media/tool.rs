@@ -1916,8 +1916,7 @@ impl MediaToolService {
                 if available_lanes.is_empty() {
                     return Err(no_signed_in_lane_error(&lanes, &kind));
                 }
-                let matches: Vec<usize> =
-                    available_lanes.iter().copied().filter(|&i| model_controls(&lanes[i], &kind, &requested_model).is_some()).collect();
+                let matches: Vec<usize> = available_lanes.iter().copied().filter(|&i| model_controls(&lanes[i], &kind, &requested_model).is_some()).collect();
                 match matches.as_slice() {
                     [idx] => (lanes, *idx, "requested", requested_model, None),
                     [] => {
@@ -2073,7 +2072,15 @@ impl MediaToolService {
         if let Some(account) = route.account {
             input.insert("account".into(), json!(account));
         }
-        Ok(RequestOutcome::Ready(Request { input, lane: lane_id, model: route.model, lane_source: route.source, options, references: references.len(), clips: clips.len() }))
+        Ok(RequestOutcome::Ready(Request {
+            input,
+            lane: lane_id,
+            model: route.model,
+            lane_source: route.source,
+            options,
+            references: references.len(),
+            clips: clips.len(),
+        }))
     }
 
     async fn status(&self, args: &Value, cwd: &Path) -> Done<Value> {

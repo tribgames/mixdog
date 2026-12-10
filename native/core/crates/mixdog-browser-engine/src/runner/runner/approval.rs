@@ -335,12 +335,7 @@ async fn call_ref_with_recovery(
         let decl = declaration.to_owned();
         async move {
             let expect = with_expect.then(|| page.page_precondition());
-            let ref_target = RefTarget {
-                page_id: &page.page_id,
-                snapshot_id: snapshot_of_ref(&candidate),
-                ref_id: &candidate,
-                expect: expect.as_ref(),
-            };
+            let ref_target = RefTarget { page_id: &page.page_id, snapshot_id: snapshot_of_ref(&candidate), ref_id: &candidate, expect: expect.as_ref() };
             match call_ref(page.host(), &ref_target, &decl, Vec::new(), page.token()).await {
                 Ok(value) => {
                     if value.get("stale") == Some(&Value::Bool(true)) {
@@ -354,12 +349,8 @@ async fn call_ref_with_recovery(
             }
         }
     };
-    let can_recover = recovery
-        .as_ref()
-        .is_some_and(|ctx| ctx.source.as_ref().is_some_and(|set| set.get(source_ref).is_some()));
-    if can_recover
-        && let Some(ctx) = recovery.as_deref_mut()
-    {
+    let can_recover = recovery.as_ref().is_some_and(|ctx| ctx.source.as_ref().is_some_and(|set| set.get(source_ref).is_some()));
+    if can_recover && let Some(ctx) = recovery.as_deref_mut() {
         return match with_ref_recovery(page.recovery_host(), ctx, source_ref, run_once).await {
             Ok(value) => Ok(Some(value)),
             Err(RecoveryFailure::Message(message)) => Err(RunError::Failed(message)),
@@ -773,9 +764,7 @@ impl Inner {
                 for idx in 0..approval.steps.len() {
                     let targets = payment_targets_for_sequence_step(raw_steps, &approval.steps, idx, grounding.as_ref());
                     let probe = match page {
-                        Some(page) if !targets.is_empty() => {
-                            probe_page_payment_recovering(page, recovery.as_deref_mut(), &targets, &child_sessions).await?
-                        }
+                        Some(page) if !targets.is_empty() => probe_page_payment_recovering(page, recovery.as_deref_mut(), &targets, &child_sessions).await?,
                         None if !targets.is_empty() => PaymentProbe { payment: false, failed: true },
                         _ => PaymentProbe::default(),
                     };

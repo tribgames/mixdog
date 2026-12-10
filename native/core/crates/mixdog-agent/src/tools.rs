@@ -688,7 +688,9 @@ fn result_text_failed(content: &Content, name: &str, explicit_success: bool) -> 
 
 fn denial_for_unapproved(name: &str, detail: &str) -> String {
     let detail = detail.trim_end_matches(|c: char| c == '.' || mixdog_js::is_js_space(c));
-    format!("Error: tool \"{name}\" was not approved: {detail}. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it.")
+    format!(
+        "Error: tool \"{name}\" was not approved: {detail}. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it."
+    )
 }
 
 /// `isInvalidToolArgsMarker` (`providers/lib/openai-tool-args.mjs`).

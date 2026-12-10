@@ -2063,7 +2063,9 @@ async fn stale_ref_recovers_for_payment_check_on_ordinary_button_and_still_refus
                 let decl = params.get("functionDeclaration").and_then(Value::as_str).unwrap_or("");
                 if ref_id == "p1-s1-e5" {
                     if decl.contains("cc-(number|exp") {
-                        return Ok(json!({"value": {"payment": false, "pageCardEvidence": false, "resolved": [], "stale": true}, "facts": page_facts("p1", 11)}));
+                        return Ok(
+                            json!({"value": {"payment": false, "pageCardEvidence": false, "resolved": [], "stale": true}, "facts": page_facts("p1", 11)}),
+                        );
                     }
                     return Ok(json!({"value": {"resolved": false, "stale": true}, "facts": page_facts("p1", 11)}));
                 }
@@ -2272,12 +2274,13 @@ async fn sequence_with_stale_step_ref_recovers_consistently_and_preserves_approv
                 let decl = params.get("functionDeclaration").and_then(Value::as_str).unwrap_or("");
                 let snap_n = snapshots_host.load(Ordering::SeqCst);
                 let step1_done = batches_host.load(Ordering::SeqCst) >= 1;
-                let is_stale = ref_id == "p1-s1-e5"
-                    || (snap_n >= 2 && ref_id.starts_with("p1-s1-"))
-                    || (detach_step2_after_step1 && step1_done && ref_id == "p1-s2-e5");
+                let is_stale =
+                    ref_id == "p1-s1-e5" || (snap_n >= 2 && ref_id.starts_with("p1-s1-")) || (detach_step2_after_step1 && step1_done && ref_id == "p1-s2-e5");
                 if is_stale {
                     if decl.contains("cc-(number|exp") {
-                        return Ok(json!({"value": {"payment": false, "pageCardEvidence": false, "resolved": [], "stale": true}, "facts": page_facts("p1", 11)}));
+                        return Ok(
+                            json!({"value": {"payment": false, "pageCardEvidence": false, "resolved": [], "stale": true}, "facts": page_facts("p1", 11)}),
+                        );
                     }
                     if decl.contains("mixdog.approval.nodes") {
                         return Ok(json!({"value": {"resolved": false, "stale": true}, "facts": page_facts("p1", 11)}));
@@ -2285,11 +2288,7 @@ async fn sequence_with_stale_step_ref_recovers_consistently_and_preserves_approv
                     return Err(HostCallError::Failed { message: format!("ref {ref_id} is stale; element is detached") });
                 }
                 let is_step2 = ref_id.ends_with("-e5");
-                let (label, key, commit) = if is_step2 {
-                    (step2_label, "k-step2-recovered", commit_label)
-                } else {
-                    ("Filter", "k-filter", false)
-                };
+                let (label, key, commit) = if is_step2 { (step2_label, "k-step2-recovered", commit_label) } else { ("Filter", "k-filter", false) };
                 if decl.contains("cc-(number|exp") {
                     return Ok(json!({
                         "value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": commit, "payLabel": commit}]},
@@ -2353,8 +2352,7 @@ async fn sequence_with_stale_step_ref_recovers_consistently_and_preserves_approv
     };
 
     // 1. Ordinary sequence with stale step 2 recovers both steps to p1-s2 and completes unasked.
-    let (ordinary, ordinary_prompts, ordinary_calls, ordinary_snaps, ordinary_batches) =
-        run_case("시계열", false, false, false, false).await;
+    let (ordinary, ordinary_prompts, ordinary_calls, ordinary_snaps, ordinary_batches) = run_case("시계열", false, false, false, false).await;
     let reply = ordinary.expect("ordinary sequence with stale step ref should recover and complete");
     assert!(ordinary_prompts.is_empty(), "ordinary sequence must not ask for approval");
     assert!(reply.text.contains("Sequence completed 2 steps (1:click, 2:click)"), "{}", reply.text);
@@ -2372,8 +2370,7 @@ async fn sequence_with_stale_step_ref_recovers_consistently_and_preserves_approv
     assert!(click_refs.contains(&"p1-s2-e4") && click_refs.contains(&"p1-s2-e5"), "clicks ran on recovered refs: {click_refs:?}");
 
     // 2. Approved payment sequence: approval inspects recovered node, post-approval recheck and step-2 dispatch use p1-s2-e5 with recovery off.
-    let (payment, payment_prompts, _payment_calls, payment_snaps, payment_batches) =
-        run_case("결제하기", true, true, false, false).await;
+    let (payment, payment_prompts, _payment_calls, payment_snaps, payment_batches) = run_case("결제하기", true, true, false, false).await;
     let pay_reply = payment.expect("approved payment sequence with stale step ref should complete");
     assert_eq!(payment_prompts.len(), 1);
     assert!(payment_prompts[0].payment, "recovered payment step must ask as payment");
@@ -2383,20 +2380,14 @@ async fn sequence_with_stale_step_ref_recovers_consistently_and_preserves_approv
     assert_eq!(payment_snaps, 3, "no extra recovery snapshot during post-approval recheck or step dispatch");
 
     // 3. Truly unrecoverable payment-probed step stops before step 1 so nothing a payment check gates runs without it.
-    let (missing_before, missing_prompts, _missing_calls, _missing_snaps, missing_batches) =
-        run_case("결제하기", true, true, true, false).await;
+    let (missing_before, missing_prompts, _missing_calls, _missing_snaps, missing_batches) = run_case("결제하기", true, true, true, false).await;
     let missing_err = missing_before.expect_err("unrecoverable stale step must stop before dispatch");
-    assert!(
-        missing_err.message_for_model.contains("ref p1-s1-e5 became stale; automatic recovery stopped because"),
-        "{}",
-        missing_err.message_for_model
-    );
+    assert!(missing_err.message_for_model.contains("ref p1-s1-e5 became stale; automatic recovery stopped because"), "{}", missing_err.message_for_model);
     assert!(missing_prompts.is_empty());
     assert_eq!(missing_batches, 0, "step 1 must not dispatch when step 2 fails recovery before payment check");
 
     // 4. Ordinary step 2 that disappears after step 1 runs stops the sequence at step 2 with the existing message.
-    let (lost_mid_seq, lost_prompts, _lost_calls, _lost_snaps, lost_batches) =
-        run_case("시계열", false, false, false, true).await;
+    let (lost_mid_seq, lost_prompts, _lost_calls, _lost_snaps, lost_batches) = run_case("시계열", false, false, false, true).await;
     let lost_err = lost_mid_seq.expect_err("step 2 disappearing after step 1 must stop at step 2");
     assert!(lost_prompts.is_empty());
     assert_eq!(lost_batches, 1, "only step 1 should have dispatched");
@@ -2423,10 +2414,7 @@ async fn sequence_and_single_click_refuse_ambiguous_source_recovery_when_duplica
             "host/browser/snapshot" => {
                 let n = snapshots_host.fetch_add(1, Ordering::SeqCst) + 1;
                 let sid = format!("p1-s{n}");
-                let mut elements = vec![
-                    element(&format!("{sid}-e1"), "button", "Filter"),
-                    element(&format!("{sid}-e4"), "button", "Follow"),
-                ];
+                let mut elements = vec![element(&format!("{sid}-e1"), "button", "Filter"), element(&format!("{sid}-e4"), "button", "Follow")];
                 if n == 1 {
                     elements.push(element(&format!("{sid}-e7"), "button", "Follow"));
                 }
@@ -2445,12 +2433,12 @@ async fn sequence_and_single_click_refuse_ambiguous_source_recovery_when_duplica
                 let ref_id = params.get("ref").and_then(Value::as_str).unwrap_or("");
                 let decl = params.get("functionDeclaration").and_then(Value::as_str).unwrap_or("");
                 let snap_n = snapshots_host.load(Ordering::SeqCst);
-                let is_stale = ref_id == "p1-s1-e7"
-                    || (e1_stale && ref_id == "p1-s1-e1")
-                    || (snap_n >= 2 && ref_id.starts_with("p1-s1-"));
+                let is_stale = ref_id == "p1-s1-e7" || (e1_stale && ref_id == "p1-s1-e1") || (snap_n >= 2 && ref_id.starts_with("p1-s1-"));
                 if is_stale {
                     if decl.contains("cc-(number|exp") {
-                        return Ok(json!({"value": {"payment": false, "pageCardEvidence": false, "resolved": [], "stale": true}, "facts": page_facts("p1", 11)}));
+                        return Ok(
+                            json!({"value": {"payment": false, "pageCardEvidence": false, "resolved": [], "stale": true}, "facts": page_facts("p1", 11)}),
+                        );
                     }
                     if decl.contains("mixdog.approval.nodes") {
                         return Ok(json!({"value": {"resolved": false, "stale": true}, "facts": page_facts("p1", 11)}));
@@ -2511,28 +2499,19 @@ async fn sequence_and_single_click_refuse_ambiguous_source_recovery_when_duplica
     };
 
     // 1. Sequence [click e4 (User A Follow), click e7 (User B Follow, gone)]: must refuse, never clicking User A twice.
-    let (seq_dup, _calls, seq_batches) = run_case(
-        "sequence",
-        json!({"steps": [{"action": "click", "ref": "p1-s1-e4"}, {"action": "click", "ref": "p1-s1-e7"}]}),
-        false,
-    )
-    .await;
+    let (seq_dup, _calls, seq_batches) =
+        run_case("sequence", json!({"steps": [{"action": "click", "ref": "p1-s1-e4"}, {"action": "click", "ref": "p1-s1-e7"}]}), false).await;
     let seq_err = seq_dup.expect_err("duplicate-fingerprint sequence must refuse when User B disappears");
     assert!(
-        seq_err.message_for_model.contains("ref p1-s1-e7 became stale; automatic recovery stopped because")
-            && seq_err.message_for_model.contains("ambiguous"),
+        seq_err.message_for_model.contains("ref p1-s1-e7 became stale; automatic recovery stopped because") && seq_err.message_for_model.contains("ambiguous"),
         "{}",
         seq_err.message_for_model
     );
     assert_eq!(seq_batches, 0, "no click may be dispatched when sequence recovery is ambiguous");
 
     // 2. When a later unique ref (e1) triggers recovery, an earlier ambiguous ref (e4) is left unrewritten and fails as not-latest.
-    let (mixed, _calls, mixed_batches) = run_case(
-        "sequence",
-        json!({"steps": [{"action": "hover", "ref": "p1-s1-e4"}, {"action": "click", "ref": "p1-s1-e1"}]}),
-        true,
-    )
-    .await;
+    let (mixed, _calls, mixed_batches) =
+        run_case("sequence", json!({"steps": [{"action": "hover", "ref": "p1-s1-e4"}, {"action": "click", "ref": "p1-s1-e1"}]}), true).await;
     let mixed_err = mixed.expect_err("unrewritten ambiguous ref must stop at step 1");
     assert!(
         mixed_err.message_for_model.contains("Sequence stopped at step 1 (hover); no step completed.")
@@ -2554,12 +2533,8 @@ async fn sequence_and_single_click_refuse_ambiguous_source_recovery_when_duplica
     assert_eq!(single_batches, 0, "User A must not be clicked");
 
     // 4. Two steps naming the same unique stale ref (e1) still map together to p1-s2-e1 and complete.
-    let (same_ref, same_calls, same_batches) = run_case(
-        "sequence",
-        json!({"steps": [{"action": "click", "ref": "p1-s1-e1"}, {"action": "click", "ref": "p1-s1-e1"}]}),
-        true,
-    )
-    .await;
+    let (same_ref, same_calls, same_batches) =
+        run_case("sequence", json!({"steps": [{"action": "click", "ref": "p1-s1-e1"}, {"action": "click", "ref": "p1-s1-e1"}]}), true).await;
     let same_reply = same_ref.expect("two steps targeting the same unique stale ref should both recover");
     assert!(same_reply.text.contains("Sequence completed 2 steps (1:click, 2:click)"), "{}", same_reply.text);
     assert_eq!(same_batches, 2);

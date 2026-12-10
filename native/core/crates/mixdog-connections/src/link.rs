@@ -610,13 +610,7 @@ struct OpenParts {
 }
 
 fn client_info() -> ClientInfo {
-    ClientInfo {
-        name: "mixdog-desktop-core".to_owned(),
-        title: None,
-        version: mixdog_rt::app_version().to_owned(),
-        kind: ConnectionKind::Desktop,
-        build: None,
-    }
+    ClientInfo { name: "mixdog-desktop-core".to_owned(), title: None, version: mixdog_rt::app_version().to_owned(), kind: ConnectionKind::Desktop, build: None }
 }
 
 /// An approval of the server's reaches this PC's windows even before one views its session, the server may run its models

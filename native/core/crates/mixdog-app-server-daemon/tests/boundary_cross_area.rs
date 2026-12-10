@@ -577,7 +577,10 @@ impl Harness {
         let (socket, _) = tokio_tungstenite::client_async(request, tcp).await.unwrap();
         let mut client = Client { socket, next: 1 };
         let initialized = client
-            .call("initialize", json!({ "clientInfo": { "name": "boundary", "version": mixdog_rt::app_version(), "kind": "desktop" }, "capabilities": capabilities }))
+            .call(
+                "initialize",
+                json!({ "clientInfo": { "name": "boundary", "version": mixdog_rt::app_version(), "kind": "desktop" }, "capabilities": capabilities }),
+            )
             .await;
         (client, initialized)
     }

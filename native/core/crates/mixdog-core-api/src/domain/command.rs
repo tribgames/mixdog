@@ -44,13 +44,7 @@ fn needs_batch_quotes(arg: &str) -> bool {
     const SAFE_ASCII: &[u8] = b"#$*+-./:?@\\_";
     arg.is_empty()
         || arg.ends_with('\\')
-        || arg.chars().any(|c| {
-            if c.is_ascii() {
-                !(c.is_ascii_alphanumeric() || SAFE_ASCII.contains(&(c as u8)))
-            } else {
-                c.is_whitespace() || c.is_control()
-            }
-        })
+        || arg.chars().any(|c| if c.is_ascii() { !(c.is_ascii_alphanumeric() || SAFE_ASCII.contains(&(c as u8))) } else { c.is_whitespace() || c.is_control() })
 }
 
 /// Encodes the command tail passed after `cmd.exe /E:ON /V:OFF /D /S /C` for a `.cmd`/`.bat`
@@ -120,11 +114,7 @@ pub fn spawn_form(program: &str, args: &[String]) -> (String, Vec<String>) {
 
 fn path_dirs(env: Option<&HashMap<String, String>>) -> Vec<PathBuf> {
     let value = env
-        .and_then(|e| {
-            e.iter()
-                .find(|(k, _)| if cfg!(windows) { k.eq_ignore_ascii_case("PATH") } else { k.as_str() == "PATH" })
-                .map(|(_, v)| v.clone())
-        })
+        .and_then(|e| e.iter().find(|(k, _)| if cfg!(windows) { k.eq_ignore_ascii_case("PATH") } else { k.as_str() == "PATH" }).map(|(_, v)| v.clone()))
         .or_else(|| std::env::var("PATH").ok())
         .unwrap_or_default();
     // Ignore empty and relative PATH entries so bare tool lookups never resolve inside a repo CWD.

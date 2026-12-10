@@ -501,16 +501,12 @@ mod tests {
         .unwrap();
         assert_eq!(base.digest(), same_projected.digest(), "whitespace and unkept fields do not change the projected digest");
 
-        let changed_cost = ModelsDev::parse(
-            br#"{"openai":{"npm":"@ai-sdk/openai","models":{"gpt-x":{"name":"GPT X","cost":{"input":2.5,"output":10.0}}}}}"#,
-        )
-        .unwrap();
+        let changed_cost =
+            ModelsDev::parse(br#"{"openai":{"npm":"@ai-sdk/openai","models":{"gpt-x":{"name":"GPT X","cost":{"input":2.5,"output":10.0}}}}}"#).unwrap();
         assert_ne!(base.digest(), changed_cost.digest(), "changed kept model field must change digest");
 
-        let changed_npm = ModelsDev::parse(
-            br#"{"openai":{"npm":"@ai-sdk/other","models":{"gpt-x":{"name":"GPT X","cost":{"input":1.25,"output":10.0}}}}}"#,
-        )
-        .unwrap();
+        let changed_npm =
+            ModelsDev::parse(br#"{"openai":{"npm":"@ai-sdk/other","models":{"gpt-x":{"name":"GPT X","cost":{"input":1.25,"output":10.0}}}}}"#).unwrap();
         assert_ne!(base.digest(), changed_npm.digest(), "changed provider package must change digest");
 
         let litellm_a = ModelsDev::parse_litellm(br#"{"openai/gpt-x":{"mode":"chat","input_cost_per_token":0.001}}"#).unwrap();

@@ -345,7 +345,11 @@ impl Client {
     }
 
     async fn initialize(&mut self, capabilities: Value) -> Value {
-        self.call("initialize", json!({ "clientInfo": { "name": "window-origin", "version": mixdog_rt::app_version(), "kind": "desktop" }, "capabilities": capabilities })).await
+        self.call(
+            "initialize",
+            json!({ "clientInfo": { "name": "window-origin", "version": mixdog_rt::app_version(), "kind": "desktop" }, "capabilities": capabilities }),
+        )
+        .await
     }
 }
 

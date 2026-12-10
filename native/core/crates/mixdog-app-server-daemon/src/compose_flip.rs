@@ -3355,11 +3355,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         Arc::new(mixdog_core::run_host::tool_pool::session_port::ContactBotIds::new(mcp.agents.clone(), contacts.clone()));
     // What `session bots` reads besides the catalog; its report watches are the home delivery's, bound once that exists (in `verify_bound`).
     let bot_world = Arc::new(crate::late_session::DaemonBotWorld::new(bot_ids.clone(), config.clone(), channel_admin.clone(), held_requests.clone()));
-    let thread_callers = Arc::new(mixdog_core::run_host::tool_pool::callers::ThreadCallers::new(
-        thread_state.clone(),
-        heartbeats.clone(),
-        unattended.clone(),
-    ));
+    let thread_callers = Arc::new(mixdog_core::run_host::tool_pool::callers::ThreadCallers::new(thread_state.clone(), heartbeats.clone(), unattended.clone()));
     let mut tool_pool: Vec<Arc<dyn mixdog_core_api::domain::tool::Tool>> = mixdog_tools::orch::register::tools(mixdog_tools::orch::register::Services {
         facts: thread_callers.clone(),
         sessions: Arc::new(
@@ -3393,48 +3389,50 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         catalog: late_catalog.clone(),
         dispatcher: late_dispatcher.clone(),
         setup: mcp.setup.clone(),
-        media: Arc::new(mixdog_services::media::tool::MediaToolService::new(
-            Arc::new(mixdog_services::media::tool::StudioGraph {
-                jobs: pre.media_jobs.clone(),
-                store: pre.media_store.clone(),
-                accounts: Some(Arc::new(mixdog_services::media::accounts::StudioAccounts {
-                    data_dir: b.data_dir.clone(),
-                    host: Vec::new(),
-                    selected: selected_accounts.clone(),
-                    probe: probe.clone(),
-                })),
-                dreamina: Some(dreamina),
-            }),
-            b.tokens.durability_io,
-            // `getSession(sessionId)?.sourceType`: the loaded session's header (a session that is not loaded has none).
-            Arc::new({
-                let late = late.clone();
+        media: Arc::new(
+            mixdog_services::media::tool::MediaToolService::new(
+                Arc::new(mixdog_services::media::tool::StudioGraph {
+                    jobs: pre.media_jobs.clone(),
+                    store: pre.media_store.clone(),
+                    accounts: Some(Arc::new(mixdog_services::media::accounts::StudioAccounts {
+                        data_dir: b.data_dir.clone(),
+                        host: Vec::new(),
+                        selected: selected_accounts.clone(),
+                        probe: probe.clone(),
+                    })),
+                    dreamina: Some(dreamina),
+                }),
+                b.tokens.durability_io,
+                // `getSession(sessionId)?.sourceType`: the loaded session's header (a session that is not loaded has none).
+                Arc::new({
+                    let late = late.clone();
+                    move |session: &str| {
+                        use mixdog_core::run_host::session_catalog::RunningHeaders as _;
+                        let directory = late.directory().expect("session directory bound (compose::verify_bound)");
+                        directory
+                            .header(&mixdog_core_api::ids::ThreadId::from(session))
+                            .and_then(|header| header.get("sourceType").and_then(serde_json::Value::as_str).map(str::to_owned))
+                            .unwrap_or_default()
+                    }
+                }),
+            )
+            .with_can_ask({
+                let callers = thread_callers.clone();
                 move |session: &str| {
-                    use mixdog_core::run_host::session_catalog::RunningHeaders as _;
-                    let directory = late.directory().expect("session directory bound (compose::verify_bound)");
-                    directory
-                        .header(&mixdog_core_api::ids::ThreadId::from(session))
-                        .and_then(|header| header.get("sourceType").and_then(serde_json::Value::as_str).map(str::to_owned))
-                        .unwrap_or_default()
+                    let callers = callers.clone();
+                    let thread = mixdog_core_api::ids::ThreadId::from(session);
+                    async move { callers.can_ask_user(&thread).await }
+                }
+            })
+            .with_attended({
+                let callers = thread_callers.clone();
+                move |session: &str| {
+                    let callers = callers.clone();
+                    let thread = mixdog_core_api::ids::ThreadId::from(session);
+                    async move { callers.user_attends(&thread).await }
                 }
             }),
-        )
-        .with_can_ask({
-            let callers = thread_callers.clone();
-            move |session: &str| {
-                let callers = callers.clone();
-                let thread = mixdog_core_api::ids::ThreadId::from(session);
-                async move { callers.can_ask_user(&thread).await }
-            }
-        })
-        .with_attended({
-            let callers = thread_callers.clone();
-            move |session: &str| {
-                let callers = callers.clone();
-                let thread = mixdog_core_api::ids::ThreadId::from(session);
-                async move { callers.user_attends(&thread).await }
-            }
-        })),
+        ),
         tidy: Arc::new(mixdog_services::tidy::front::TidyToolService(mixdog_services::tidy::tool::TidyTool::new(
             Arc::new(mixdog_core::run_host::tidy_write_host::ProcessTidyHost {
                 plugin_data: b.data_dir.clone(),
