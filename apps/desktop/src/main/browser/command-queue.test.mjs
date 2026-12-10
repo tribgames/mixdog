@@ -166,7 +166,10 @@ test('a waiting command runs on the page it was aimed at, and ends unsent when t
   // sent, so the user is not taken back.
   await queue.executeLocal(human, async () => {}, { takeover: true });
   const named = queue.executeSerialized({ action: 'read', tab: 'p1' });
-  const shown = assert.rejects(queue.executeSerialized({ action: 'read' }), (error) => error.message === USER_CHANGED_PAGE);
+  const shown = assert.rejects(
+    queue.executeSerialized({ action: 'read' }),
+    (error) => error.message === USER_CHANGED_PAGE
+  );
   current = 'p2';
   await advance(1_000);
   assert.equal((await named).text, 'done');
@@ -189,6 +192,62 @@ test('a waiting command runs on the page it was aimed at, and ends unsent when t
   await advance(1_000);
   await gone;
   assert.deepEqual(ran, ['read:p1', 'read:p1'], 'nothing reached a page that took its place');
+});
+
+/** A queue over the pages p1 and p2, `current` the one shown; it records what each command ran on. */
+function twoPageFixture(t) {
+  const ran = [];
+  const pages = { current: 'p1' };
+  const fixture = quietFixture(
+    t,
+    async (command) => {
+      ran.push(`${command.action}:${command.tab ?? pages.current}`);
+      return { text: 'done' };
+    },
+    {
+      currentPageId: () => pages.current,
+      aimedPageId: (command) => command.tab || pages.current,
+      pageExists: () => true,
+    }
+  );
+  return { ...fixture, ran, pages };
+}
+
+test('a state-changing command after the user input ended is not sent until that page is observed', async (t) => {
+  const { queue, advance, ran, pages } = twoPageFixture(t);
+  await queue.executeSerialized({ action: 'snapshot' });
+  await queue.executeLocal(human, async () => {}, { takeover: true });
+  await advance(1_000);
+  const refused = () =>
+    assert.rejects(
+      queue.executeSerialized({ action: 'press', key: 'Enter' }),
+      (error) => error.message === USER_CHANGED_PAGE
+    );
+
+  await refused();
+  assert.deepEqual(ran, ['snapshot:p1'], 'nothing was dispatched');
+
+  pages.current = 'p2';
+  await queue.executeSerialized({ action: 'snapshot' });
+  pages.current = 'p1';
+  await refused();
+  assert.deepEqual(ran, ['snapshot:p1', 'snapshot:p2'], 'a snapshot of another page does not count');
+
+  await queue.executeSerialized({ action: 'list_tabs' });
+  await refused();
+
+  await queue.executeSerialized({ action: 'snapshot' });
+  assert.equal((await queue.executeSerialized({ action: 'press', key: 'Enter' })).text, 'done');
+  assert.deepEqual(ran, ['snapshot:p1', 'snapshot:p2', 'list_tabs:p1', 'snapshot:p1', 'press:p1']);
+});
+
+test("the agent's own commands do not hold back its next one", async (t) => {
+  const { queue, ran } = twoPageFixture(t);
+  await queue.executeSerialized({ action: 'snapshot' });
+  await queue.executeSerialized({ action: 'press', key: 'Enter' });
+  await queue.executeSerialized({ action: 'navigate', url: 'https://a.test/' });
+  await queue.executeSerialized({ action: 'press', key: 'Tab' });
+  assert.deepEqual(ran, ['snapshot:p1', 'press:p1', 'navigate:p1', 'press:p1']);
 });
 
 test('the command ceiling counts the wait for the user, and ends a command still waiting unsent', async (t) => {

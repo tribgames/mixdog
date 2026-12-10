@@ -4,7 +4,9 @@
 //! so that notice is where the wait ends. Serializing the person's own input stays in the host.
 //!
 //! A command that waited was aimed from an observation older than the person's input (no agent command completes on a held
-//! page), so the runner lets only observations go on after a wait ([`HoldBinding::bind`] tells it).
+//! page), so the runner lets only observations go on after a wait ([`HoldBinding::bind`] tells it). The same holds for input
+//! that ended before the command came: a page the person touched stays changed until an observation of it succeeds
+//! ([`HoldBinding::observed`]).
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -36,9 +38,10 @@ pub const PAGE_CLOSED_WAITING: &str = "Browser page closed while the command wai
 /// The command's ceiling passed while the person still held its page.
 pub const USER_STILL_USING: &str =
     "The user was still using the browser page when the command's time ran out; nothing was sent. Try again once the user is done.";
-/// A state-changing command that waited for the person: the page may no longer be the one it was aimed at.
+/// A state-changing command for a page the person's input reached after the agent last observed it: the page may no longer
+/// be the one it was aimed at.
 pub const USER_CHANGED_PAGE: &str =
-    "The user changed the browser page while the command waited, so it was not sent; nothing was done. Observe the page again before acting.";
+    "The user used the browser page after it was last observed, so the command was not sent; nothing was done. Observe the page again before acting.";
 
 /// Where an agent command stands on its page.
 enum Place {
@@ -62,6 +65,8 @@ struct Agent {
     place: Place,
     /// [`State::mark`] when it came.
     arrived: u64,
+    /// [`State::mark`] when it was bound to the page it acts on.
+    bound: Option<u64>,
     /// The person held its page at some point before it was dispatched.
     waited: bool,
     /// Fires, and is replaced, whenever `place` changes under the command.
@@ -74,12 +79,12 @@ impl Agent {
     }
 }
 
-/// What the person did to a page since a command came.
+/// What the person did to a page since a command came, or since the agent last observed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Seen {
-    /// Nothing: no hold of theirs on the page began or ended since.
+    /// Nothing.
     Unchanged,
-    /// They held it since and have let go.
+    /// They held it and have let go.
     Changed,
     /// They hold it now.
     Held,
@@ -94,6 +99,8 @@ struct State {
     held: HashSet<String>,
     /// The mark at which the person last let go of each page.
     released: HashMap<String, u64>,
+    /// The pages the person's input reached since an observation of them last succeeded, with the mark of the last input.
+    touched: HashMap<String, u64>,
     /// The agent commands, in the order they came.
     agents: BTreeMap<u64, Agent>,
 }
@@ -143,6 +150,7 @@ impl State {
     fn take(&mut self, key: &str, outcome: &mut Outcome) {
         self.mark += 1;
         self.held.insert(key.to_owned());
+        self.touched.insert(key.to_owned(), self.mark);
         for agent in self.agents.values_mut().filter(|agent| agent.key == key) {
             match mem::replace(&mut agent.place, Place::Waiting) {
                 Place::Dispatched => {
@@ -162,7 +170,7 @@ impl State {
     fn seen(&self, page: &str, since: u64) -> Seen {
         if self.held.contains(page) {
             Seen::Held
-        } else if self.released.get(page).is_some_and(|&at| at > since) {
+        } else if self.touched.contains_key(page) || self.released.get(page).is_some_and(|&at| at > since) {
             Seen::Changed
         } else {
             Seen::Unchanged
@@ -245,6 +253,7 @@ impl UserHold {
             state.mark += 1;
             state.held.remove(page_id);
             state.released.remove(page_id);
+            state.touched.remove(page_id);
             for agent in state.agents.values().filter(|agent| agent.key == page_id && matches!(agent.place, Place::Waiting)) {
                 outcome.closed.push(agent.source.clone());
             }
@@ -275,6 +284,7 @@ impl UserHold {
             read_only,
             place,
             arrived: state.mark,
+            bound: None,
             waited,
             changed: CancellationToken::new(),
         };
@@ -299,18 +309,32 @@ impl HoldBinding {
     }
 
     /// The command acts on `page_id`: from now a takeover of that page aborts it, whatever it was entered under. Says what the
-    /// person did to the page since the command came.
+    /// person did to the page since the command came or since the agent last observed it.
     pub fn bind(&self, page_id: &str) -> Seen {
         let mut state = lock(&self.state);
         let Some(arrived) = state.agents.get(&self.id).map(|agent| agent.arrived) else {
             return Seen::Unchanged;
         };
         let seen = state.seen(page_id, arrived);
+        let mark = state.mark;
         if let Some(agent) = state.agents.get_mut(&self.id) {
             agent.key = page_id.to_owned();
             agent.page = Some(page_id.to_owned());
+            agent.bound = Some(mark);
         }
         seen
+    }
+
+    /// The command observed the page it was bound to and succeeded: the person's input there up to the binding is seen. Input
+    /// that came after the binding is not.
+    pub fn observed(&self) {
+        let mut state = lock(&self.state);
+        let Some((page, bound)) = state.agents.get(&self.id).and_then(|agent| Some((agent.page.clone()?, agent.bound?))) else {
+            return;
+        };
+        if state.touched.get(&page).is_some_and(|&at| at <= bound) {
+            state.touched.remove(&page);
+        }
     }
 }
 
@@ -436,21 +460,47 @@ mod tests {
     #[test]
     fn a_command_is_told_whether_the_person_held_its_page_after_it_came() {
         let (hold, ledger) = (UserHold::new(), Ledger::new());
-        hold.on_user_input(input("p1", true));
-        hold.on_user_input(input("p1", false));
         let source = CancelSource::new();
-        let after = hold.enter(&QueueKey::new("foreground", None), &source, &ledger, false);
-        assert_eq!(after.binding().bind("p1"), Seen::Unchanged, "a hold that ended before it came is not news");
         let before = hold.enter(&QueueKey::new("other", None), &source, &ledger, false);
         hold.on_user_input(input("p2", true));
         assert_eq!(before.binding().bind("p2"), Seen::Held);
-        hold.on_user_input(input("p2", false));
-        let late = hold.enter(&QueueKey::new("third", None), &source, &ledger, false);
-        assert_eq!(late.binding().bind("p2"), Seen::Unchanged);
         let earlier = hold.enter(&QueueKey::new("fourth", None), &source, &ledger, false);
-        hold.on_user_input(input("p2", true));
         hold.on_user_input(input("p2", false));
         assert_eq!(earlier.binding().bind("p2"), Seen::Changed);
+        let fresh = hold.enter(&QueueKey::new("fifth", None), &source, &ledger, false);
+        assert_eq!(fresh.binding().bind("p3"), Seen::Unchanged, "a page the person never touched");
+    }
+
+    /// Binds a new command to `page`, as the runner does once the page is resolved.
+    fn bound(hold: &UserHold, ledger: &Ledger, page: &str) -> (AgentGuard, Seen) {
+        let agent = hold.enter(&QueueKey::new(format!("lane:{page}"), None), &CancelSource::new(), ledger, false);
+        let seen = agent.binding().bind(page);
+        (agent, seen)
+    }
+
+    #[test]
+    fn input_that_ended_before_a_command_came_counts_until_an_observation_of_that_page() {
+        let (hold, ledger) = (UserHold::new(), Ledger::new());
+        hold.on_user_input(input("p1", true));
+        hold.on_user_input(input("p1", false));
+        assert_eq!(bound(&hold, &ledger, "p1").1, Seen::Changed, "the hold ended before the command came");
+        let (elsewhere, _) = bound(&hold, &ledger, "p2");
+        elsewhere.binding().observed();
+        assert_eq!(bound(&hold, &ledger, "p1").1, Seen::Changed, "observing another page sees nothing of p1");
+        let (looked, seen) = bound(&hold, &ledger, "p1");
+        assert_eq!(seen, Seen::Changed);
+        looked.binding().observed();
+        assert_eq!(bound(&hold, &ledger, "p1").1, Seen::Unchanged);
+    }
+
+    #[test]
+    fn input_after_an_observation_was_bound_is_not_seen_by_it() {
+        let (hold, ledger) = (UserHold::new(), Ledger::new());
+        let (looked, _) = bound(&hold, &ledger, "p1");
+        hold.on_user_input(input("p1", true));
+        hold.on_user_input(input("p1", false));
+        looked.binding().observed();
+        assert_eq!(bound(&hold, &ledger, "p1").1, Seen::Changed);
     }
 
     #[test]

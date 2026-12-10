@@ -576,10 +576,13 @@ impl Inner {
         let (descriptor, placement, _lease) = self.resolve_page(session, action, background, background_asked, &tab, &ctx.cancel).await?;
         let page_id = descriptor.page_id.clone();
         // From here a takeover of the page it acts on aborts it, whatever page its queue key named; a hold of that page since it
-        // came means its observation is older than the person's input.
+        // came, or since the agent last observed it, means its observation is older than the person's input.
+        // A command that loads a document into the page depends on nothing the person did there, and what it answers is the
+        // page as it is then.
+        let fresh = observation || matches!(action, Action::Navigate | Action::Open);
         match ctx.hold.bind(&page_id) {
             Seen::Held => return Err(RunError::Failed(LOCAL_INPUT_TAKEOVER.to_owned())),
-            Seen::Changed if !observation => return Err(RunError::Failed(USER_CHANGED_PAGE.to_owned())),
+            Seen::Changed if !fresh => return Err(RunError::Failed(USER_CHANGED_PAGE.to_owned())),
             Seen::Changed | Seen::Unchanged => {}
         }
         {
@@ -616,6 +619,9 @@ impl Inner {
             Ok(reply) => reply,
             Err(error) => return Err(self.discard_created(&descriptor, error).await),
         };
+        if fresh {
+            ctx.hold.observed();
+        }
         let popups = page.page_facts().opened_popups;
         let mut tasks = locked(&self.tasks);
         for popup in &popups {

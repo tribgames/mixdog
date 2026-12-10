@@ -1222,6 +1222,93 @@ async fn a_command_keyed_before_its_page_was_known_meets_the_hold_of_the_page_it
     host.finish().expect("nothing after the resolve");
 }
 
+/// A host of the pages p1 and p2: a command resolves to the page `shown` names, and every call answers as its page would.
+fn two_page_host(shown: Arc<Mutex<&'static str>>) -> Arc<DynamicHost> {
+    let seq = AtomicU64::new(1);
+    DynamicHost::new(move |method, params| {
+        let page = match params.get("pageId").and_then(Value::as_str) {
+            Some(page) => page.to_owned(),
+            None => (*shown.lock().unwrap_or_else(|p| p.into_inner())).to_owned(),
+        };
+        let n = seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let facts = page_facts(&page, n);
+        match method {
+            "host/browser/pages/resolve" => Ok(json!({"page": page_row(&page, "v1"), "leaseId": "lease-1"})),
+            "host/browser/snapshot" => {
+                let sid = format!("{page}-s{n}");
+                let body = payload(&sid, vec![element(&format!("{sid}-e1"), "button", "Go")], "https://a.test/");
+                Ok(json!({
+                    "snapshotId": sid,
+                    "documentId": format!("{page}:1"),
+                    "revision": 1,
+                    "payload": serde_json::to_value(body).expect("payload"),
+                    "warnings": [],
+                    "facts": facts,
+                }))
+            }
+            "host/browser/page/eval" => {
+                if params.get("expression").and_then(Value::as_str).is_some_and(|s| s.contains("cc-(number|exp")) {
+                    return Ok(json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": facts}));
+                }
+                Ok(json!({"value": [], "facts": facts}))
+            }
+            "host/browser/input/batch" => Ok(json!({
+                "outcome": "completed",
+                "completedSteps": 1,
+                "timing": {"inputMs": 1.0, "keyEvents": 1, "mouseEvents": 0},
+                "facts": facts,
+            })),
+            "host/browser/page/renderCheckpoint" => Ok(json!({"reached": true, "facts": facts})),
+            "host/browser/page/domQuiet" => Ok(json!({"quiet": true, "mutations": 0, "facts": facts})),
+            "host/browser/downloads" => Ok(json!({"items": []})),
+            other => panic!("unexpected RPC: {other}"),
+        }
+    })
+}
+
+fn inputs_sent(host: &DynamicHost) -> usize {
+    host.calls().iter().filter(|(method, _)| method == "host/browser/input/batch").count()
+}
+
+/// The person clicked into p1 and went quiet before the agent's next command came: nothing waited, yet the agent's last
+/// observation of p1 is older than their input.
+#[tokio::test(start_paused = true)]
+async fn a_state_changing_command_after_the_persons_input_ended_is_not_sent_until_that_page_is_observed() {
+    let shown = Arc::new(Mutex::new("p1"));
+    let host = two_page_host(shown.clone());
+    let engine = engine_for_host(host.clone());
+    let hold = engine.inner.ports.hold.clone();
+    run(&engine, "snapshot", json!({})).await.expect("snapshot of p1");
+    hold.on_user_input(person("p1", true));
+    hold.on_user_input(person("p1", false));
+
+    let refused = run(&engine, "press", json!({"key": "Enter"})).await.expect_err("not sent");
+    assert!(refused.message_for_model.contains(USER_CHANGED_PAGE), "{}", refused.message_for_model);
+    assert_eq!(inputs_sent(&host), 0, "nothing was dispatched");
+
+    *shown.lock().unwrap_or_else(|p| p.into_inner()) = "p2";
+    run(&engine, "snapshot", json!({})).await.expect("snapshot of p2");
+    *shown.lock().unwrap_or_else(|p| p.into_inner()) = "p1";
+    let still = run(&engine, "press", json!({"key": "Enter"})).await.expect_err("another page's snapshot does not count");
+    assert!(still.message_for_model.contains(USER_CHANGED_PAGE), "{}", still.message_for_model);
+    assert_eq!(inputs_sent(&host), 0);
+
+    run(&engine, "snapshot", json!({})).await.expect("snapshot of p1");
+    run(&engine, "press", json!({"key": "Enter"})).await.expect("sent once p1 was observed");
+    assert_eq!(inputs_sent(&host), 1);
+}
+
+/// Guards against counting the agent's own dispatched input as the person's.
+#[tokio::test(start_paused = true)]
+async fn the_agents_own_input_does_not_hold_back_its_next_command() {
+    let host = two_page_host(Arc::new(Mutex::new("p1")));
+    let engine = engine_for_host(host.clone());
+    run(&engine, "snapshot", json!({})).await.expect("snapshot");
+    run(&engine, "press", json!({"key": "Enter"})).await.expect("first press");
+    run(&engine, "press", json!({"key": "Tab"})).await.expect("second press");
+    assert_eq!(inputs_sent(&host), 2);
+}
+
 #[tokio::test]
 async fn a_visible_position_keys_the_page_the_host_numbered_there() {
     use crate::queue::key::KeyInput;

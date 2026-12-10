@@ -3,6 +3,7 @@ import {
   type BrowserCommandResult,
   normalizeBrowserAction,
   OBSERVATION_ACTIONS,
+  TABLESS_ACTIONS,
 } from './host-types';
 import { queueBarrier, trackQueueTail, waitForBarrier, type QueueLedger } from './command-queue-barrier';
 import { commandQueueKey, type QueueKeyHost } from './command-queue-key';
@@ -54,7 +55,12 @@ export function createBrowserCommandQueue(host: BrowserCommandQueueHost) {
     commandTimeoutMs: COMMAND_TIMEOUT_MS,
   } = host;
   const keyFor = (command: BrowserCommand): string => commandQueueKey(host, command);
-  const local = createLocalInputQueue({ agents, keyFor, executeSerialized });
+  const local = createLocalInputQueue({
+    agents,
+    keyFor,
+    executeSerialized,
+    pageOf: (command) => host.aimedPageId?.(command),
+  });
 
   function releaseAgent(key: string, agent: QueuedAgent): void {
     const group = agents.get(key);
@@ -73,10 +79,16 @@ export function createBrowserCommandQueue(host: BrowserCommandQueueHost) {
     // An agent command waits while the user holds its page, and one a takeover finds still queued waits again: either
     // way it runs once the page is free, in the order it came, on the page it was aimed at. Its ceiling counts the wait.
     // A command that waited was aimed from an observation older than the user's input (no agent command completes on
-    // a held page), so only an observation goes on.
+    // a held page), and so was one for a page the user's input reached since the agent last observed it: only an
+    // observation goes on, and one of that page that succeeds clears it.
     const aimed = host.aimedPageId?.(command);
     const owner = host.sessionId?.(command) ?? '';
-    const observation = OBSERVATION_ACTIONS.has(normalizeBrowserAction(command));
+    const action = normalizeBrowserAction(command);
+    const observation = OBSERVATION_ACTIONS.has(action);
+    const onPage = !TABLESS_ACTIONS.has(action);
+    // A command that loads a document into the page depends on nothing the user did there, and answers the page as it
+    // is then.
+    const fresh = observation || action === 'navigate' || action === 'open';
     let waited = false;
     let heldMs = 0;
     return new Promise<T>((resolve, reject) => {
@@ -87,13 +99,19 @@ export function createBrowserCommandQueue(host: BrowserCommandQueueHost) {
         }
         // A command that named no tab was for the tab shown: the user on another one now is not taken back to it.
         const switched = !command.tab && aimed !== undefined && host.aimedPageId?.(command) !== aimed;
-        if (waited && (!observation || switched)) {
+        const page = onPage ? (waited && aimed ? aimed : host.aimedPageId?.(command)) : undefined;
+        const changed = page !== undefined && local.changed(page);
+        if ((waited && (!observation || switched)) || (changed && !fresh)) {
           reject(new Error(USER_CHANGED_PAGE));
           return;
         }
         const bound = waited && aimed && command.tab !== aimed ? { ...command, tab: aimed } : command;
+        const since = local.inputTurn();
         enqueue<T>(bound, key, requestSignal, undefined, undefined, admit, COMMAND_TIMEOUT_MS - heldMs).then(
-          resolve,
+          (result) => {
+            if (fresh && page !== undefined) local.observed(page, since);
+            resolve(result);
+          },
           (error) => {
             if (error !== PARKED) reject(error);
           }

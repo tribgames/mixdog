@@ -1,7 +1,8 @@
 /** Local user input on a page outranks the agent: a takeover aborts the agent
  *  commands already dispatched on that page; the ones not dispatched yet, and
  *  new ones, wait until the user has been quiet for a moment, then run in the
- *  order they came. */
+ *  order they came. A page the user's input reached stays changed for the
+ *  agent until an observation of that page succeeds. */
 import type { BrowserCommand } from './host-types';
 import { browserCancellation } from './settle';
 
@@ -13,7 +14,7 @@ export const PAGE_CLOSED_WAITING =
 export const USER_STILL_USING =
   "The user was still using the browser page when the command's time ran out; nothing was sent. Try again once the user is done.";
 export const USER_CHANGED_PAGE =
-  'The user changed the browser page while the command waited, so it was not sent; nothing was done. Observe the page again before acting.';
+  'The user used the browser page after it was last observed, so the command was not sent; nothing was done. Observe the page again before acting.';
 
 interface Waiter {
   /** The page the command was aimed at when it came. */
@@ -58,11 +59,21 @@ interface LocalInputQueueHost {
     operation: (signal: AbortSignal) => Promise<T>,
     maxWaitMs?: number
   ): Promise<T>;
+  /** The page a command or an input is on as things stand now. */
+  pageOf?(command: BrowserCommand): string | undefined;
 }
 
 export function createLocalInputQueue(host: LocalInputQueueHost) {
   const localInput = new Map<string, LocalInput>();
   const { agents, keyFor, executeSerialized } = host;
+  /** The pages the user's input reached since an observation of them last succeeded, with the turn of the last input. */
+  const touched = new Map<string, number>();
+  let inputTurn = 0;
+
+  function touchedBy(command: BrowserCommand): void {
+    const page = host.pageOf?.(command);
+    if (page !== undefined) touched.set(page, ++inputTurn);
+  }
 
   const holding = (local: LocalInput): boolean => local.pending > 0 || local.held || performance.now() < local.until;
 
@@ -178,6 +189,7 @@ export function createLocalInputQueue(host: LocalInputQueueHost) {
     // Hover is expendable and must not cancel automation or build a backlog.
     if (options.dropIfBusy && group?.size) return Promise.resolve(undefined);
     if (!options.takeover) return executeSerialized(command, undefined, operation, options.maxWaitMs);
+    touchedBy(command);
     const local = touch(key);
     local.pending += 1;
     interruptAgents(key);
@@ -206,6 +218,7 @@ export function createLocalInputQueue(host: LocalInputQueueHost) {
 
   /** The page closed: the commands waiting on it end unsent, never to run on whatever page comes next. */
   function releasePage(pageId: string): void {
+    touched.delete(pageId);
     for (const local of localInput.values()) {
       for (const waiter of local.waiters.filter((candidate) => candidate.aimed === pageId)) {
         waiter.fail(new Error(PAGE_CLOSED_WAITING));
@@ -214,10 +227,12 @@ export function createLocalInputQueue(host: LocalInputQueueHost) {
   }
 
   function interruptForLocal(command: BrowserCommand): void {
+    touchedBy(command);
     interrupt(keyFor(command));
   }
 
   function holdLocal(command: BrowserCommand): () => void {
+    touchedBy(command);
     const key = keyFor(command);
     const local = interrupt(key);
     local.pending += 1;
@@ -231,5 +246,20 @@ export function createLocalInputQueue(host: LocalInputQueueHost) {
     };
   }
 
-  return { whenFree, executeLocal, releaseLocal, releasePage, interruptForLocal, holdLocal };
+  return {
+    whenFree,
+    executeLocal,
+    releaseLocal,
+    releasePage,
+    interruptForLocal,
+    holdLocal,
+    /** Whether the user's input reached the page since the agent last observed it. */
+    changed: (pageId: string): boolean => touched.has(pageId),
+    /** The input so far: an observation that starts now sees up to here. */
+    inputTurn: (): number => inputTurn,
+    /** An observation of the page that started at `since` succeeded: the user's input up to then is seen. */
+    observed(pageId: string, since: number): void {
+      if ((touched.get(pageId) ?? Number.POSITIVE_INFINITY) <= since) touched.delete(pageId);
+    },
+  };
 }
