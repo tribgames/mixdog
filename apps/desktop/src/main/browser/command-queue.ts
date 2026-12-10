@@ -1,7 +1,17 @@
-import { type BrowserCommand, type BrowserCommandResult, normalizeBrowserAction } from './host-types';
+import {
+  type BrowserCommand,
+  type BrowserCommandResult,
+  normalizeBrowserAction,
+  OBSERVATION_ACTIONS,
+} from './host-types';
 import { queueBarrier, trackQueueTail, waitForBarrier, type QueueLedger } from './command-queue-barrier';
 import { commandQueueKey, type QueueKeyHost } from './command-queue-key';
-import { createLocalInputQueue } from './command-queue-local-input';
+import {
+  createLocalInputQueue,
+  PAGE_CLOSED_WAITING,
+  type QueuedAgent,
+  USER_CHANGED_PAGE,
+} from './command-queue-local-input';
 import { throwIfBrowserCancelled } from './settle';
 import { timeBrowserCommand } from './timing';
 import { createUserWait, type UserWaitClock } from './user-wait';
@@ -23,11 +33,18 @@ interface BrowserCommandQueueHost extends QueueLedger, QueueKeyHost {
   ): Promise<T>;
   readOnlyActions: ReadonlySet<string>;
   commandTimeoutMs: number;
+  /** The page a command acts on as things stand now: its tab, or the selected page. */
+  aimedPageId?(command: BrowserCommand): string | undefined;
+  /** Whether the session still has the page. */
+  pageExists?(sessionId: string, pageId: string): boolean;
 }
 
+/** Why a parked attempt of an agent command stopped; its caller waits for the next attempt instead. */
+const PARKED = new Error('Browser command parked behind local user input.');
+
 export function createBrowserCommandQueue(host: BrowserCommandQueueHost) {
-  /** Agent command controllers per queue key; a local takeover aborts them. */
-  const agents = new Map<string, Set<AbortController>>();
+  /** Agent commands per queue key, as a local takeover finds them. */
+  const agents = new Map<string, Set<QueuedAgent>>();
   const {
     chains: commandChains,
     pendingReads,
@@ -39,9 +56,9 @@ export function createBrowserCommandQueue(host: BrowserCommandQueueHost) {
   const keyFor = (command: BrowserCommand): string => commandQueueKey(host, command);
   const local = createLocalInputQueue({ agents, keyFor, executeSerialized });
 
-  function releaseAgent(key: string, controller: AbortController): void {
+  function releaseAgent(key: string, agent: QueuedAgent): void {
     const group = agents.get(key);
-    group?.delete(controller);
+    group?.delete(agent);
     if (!group?.size) agents.delete(key);
   }
 
@@ -51,19 +68,75 @@ export function createBrowserCommandQueue(host: BrowserCommandQueueHost) {
     operation?: (signal: AbortSignal) => Promise<T>,
     maxWaitMs?: number
   ): Promise<T> {
-    const enqueuedAt = performance.now();
     const key = keyFor(command);
-    if (!operation) {
-      const interrupted = local.takeoverError(key, enqueuedAt);
-      if (interrupted) return Promise.reject(interrupted);
-    }
+    if (operation) return enqueue(command, key, requestSignal, operation, maxWaitMs);
+    // An agent command waits while the user holds its page, and one a takeover finds still queued waits again: either
+    // way it runs once the page is free, in the order it came, on the page it was aimed at. Its ceiling counts the wait.
+    // A command that waited was aimed from an observation older than the user's input (no agent command completes on
+    // a held page), so only an observation goes on.
+    const aimed = host.aimedPageId?.(command);
+    const owner = host.sessionId?.(command) ?? '';
+    const observation = OBSERVATION_ACTIONS.has(normalizeBrowserAction(command));
+    let waited = false;
+    let heldMs = 0;
+    return new Promise<T>((resolve, reject) => {
+      const start = () => {
+        if (waited && aimed && host.pageExists && !host.pageExists(owner, aimed)) {
+          reject(new Error(PAGE_CLOSED_WAITING));
+          return;
+        }
+        // A command that named no tab was for the tab shown: the user on another one now is not taken back to it.
+        const switched = !command.tab && aimed !== undefined && host.aimedPageId?.(command) !== aimed;
+        if (waited && (!observation || switched)) {
+          reject(new Error(USER_CHANGED_PAGE));
+          return;
+        }
+        const bound = waited && aimed && command.tab !== aimed ? { ...command, tab: aimed } : command;
+        enqueue<T>(bound, key, requestSignal, undefined, undefined, admit, COMMAND_TIMEOUT_MS - heldMs).then(
+          resolve,
+          (error) => {
+            if (error !== PARKED) reject(error);
+          }
+        );
+      };
+      const onWaited = (ms: number) => {
+        waited = true;
+        heldMs += ms;
+      };
+      const admit = () =>
+        local.whenFree(key, requestSignal, { aimed, budgetMs: COMMAND_TIMEOUT_MS - heldMs, onWaited }, start, reject);
+      admit();
+    });
+  }
+
+  function enqueue<T>(
+    command: BrowserCommand,
+    key: string,
+    requestSignal?: AbortSignal,
+    operation?: (signal: AbortSignal) => Promise<T>,
+    maxWaitMs?: number,
+    park?: () => void,
+    timeoutMs = COMMAND_TIMEOUT_MS
+  ): Promise<T> {
+    const enqueuedAt = performance.now();
     const readOnly = !operation && READ_ONLY_ACTIONS.has(normalizeBrowserAction(command));
     const reads = pendingReads.get(key);
     const barrier = queueBarrier(commandChains.get(key), reads, readOnly);
     const controller = new AbortController();
-    if (!operation) {
-      const group = agents.get(key) ?? new Set<AbortController>();
-      group.add(controller);
+    let agent: QueuedAgent | undefined;
+    if (park) {
+      const queued: QueuedAgent = {
+        dispatched: false,
+        abort: (reason) => controller.abort(reason),
+        park: () => {
+          releaseAgent(key, queued);
+          controller.abort(PARKED);
+          park();
+        },
+      };
+      agent = queued;
+      const group = agents.get(key) ?? new Set<QueuedAgent>();
+      group.add(queued);
       agents.set(key, group);
     }
     const signal = requestSignal ? AbortSignal.any([requestSignal, controller.signal]) : controller.signal;
@@ -77,6 +150,7 @@ export function createBrowserCommandQueue(host: BrowserCommandQueueHost) {
     let dispatched: Promise<unknown> | undefined;
     const run = ready.then(async () => {
       throwIfBrowserCancelled(signal);
+      if (agent) agent.dispatched = true;
       // Time the person takes to answer an approval is not the command's.
       const userWait = createUserWait();
       const execute = <Result>(work: () => Promise<Result>) => {
@@ -84,7 +158,7 @@ export function createBrowserCommandQueue(host: BrowserCommandQueueHost) {
         dispatched = pending;
         return bounded(
           pending,
-          COMMAND_TIMEOUT_MS,
+          timeoutMs,
           `browser ${String(command.action || 'command')}`,
           signal,
           () => controller.abort(new Error(`browser command exceeded ${COMMAND_TIMEOUT_MS}ms`)),
@@ -103,7 +177,7 @@ export function createBrowserCommandQueue(host: BrowserCommandQueueHost) {
       .catch(() => undefined)
       .then(async () => {
         await dispatched?.catch(() => undefined);
-        releaseAgent(key, controller);
+        if (agent) releaseAgent(key, agent);
       });
     trackQueueTail(host, key, readOnly, reads, barrier, tail);
     return run;
@@ -114,6 +188,7 @@ export function createBrowserCommandQueue(host: BrowserCommandQueueHost) {
     executeSerialized,
     executeLocal: local.executeLocal,
     releaseLocal: local.releaseLocal,
+    releasePage: local.releasePage,
     interruptForLocal: local.interruptForLocal,
     holdLocal: local.holdLocal,
   };

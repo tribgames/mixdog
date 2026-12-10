@@ -58,6 +58,7 @@ use crate::approval::classify::plan;
 use crate::error::HostCallError;
 use crate::lane::mirror::Mirror;
 use crate::limits::COMMAND_TIMEOUT;
+use crate::limits::OBSERVATION_ACTIONS;
 use crate::port::ApprovalPort;
 use crate::port::BlobPort;
 use crate::port::BrowserHost;
@@ -72,6 +73,9 @@ use crate::queue::queue::Deadline;
 use crate::queue::queue::Kind;
 use crate::queue::queue::RunContext;
 use crate::queue::user_hold::LOCAL_INPUT_TAKEOVER;
+use crate::queue::user_hold::PAGE_CLOSED_WAITING;
+use crate::queue::user_hold::Seen;
+use crate::queue::user_hold::USER_CHANGED_PAGE;
 use crate::queue::user_hold::UserHold;
 use crate::queue::user_wait::UserWait;
 use crate::refs::access::RefError;
@@ -534,12 +538,34 @@ impl Inner {
     ) -> Result<ToolReply, RunError> {
         let Prepared { action, mut command, background, background_asked, tab, expected, has_screenshot_options } = prepared;
         let session = thread.as_str();
+        // A command that waited for the person was aimed from an observation older than their input: only an observation goes on.
+        let observation = OBSERVATION_ACTIONS.contains(&action.name());
         if action.is_tabless() {
+            if ctx.hold.waited() && !observation {
+                return Err(RunError::Failed(USER_CHANGED_PAGE.to_owned()));
+            }
             // A tab-less step is asked about like any other, against the session itself.
             self.approve(thread, &mut command, None, None, &ctx.cancel, &ctx.user_wait).await?;
             return self.tabless(action, &command, session, &tab, ctx).await;
         }
         locked(&self.tasks).begin(session, turn).map_err(RunError::Failed)?;
+        // It runs on the page it waited on or not at all, never on one that took that page's place.
+        let aimed = ctx.hold.waited_on();
+        if let Some(page_id) = &aimed {
+            let listed = self.host.pages_list(HostBrowserPagesListParams { session_id: session.to_owned() }, ctx.cancel.token()).await?;
+            locked(&self.directory).observe_list(session, &listed.pages, listed.active_page_id.as_deref());
+            if !listed.pages.iter().any(|page| &page.page_id == page_id) {
+                return Err(RunError::Failed(PAGE_CLOSED_WAITING.to_owned()));
+            }
+            // A command that named no tab was for the tab shown: the person on another one now is not taken back to it.
+            if tab.is_empty() && !background && listed.active_page_id.as_deref() != Some(page_id.as_str()) {
+                return Err(RunError::Failed(USER_CHANGED_PAGE.to_owned()));
+            }
+        }
+        if ctx.hold.waited() && !observation {
+            return Err(RunError::Failed(USER_CHANGED_PAGE.to_owned()));
+        }
+        let tab = aimed.unwrap_or(tab);
         if action == Action::Status && tab.is_empty() && background_asked != Some(true) {
             let listed = self.host.pages_list(HostBrowserPagesListParams { session_id: session.to_owned() }, ctx.cancel.token()).await?;
             locked(&self.directory).observe_list(session, &listed.pages, listed.active_page_id.as_deref());
@@ -549,6 +575,13 @@ impl Inner {
         }
         let (descriptor, placement, _lease) = self.resolve_page(session, action, background, background_asked, &tab, &ctx.cancel).await?;
         let page_id = descriptor.page_id.clone();
+        // From here a takeover of the page it acts on aborts it, whatever page its queue key named; a hold of that page since it
+        // came means its observation is older than the person's input.
+        match ctx.hold.bind(&page_id) {
+            Seen::Held => return Err(RunError::Failed(LOCAL_INPUT_TAKEOVER.to_owned())),
+            Seen::Changed if !observation => return Err(RunError::Failed(USER_CHANGED_PAGE.to_owned())),
+            Seen::Changed | Seen::Unchanged => {}
+        }
         {
             // A page this command made (none was open) or a hidden helper of the agent is the turn's to reclaim, as the host says
             // (`disposable`); `open` keeps its page for the user.

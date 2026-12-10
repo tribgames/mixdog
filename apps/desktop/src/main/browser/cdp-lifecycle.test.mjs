@@ -1125,7 +1125,7 @@ test('phone and PC relayed takeover with an agent lease still held wait for WebA
     });
 
     // Agent acquires lease and keeps it held while person clicks.
-    const leaseId = leases.acquire(pageId, 'cmd-1', 30_000);
+    const leaseId = await leases.acquire(pageId, 'cmd-1', 30_000);
     await f.cdp.guestDebugger(f.guest);
     assert.equal(leases.leaseOn(pageId), leaseId);
     assert.equal(f.cdp.isWebAuthnSuppressed(f.guest), true);

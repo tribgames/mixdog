@@ -50,6 +50,7 @@ export const POSTCONDITION_POLL_MS = 100;
  *  desktop layouts render without a scrollbar the agent can't see. */
 export const OFFSCREEN_VIEWPORT = { width: 1280, height: 900 } as const;
 export const POSTCONDITION_ACTIONS: ReadonlySet<string> = new Set(BROWSER_POSTCONDITION_ACTIONS);
+export const OBSERVATION_ACTIONS: ReadonlySet<string> = new Set(BROWSER_OBSERVATION_ACTIONS);
 /** Pure observations can overlap. Snapshot-producing observations also write
  *  the ref/visual generation and therefore require the page's exclusive lane. */
 export const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set(

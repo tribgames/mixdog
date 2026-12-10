@@ -403,11 +403,11 @@ mod tests {
         let (lane, script, sink) = rig();
         sink.user_input(HostBrowserUserInputParams { page_id: "p1".into(), seq: 1, held: true, until: None, reason: BrowserUserInputReason::Pointer });
         let key = QueueKey::new("foreground", Some("p1".into()));
-        assert!(lane.hold().takeover_error(&key).is_err());
+        assert!(lane.hold().holds(&key));
         script.reply(PAGES_CLOSE, Reply::Result(json!({"closed": true})));
         let params = HostBrowserPagesCloseParams { page_id: "p1".into(), reason: BrowserPageCloseReason::Agent };
         lane.pages_close(params, &CancellationToken::new()).await.expect("answered");
-        assert_eq!(lane.hold().takeover_error(&key), Ok(()));
+        assert!(!lane.hold().holds(&key));
     }
 
     #[tokio::test]

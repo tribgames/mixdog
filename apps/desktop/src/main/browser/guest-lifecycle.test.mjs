@@ -703,7 +703,7 @@ test('native PC input on an agent-held page reaches the page untouched, drops th
   });
   nativeViews.watch(guest);
 
-  const leaseId = leases.acquire(pageId, 'cmd-native', 30_000);
+  const leaseId = await leases.acquire(pageId, 'cmd-native', 30_000);
   await cdp.guestDebugger(guest);
   assert.equal(leases.leaseOn(pageId), leaseId);
   assert.equal(cdp.isWebAuthnSuppressed(guest), true);
@@ -740,4 +740,38 @@ test('native PC input on an agent-held page reaches the page untouched, drops th
   assert.equal(cdp.isWebAuthnSuppressed(guest), true);
   release();
   await cdp.detach(guest);
+});
+
+test('a native press held still keeps its page until the release, or a move with no button down', () => {
+  const shell = Object.assign(new FakeWindow(), {
+    contentView: { children: [], addChildView() {}, removeChildView() {} },
+    isVisible: () => true,
+    isMinimized: () => false,
+  });
+  const guest = new FakeGuest();
+  const reports = [];
+  const nativeViews = createBrowserNativeViews({
+    shell,
+    currentGuest: () => guest,
+    humanInput: (_guest, typing, pointer) => {
+      reports.push([typing, pointer]);
+    },
+  });
+  nativeViews.watch(guest);
+  const input = (type, modifiers = []) => guest.emit('input-event', {}, { type, modifiers });
+  input('mouseDown', ['leftbuttondown']);
+  input('mouseMove', ['leftbuttondown']);
+  input('mouseUp');
+  input('mouseMove');
+  input('touchStart');
+  // The release happened outside the page: the next move without a button ends the press.
+  input('mouseMove');
+  assert.deepEqual(reports, [
+    [false, true],
+    // A drag that moves, then pauses, is still a press.
+    [false, true],
+    [false, false],
+    [false, true],
+    [false, false],
+  ]);
 });

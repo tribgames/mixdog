@@ -210,7 +210,7 @@ test('the transcript records the call and the masked answer, and only in a devel
   }
 });
 
-test('a handler runs under the page lease: the person taking the page aborts it with -32012, and a held page refuses it', async () => {
+test('a handler runs under the page lease: the person taking the page aborts it with -32012, and a held page refuses the next', async () => {
   const h = harness();
   const leases = createLeases(
     { notify: () => undefined, handleNotification: () => undefined, onClose: () => undefined },
@@ -218,8 +218,10 @@ test('a handler runs under the page lease: the person taking the page aborts it 
   );
   h.ctx.leases = leases;
   let seen;
+  let runs = 0;
   registerEngineMethod(h.connection, h.ctx, 'host/browser/x', (_params, signal) => {
     seen = signal;
+    runs += 1;
     return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
   });
   const running = h.call('host/browser/x', { pageId: 'p1' });
@@ -227,6 +229,8 @@ test('a handler runs under the page lease: the person taking the page aborts it 
   leases.onUserInput('p1', 'pointer');
   await assert.rejects(running, (e) => e.code === -32012);
   assert.equal(seen.aborted, true);
-  // The person still holds the page: a new call is refused before its handler starts.
+  // The person still holds the page: the next step of a command that already has it is refused before its handler
+  // starts, and never resumes once they let go.
   await assert.rejects(h.call('host/browser/x', { pageId: 'p1' }), (e) => e.code === -32012);
+  assert.equal(runs, 1);
 });

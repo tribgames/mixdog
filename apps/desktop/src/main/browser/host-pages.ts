@@ -88,8 +88,9 @@ export function createBrowserHostPages(options: {
     | 'linkedSignIns'
   >;
   onGuest?: (guest: WebContents) => void;
-  /** Cancel the agent on a page a person took over natively. */
-  interruptForLocal: (command: BrowserCommand, reason: UserInputReason) => void;
+  /** Cancel the agent on a page a person took over natively; `pointer` true: a press that holds the page until
+   *  its release (false). */
+  interruptForLocal: (command: BrowserCommand, reason: UserInputReason, pointer?: boolean) => void;
 }) {
   const { window, base } = options;
   const { state, sessions } = base;
@@ -134,14 +135,19 @@ export function createBrowserHostPages(options: {
         // Native input bypasses browserPageControl, so it takes over from the
         // agent here, exactly as a relayed local gesture would. The page
         // already has the input, so nothing waits on the passkey prompt's return.
-        humanInput: (guest, typing) => {
+        humanInput: (guest, typing, pointer) => {
           if (guest.isDestroyed()) return;
           const owner = sessions.sessionIdForGuest(guest) ?? DEFAULT_BROWSER_SESSION_ID;
           const pageId = state.pageId(guest);
+          if (pointer === false) {
+            options.interruptForLocal({ action: 'remote_control', session_id: owner, tab: pageId }, 'pointer', false);
+            return;
+          }
           userTakesPage(guest);
           options.interruptForLocal(
             { action: 'remote_control', session_id: owner, tab: pageId },
-            typing ? 'key' : 'pointer'
+            typing ? 'key' : 'pointer',
+            pointer
           );
           state.for(guest).userInput = true;
           if (typing) state.for(guest).userEdits = true;

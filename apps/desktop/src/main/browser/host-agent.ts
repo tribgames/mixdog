@@ -691,6 +691,13 @@ export function createBrowserHostAgent(options: {
     bounded: cdp.bounded,
     readOnlyActions: READ_ONLY_ACTIONS,
     commandTimeoutMs: COMMAND_TIMEOUT_MS,
+    aimedPageId: (command) => {
+      const owner = browserSessionId(command.session_id);
+      const tab = String(command.tab || (command.background === true ? 'bg' : '')).trim();
+      const guest = tab ? options.tabs.findTabGuest(owner, tab) : sessions.currentGuest(owner);
+      return guest && !guest.isDestroyed() ? state.pageId(guest) : undefined;
+    },
+    pageExists: (sessionId, pageId) => pageById(sessionId, pageId) !== null,
   });
   const bridge = createBrowserAgentBridge({
     forward: options.forwardBridgeCommand,

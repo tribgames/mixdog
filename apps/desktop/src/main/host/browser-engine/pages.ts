@@ -29,7 +29,7 @@ type Lifecycle = ReturnType<typeof createBrowserGuestLifecycle>;
 
 /** The lease store (s4-host-lease): what a command holds a page by while it runs. */
 export interface PageLeases {
-  acquire(pageId: string, commandId: string, ttlMs: number): string;
+  acquire(pageId: string, commandId: string, ttlMs: number, signal?: AbortSignal): Promise<string>;
 }
 
 /** What the pages methods reach besides the engine context; the wiring task builds it from the live host. */
@@ -194,10 +194,16 @@ async function resolve(host: PagesHost, ctx: EngineContext, params: Record<strin
   // A hidden page is the turn's to reclaim when an agent made it and nobody asked to keep it; the page a session's first command
   // made is too (command-runner.ts: `backgroundPage ? kind === 'agent' && !keepAlive : !previousGuest`).
   const disposable = backgroundPage ? backgroundPage.kind === 'agent' && !backgroundPage.keepAlive : !previous;
-  const descriptor = describe(host, ctx, sessionId, entry, { created, disposable });
+  // A lease waits while the person holds the page, so the facts below are the page as the command finds it.
   const leaseId = lease
-    ? host.leases.acquire(descriptor.pageId, lease.commandId as string, lease.ttlMs as number)
+    ? await host.leases.acquire(
+        host.store.pageId(entry.guest),
+        lease.commandId as string,
+        lease.ttlMs as number,
+        signal
+      )
     : undefined;
+  const descriptor = describe(host, ctx, sessionId, entry, { created, disposable });
   return { page: descriptor, ...(leaseId === undefined ? {} : { leaseId }), ...(placement ? { placement } : {}) };
 }
 

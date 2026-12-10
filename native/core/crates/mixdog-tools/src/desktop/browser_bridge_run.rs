@@ -291,11 +291,12 @@ impl BrowserBridgeRun {
         let cancel = req.ctx.cancel.child_token();
         {
             let mut runs = locked(&self.runs);
-            if runs.len() >= MAX_CONCURRENT {
-                return Ok(refusal(CAPACITY_REFUSAL, 429));
-            }
             // The session the command names; one that is not valid is the command's own failure, below.
             let session = browser_session_id(command.get("session_id")).unwrap_or_default();
+            // Per session: commands waiting for a person to let go of a page never refuse another session's.
+            if runs.iter().filter(|run| run.session == session).count() >= MAX_CONCURRENT {
+                return Ok(refusal(CAPACITY_REFUSAL, 429));
+            }
             runs.push(Run { id, session, signal: params.signal_id.clone(), cancel: cancel.clone() });
         }
         let outcome = self.execute(command, id, &cancel).await;
@@ -944,7 +945,12 @@ mod tests {
             rig.commands.started.take().await;
         }
         assert_eq!(run(&rig.service, json!({"action": "read"})).await, json!({"ok": false, "error": CAPACITY_REFUSAL, "status": 429}));
-        for _ in 0..MAX_CONCURRENT {
+        // Another session's command is not refused for these.
+        let service = rig.service.clone();
+        running
+            .push(tokio::spawn(async move { run_with(&service, "sig-other", json!({"action": "read", "session_id": "s2"}), CancellationToken::new()).await }));
+        rig.commands.started.take().await;
+        for _ in 0..=MAX_CONCURRENT {
             rig.commands.release.add(1);
         }
         for task in running {

@@ -272,7 +272,7 @@ test('a host console entry recorded for a page that already closed is dropped by
   assert.deepEqual(uncaught, []);
 });
 
-test('a command of the core drives the page it leases through the host, and lets go with the lease', () => {
+test('a command of the core drives the page it leases through the host, and lets go with the lease', async () => {
   const h = harness();
   const guest = {
     pageId: 'p1',
@@ -290,7 +290,7 @@ test('a command of the core drives the page it leases through the host, and lets
   };
   createBrowserEngine(h.connection, h.ports);
   const { leases } = h.bound();
-  const lease = leases.acquire('p1', 'c1', 5_000);
+  const lease = await leases.acquire('p1', 'c1', 5_000);
   assert.deepEqual(log, [['drive', guest]], 'the host is told an agent command works on the page');
   leases.release('p1', lease);
   assert.deepEqual(log, [
@@ -298,6 +298,6 @@ test('a command of the core drives the page it leases through the host, and lets
     ['release', guest],
   ]);
   // A page that is gone is not leased, and nothing is driven for it.
-  assert.throws(() => leases.acquire('p9', 'c2', 5_000));
+  await assert.rejects(leases.acquire('p9', 'c2', 5_000));
   assert.equal(log.length, 2);
 });

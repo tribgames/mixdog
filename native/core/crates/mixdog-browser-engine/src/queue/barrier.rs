@@ -127,14 +127,19 @@ impl Ledger {
 impl Admission {
     /// Resolves when everything ahead is done (`waitForBarrier`); `Err` when `cancel` fires first, which is checked first.
     pub async fn wait(&self, cancel: &CancelView) -> Result<(), BarrierCancelled> {
-        let ahead = async {
-            for token in &self.barrier {
-                token.cancelled().await;
-            }
-        };
-        match race(cancel.cancelled(), ahead).await {
+        match race(cancel.cancelled(), self.ahead()).await {
             Either::Left(()) => Err(BarrierCancelled),
             Either::Right(()) => Ok(()),
+        }
+    }
+
+    /// Resolves when everything ahead is done; it does not borrow the place, so the place may be given back meanwhile.
+    pub(crate) fn ahead(&self) -> impl Future<Output = ()> + Send + use<> {
+        let barrier = self.barrier.clone();
+        async move {
+            for token in &barrier {
+                token.cancelled().await;
+            }
         }
     }
 }

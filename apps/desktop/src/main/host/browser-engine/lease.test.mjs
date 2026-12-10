@@ -57,10 +57,10 @@ function harness() {
   };
 }
 
-test('a person input aborts the agent call on that page with -32012 and says so', () => {
+test('a person input aborts the agent call on that page with -32012 and says so', async () => {
   const h = harness();
-  const call = h.leases.beginCall('p1');
-  const other = h.leases.beginCall('p2');
+  const call = await h.leases.beginCall('p1');
+  const other = await h.leases.beginCall('p2');
   h.leases.onUserInput('p1', 'key');
   assert.equal(call.signal.aborted, true);
   assert.equal(call.signal.reason.code, -32012);
@@ -72,48 +72,83 @@ test('a person input aborts the agent call on that page with -32012 and says so'
   assert.equal(typeof params.until, 'number');
 });
 
-test('the page stays the person for the quiet window, then is let go', () => {
+test('claims during the quiet window wait for it, start in the order they came, and more input extends it', async () => {
   const h = harness();
+  const order = [];
   h.leases.onUserInput('p1', 'pointer');
-  assert.throws(() => h.leases.beginCall('p1'), { code: -32012 });
-  assert.throws(() => h.leases.acquire('p1', 'c1', 5_000), { code: -32012 });
+  const first = h.leases.acquire('p1', 'c1', 5_000).then((id) => {
+    order.push('c1');
+    return id;
+  });
+  const lease = h.leases.acquire('p1', 'c2', 5_000).then((id) => {
+    order.push('c2');
+    return id;
+  });
   h.clock.advance(LOCAL_INPUT_QUIET_MS - 1);
-  assert.throws(() => h.leases.beginCall('p1'), { code: -32012 });
+  await tick();
+  assert.deepEqual(order, []);
   // More input restarts the window.
   h.leases.onUserInput('p1', 'key');
   h.clock.advance(LOCAL_INPUT_QUIET_MS - 1);
+  await tick();
   assert.equal(h.notes.at(-1).params.held, true);
+  assert.deepEqual(order, [], 'the first window has passed, the second has not');
   h.clock.advance(2);
   const last = h.notes.at(-1).params;
   assert.equal(last.held, false);
   assert.equal(last.until, undefined);
   assert.ok(last.seq > h.notes[0].params.seq);
-  h.leases.beginCall('p1').end();
-  assert.ok(h.leases.acquire('p1', 'c1', 5_000).startsWith('lease-p1-'));
+  assert.ok((await first).startsWith('lease-p1-'));
+  assert.ok((await lease).startsWith('lease-p1-'));
+  assert.deepEqual(order, ['c1', 'c2']);
 });
 
-test('a lease is dropped by the person, by its release, and by its ttl', () => {
+test('a call of a command that already has its page is refused while the person holds it, and never resumes', async () => {
   const h = harness();
-  const id = h.leases.acquire('p1', 'c1', 5_000);
+  h.leases.onUserInput('p1', 'pointer');
+  assert.throws(() => h.leases.beginCall('p1'), { code: -32012 });
+  h.clock.advance(LOCAL_INPUT_QUIET_MS + 1);
+  assert.equal(h.notes.at(-1).params.held, false);
+  h.leases.beginCall('p1').end();
+});
+
+test('a waiting claim ends with its caller cancellation, or as gone when the page closes, and other pages do not wait', async () => {
+  const h = harness();
+  h.leases.onUserInput('p1', 'key');
+  const controller = new AbortController();
+  const cancelled = h.leases.acquire('p1', 'c0', 5_000, controller.signal);
+  const gone = h.leases.acquire('p1', 'c1', 5_000);
+  const other = h.leases.beginCall('p2');
+  other.end();
+  controller.abort(new Error('turn stopped'));
+  await assert.rejects(cancelled, (error) => error.message === 'turn stopped' && error.code === undefined);
+  h.leases.forget('p1');
+  await assert.rejects(gone, { code: -32011 });
+  assert.deepEqual([h.notes.at(-1).params.pageId, h.notes.at(-1).params.held], ['p1', false], 'the core lets go too');
+});
+
+test('a lease is dropped by the person, by its release, and by its ttl', async () => {
+  const h = harness();
+  const id = await h.leases.acquire('p1', 'c1', 5_000);
   assert.equal(h.leases.leaseOn('p1'), id);
   h.release({ pageId: 'p1', leaseId: 'other' });
   assert.equal(h.leases.leaseOn('p1'), id);
   h.release({ pageId: 'p1', leaseId: id });
   assert.equal(h.leases.leaseOn('p1'), undefined);
-  h.leases.acquire('p1', 'c2', 100);
+  await h.leases.acquire('p1', 'c2', 100);
   h.clock.advance(101);
   assert.equal(h.leases.leaseOn('p1'), undefined);
-  h.leases.acquire('p1', 'c3', 5_000);
+  await h.leases.acquire('p1', 'c3', 5_000);
   h.leases.onUserInput('p1', 'takeover');
   assert.equal(h.leases.leaseOn('p1'), undefined);
   assert.throws(() => h.release({ pageId: 'p1' }), { code: -32602 });
-  assert.throws(() => h.leases.acquire('p9', 'c', 1), { code: -32011 });
+  await assert.rejects(h.leases.acquire('p9', 'c', 1), { code: -32011 });
 });
 
 test('person input runs one at a time in the order it came, and waits for the aborted agent call', async () => {
   const h = harness();
   const order = [];
-  const call = h.leases.beginCall('p1');
+  const call = await h.leases.beginCall('p1');
   const gates = [];
   const op = (name) => () =>
     new Promise((resolve) => {
@@ -139,7 +174,7 @@ test('person input runs one at a time in the order it came, and waits for the ab
 
 test('hover is dropped while an agent call runs, and cancels nothing', async () => {
   const h = harness();
-  const call = h.leases.beginCall('p1');
+  const call = await h.leases.beginCall('p1');
   let ran = false;
   const result = await h.leases.executeLocal('p1', async () => (ran = true), { takeover: false, dropIfBusy: true });
   assert.equal(result, undefined);
@@ -169,12 +204,19 @@ test('an input that waited longer than its bound expires unsent', async () => {
 test('a pressed pointer holds the page until it is released, or its gesture expires', async () => {
   const h = harness();
   await h.leases.executeLocal('p1', async () => 1, { takeover: true, held: true, reason: 'pointer' });
+  let begun = false;
+  const waiting = h.leases.acquire('p1', 'c1', 5_000).then((id) => {
+    begun = true;
+    return id;
+  });
   h.clock.advance(LOCAL_INPUT_QUIET_MS * 5);
+  await tick();
   assert.equal(h.notes.at(-1).params.held, true, 'still pressed');
-  assert.throws(() => h.leases.beginCall('p1'), { code: -32012 });
+  assert.equal(begun, false);
   await h.leases.executeLocal('p1', async () => 1, { takeover: true, held: false, reason: 'pointer' });
   h.clock.advance(LOCAL_INPUT_QUIET_MS + 1);
   assert.equal(h.notes.at(-1).params.held, false);
+  await waiting;
 
   await h.leases.executeLocal('p2', async () => 1, { takeover: true, held: true, reason: 'pointer' });
   h.clock.advance(60_000);
@@ -182,25 +224,33 @@ test('a pressed pointer holds the page until it is released, or its gesture expi
   assert.equal(h.notes.at(-1).params.held, false, 'an unreleased press expires');
 });
 
-test('a held dialog or picker keeps the page until released', () => {
+test('a held dialog or picker keeps the page until released', async () => {
   const h = harness();
   const release = h.leases.hold('p1', 'filePicker');
+  let begun = false;
+  const waiting = h.leases.acquire('p1', 'c1', 5_000).then((id) => {
+    begun = true;
+    return id;
+  });
   h.clock.advance(10_000);
-  assert.throws(() => h.leases.beginCall('p1'), { code: -32012 });
+  await tick();
+  assert.equal(begun, false);
   release();
   release();
   h.clock.advance(LOCAL_INPUT_QUIET_MS + 1);
   assert.equal(h.notes.at(-1).params.held, false);
-  h.leases.beginCall('p1').end();
+  await waiting;
 });
 
-test('the connection closing drops every lease, stops the timers and ends the calls', () => {
+test('the connection closing drops every lease, stops the timers and ends the calls', async () => {
   const h = harness();
-  const call = h.leases.beginCall('p1');
-  h.leases.acquire('p2', 'c', 60_000);
+  const call = await h.leases.beginCall('p1');
+  await h.leases.acquire('p2', 'c', 60_000);
   h.leases.onUserInput('p1', 'key');
+  const waiting = h.leases.acquire('p1', 'c1', 5_000);
   h.close();
   assert.equal(call.signal.aborted, true);
+  await assert.rejects(waiting, /connection closed/);
   assert.equal(h.leases.leaseOn('p2'), undefined);
   assert.equal(h.clock.pending(), 0);
   const before = h.notes.length;
@@ -223,7 +273,7 @@ test('an immediate input or a picker lets go of a pressed pointer, as the queue 
   h.leases.onUserInput('p1', 'takeover');
   h.clock.advance(LOCAL_INPUT_QUIET_MS + 1);
   assert.equal(h.notes.at(-1).params.held, false);
-  h.leases.beginCall('p1').end();
+  (await h.leases.beginCall('p1')).end();
 });
 
 test('userInput seq keeps rising after an idle page state is dropped', () => {
@@ -272,9 +322,9 @@ function drivenHarness() {
   };
 }
 
-test('a command drives the page it leases until it releases the lease', () => {
+test('a command drives the page it leases until it releases the lease', async () => {
   const h = drivenHarness();
-  const lease = h.leases.acquire('p1', 'c1', 5_000);
+  const lease = await h.leases.acquire('p1', 'c1', 5_000);
   assert.deepEqual(h.driving, ['p1'], 'the leased page is driven (console, log and accessibility up, unthrottled)');
   // A release that names another lease is not this command's.
   h.release({ pageId: 'p1', leaseId: 'lease-of-another-command' });
@@ -284,10 +334,10 @@ test('a command drives the page it leases until it releases the lease', () => {
   assert.deepEqual(h.log, ['drive p1', 'release p1']);
 });
 
-test('the next command drives the page before the lease it replaces lets go', () => {
+test('the next command drives the page before the lease it replaces lets go', async () => {
   const h = drivenHarness();
-  h.leases.acquire('p1', 'c1', 5_000);
-  const second = h.leases.acquire('p1', 'c2', 5_000);
+  await h.leases.acquire('p1', 'c1', 5_000);
+  const second = await h.leases.acquire('p1', 'c2', 5_000);
   assert.deepEqual(h.log, ['drive p1', 'drive p1', 'release p1'], 'the page never idles between two commands');
   h.leases.release('p1', second);
   assert.deepEqual(h.driving, []);
@@ -317,9 +367,13 @@ test('a lease that ends any other way stops driving its page', () => {
   assert.deepEqual(ended.driving, [], 'the connection ended');
 });
 
-test('a page the person holds is not driven by the command that is refused', () => {
+test('a page the person holds is driven by a waiting command only once it starts', async () => {
   const h = drivenHarness();
   h.leases.onUserInput('p1', 'pointer');
-  assert.throws(() => h.leases.acquire('p1', 'c1', 5_000), { code: -32012 });
+  const lease = h.leases.acquire('p1', 'c1', 5_000);
+  await tick();
   assert.deepEqual(h.log, []);
+  h.clock.advance(LOCAL_INPUT_QUIET_MS + 1);
+  assert.ok((await lease).startsWith('lease-p1-'));
+  assert.deepEqual(h.log, ['drive p1']);
 });

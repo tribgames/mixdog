@@ -1126,10 +1126,112 @@ async fn releasing_a_session_ends_the_persons_hold_on_its_pages() {
     let hold = engine.inner.ports.hold.clone();
     hold.on_user_input(UserInputParams { page_id: "p1".into(), seq: 1, held: true, until: None, reason: BrowserUserInputReason::Pointer });
     let key = QueueKey::new("session:s1:foreground", Some("p1".into()));
-    assert!(hold.takeover_error(&key).is_err());
+    assert!(hold.holds(&key));
     engine.forget_session(&thread()).await;
-    assert_eq!(hold.takeover_error(&key), Ok(()));
+    assert!(!hold.holds(&key));
     assert!(locked(&engine.inner.directory).sessions.is_empty());
+}
+
+fn person(page: &str, held: bool) -> crate::queue::user_hold::UserInputParams {
+    crate::queue::user_hold::UserInputParams { page_id: page.into(), seq: 1, held, until: None, reason: BrowserUserInputReason::Pointer }
+}
+
+fn listed(pages: &[&str], active: &str) -> Expect {
+    let rows: Vec<Value> = pages.iter().enumerate().map(|(index, page)| page_row(page, &format!("v{}", index + 1))).collect();
+    Expect::ok("host/browser/pages/list", json!({"pages": rows, "activePageId": active}))
+}
+
+async fn settle_tasks() {
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Runs `action` while the person holds p1 (the page the session's last command used), then lets go of it.
+async fn after_the_person_let_go(engine: &BrowserEngine, host: &FakeHost, action: &str, input: Value) -> Result<ToolReply, ToolError> {
+    let hold = engine.inner.ports.hold.clone();
+    hold.on_user_input(person("p1", true));
+    let before = host.calls().len();
+    let letting_go = async {
+        settle_tasks().await;
+        assert_eq!(host.calls().len(), before, "nothing is sent while the person holds the page");
+        hold.on_user_input(person("p1", false));
+    };
+    let (outcome, ()) = tokio::join!(run(engine, action, input), letting_go);
+    outcome
+}
+
+#[tokio::test]
+async fn a_state_changing_command_that_waited_for_the_person_is_not_sent() {
+    let host = Arc::new(FakeHost::scripted(vec![resolved("p1"), snapshot_answer(), no_downloads(), listed(&["p1"], "p1")]));
+    let engine = engine(&host, None);
+    run(&engine, "snapshot", json!({})).await.expect("snapshot");
+    let error = after_the_person_let_go(&engine, &host, "click", json!({"ref": "p1-s1-e1"})).await.expect_err("not sent");
+    assert!(error.message_for_model.contains(USER_CHANGED_PAGE), "{}", error.message_for_model);
+    host.finish().expect("only the list after the wait");
+    assert_eq!(sent(&host, "host/browser/pages/resolve").len(), 1, "the click never resolved its page");
+}
+
+#[tokio::test]
+async fn an_observation_that_waited_runs_on_the_page_it_waited_on() {
+    let host = Arc::new(FakeHost::scripted(vec![
+        resolved("p1"),
+        snapshot_answer(),
+        no_downloads(),
+        listed(&["p2", "p1"], "p1"),
+        resolved("p1").with_params(json!({"tab": {"pageId": "p1"}})),
+        snapshot_answer(),
+        no_downloads(),
+    ]));
+    let engine = engine(&host, None);
+    run(&engine, "snapshot", json!({})).await.expect("snapshot");
+    let reply = after_the_person_let_go(&engine, &host, "snapshot", json!({})).await.expect("observed");
+    assert!(reply.text.contains("Go"), "{}", reply.text);
+    host.finish().expect("list, then the waited-on page");
+}
+
+/// The person moved to another tab while a command for "the tab shown" waited: it is not sent, so they are not taken back.
+#[tokio::test]
+async fn an_observation_for_the_tab_shown_is_not_sent_once_the_person_is_on_another() {
+    let host = Arc::new(FakeHost::scripted(vec![resolved("p1"), snapshot_answer(), no_downloads(), listed(&["p2", "p1"], "p2")]));
+    let engine = engine(&host, None);
+    run(&engine, "snapshot", json!({})).await.expect("snapshot");
+    let error = after_the_person_let_go(&engine, &host, "snapshot", json!({})).await.expect_err("not sent");
+    assert!(error.message_for_model.contains(USER_CHANGED_PAGE), "{}", error.message_for_model);
+    host.finish().expect("nothing after the list");
+}
+
+#[tokio::test]
+async fn a_command_whose_page_closed_while_it_waited_ends_unsent() {
+    let host = Arc::new(FakeHost::scripted(vec![resolved("p1"), snapshot_answer(), no_downloads(), listed(&["p2"], "p2")]));
+    let engine = engine(&host, None);
+    run(&engine, "snapshot", json!({})).await.expect("snapshot");
+    let error = after_the_person_let_go(&engine, &host, "snapshot", json!({})).await.expect_err("closed");
+    assert!(error.message_for_model.contains(PAGE_CLOSED_WAITING), "{}", error.message_for_model);
+    host.finish().expect("nothing after the list");
+}
+
+#[tokio::test]
+async fn a_command_keyed_before_its_page_was_known_meets_the_hold_of_the_page_it_resolved_to() {
+    use crate::fake::Push;
+    let host = Arc::new(FakeHost::scripted(vec![resolved("p3").push(Push::UserInput(person("p3", true)))]));
+    let engine = engine(&host, None);
+    host.attach_sink(Arc::new(crate::lane::sink::EngineSinkImpl::new(engine.inner.ports.mirror.clone(), engine.inner.ports.hold.clone())));
+    let error = run(&engine, "click", json!({"ref": "p3-s1-e1"})).await.expect_err("taken over");
+    assert!(error.message_for_model.contains(LOCAL_INPUT_TAKEOVER), "{}", error.message_for_model);
+    host.finish().expect("nothing after the resolve");
+}
+
+#[tokio::test]
+async fn a_visible_position_keys_the_page_the_host_numbered_there() {
+    use crate::queue::key::KeyInput;
+    use crate::queue::key::QueueKey;
+    let host = Arc::new(FakeHost::scripted(vec![listed(&["p1", "p2"], "p1")]));
+    let engine = engine(&host, None);
+    run(&engine, "list_tabs", json!({})).await.expect("lists");
+    let directory = locked(&engine.inner.directory);
+    let key = QueueKey::for_command(&*directory, &KeyInput { session: Some("s1"), action: "click", tab: "v2", background: false }).expect("a key");
+    assert_eq!(key.page(), Some("p2"), "v2 is held by the page at that position, not the selected p1");
 }
 
 #[tokio::test]

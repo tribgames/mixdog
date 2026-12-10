@@ -29,7 +29,7 @@ impl From<QueueError> for RunError {
         match error {
             QueueError::Cancelled { reason } => Self::Cancelled(reason),
             QueueError::TimedOut { .. } => Self::TimedOut(error.to_string()),
-            QueueError::LocalInput => Self::Failed(LOCAL_INPUT_TAKEOVER.to_owned()),
+            QueueError::LocalInput | QueueError::PageClosed | QueueError::StillHeld => Self::Failed(error.to_string()),
         }
     }
 }

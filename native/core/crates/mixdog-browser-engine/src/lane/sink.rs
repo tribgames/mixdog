@@ -84,8 +84,8 @@ mod tests {
     fn user_input_goes_to_the_hold() {
         let (sink, _, hold) = sink();
         sink.user_input(held("p1"));
-        assert!(hold.takeover_error(&page("p1")).is_err());
-        assert!(hold.takeover_error(&page("p2")).is_ok());
+        assert!(hold.holds(&page("p1")));
+        assert!(!hold.holds(&page("p2")));
     }
 
     #[test]
@@ -95,6 +95,6 @@ mod tests {
         sink.user_input(held("p1"));
         sink.host_gone();
         assert_eq!(mirror.cursor("p1"), None);
-        assert_eq!(hold.takeover_error(&page("p1")), Ok(()));
+        assert!(!hold.holds(&page("p1")));
     }
 }

@@ -323,9 +323,14 @@ export async function exerciseBrowserInputSurface(options: {
     assert.match(String(await waiting), /interrupted by local user input/);
     assert.equal(await guest.executeJavaScript(`document.getElementById('agent').value`), 'manual 한글 takeover');
     log(`human takeover of active Browser Use wait: ${(performance.now() - takeoverStarted).toFixed(1)}ms`);
-    await assert.rejects(command('visible-session', { action: 'snapshot' }), /local user input/);
-    await new Promise((resolve) => setTimeout(resolve, 1100));
-    const snapshot = await command('visible-session', { action: 'snapshot' });
+    // A command sent while the user is still active is not dispatched until they go quiet (1 s), then runs.
+    let snapshotSettled = false;
+    const pendingSnapshot = command('visible-session', { action: 'snapshot' }).finally(() => {
+      snapshotSettled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    assert.equal(snapshotSettled, false, 'nothing is dispatched while the user is still active');
+    const snapshot = await pendingSnapshot;
     const ref = snapshot
       .split('\n')
       .find((line) => line.includes('"Agent input"'))

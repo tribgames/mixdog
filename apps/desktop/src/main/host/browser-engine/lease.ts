@@ -3,8 +3,10 @@
  * core claims a page for one agent command with `acquire` (the lease it gets
  * back is ended by `host/browser/lease/release`), and a person's input on the
  * page outranks it: the input aborts the agent calls running on the page
- * with -32012, keeps new ones out until the person has been quiet for a
- * moment, and is itself applied in the order it came, one input at a time.
+ * with -32012 and refuses later calls of a command that has its page (it
+ * may have acted already), new claims wait until the person has been quiet
+ * for a moment and then start in the order they came, and the input is
+ * itself applied in the order it came, one input at a time.
  * `host/browser/userInput` tells the core when the person takes the page and
  * when they let go. Every lease ends with the connection.
  *
@@ -68,12 +70,13 @@ export interface EngineCall {
 }
 
 export interface Leases {
-  /** Claims `pageId` for the command; the person holding the page refuses it with -32012. */
-  acquire(pageId: string, commandId: string, ttlMs: number): string;
+  /** Claims `pageId` for the command, once the person no longer holds it; `signal` ends the wait. */
+  acquire(pageId: string, commandId: string, ttlMs: number, signal?: AbortSignal): Promise<string>;
   release(pageId: string, leaseId: string): void;
   /** The lease on the page now, if any. */
   leaseOn(pageId: string): string | undefined;
-  /** An engine call starts on the page: refused with -32012 while the person holds it. */
+  /** An engine call starts on the page: refused with -32012 while the person holds it, since the command making it
+   *  already has its page and may have acted on it. */
   beginCall(pageId: string, signal?: AbortSignal): EngineCall;
   /** The person did something to the page: agent calls on it end, the core is told. */
   onUserInput(pageId: string, reason: UserInputReason): void;
@@ -102,8 +105,15 @@ function takeoverError(until: number | undefined): HostRpcError {
   return new HostRpcError(ENGINE_ERROR.userInput, LOCAL_INPUT_TAKEOVER, until === undefined ? undefined : { until });
 }
 
+interface Waiter {
+  start(): void;
+  fail(error: unknown): void;
+}
+
 interface PageState {
   calls: Set<{ controller: AbortController; settled: Promise<void> }>;
+  /** Claims waiting for the person to let go, in the order they came. */
+  waiters: Waiter[];
   /** `undrive` gives back what the lease drove the page with. */
   lease?: { id: string; timer: unknown; undrive(): void };
   /** Local inputs running or waiting. */
@@ -140,6 +150,7 @@ export function createLeases(
     if (!page) {
       page = {
         calls: new Set(),
+        waiters: [],
         pending: 0,
         holds: 0,
         gestureUntil: 0,
@@ -164,7 +175,15 @@ export function createLeases(
 
   const idle = (pageId: string, page: PageState): void => {
     if (pages.get(pageId) !== page) return;
-    if (!page.lease && !page.calls.size && !page.pending && !page.holds && !page.published?.held && !page.timer) {
+    if (
+      !page.lease &&
+      !page.calls.size &&
+      !page.waiters.length &&
+      !page.pending &&
+      !page.holds &&
+      !page.published?.held &&
+      !page.timer
+    ) {
       pages.delete(pageId);
     }
   };
@@ -184,6 +203,15 @@ export function createLeases(
     });
   }
 
+  /** The person let go and the quiet window ended: the core is told, and the waiting claims start in order. */
+  function letGo(pageId: string, page: PageState): void {
+    if (page.timer !== undefined) clock.clearTimer(page.timer);
+    page.timer = undefined;
+    publish(pageId, page, false);
+    for (const waiter of page.waiters.splice(0)) waiter.start();
+    idle(pageId, page);
+  }
+
   /** Lets go of the page when the person has been quiet, otherwise waits for the quiet again. */
   function schedule(pageId: string, page: PageState): void {
     if (page.timer !== undefined) clock.clearTimer(page.timer);
@@ -193,11 +221,59 @@ export function createLeases(
         page.timer = undefined;
         if (closed || pages.get(pageId) !== page) return;
         if (holdsPage(page)) return schedule(pageId, page);
-        publish(pageId, page, false);
-        idle(pageId, page);
+        letGo(pageId, page);
       },
       Math.max(wait, 1)
     );
+  }
+
+  /** Runs `start` once the person has let go of the page: now, or when the quiet window ends, after the claims
+   *  already waiting. `signal` ends the wait with its own reason; the page closing ends it as gone. */
+  function whenFree<T>(pageId: string, signal: AbortSignal | undefined, start: () => T): Promise<T> {
+    const page = state(pageId);
+    const begin = (): T => {
+      try {
+        return start();
+      } catch (error) {
+        idle(pageId, page);
+        throw error;
+      }
+    };
+    if (!holdsPage(page)) {
+      // The quiet window ended before its timer ran: the claims already waiting go first.
+      if (page.waiters.length && !closed) letGo(pageId, page);
+      try {
+        return Promise.resolve(begin());
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    }
+    // After the connection closed no quiet window ends, and no one is left to answer.
+    if (closed) return Promise.reject(new Error('The host connection closed.'));
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        page.waiters.splice(page.waiters.indexOf(waiter), 1);
+        reject(signal?.reason);
+        idle(pageId, page);
+      };
+      const waiter: Waiter = {
+        start: () => {
+          signal?.removeEventListener('abort', onAbort);
+          try {
+            resolve(begin());
+          } catch (error) {
+            reject(error);
+          }
+        },
+        fail: (error) => {
+          signal?.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      };
+      page.waiters.push(waiter);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   function dropLease(page: PageState): void {
@@ -236,25 +312,26 @@ export function createLeases(
   }
 
   const leases: Leases = {
-    acquire(pageId, commandId, ttlMs) {
-      if (!ctx.page(pageId)) throw pageGone(pageId);
-      const page = state(pageId);
-      if (holdsPage(page)) throw takeoverError(quietEnd(page));
-      // The new command drives the page before the lease it replaces lets go, so the page never idles in between.
-      const undrive = drive?.(pageId) ?? (() => undefined);
-      dropLease(page);
-      page.leases += 1;
-      const id = `lease-${pageId}-${page.leases}-${commandId}`;
-      const timer = clock.setTimer(
-        () => {
-          if (page.lease?.id !== id) return;
-          dropLease(page);
-          idle(pageId, page);
-        },
-        Math.max(1, Math.floor(ttlMs))
-      );
-      page.lease = { id, timer, undrive };
-      return id;
+    acquire(pageId, commandId, ttlMs, signal) {
+      return whenFree(pageId, signal, () => {
+        if (!ctx.page(pageId)) throw pageGone(pageId);
+        const page = state(pageId);
+        // The new command drives the page before the lease it replaces lets go, so the page never idles in between.
+        const undrive = drive?.(pageId) ?? (() => undefined);
+        dropLease(page);
+        page.leases += 1;
+        const id = `lease-${pageId}-${page.leases}-${commandId}`;
+        const timer = clock.setTimer(
+          () => {
+            if (page.lease?.id !== id) return;
+            dropLease(page);
+            idle(pageId, page);
+          },
+          Math.max(1, Math.floor(ttlMs))
+        );
+        page.lease = { id, timer, undrive };
+        return id;
+      });
     },
 
     release(pageId, leaseId) {
@@ -359,6 +436,9 @@ export function createLeases(
       if (page.timer !== undefined) clock.clearTimer(page.timer);
       dropLease(page);
       pages.delete(pageId);
+      // No quiet window ends for a closed page: the core's commands waiting on it go on to find it gone.
+      if (page.published?.held && !closed) publish(pageId, page, false);
+      for (const waiter of page.waiters.splice(0)) waiter.fail(pageGone(pageId));
     },
   };
 
@@ -377,6 +457,7 @@ export function createLeases(
       if (page.timer !== undefined) clock.clearTimer(page.timer);
       dropLease(page);
       for (const call of page.calls) call.controller.abort(new Error('The host connection closed.'));
+      for (const waiter of page.waiters.splice(0)) waiter.fail(new Error('The host connection closed.'));
     }
     pages.clear();
   });

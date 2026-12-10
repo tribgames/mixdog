@@ -1,68 +1,205 @@
-//! Local user input on a page outranks the agent: a takeover aborts the
-//! agent commands queued or running on that page and keeps new ones out until the person has been quiet for a moment.
-//! Serializing the person's own input stays in the host.
+//! Local user input on a page outranks the agent: a takeover aborts the agent commands already dispatched on that page; the
+//! ones not dispatched yet, and new ones, wait until the host lets go of the page and then take their place on their lane in the
+//! order they came. The host lets go (`host/browser/userInput` with `held: false`) once the person has been quiet for a moment,
+//! so that notice is where the wait ends. Serializing the person's own input stays in the host.
+//!
+//! A command that waited was aimed from an observation older than the person's input (no agent command completes on a held
+//! page), so the runner lets only observations go on after a wait ([`HoldBinding::bind`] tells it).
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::HashSet;
+use std::mem;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::time::Duration;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
+use std::time::Instant;
 
 use mixdog_rt::CancelSource;
-use mixdog_rt::time::Instant;
+use mixdog_rt::CancelView;
+use mixdog_rt::CancellationToken;
+use mixdog_rt::time;
 
 pub use mixdog_app_protocol_host::v2::browser_engine::HostBrowserUserInputParams as UserInputParams;
 
+use super::barrier::Admission;
+use super::barrier::Either;
+use super::barrier::Ledger;
+use super::barrier::race;
 use super::key::QueueKey;
-use super::queue::QueueError;
-
-/// How long a page stays held after the person's last input.
-pub const LOCAL_INPUT_QUIET: Duration = Duration::from_millis(1_000);
 
 /// The text an interrupted agent command fails with, and the cancel reason that makes the queue report it.
 pub const LOCAL_INPUT_TAKEOVER: &str = "Browser command interrupted by local user input. An earlier action may have completed; do not replay it. Wait until the user is idle, then observe the page again.";
+/// The page a waiting command was aimed at closed before it could run; also the cancel reason that makes the queue report it.
+pub const PAGE_CLOSED_WAITING: &str = "Browser page closed while the command waited for the user; nothing was sent. Call list_tabs to see what is open.";
+/// The command's ceiling passed while the person still held its page.
+pub const USER_STILL_USING: &str =
+    "The user was still using the browser page when the command's time ran out; nothing was sent. Try again once the user is done.";
+/// A state-changing command that waited for the person: the page may no longer be the one it was aimed at.
+pub const USER_CHANGED_PAGE: &str =
+    "The user changed the browser page while the command waited, so it was not sent; nothing was done. Observe the page again before acting.";
 
-struct Hold {
-    held: bool,
-    until: Instant,
+/// Where an agent command stands on its page.
+enum Place {
+    /// The person holds the page: the command has no place on its lane yet.
+    Waiting,
+    /// A place on its lane, behind the work ahead of it; `generation` tells this place from a later one.
+    Placed { admission: Admission, generation: u64 },
+    /// Its work started: a takeover aborts it, since its effect may already have happened.
+    Dispatched,
+}
+
+struct Agent {
+    /// The hold key it is entered under: the page it acts on once known, else its lane.
+    key: String,
+    /// The page it was aimed at, when known.
+    page: Option<String>,
+    source: CancelSource,
+    ledger: Ledger,
+    lane: String,
+    read_only: bool,
+    place: Place,
+    /// [`State::mark`] when it came.
+    arrived: u64,
+    /// The person held its page at some point before it was dispatched.
+    waited: bool,
+    /// Fires, and is replaced, whenever `place` changes under the command.
+    changed: CancellationToken,
+}
+
+impl Agent {
+    fn changed(&mut self) -> CancellationToken {
+        mem::replace(&mut self.changed, CancellationToken::new())
+    }
+}
+
+/// What the person did to a page since a command came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    /// Nothing: no hold of theirs on the page began or ended since.
+    Unchanged,
+    /// They held it since and have let go.
+    Changed,
+    /// They hold it now.
+    Held,
 }
 
 #[derive(Default)]
 struct State {
     next_id: u64,
-    holds: HashMap<String, Hold>,
-    /// The agent commands of each hold key a takeover aborts.
-    agents: HashMap<String, Vec<(u64, CancelSource)>>,
+    /// Rises with every change of a hold, so a command can tell what happened to a page after it came.
+    mark: u64,
+    /// The pages a person holds.
+    held: HashSet<String>,
+    /// The mark at which the person last let go of each page.
+    released: HashMap<String, u64>,
+    /// The agent commands, in the order they came.
+    agents: BTreeMap<u64, Agent>,
+}
+
+/// What a change of the holds leaves to do once the lock is let go.
+#[derive(Default)]
+struct Outcome {
+    aborted: Vec<CancelSource>,
+    closed: Vec<CancelSource>,
+    changed: Vec<CancellationToken>,
+    given_back: Vec<Admission>,
+}
+
+impl Outcome {
+    fn apply(self) {
+        drop(self.given_back);
+        for token in self.changed {
+            token.cancel();
+        }
+        for source in self.aborted {
+            source.cancel(LOCAL_INPUT_TAKEOVER);
+        }
+        for source in self.closed {
+            source.cancel(PAGE_CLOSED_WAITING);
+        }
+    }
+}
+
+impl State {
+    /// The person let go of `key`: its waiting commands take their places on their lanes, in the order they came.
+    fn let_go(&mut self, key: &str, outcome: &mut Outcome) {
+        self.mark += 1;
+        if self.held.remove(key) {
+            self.released.insert(key.to_owned(), self.mark);
+        }
+        let Self { next_id, agents, .. } = self;
+        for agent in agents.values_mut().filter(|agent| agent.key == key) {
+            if matches!(agent.place, Place::Waiting) {
+                *next_id += 1;
+                agent.place = Place::Placed { admission: agent.ledger.admit(&agent.lane, agent.read_only), generation: *next_id };
+                outcome.changed.push(agent.changed());
+            }
+        }
+    }
+
+    /// The person took `key`: the dispatched commands are aborted, the placed ones give their places back and wait.
+    fn take(&mut self, key: &str, outcome: &mut Outcome) {
+        self.mark += 1;
+        self.held.insert(key.to_owned());
+        for agent in self.agents.values_mut().filter(|agent| agent.key == key) {
+            match mem::replace(&mut agent.place, Place::Waiting) {
+                Place::Dispatched => {
+                    agent.place = Place::Dispatched;
+                    outcome.aborted.push(agent.source.clone());
+                }
+                Place::Placed { admission, .. } => {
+                    agent.waited = true;
+                    outcome.given_back.push(admission);
+                    outcome.changed.push(agent.changed());
+                }
+                Place::Waiting => agent.waited = true,
+            }
+        }
+    }
+
+    fn seen(&self, page: &str, since: u64) -> Seen {
+        if self.held.contains(page) {
+            Seen::Held
+        } else if self.released.get(page).is_some_and(|&at| at > since) {
+            Seen::Changed
+        } else {
+            Seen::Unchanged
+        }
+    }
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The pages a person holds, and the agent commands running on them.
+/// The pages a person holds, and the agent commands on them.
+#[derive(Default)]
 pub struct UserHold {
     state: Arc<Mutex<State>>,
-    quiet: Duration,
 }
 
-/// An agent command registered with [`UserHold::register`]; dropping it takes it out again.
+/// An agent command entered with [`UserHold::enter`]; dropping it takes it out again, its place on its lane included.
 #[must_use]
 pub struct AgentGuard {
+    binding: HoldBinding,
+}
+
+/// What a running command asks of its entry: whether it waited for the person, and the page it acts on.
+#[derive(Clone)]
+pub struct HoldBinding {
     state: Arc<Mutex<State>>,
-    key: String,
     id: u64,
 }
 
-impl Default for UserHold {
-    fn default() -> Self {
-        Self::with_quiet(LOCAL_INPUT_QUIET)
-    }
-}
-
-fn epoch_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+/// Why a command never got its place on its lane.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// Its cancellation fired, whose reason the view carries.
+    Cancelled,
+    /// Its ceiling passed while the person held its page.
+    StillHeld,
 }
 
 impl UserHold {
@@ -70,76 +207,177 @@ impl UserHold {
         Self::default()
     }
 
-    /// A hold whose quiet period after the last input is `quiet`.
-    pub fn with_quiet(quiet: Duration) -> Self {
-        Self { state: Arc::default(), quiet }
-    }
-
-    /// `host/browser/userInput`: the person holds the page (`held`, every input renews the quiet period, and `until` (epoch
-    /// milliseconds) is when the host knows the hold ends), or lets go (the page stays out of reach for the quiet period).
-    /// Either way the agent commands on the page are aborted with [`LOCAL_INPUT_TAKEOVER`].
+    /// `host/browser/userInput`: the person holds the page (`held`; every input renews the host's quiet period), or the host
+    /// let go of it once they were quiet. Taking the page aborts the agent commands dispatched on it with
+    /// [`LOCAL_INPUT_TAKEOVER`] and sends the others back to wait; letting go starts the waiting ones in the order they came.
     pub fn on_user_input(&self, params: UserInputParams) {
-        let now = Instant::now();
-        let mut until = now + self.quiet;
-        if let Some(host_until) = params.until {
-            let ahead = u64::try_from(host_until.saturating_sub(epoch_ms())).unwrap_or(0);
-            if let Some(later) = now.checked_add(Duration::from_millis(ahead)) {
-                until = until.max(later);
+        let mut outcome = Outcome::default();
+        {
+            let mut state = lock(&self.state);
+            if params.held {
+                state.take(&params.page_id, &mut outcome);
+            } else {
+                state.let_go(&params.page_id, &mut outcome);
             }
         }
-        let aborted = {
-            let mut state = lock(&self.state);
-            state.holds.insert(params.page_id.clone(), Hold { held: params.held, until });
-            state.agents.get(&params.page_id).map(|agents| agents.iter().map(|(_, source)| source.clone()).collect::<Vec<_>>())
-        };
-        for source in aborted.into_iter().flatten() {
-            source.cancel(LOCAL_INPUT_TAKEOVER);
-        }
+        outcome.apply();
     }
 
-    /// The host's claim ended: no page is held any more.
+    /// The host's claim ended: no page is held any more, and the commands waiting on one go on to meet the lane without a host.
     pub fn host_gone(&self) {
-        lock(&self.state).holds.clear();
-    }
-
-    /// `releaseLocal`: the page is gone (closed, or its session released), so its hold ends at once (the agent commands on it
-    /// stay as they are).
-    pub fn release_page(&self, page_id: &str) {
-        lock(&self.state).holds.remove(page_id);
-    }
-
-    /// `takeoverError`: what an agent command on `key` is refused with right now; a quiet, released hold is forgotten instead.
-    pub fn takeover_error(&self, key: &QueueKey) -> Result<(), QueueError> {
-        let mut state = lock(&self.state);
-        let Some(hold) = state.holds.get(key.hold_key()) else {
-            return Ok(());
-        };
-        if hold.held || Instant::now() < hold.until {
-            return Err(QueueError::LocalInput);
+        let mut outcome = Outcome::default();
+        {
+            let mut state = lock(&self.state);
+            let keys: Vec<String> = state.held.iter().cloned().collect();
+            for key in keys {
+                state.let_go(&key, &mut outcome);
+            }
         }
-        state.holds.remove(key.hold_key());
-        Ok(())
+        outcome.apply();
     }
 
-    /// Registers an agent command's cancel source on its key, so a takeover aborts it.
-    pub fn register(&self, key: &QueueKey, source: &CancelSource) -> AgentGuard {
+    /// `releaseLocal`: the page is gone (closed, or its session released), so its hold ends at once and the commands still
+    /// waiting on it end with [`PAGE_CLOSED_WAITING`], never to run on whatever page comes next.
+    pub fn release_page(&self, page_id: &str) {
+        let mut outcome = Outcome::default();
+        {
+            let mut state = lock(&self.state);
+            state.mark += 1;
+            state.held.remove(page_id);
+            state.released.remove(page_id);
+            for agent in state.agents.values().filter(|agent| agent.key == page_id && matches!(agent.place, Place::Waiting)) {
+                outcome.closed.push(agent.source.clone());
+            }
+        }
+        outcome.apply();
+    }
+
+    /// Whether a person holds the page of `key` now.
+    pub fn holds(&self, key: &QueueKey) -> bool {
+        lock(&self.state).held.contains(key.hold_key())
+    }
+
+    /// Enters an agent command on its key: it takes its place on `key`'s lane of `ledger` now, or, while the person holds the
+    /// page, once the host lets go. `source` is what a takeover aborts it by once it is dispatched.
+    pub(crate) fn enter(&self, key: &QueueKey, source: &CancelSource, ledger: &Ledger, read_only: bool) -> AgentGuard {
         let mut state = lock(&self.state);
         state.next_id += 1;
         let id = state.next_id;
-        state.agents.entry(key.hold_key().to_string()).or_default().push((id, source.clone()));
-        AgentGuard { state: self.state.clone(), key: key.hold_key().to_string(), id }
+        let hold_key = key.hold_key().to_owned();
+        let waited = state.held.contains(&hold_key);
+        let place = if waited { Place::Waiting } else { Place::Placed { admission: ledger.admit(key.lane(), read_only), generation: id } };
+        let agent = Agent {
+            key: hold_key,
+            page: key.page().map(str::to_owned),
+            source: source.clone(),
+            ledger: ledger.clone(),
+            lane: key.lane().to_owned(),
+            read_only,
+            place,
+            arrived: state.mark,
+            waited,
+            changed: CancellationToken::new(),
+        };
+        state.agents.insert(id, agent);
+        AgentGuard { binding: HoldBinding { state: self.state.clone(), id } }
+    }
+}
+
+impl HoldBinding {
+    fn with_agent<T>(&self, read: impl FnOnce(&mut Agent) -> T) -> Option<T> {
+        lock(&self.state).agents.get_mut(&self.id).map(read)
+    }
+
+    /// The page the command was aimed at when it came, if the person held that page before the command was dispatched.
+    pub fn waited_on(&self) -> Option<String> {
+        self.with_agent(|agent| agent.page.clone().filter(|_| agent.waited)).flatten()
+    }
+
+    /// Whether the person held the command's page before it was dispatched.
+    pub fn waited(&self) -> bool {
+        self.with_agent(|agent| agent.waited).unwrap_or(false)
+    }
+
+    /// The command acts on `page_id`: from now a takeover of that page aborts it, whatever it was entered under. Says what the
+    /// person did to the page since the command came.
+    pub fn bind(&self, page_id: &str) -> Seen {
+        let mut state = lock(&self.state);
+        let Some(arrived) = state.agents.get(&self.id).map(|agent| agent.arrived) else {
+            return Seen::Unchanged;
+        };
+        let seen = state.seen(page_id, arrived);
+        if let Some(agent) = state.agents.get_mut(&self.id) {
+            agent.key = page_id.to_owned();
+            agent.page = Some(page_id.to_owned());
+        }
+        seen
+    }
+}
+
+impl AgentGuard {
+    /// What the running command asks of its entry.
+    pub fn binding(&self) -> HoldBinding {
+        self.binding.clone()
+    }
+
+    /// Resolves with the command's place, and how long the person held its page meanwhile, once the host has let go of the page
+    /// and the work ahead of it on its lane is done; the command then counts as dispatched. A takeover before then sends it back
+    /// to wait. `Err` when `cancel` fires first, or when the person holds the page for longer than `budget` in all.
+    pub(crate) async fn dispatch(&self, cancel: &CancelView, budget: Duration) -> Result<(Admission, Duration), Refused> {
+        let mut held_for = Duration::ZERO;
+        loop {
+            let Some((ahead, changed)) = self.binding.with_agent(|agent| {
+                let ahead = match &agent.place {
+                    Place::Placed { admission, generation } => Some((*generation, admission.ahead())),
+                    Place::Waiting | Place::Dispatched => None,
+                };
+                (ahead, agent.changed.clone())
+            }) else {
+                return Err(Refused::Cancelled);
+            };
+            let generation = ahead.as_ref().map(|(generation, _)| *generation);
+            let waiting = ahead.is_none();
+            let left = budget.saturating_sub(held_for);
+            let since = Instant::now();
+            let ready = async move {
+                match ahead {
+                    Some((_, ahead)) => ahead.await,
+                    None => time::sleep(left).await,
+                }
+            };
+            match race(cancel.cancelled(), race(changed.cancelled(), ready)).await {
+                Either::Left(()) => return Err(Refused::Cancelled),
+                Either::Right(Either::Left(())) => {
+                    if waiting {
+                        held_for += since.elapsed();
+                    }
+                }
+                Either::Right(Either::Right(())) if waiting => return Err(Refused::StillHeld),
+                Either::Right(Either::Right(())) => {
+                    // The place it waited behind is still its own: a takeover in between sent it back to wait.
+                    let dispatched = self.binding.with_agent(|agent| {
+                        let current = matches!(&agent.place, Place::Placed { generation: now, .. } if Some(*now) == generation);
+                        if !current {
+                            return None;
+                        }
+                        match mem::replace(&mut agent.place, Place::Dispatched) {
+                            Place::Placed { admission, .. } => Some(admission),
+                            Place::Waiting | Place::Dispatched => None,
+                        }
+                    });
+                    if let Some(admission) = dispatched.flatten() {
+                        return Ok((admission, held_for));
+                    }
+                }
+            }
+        }
     }
 }
 
 impl Drop for AgentGuard {
     fn drop(&mut self) {
-        let mut state = lock(&self.state);
-        if let Some(agents) = state.agents.get_mut(&self.key) {
-            agents.retain(|(id, _)| *id != self.id);
-            if agents.is_empty() {
-                state.agents.remove(&self.key);
-            }
-        }
+        let removed = lock(&self.binding.state).agents.remove(&self.binding.id);
+        drop(removed);
     }
 }
 
@@ -147,77 +385,108 @@ impl Drop for AgentGuard {
 mod tests {
     use super::*;
     use mixdog_app_protocol_host::v2::browser_engine::BrowserUserInputReason;
-    use mixdog_rt::time;
 
-    fn input(page: &str, held: bool, until: Option<i64>) -> UserInputParams {
-        UserInputParams { page_id: page.into(), seq: 1, held, until, reason: BrowserUserInputReason::Pointer }
+    fn input(page: &str, held: bool) -> UserInputParams {
+        UserInputParams { page_id: page.into(), seq: 1, held, until: None, reason: BrowserUserInputReason::Pointer }
     }
 
+    /// A page on a lane of its own, so commands on two pages never queue behind each other.
     fn page(id: &str) -> QueueKey {
-        QueueKey::new("foreground", Some(id.into()))
+        QueueKey::new(format!("lane:{id}"), Some(id.into()))
     }
 
-    #[test]
-    fn an_input_aborts_the_agents_of_that_page_only() {
-        let hold = UserHold::new();
-        let (here, there, other) = (CancelSource::new(), CancelSource::new(), CancelSource::new());
-        let _a = hold.register(&page("p1"), &here);
-        let _b = hold.register(&page("p1"), &there);
-        let _c = hold.register(&page("p2"), &other);
-        hold.on_user_input(input("p1", true, None));
+    const BUDGET: Duration = Duration::from_secs(30);
+
+    #[tokio::test]
+    async fn an_input_aborts_the_dispatched_agents_of_that_page_only() {
+        let (hold, ledger) = (UserHold::new(), Ledger::new());
+        let (here, other) = (CancelSource::new(), CancelSource::new());
+        let a = hold.enter(&page("p1"), &here, &ledger, false);
+        let _a_place = a.dispatch(&here.view(), BUDGET).await.expect("p1 is free");
+        let b = hold.enter(&page("p2"), &other, &ledger, false);
+        let _b_place = b.dispatch(&other.view(), BUDGET).await.expect("p2 is free");
+        hold.on_user_input(input("p1", true));
         assert_eq!(here.reason().as_deref(), Some(LOCAL_INPUT_TAKEOVER));
-        assert_eq!(there.reason().as_deref(), Some(LOCAL_INPUT_TAKEOVER));
         assert!(!other.view().is_cancelled());
     }
 
     #[test]
-    fn a_registration_ends_with_its_guard() {
-        let hold = UserHold::new();
+    fn an_entry_ends_with_its_guard() {
+        let (hold, ledger) = (UserHold::new(), Ledger::new());
         let source = CancelSource::new();
-        drop(hold.register(&page("p1"), &source));
+        drop(hold.enter(&page("p1"), &source, &ledger, false));
         assert!(lock(&hold.state).agents.is_empty());
-        hold.on_user_input(input("p1", true, None));
+        assert!(!ledger.is_busy("lane:p1"), "its place on the lane went with it");
+        hold.on_user_input(input("p1", true));
         assert!(!source.view().is_cancelled());
     }
 
+    #[tokio::test]
+    async fn a_command_bound_to_the_page_it_acts_on_is_aborted_by_a_takeover_of_that_page() {
+        let (hold, ledger) = (UserHold::new(), Ledger::new());
+        let source = CancelSource::new();
+        // Entered before its page was known: the lane is all it is held by.
+        let agent = hold.enter(&QueueKey::new("foreground", None), &source, &ledger, false);
+        let _place = agent.dispatch(&source.view(), BUDGET).await.expect("free");
+        assert_eq!(agent.binding().bind("p3"), Seen::Unchanged);
+        hold.on_user_input(input("p3", true));
+        assert_eq!(source.reason().as_deref(), Some(LOCAL_INPUT_TAKEOVER));
+    }
+
     #[test]
-    fn the_host_going_away_frees_every_page() {
-        let hold = UserHold::new();
-        hold.on_user_input(input("p1", true, None));
-        hold.host_gone();
-        assert_eq!(hold.takeover_error(&page("p1")), Ok(()));
+    fn a_command_is_told_whether_the_person_held_its_page_after_it_came() {
+        let (hold, ledger) = (UserHold::new(), Ledger::new());
+        hold.on_user_input(input("p1", true));
+        hold.on_user_input(input("p1", false));
+        let source = CancelSource::new();
+        let after = hold.enter(&QueueKey::new("foreground", None), &source, &ledger, false);
+        assert_eq!(after.binding().bind("p1"), Seen::Unchanged, "a hold that ended before it came is not news");
+        let before = hold.enter(&QueueKey::new("other", None), &source, &ledger, false);
+        hold.on_user_input(input("p2", true));
+        assert_eq!(before.binding().bind("p2"), Seen::Held);
+        hold.on_user_input(input("p2", false));
+        let late = hold.enter(&QueueKey::new("third", None), &source, &ledger, false);
+        assert_eq!(late.binding().bind("p2"), Seen::Unchanged);
+        let earlier = hold.enter(&QueueKey::new("fourth", None), &source, &ledger, false);
+        hold.on_user_input(input("p2", true));
+        hold.on_user_input(input("p2", false));
+        assert_eq!(earlier.binding().bind("p2"), Seen::Changed);
+    }
+
+    #[test]
+    fn closing_a_page_ends_the_commands_waiting_on_it_unsent() {
+        let (hold, ledger) = (UserHold::new(), Ledger::new());
+        hold.on_user_input(input("p1", true));
+        let (waiting, other) = (CancelSource::new(), CancelSource::new());
+        let _waiting = hold.enter(&page("p1"), &waiting, &ledger, false);
+        let _other = hold.enter(&page("p2"), &other, &ledger, false);
+        hold.release_page("p1");
+        assert_eq!(waiting.reason().as_deref(), Some(PAGE_CLOSED_WAITING));
+        assert!(!other.view().is_cancelled());
+        assert!(!ledger.is_busy("lane:p1"), "it never took a place on its lane");
     }
 
     #[tokio::test]
-    async fn a_held_page_refuses_agent_commands_until_released_and_quiet() {
-        let hold = UserHold::with_quiet(Duration::from_millis(40));
-        assert_eq!(hold.takeover_error(&page("p1")), Ok(()));
-        hold.on_user_input(input("p1", true, None));
-        assert_eq!(hold.takeover_error(&page("p1")), Err(QueueError::LocalInput));
-        assert_eq!(hold.takeover_error(&page("p2")), Ok(()), "another page is not held");
-        time::sleep(Duration::from_millis(60)).await;
-        assert_eq!(hold.takeover_error(&page("p1")), Err(QueueError::LocalInput), "held is held however long it is quiet");
-        hold.on_user_input(input("p1", false, None));
-        assert_eq!(hold.takeover_error(&page("p1")), Err(QueueError::LocalInput), "released, but not yet quiet");
-        time::sleep(Duration::from_millis(60)).await;
-        assert_eq!(hold.takeover_error(&page("p1")), Ok(()));
-        assert!(lock(&hold.state).holds.is_empty(), "a quiet, released hold is forgotten");
+    async fn a_hold_that_outlasts_the_budget_refuses_the_command() {
+        let (hold, ledger) = (UserHold::new(), Ledger::new());
+        hold.on_user_input(input("p1", true));
+        let source = CancelSource::new();
+        let agent = hold.enter(&page("p1"), &source, &ledger, false);
+        assert_eq!(agent.dispatch(&source.view(), Duration::from_millis(30)).await.err(), Some(Refused::StillHeld));
     }
-    #[tokio::test]
-    async fn the_host_may_name_when_the_hold_ends() {
-        let hold = UserHold::with_quiet(Duration::from_millis(1));
-        hold.on_user_input(input("p1", false, Some(epoch_ms() + 80)));
-        time::sleep(Duration::from_millis(20)).await;
-        assert_eq!(hold.takeover_error(&page("p1")), Err(QueueError::LocalInput), "past the quiet period, before `until`");
-        time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(hold.takeover_error(&page("p1")), Ok(()));
-    }
-    #[tokio::test]
-    async fn the_quiet_period_runs_on_the_core_timers() {
-        let hold = UserHold::with_quiet(Duration::from_millis(30));
-        hold.on_user_input(input("p1", false, None));
-        assert!(hold.takeover_error(&page("p1")).is_err());
-        time::sleep(Duration::from_millis(50)).await;
-        assert!(hold.takeover_error(&page("p1")).is_ok());
+
+    #[test]
+    fn a_page_is_held_until_the_host_lets_go_or_goes_away() {
+        let hold = UserHold::new();
+        assert!(!hold.holds(&page("p1")));
+        hold.on_user_input(input("p1", true));
+        hold.on_user_input(input("p1", true));
+        assert!(hold.holds(&page("p1")), "more input keeps the page held");
+        assert!(!hold.holds(&page("p2")), "another page is not held");
+        hold.on_user_input(input("p1", false));
+        assert!(!hold.holds(&page("p1")));
+        hold.on_user_input(input("p1", true));
+        hold.host_gone();
+        assert!(!hold.holds(&page("p1")));
     }
 }

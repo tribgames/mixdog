@@ -27,6 +27,11 @@ pub trait QueueKeyHost {
         None
     }
 
+    /// The page at the visible position `tab` (`v1`) of `session`, as the host numbers the pane's tabs.
+    fn visible_page_id(&self, _session: &str, _tab: &str) -> Option<String> {
+        None
+    }
+
     /// The background page named `name` of `session`.
     fn background_page_id(&self, _session: &str, _name: &str) -> Option<String> {
         None
@@ -107,7 +112,9 @@ impl QueueKey {
             let page = host.background_page_id(owner, &name);
             return Ok(Self::new(format!("{prefix}background:{name}"), page));
         }
-        Ok(Self::new(format!("{prefix}foreground"), host.current_page_id(owner)))
+        // A visible position is held by the page at that position, which is the page the host resolves it to.
+        let page = if is_numbered(tab, 'v') { host.visible_page_id(owner, tab) } else { host.current_page_id(owner) };
+        Ok(Self::new(format!("{prefix}foreground"), page))
     }
 }
 
@@ -153,6 +160,9 @@ mod tests {
     impl QueueKeyHost for Tabs {
         fn current_page_id(&self, _session: &str) -> Option<String> {
             self.current.map(str::to_string)
+        }
+        fn visible_page_id(&self, _session: &str, tab: &str) -> Option<String> {
+            (tab == "v2").then(|| "p9".to_string())
         }
         fn background_page_id(&self, _session: &str, name: &str) -> Option<String> {
             self.background.iter().find(|(_, n)| *n == name).map(|(page, _)| (*page).to_string())
@@ -213,6 +223,16 @@ mod tests {
         let bare = QueueKey::for_command(&none(), &input).expect("a key");
         assert_eq!(bare.page(), None);
         assert_eq!(bare.hold_key(), "session:owner:foreground");
+    }
+
+    #[test]
+    fn a_visible_position_is_held_by_the_page_at_that_position_not_the_selected_one() {
+        let host = Tabs { current: Some("p1"), background: Vec::new() };
+        let at = |tab: &str| QueueKey::for_command(&host, &KeyInput { session: Some("owner"), action: "click", tab, background: false }).expect("a key");
+        assert_eq!(at("v2").page(), Some("p9"));
+        assert_eq!(at("v2").lane(), "session:owner:foreground");
+        assert_eq!(at("v3").page(), None, "a position it does not know is no page's");
+        assert_eq!(at("").page(), Some("p1"));
     }
 
     #[test]

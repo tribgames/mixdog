@@ -20,6 +20,9 @@ const TAKEOVER_INPUT = new Set<string>([
   'gestureTapDown',
   'touchStart',
 ]);
+/** A press holds the page from the agent until its release, however long the person keeps still. */
+const PRESS_INPUT = new Set<string>(['mouseDown', 'touchStart']);
+const RELEASE_INPUT = new Set<string>(['mouseUp', 'touchEnd', 'touchCancel']);
 
 export interface BrowserNativeRect {
   x: number;
@@ -31,8 +34,9 @@ export interface BrowserNativeRect {
 interface BrowserNativeViewHost {
   shell: BrowserWindow;
   currentGuest(sessionId: string): WebContents | null;
-  /** A person pressed, dragged, scrolled or typed on a presented page. */
-  humanInput(guest: WebContents, typing: boolean): Promise<void> | void;
+  /** A person pressed, dragged, scrolled or typed on a presented page. `pointer` true: a press, which holds the page
+   *  until the call with false (its release). */
+  humanInput(guest: WebContents, typing: boolean, pointer?: boolean): Promise<void> | void;
 }
 
 export function createBrowserNativeViews(host: BrowserNativeViewHost) {
@@ -142,16 +146,30 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
         const view = adopted(guest);
         if (view) shell.contentView.removeChildView(view);
       });
+      let pressing = false;
       guest.on('input-event', (_event, input) => {
         if (agentInputInFlight(guest)) return;
         const pressed = input.modifiers?.some((modifier) => modifier.endsWith('buttondown'));
+        // A move with no button down also ends a press whose release happened outside the page.
+        if (pressing && (RELEASE_INPUT.has(input.type) || (input.type === 'mouseMove' && !pressed))) {
+          pressing = false;
+          void Promise.resolve(host.humanInput(guest, false, false)).catch(() => undefined);
+          return;
+        }
         if (TAKEOVER_INPUT.has(input.type) || (input.type === 'mouseMove' && pressed)) {
           const key = (input as { keyCode?: string }).keyCode;
           const chord = input.modifiers?.some((modifier) => modifier === 'control' || modifier === 'meta')
             ? 'control+'
             : '';
+          const press = PRESS_INPUT.has(input.type);
+          if (press) pressing = true;
           void Promise.resolve(
-            host.humanInput(guest, TYPING_INPUT.has(input.type) && browserEditingKey(`${chord}${key ?? ''}`))
+            host.humanInput(
+              guest,
+              TYPING_INPUT.has(input.type) && browserEditingKey(`${chord}${key ?? ''}`),
+              // Input during a press leaves the page held: only the release lets it go.
+              pressing || undefined
+            )
           ).catch(() => undefined);
         }
       });
