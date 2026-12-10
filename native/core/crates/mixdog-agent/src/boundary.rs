@@ -197,8 +197,16 @@ async fn eval_reduces_memo(
     {
         return false;
     }
-    let request =
-        CompactRequest { messages, budget_tokens, trigger, require_reduction, reference_latest_attachments: false, active_turn: true, latest_user_prefix: "" };
+    let request = CompactRequest {
+        messages,
+        budget_tokens,
+        trigger,
+        require_reduction,
+        reference_latest_attachments: false,
+        active_turn: true,
+        latest_user_prefix: "",
+        spent: None,
+    };
     match compactor.reduces_checked(&request).await {
         Ok(true) => {
             *memo = None;
@@ -879,6 +887,7 @@ impl Run {
             boundary_tokens: policy.boundary_tokens,
             target_budget_tokens: budget,
         };
+        let spent = crate::env::SummarySpendLog::default();
         let request = CompactRequest {
             messages: &self.messages,
             budget_tokens: budget,
@@ -887,9 +896,29 @@ impl Run {
             reference_latest_attachments: reactive,
             active_turn: true,
             latest_user_prefix: "",
+            spent: Some(&spent),
         };
-        let outcome = or_cancelled(&self.cancel, compactor.compact(request)).await.ok_or(AgentError::Aborted)?;
-        let output = match outcome {
+        let outcome = or_cancelled(&self.cancel, compactor.compact(request)).await;
+        // Every billed summary request is the turn's, whether the pass succeeded, failed or was dropped on the cancel.
+        let mut spends = spent.take();
+        if spends.is_empty()
+            && let Some(Ok(output)) = &outcome
+            && let Some(usage) = &output.usage
+        {
+            // A summary source that enters no request: its pass's usage is one request on the route it names.
+            spends.push(crate::env::SummarySpend {
+                usage: usage.clone(),
+                input_excludes_cache: output.input_excludes_cache,
+                route: output.summary_route.clone(),
+                fast: false,
+                effort: None,
+                response_model: None,
+                cache_strategy: None,
+                duration_ms: output.summary_ms,
+            });
+        }
+        self.summaries.extend(spends);
+        let output = match outcome.ok_or(AgentError::Aborted)? {
             Ok(output) => output,
             Err(CompactError::Aborted) => return Err(AgentError::Aborted),
             Err(error) => {

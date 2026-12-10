@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_agent::compact::compactor::{Handoff, HandoffSource, PlannedHandoff};
-use mixdog_agent::env::{Clock, CompactError, SeatedRoute};
+use mixdog_agent::env::{Clock, CompactError, SeatedRoute, SummarySpendLog};
 use mixdog_agent::message::AgentMessage;
 use mixdog_ai::service::model_proxy_inline::AttachmentReader;
 use mixdog_core_api::domain::ext::DocumentText;
@@ -604,6 +604,7 @@ pub(crate) mod tests {
                 reference_latest_attachments: false,
                 active_turn: true,
                 latest_user_prefix: "",
+                spent: None,
             })
             .await
             .unwrap();
@@ -731,7 +732,7 @@ impl HandoffSource for FoldHandoff {
         }))
     }
 
-    async fn handoff(&self, messages: &[AgentMessage], budget_tokens: u64) -> Result<Handoff, CompactError> {
+    async fn handoff(&self, messages: &[AgentMessage], budget_tokens: u64, spent: Option<&SummarySpendLog>) -> Result<Handoff, CompactError> {
         let (saved, sender) = fork_on_seated(&self.seated, self.store.compaction_fork(&self.thread));
         // The loop can settle more tool rounds after assembly. Warmth, sizing and the send
         // must all use this fold's entry, not independently look up whatever is latest.
@@ -741,7 +742,7 @@ impl HandoffSource for FoldHandoff {
             resolver: self.planned.resolver.clone(),
             config: self.planned.config.clone(),
         };
-        planned.handoff(messages, budget_tokens).await
+        planned.handoff(messages, budget_tokens, spent).await
     }
 }
 

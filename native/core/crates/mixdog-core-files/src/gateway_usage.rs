@@ -109,8 +109,8 @@ fn kind_of(holder: &Value) -> Value {
     if truthy(get(holder, "providerKind")) { holder["providerKind"].clone() } else { Value::from(provider_kind(get(holder, "provider"))) }
 }
 
-/// `isInclusiveProvider(provider)`.
-fn is_inclusive(provider: Option<&Value>) -> bool {
+/// `isInclusiveProvider(provider)`: an event's input counts its cache reads and writes.
+pub fn is_inclusive(provider: Option<&Value>) -> bool {
     if !truthy(provider) {
         return false;
     }

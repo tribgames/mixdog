@@ -422,6 +422,9 @@ pub struct Settled {
     pub transcript: Vec<mixdog_agent::message::AgentMessage>,
     /// `result.usage`: the ask's aggregate.
     pub usage: mixdog_core_api::domain::provider::Usage,
+    /// `usage` over the ask's chat requests alone: its compaction summaries reach the usage log on their own
+    /// ([`RunPort::summaries_spent`]).
+    pub chat_usage: mixdog_core_api::domain::provider::Usage,
     /// `result.lastTurnUsage`.
     pub last_turn_usage: mixdog_core_api::domain::provider::Usage,
     /// `result.toolCallsTotal`.
@@ -1144,6 +1147,8 @@ pub(crate) enum RunShown {
     CompactUsage(CompactUsageReport),
     /// The ask's end (`applyAskTerminalUsageTotals`, `recordProviderContextBaseline`).
     Settled(Settled),
+    /// The billed compaction summary requests of a run, however it ended: each an event of the usage log.
+    SummariesSpent(Vec<mixdog_agent::env::SummarySpend>),
     /// A hosted web search's spend (`onNativeWebSearchUsage`): the delta `reportNativeWebSearchUsage` hands the turn.
     SearchUsage(Value),
     /// A stage the client shows as its status (`onStageChange(stage, detail)` relayed to `applyStageChange`).
@@ -1500,6 +1505,15 @@ impl RunPort {
     pub async fn settled(&self, settled: Settled) -> Result<(), RunError> {
         self.prepare_meters(&settled.transcript).await;
         self.shown(RunShown::Settled(settled)).await
+    }
+
+    /// The billed compaction summary requests of a run, completed, failed or cancelled: each reaches the usage log under
+    /// the route that served it. None sends nothing.
+    pub async fn summaries_spent(&self, spends: Vec<mixdog_agent::env::SummarySpend>) -> Result<(), RunError> {
+        if spends.is_empty() {
+            return Ok(());
+        }
+        self.shown(RunShown::SummariesSpent(spends)).await
     }
 
     /// A hosted web search's spend (`onNativeWebSearchUsage`): `thread/tokenUsage/updated` with the search's own

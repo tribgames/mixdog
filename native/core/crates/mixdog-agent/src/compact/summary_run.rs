@@ -29,6 +29,9 @@ use super::summary::fit_compaction_prompt_with_budget;
 use super::summary::fit_generated_handoff_message;
 use crate::env::CompactError;
 use crate::env::CompactRoute;
+use crate::env::SummaryRouteUsed;
+use crate::env::SummarySpend;
+use crate::env::SummarySpendLog;
 use crate::message::AgentMessage;
 use crate::one_shot::CallShape;
 use crate::response::is_output_limit;
@@ -112,6 +115,33 @@ pub struct SummaryResponse {
     pub usage: Option<Usage>,
     /// The usage convention of the adapter that sent this request.
     pub input_excludes_cache: bool,
+    /// The model the provider reported serving the request; `None` when it named none.
+    pub model: Option<String>,
+}
+
+/// Enters a billed request in the pass's log as soon as it is answered, under the route and cache policy it was sent
+/// with; a request that reported no usage enters nothing.
+fn log_spend(
+    log: Option<&SummarySpendLog>,
+    response: &SummaryResponse,
+    route: (&'static str, &str, &str, bool),
+    fast: bool,
+    effort: Option<&str>,
+    cache_strategy: Option<serde_json::Value>,
+    started: tokio::time::Instant,
+) {
+    let (Some(log), Some(usage)) = (log, response.usage.as_ref()) else { return };
+    let (step, provider, model, forked) = route;
+    log.push(SummarySpend {
+        usage: usage.clone(),
+        input_excludes_cache: response.input_excludes_cache,
+        route: Some(SummaryRouteUsed { step, provider: provider.to_owned(), model: model.to_owned(), forked, stop: response.stop.as_ref().map(stop_text) }),
+        fast,
+        effort: effort.map(str::to_owned),
+        response_model: response.model.clone(),
+        cache_strategy,
+        duration_ms: Some(elapsed_ms(started)),
+    });
 }
 
 /// Sends one summary request (system prompt + user prompt, no tools) with the
@@ -587,7 +617,8 @@ fn call_budgets(base_input_budget: u64, budget: u64, window_bound: Option<Window
 
 struct IsolatedLog<'a> {
     session: Option<&'a str>,
-    step: &'a str,
+    step: &'static str,
+    spent: Option<&'a SummarySpendLog>,
 }
 
 struct IsolatedError {
@@ -612,7 +643,7 @@ impl IsolatedError {
 /// previous summary as the context it updates.
 pub async fn generate_fresh_handoff_summary(ctx: &FreshContext<'_>, messages: &[AgentMessage], input: &HandoffInput<'_>) -> Result<Generated, SummaryFailure> {
     let mut spent = Vec::new();
-    generate_fresh_handoff_summary_inner(ctx, messages, input, None, false, None, &mut spent, IsolatedLog { session: None, step: "isolated" })
+    generate_fresh_handoff_summary_inner(ctx, messages, input, None, false, None, &mut spent, IsolatedLog { session: None, step: "isolated", spent: None })
         .await
         .map_err(|err| err.failure)
 }
@@ -725,6 +756,15 @@ async fn generate_fresh_handoff_summary_inner(
         None => send.await,
     };
     let response = result.map_err(IsolatedError::from_sender)?;
+    log_spend(
+        log.spent,
+        &response,
+        (log.step, input.provider_name.unwrap_or_default(), input.model, false),
+        input.fast,
+        Some(call.shape.effort.as_str()),
+        Some(crate::one_shot::no_prompt_cache_strategy()),
+        started,
+    );
     if let Some(call_spend) = ForkSpend::of(&response) {
         spent.push(call_spend);
     }
@@ -762,6 +802,8 @@ pub struct ForkRequest {
     /// Tokens of the forked messages plus the tool-schema reserve.
     pub prompt_tokens: u64,
     pub shared_prefix_messages: usize,
+    /// The `cacheStrategy` the saved request, so its fork, is sent with.
+    pub cache_strategy: Option<serde_json::Value>,
 }
 
 #[async_trait]
@@ -799,25 +841,28 @@ impl ForkSpend {
         response.usage.clone().map(|usage| Self { usage, input_excludes_cache: response.input_excludes_cache })
     }
 
-    /// The usage as an adapter of the other convention would report it: an input that leaves the cache out gains its
-    /// cache reads and writes, one that counts them loses them.
     fn restated(self, input_excludes_cache: bool) -> Usage {
-        let mut usage = self.usage;
-        let cache = usage.cache_read_tokens + usage.cache_write_tokens;
-        match (self.input_excludes_cache, input_excludes_cache) {
-            (true, false) => usage.input_tokens += cache,
-            (false, true) => usage.input_tokens = usage.input_tokens.saturating_sub(cache),
-            _ => {}
-        }
-        usage
+        restated_usage(self.usage, self.input_excludes_cache, input_excludes_cache)
     }
+}
+
+/// `usage`, reported in the `from` convention, as an adapter of the `to` convention would report it: an input that leaves
+/// the cache out gains its cache reads and writes, one that counts them loses them.
+pub fn restated_usage(mut usage: Usage, from_excludes_cache: bool, to_excludes_cache: bool) -> Usage {
+    let cache = usage.cache_read_tokens + usage.cache_write_tokens;
+    match (from_excludes_cache, to_excludes_cache) {
+        (true, false) => usage.input_tokens += cache,
+        (false, true) => usage.input_tokens = usage.input_tokens.saturating_sub(cache),
+        _ => {}
+    }
+    usage
 }
 
 /// Summarizes through a fork of the session's cached request. A fork that
 /// cannot run, errors, answers with a tool call or yields no summary text falls back, and one that reached the
 /// route says so: the route has had its request. A terminal refusal does not fall back.
 pub async fn summarize_on_shared_prefix(fork: &dyn ForkSource, route: &SummaryRoute, conversation_input: &[AgentMessage]) -> Result<Forked, SummaryFailure> {
-    summarize_on_shared_prefix_inner(fork, route, conversation_input, None, None).await
+    summarize_on_shared_prefix_inner(fork, route, conversation_input, None, None, None).await
 }
 
 async fn summarize_on_shared_prefix_inner(
@@ -826,6 +871,7 @@ async fn summarize_on_shared_prefix_inner(
     conversation_input: &[AgentMessage],
     active_request: Option<&str>,
     session: Option<&str>,
+    spent: Option<&SummarySpendLog>,
 ) -> Result<Forked, SummaryFailure> {
     let Some(request) = fork.request() else {
         return Ok(Forked::Fallback { reason: "no_settled_request", spent: None, sent: false, message: None });
@@ -870,6 +916,7 @@ async fn summarize_on_shared_prefix_inner(
             return Ok(Forked::Fallback { reason: "error", spent: None, sent: true, message });
         }
     };
+    log_spend(spent, &response, (route.step.name(), &route.provider_name, &route.model, true), route.fast, None, request.cache_strategy.clone(), started);
     if response.tool_call {
         log_summary_rejected(session, route.step.name(), Some(&route.provider_name), &route.model, RequestKind::Fork, RejectionKind::ToolCall, &response);
         log_route_fallback(
@@ -929,6 +976,8 @@ pub struct SummarizeContext<'a> {
     /// `handoffTimeoutMs`: per-call deadline for the fork and the isolated request;
     /// `None` is [`HANDOFF_TIMEOUT_MAX_MS`].
     pub timeout_ms: Option<u64>,
+    /// Where each billed request is entered as it is answered; `None` keeps none.
+    pub spent: Option<&'a SummarySpendLog>,
 }
 
 /// `future` under one per-call summary deadline (`AbortSignal.timeout`): past it this route fails
@@ -955,7 +1004,7 @@ async fn fork_on_route(
     route: &SummaryRoute,
     session: Option<&str>,
 ) -> Result<Result<Generated, Unforked>, (FailureReason, SummaryFailure)> {
-    match before_deadline(deadline(cx), summarize_on_shared_prefix_inner(cx.fork, route, cx.conversation_input, cx.active_request, session)).await {
+    match before_deadline(deadline(cx), summarize_on_shared_prefix_inner(cx.fork, route, cx.conversation_input, cx.active_request, session, cx.spent)).await {
         Err(timeout_failure) => Err((FailureReason::Timeout, timeout_failure)),
         Ok(Err(failure)) => Err((FailureReason::from_sender(&failure), failure)),
         Ok(Ok(Forked::Generated(done))) => Ok(Ok(done)),
@@ -1026,7 +1075,7 @@ async fn isolated_on_route(
         trim_oldest,
         trim_plan,
         route_spend,
-        IsolatedLog { session, step: route.step.name() },
+        IsolatedLog { session, step: route.step.name(), spent: cx.spent },
     )
     .await?;
     Ok(Generated { mode: "isolated", shared_prefix_fallback: Some(unforked_reason), ..generated })
@@ -1345,6 +1394,7 @@ mod tests {
             stop: Some(StopReason::EndTurn),
             usage: Some(Usage { input_tokens, output_tokens, ..Usage::default() }),
             input_excludes_cache: false,
+            model: None,
         })
     }
 
@@ -1377,6 +1427,7 @@ mod tests {
                     stop: Some(StopReason::EndTurn),
                     usage: Some(Usage { input_tokens: 10, output_tokens: 5, ..Usage::default() }),
                     input_excludes_cache: false,
+                    model: None,
                 },
                 "rejected:tool_call",
             ),
@@ -1389,6 +1440,7 @@ mod tests {
                     stop: Some(StopReason::MaxTokens),
                     usage: Some(Usage { input_tokens: 10, output_tokens: 99, ..Usage::default() }),
                     input_excludes_cache: false,
+                    model: None,
                 },
                 "rejected:output_limit",
             ),
@@ -1401,6 +1453,7 @@ mod tests {
                     stop: Some(StopReason::Refusal),
                     usage: Some(Usage { input_tokens: 10, output_tokens: 12, ..Usage::default() }),
                     input_excludes_cache: false,
+                    model: None,
                 },
                 "rejected:unnatural_stop",
             ),
@@ -1413,6 +1466,7 @@ mod tests {
                     stop: Some(StopReason::Other("PROVIDER_SECRET_STOP_TEXT".into())),
                     usage: Some(Usage { input_tokens: 10, output_tokens: 7, ..Usage::default() }),
                     input_excludes_cache: false,
+                    model: None,
                 },
                 "rejected:unnatural_stop",
             ),
@@ -1425,6 +1479,7 @@ mod tests {
                     stop: Some(StopReason::EndTurn),
                     usage: Some(Usage { input_tokens: 10, output_tokens: 0, ..Usage::default() }),
                     input_excludes_cache: false,
+                    model: None,
                 },
                 "rejected:empty_output",
             ),
@@ -1452,6 +1507,7 @@ mod tests {
                 conversation_input: &messages,
                 active_request: None,
                 timeout_ms: None,
+                spent: None,
             };
 
             let (step, _) = summarize_on_plan(&cx, &plan(SummaryMode::Maintainer, false)).await.expect("session recovers");
@@ -1546,6 +1602,7 @@ mod tests {
             conversation_input: &messages,
             active_request: None,
             timeout_ms: None,
+            spent: None,
         };
 
         let (step, got) = summarize_on_plan(&cx, &plan(SummaryMode::Session, false)).await.expect("one call summarizes whole backlog");
@@ -1586,6 +1643,7 @@ mod tests {
             conversation_input: messages,
             active_request: None,
             timeout_ms: None,
+            spent: None,
         }
     }
 
@@ -1669,6 +1727,7 @@ mod tests {
             stop: Some(StopReason::MaxTokens),
             usage: Some(Usage { input_tokens: 400, output_tokens: 99, ..Usage::default() }),
             input_excludes_cache: false,
+            model: None,
         });
         for reply in [truncated, StepReply::Err(SummaryFailure::Overflow("prompt is too long".into()))] {
             let session = Arc::new(QueueSender::new(vec![reply]));

@@ -599,6 +599,7 @@ impl SummarySender for RouteSummarySender {
                     stop: answer.stop_reason.as_deref().map(agent_stop),
                     usage: answer.usage,
                     input_excludes_cache: answer.input_excludes_cache,
+                    model: None,
                 });
             }
             Ok(None) | Err(_) => return Err(SummaryFailure::Failed(format!("compact summary route unavailable: {}/{}", self.provider, call.model))),

@@ -203,10 +203,27 @@ impl GatewayUsage {
     /// `summarizeGatewayUsage(..)` merged with `extra`, then `recordGatewayUsageEvent(..)`: the event is
     /// buffered; the twentieth flushes at once, the first schedules the flush.
     pub fn record(&self, route: &Value, provider_out: &Value, compact: &Value, duration_ms: Option<f64>, extra: Map<String, Value>) {
+        self.record_in(true, route, provider_out, compact, duration_ms, extra);
+    }
+
+    /// [`Self::record`] for a request beside the session's route (a compaction summary on another route): the process's
+    /// route section stays where the session's route left it.
+    pub fn record_beside(&self, route: &Value, provider_out: &Value, compact: &Value, duration_ms: Option<f64>, extra: Map<String, Value>) {
+        self.record_in(false, route, provider_out, compact, duration_ms, extra);
+    }
+
+    fn record_in(&self, moves_section: bool, route: &Value, provider_out: &Value, compact: &Value, duration_ms: Option<f64>, extra: Map<String, Value>) {
         let inner = &self.inner;
         let now = inner.clock.now_ms();
         let mut state = lock(&inner.state);
-        let mut summary = event::summarize(&mut state.section, &*inner.pricing, route, provider_out, compact, duration_ms, now);
+        let mut aside;
+        let section = if moves_section {
+            &mut state.section
+        } else {
+            aside = state.section.clone();
+            &mut aside
+        };
+        let mut summary = event::summarize(section, &*inner.pricing, route, provider_out, compact, duration_ms, now);
         summary.extend(extra);
         let line = mixdog_js::json_stringify(&event::event_of(&Value::Object(summary), now));
         state.pending.push((line, inner.marks.accept()));

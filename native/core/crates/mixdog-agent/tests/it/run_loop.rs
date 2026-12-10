@@ -525,6 +525,8 @@ struct Compactor100 {
     summary_ms: Option<f64>,
     /// The usage the pass's summary sender reported, and whether that sender's input leaves the cache out.
     summary_usage: Option<(mixdog_core_api::domain::provider::Usage, bool)>,
+    /// The route that wrote the pass's summary.
+    summary_route: Option<mixdog_agent::env::SummaryRouteUsed>,
     /// The session's provider reading of every request.
     session_reading: Option<u64>,
     /// The session's header carries `contextPressureUnanchoredAfterRestart`, whatever the run sends.
@@ -585,7 +587,7 @@ impl Compactor for Compactor100 {
             skipped: self.skip,
             pipeline_ms: 0.0,
             summary_ms: self.summary_ms,
-            summary_route: None,
+            summary_route: self.summary_route.clone(),
         })
     }
 }
@@ -2863,6 +2865,31 @@ async fn a_summary_sent_by_another_adapter_reports_its_usage_by_that_adapters_co
             .collect();
         assert_eq!(reported, [excludes]);
     }
+}
+
+/// A summary may run on another route under another cache policy: the run keeps its spend, with that route, apart from
+/// the chat requests, and the aggregate still holds both.
+#[tokio::test]
+async fn a_summarys_spend_is_kept_apart_from_the_chat_usage_with_the_route_that_wrote_it() {
+    use mixdog_core_api::domain::provider::Usage;
+    let chat = Usage { input_tokens: 7, output_tokens: 3, cache_read_tokens: 900, ..Default::default() };
+    let mut h = Harness::new(vec![turn(vec![Step::Event(StreamEvent::Usage(chat.clone())), text("ok"), done(StopReason::EndTurn)])]);
+    let summary = Usage { input_tokens: 5_000, output_tokens: 400, ..Default::default() };
+    let route =
+        mixdog_agent::env::SummaryRouteUsed { step: "maintenance", provider: "anthropic-oauth".into(), model: "small".into(), forked: false, stop: None };
+    h.compactor = Some(Arc::new(Compactor100 {
+        summary_ms: Some(5.0),
+        summary_usage: Some((summary.clone(), true)),
+        summary_route: Some(route.clone()),
+        ..Default::default()
+    }));
+    let mut cfg = config();
+    cfg.compact = Some(compact_settings());
+    let output = finish(h.run(cfg, vec![], eleven_messages())).await;
+    assert_eq!(output.summaries.iter().map(|s| (s.usage.clone(), s.route.clone(), s.input_excludes_cache)).collect::<Vec<_>>(), [(summary, Some(route), true)]);
+    let tokens = |u: &Usage| (u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens);
+    assert_eq!(tokens(&output.chat_usage), (7, 3, 900, 0));
+    assert_eq!(tokens(&output.usage), (7 + 5_000, 3 + 400, 900, 0));
 }
 
 #[tokio::test]

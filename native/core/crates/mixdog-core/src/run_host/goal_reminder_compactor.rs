@@ -65,6 +65,7 @@ fn with_prefix<'a>(request: &CompactRequest<'a>, prefix: &'a str) -> CompactRequ
         reference_latest_attachments: request.reference_latest_attachments,
         active_turn: request.active_turn,
         latest_user_prefix: prefix,
+        spent: request.spent,
     }
 }
 

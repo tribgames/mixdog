@@ -427,6 +427,8 @@ pub struct RunFailure {
     pub provider: String,
     /// Fallbacks skipped before the failure surfaced.
     pub skipped_fallbacks: Vec<mixdog_protocol::SkippedFallback>,
+    /// Each billed compaction summary request of the turn before it failed.
+    pub summaries: Vec<crate::env::SummarySpend>,
 }
 
 /// The ask result: the terminal response plus the loop's aggregate usage.
@@ -438,6 +440,10 @@ pub struct RunOutput {
     pub input_excludes_cache: bool,
     /// Aggregate over every provider request of the ask.
     pub usage: Usage,
+    /// `usage` without the compaction summaries: the ask's chat requests alone.
+    pub chat_usage: Usage,
+    /// Each billed compaction summary request, in the order they were answered.
+    pub summaries: Vec<crate::env::SummarySpend>,
     pub last_turn_usage: Usage,
     pub first_turn_usage: Usage,
     pub iterations: u32,
@@ -474,6 +480,9 @@ pub struct Run {
     pub(crate) turn_limit_noticed: bool,
     pub(crate) turn_limit_ended: bool,
     pub(crate) last_usage: Option<Usage>,
+    /// `last_usage` over the chat requests alone.
+    pub(crate) chat_usage: Option<Usage>,
+    pub(crate) summaries: Vec<crate::env::SummarySpend>,
     pub(crate) first_turn_usage: Option<Usage>,
     pub(crate) response: Option<ModelResponse>,
     pub(crate) last_streamed_chars: usize,
@@ -686,6 +695,8 @@ impl Run {
             turn_limit_noticed: false,
             turn_limit_ended: false,
             last_usage: None,
+            chat_usage: None,
+            summaries: Vec::new(),
             first_turn_usage: None,
             response: None,
             last_streamed_chars: 0,
@@ -870,6 +881,7 @@ impl Run {
                 transcript: self.messages,
                 carry: self.carry,
                 skipped_fallbacks: self.skipped_fallbacks,
+                summaries: self.summaries,
             }),
         }
     }
@@ -1011,6 +1023,7 @@ impl Run {
         }
         let had_usage = self.last_usage.is_some();
         self.last_usage = Some(add_usage(self.last_usage.take(), &response.usage));
+        self.chat_usage = Some(add_usage(self.chat_usage.take(), &response.usage));
         if !had_usage {
             self.first_turn_usage = self.last_usage.clone();
         }
@@ -1070,6 +1083,7 @@ impl Run {
         let response = self.response.unwrap_or_default();
         let last_turn_usage = response.usage.clone();
         let usage = self.last_usage.unwrap_or_else(|| last_turn_usage.clone());
+        let chat_usage = self.chat_usage.unwrap_or_else(|| last_turn_usage.clone());
         let first_turn_usage = self.first_turn_usage.clone().unwrap_or_else(|| last_turn_usage.clone());
         let usage_segments =
             self.env.route.as_ref().map(|route| route.usage_segments(&usage, (&self.provider.id().to_string(), &self.model))).unwrap_or_default();
@@ -1091,6 +1105,8 @@ impl Run {
             reaction_completed,
             termination,
             usage,
+            chat_usage,
+            summaries: self.summaries,
             last_turn_usage,
             first_turn_usage,
             iterations: self.iterations,

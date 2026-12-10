@@ -167,13 +167,18 @@ pub struct OneShotCall {
     pub shape: CallShape,
 }
 
-/// `model_parameters` with every cache layer unmarked (`NO_PROMPT_CACHE`); other parameters stay.
+/// The `cacheStrategy` of a request sent with [`PromptCache::Off`] (`NO_PROMPT_CACHE`): every cache layer unmarked.
+pub fn no_prompt_cache_strategy() -> serde_json::Value {
+    serde_json::json!({ "tools": "none", "system": "none", "tier3": "none", "messages": "none" })
+}
+
+/// `model_parameters` with every cache layer unmarked; other parameters stay.
 fn without_prompt_cache(parameters: Option<serde_json::Value>) -> Option<serde_json::Value> {
     let mut parameters = match parameters {
         Some(serde_json::Value::Object(map)) => map,
         _ => serde_json::Map::new(),
     };
-    parameters.insert("cacheStrategy".to_owned(), serde_json::json!({ "tools": "none", "system": "none", "tier3": "none", "messages": "none" }));
+    parameters.insert("cacheStrategy".to_owned(), no_prompt_cache_strategy());
     Some(serde_json::Value::Object(parameters))
 }
 
@@ -187,6 +192,8 @@ pub struct OneShotOutput {
     /// The stream broke after text and the answer is what arrived: not a finished answer.
     pub cut: bool,
     pub usage: Usage,
+    /// The model the provider reported serving the call; empty when it named none.
+    pub model: String,
 }
 
 /// A route's provider plus the host plumbing a call needs. Cheap to clone.
@@ -280,6 +287,7 @@ impl OneShot {
                         stop: response.stop,
                         cut: response.stream_cut || response.truncated,
                         usage: response.usage,
+                        model: response.model,
                     });
                 }
                 SendResult::RetryRound => continue,
@@ -366,6 +374,7 @@ impl SummarySender for OneShot {
             stop: out.stop,
             usage: reported.then_some(out.usage),
             input_excludes_cache: mixdog_ai::registry::accounted::adapter_input_excludes_cache(&*self.provider),
+            model: (!out.model.is_empty()).then_some(out.model),
         })
     }
 }

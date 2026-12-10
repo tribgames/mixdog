@@ -124,6 +124,7 @@ async fn observe(pass: Pass) -> Observed {
                 reference_latest_attachments: false,
                 active_turn: true,
                 latest_user_prefix: "",
+                spent: None,
             };
             compactor.reduces(&request()).await;
             // A header write made now is stored after the preview's reads: the preview changed nothing.

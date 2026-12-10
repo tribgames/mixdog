@@ -672,12 +672,36 @@ impl Compactor for CompactsTurnTwo {
 
     async fn compact(&self, request: CompactRequest<'_>) -> Result<CompactOutput, CompactError> {
         self.0.store(true, Ordering::SeqCst);
+        if let Some(spent) = request.spent {
+            spent.push(isolated_summary_spend());
+        }
         CompactsOnce::default().compact(request).await
     }
 }
 
+/// The billed isolated summary request [`CompactsTurnTwo`] makes on the Maintainer's lighter route.
+fn isolated_summary_spend() -> mixdog_agent::env::SummarySpend {
+    mixdog_agent::env::SummarySpend {
+        usage: mixdog_core_api::domain::provider::Usage { input_tokens: 5_000, output_tokens: 400, ..Default::default() },
+        input_excludes_cache: false,
+        route: Some(mixdog_agent::env::SummaryRouteUsed {
+            step: "maintenance",
+            provider: "summary-route".into(),
+            model: "small".into(),
+            forked: false,
+            stop: None,
+        }),
+        fast: false,
+        effort: Some("low".into()),
+        response_model: Some("small-0401".into()),
+        cache_strategy: Some(json!({ "messages": "none" })),
+        duration_ms: Some(5.0),
+    }
+}
+
 /// A turn stopped after its automatic compaction closes on the compacted context: the next turn is sent the summary and
-/// none of the history the compaction dropped.
+/// none of the history the compaction dropped. The summary request it paid for is in the usage log although the stopped
+/// turn settles no ask.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_stopped_after_its_compaction_leaves_the_compacted_context() {
     use mixdog_store::schema::record::RunPhase;
@@ -714,6 +738,7 @@ async fn a_turn_stopped_after_its_compaction_leaves_the_compacted_context() {
     let workspace = tempfile::tempdir().unwrap();
     let rig = Rig::new();
     let mut deps = rig.deps_parts(rig.store.clone());
+    let gateway = deps.gateway_usage.clone();
     let parts = Compacting {
         inner: Parts {
             provider: provider.clone(),
@@ -766,6 +791,16 @@ async fn a_turn_stopped_after_its_compaction_leaves_the_compacted_context() {
     let after = format!("{:?}", requests[2].messages);
     assert!(after.contains("[summary]"), "the stop kept the compaction's summary: {after}");
     assert!(!after.contains("turn-one") && !after.contains("first answer"), "the stop brought back what the compaction dropped: {after}");
+
+    gateway.flush_final().await;
+    let written = crate::run_host::fixture_fs::read_to_string(gateway.store_path()).unwrap_or_default();
+    let events: Vec<Value> = written.lines().filter(|line| !line.trim().is_empty()).map(|line| serde_json::from_str(line).expect("an event")).collect();
+    let summaries: Vec<_> = events
+        .iter()
+        .filter(|event| event["requestKind"] != "chat")
+        .map(|event| (event["requestKind"].clone(), event["model"].clone(), event["inputTokens"].clone(), event["outputTokens"].clone()))
+        .collect();
+    assert_eq!(summaries, [(json!("summary-isolated"), json!("small"), json!(5_000), json!(400))], "{events:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

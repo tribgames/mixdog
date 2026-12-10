@@ -1396,6 +1396,12 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     // The run is over: what it leaves is saved whenever its token fires, before or after now (Node saves after the abort,
     // `finalizeCancelledTurn`, and settles a finished ask whatever a later stop does).
     let end_port = port.closing();
+    // The run's billed summary requests reach the usage log however it ended: a cancelled or failed turn settles nothing.
+    let spends = match &result {
+        Ok(output) => output.summaries.clone(),
+        Err(failure) => failure.summaries.clone(),
+    };
+    let _ = end_port.summaries_spent(spends).await;
     let saved = {
         let carry = match &result {
             Ok(output) => &output.carry,
@@ -1463,6 +1469,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
             let settled = mixdog_core_session::session::run::Settled {
                 transcript,
                 usage: output.usage.clone(),
+                chat_usage: output.chat_usage.clone(),
                 last_turn_usage: output.last_turn_usage.clone(),
                 tool_calls_total: output.tool_calls_total,
                 send_tools: lock(&closing.last_send_tools).clone(),

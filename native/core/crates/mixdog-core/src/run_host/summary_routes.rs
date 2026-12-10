@@ -202,6 +202,7 @@ impl ForkSource for SessionFork {
             model: r.model.clone(),
             prompt_tokens: r.prompt_tokens,
             shared_prefix_messages: r.shared_prefix_messages,
+            cache_strategy: r.cache_strategy.clone(),
         })
     }
 

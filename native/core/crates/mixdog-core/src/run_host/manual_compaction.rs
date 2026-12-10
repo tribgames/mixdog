@@ -504,6 +504,7 @@ impl HostManualCompaction {
             reference_latest_attachments: false,
             active_turn: false,
             latest_user_prefix: "",
+            spent: None,
         };
         if require && !compactor.reduces(&request(true)).await {
             return Ok(Some(plan.no_token_reduction()));
@@ -647,6 +648,7 @@ impl ManualCompaction for HostManualCompaction {
             reference_latest_attachments: false,
             active_turn: false,
             latest_user_prefix: "",
+            spent: None,
         };
         let output = compactor.compact(request).await.map_err(|error| match error {
             CompactError::Overflow(message) | CompactError::Failed(message) | CompactError::RouteFailed(message, _) => failed(DOMAIN, message),

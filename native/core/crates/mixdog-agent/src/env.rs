@@ -673,6 +673,8 @@ pub struct CompactRequest<'a> {
     /// Node `goalReminderText` (`latestUserPrefix`): the session's Goal and open todo snapshot the
     /// kept latest request carries; empty for none.
     pub latest_user_prefix: &'a str,
+    /// Where each billed summary request of the pass is entered as it is answered; `None` keeps none.
+    pub spent: Option<&'a SummarySpendLog>,
 }
 
 pub struct CompactOutput {
@@ -711,6 +713,43 @@ pub struct SummaryRouteUsed {
     pub forked: bool,
     /// Why the summary call stopped (`end_turn`, ...); `None` when the provider did not say.
     pub stop: Option<String>,
+}
+
+/// What one billed summary request spent, kept apart from the turn's chat requests: it may run on another route, under
+/// another cache policy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SummarySpend {
+    pub usage: Usage,
+    /// The convention of the adapter that sent the request.
+    pub input_excludes_cache: bool,
+    /// The route it was sent on (`forked`: a fork of the session's cached request); `None` when the summary's source
+    /// did not say.
+    pub route: Option<SummaryRouteUsed>,
+    /// The route's `fast` qualifier the request was sent with.
+    pub fast: bool,
+    /// The effort the request named; `None` when it took its session's (a fork, or a source that did not say).
+    pub effort: Option<String>,
+    /// The model the provider reported serving it; `None` when it named none.
+    pub response_model: Option<String>,
+    /// The `cacheStrategy` the request was sent with; `None` when unknown.
+    pub cache_strategy: Option<JsonValue>,
+    /// Whole milliseconds the request took.
+    pub duration_ms: Option<f64>,
+}
+
+/// The billed summary requests of a compaction pass, entered as each is answered: a pass that fails, or is dropped on
+/// a cancel, keeps what it already spent.
+#[derive(Debug, Default)]
+pub struct SummarySpendLog(std::sync::Mutex<Vec<SummarySpend>>);
+
+impl SummarySpendLog {
+    pub fn push(&self, spend: SummarySpend) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(spend);
+    }
+
+    pub fn take(&self) -> Vec<SummarySpend> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
 }
 
 impl CompactOutput {

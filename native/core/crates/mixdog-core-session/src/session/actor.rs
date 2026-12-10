@@ -5845,6 +5845,7 @@ impl SessionActor {
                 }
             }
             RunShown::Settled(settled) => self.shown_settled(settled),
+            RunShown::SummariesSpent(spends) => self.deps.gateway_usage.record_summaries(&self.projected.header, &spends),
             RunShown::SearchUsage(usage) => {
                 let note =
                     Note::new("thread/tokenUsage/updated", &mixdog_app_protocol::v2::thread::TokenUsageUpdatedParams { thread_id: self.id.clone(), usage });
@@ -6007,7 +6008,7 @@ impl SessionActor {
         let (estimated_tokens, turn_effort) = super::usage_books::gateway_facts(&self.projected.header, &settled, books.as_ref());
         self.deps.gateway_usage.record_ask(&super::gateway_usage::Ask {
             header: &self.projected.header,
-            usage: &settled.usage,
+            usage: &settled.chat_usage,
             response_model: &settled.response_model,
             tool_calls_total: settled.tool_calls_total,
             message_count: settled.transcript.len(),

@@ -426,6 +426,7 @@ impl RequestFork {
                     stop: response.stop.clone(),
                     usage: reported.then_some(response.usage),
                     input_excludes_cache: mixdog_ai::registry::accounted::adapter_input_excludes_cache(&*self.provider),
+                    model: (!response.model.is_empty()).then_some(response.model),
                 })
             }
             Ok(None) => Err(SummaryFailure::Aborted),

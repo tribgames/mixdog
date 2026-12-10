@@ -79,7 +79,7 @@ mod tests {
             if self.0 == "boom" {
                 return Err(SummaryFailure::Failed("x".into()));
             }
-            Ok(SummaryResponse { text: self.0.to_owned(), tool_call: false, stop: None, usage: None, input_excludes_cache: false })
+            Ok(SummaryResponse { text: self.0.to_owned(), tool_call: false, stop: None, usage: None, input_excludes_cache: false, model: None })
         }
     }
 

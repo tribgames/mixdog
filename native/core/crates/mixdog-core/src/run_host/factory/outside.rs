@@ -2312,6 +2312,7 @@ async fn finish_outside_turn(completion: OutsideCompletion, outcome: RunOutcome)
             let settled = mixdog_core_session::session::run::Settled {
                 transcript,
                 usage: usage.clone(),
+                chat_usage: usage.clone(),
                 last_turn_usage: usage,
                 tool_calls_total: result.tool_calls_total,
                 send_tools: Arc::from(Vec::new()),
