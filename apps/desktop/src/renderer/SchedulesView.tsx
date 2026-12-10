@@ -452,6 +452,7 @@ function ScheduleEditor({
                   disabled={busy}
                   autoComplete="off"
                   spellCheck={false}
+                  placeholder="*/15 9-18 * * 1-5"
                   aria-label={t('Cron expression')}
                   aria-invalid={cronError ? true : undefined}
                   aria-describedby={cronError ? cronErrorId : undefined}
