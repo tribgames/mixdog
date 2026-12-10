@@ -15,6 +15,8 @@ use mixdog_core_api::domain::tool::ToolOutcome;
 use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_core_api::domain::tool::ToolSpec;
 use mixdog_protocol::JsonValue;
+use mixdog_protocol::ThreadId;
+use mixdog_protocol::TurnId;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -221,6 +223,36 @@ fn owner_meta(value: &Value) -> Option<Value> {
     Some(serde_json::json!({ "code": "visualize_owner", "missing": [], "ownerSessionId": owner }))
 }
 
+/// An `open` (not `verify`) the desktop confirmed in the panel of the conversation another session works for: what that
+/// conversation's card of it is built from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnerOpen {
+    /// The session that called the tool, the turn it called in and the call.
+    pub thread: ThreadId,
+    pub turn: TurnId,
+    pub call_id: String,
+    /// The conversation whose panel holds the tab, as the desktop answered.
+    pub owner: String,
+    /// The call's arguments, and the reply and meta its own transcript stores.
+    pub args: Value,
+    pub text: String,
+    pub meta: Value,
+    /// The tabs the desktop answered it shows (`id`, `kind`, `label`, the resolved `target`).
+    pub tabs: Value,
+}
+
+/// Where a confirmed [`OwnerOpen`] is recorded for the conversation that holds its tab: answered once the record is
+/// stored (or was already), else with why that conversation keeps no card of the open.
+#[async_trait]
+pub trait OwnerOpens: Send + Sync {
+    async fn opened(&self, open: OwnerOpen) -> Result<(), String>;
+}
+
+/// What the opener's result adds when the conversation holding the tab could not keep a card of it.
+fn uncarded_note(reason: &str) -> String {
+    format!("\nThe conversation this tab is in has no card of it ({reason}): tell it what you showed, or open it there again.")
+}
+
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured tool error by value, matching browser_media")]
 fn inline_image_part(value: &Value) -> Result<Option<ToolPart>, ToolError> {
     let Some(image) = value.get("image").and_then(Value::as_object) else { return Ok(None) };
@@ -247,12 +279,19 @@ pub struct VisualizeTool {
     host: Arc<dyn HostCommands>,
     waits: PendingWaits,
     data_dir: Option<PathBuf>,
+    owner_opens: Option<Arc<dyn OwnerOpens>>,
 }
 
 impl VisualizeTool {
     /// `waits` is the registry the `ui/newTab/created` notification settles.
     pub fn new(host: Arc<dyn HostCommands>, waits: PendingWaits) -> Self {
-        Self { spec: spec_from_def(include_str!("defs/visualize.json"), false, &[]), host, waits, data_dir: None }
+        Self { spec: spec_from_def(include_str!("defs/visualize.json"), false, &[]), host, waits, data_dir: None, owner_opens: None }
+    }
+
+    /// Hands each confirmed open drawn in another conversation's panel to `opens`.
+    pub fn with_owner_opens(mut self, opens: Arc<dyn OwnerOpens>) -> Self {
+        self.owner_opens = Some(opens);
+        self
     }
 
     /// Configures the runtime data directory so `capture` and `act` permit paths inside the session scratch folder.
@@ -289,6 +328,8 @@ impl Tool for VisualizeTool {
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
         let (action, mut input) = validate(&args).map_err(|m| invalid("input", m))?;
+        // A web URL lives in the browser panel, which keeps no card of it.
+        let carded = action == "open" && input.get("verify").and_then(Value::as_bool) != Some(true) && !opens_web_url(&input);
         // The wait starts before the open is published, and the request id names the tab the
         // pane creates, so no other tab (an older page, the user's "+") answers for it.
         let mut watch = None;
@@ -328,11 +369,31 @@ impl Tool for VisualizeTool {
                 object.insert("text".to_owned(), Value::String(opened));
             }
         }
-        let mut output = text_output(format_success(&value));
-        if let Some(image) = inline_image_part(&value)? {
-            output.parts.push(image);
+        let mut text = format_success(&value);
+        let image = inline_image_part(&value)?;
+        let meta = owner_meta(&value);
+        if carded
+            && let (Some(opens), Some(meta)) = (&self.owner_opens, &meta)
+            && let Some(owner) = meta.get("ownerSessionId").and_then(Value::as_str)
+            && let Some(tabs) = value.get("tabs").filter(|tabs| tabs.as_array().is_some_and(|tabs| !tabs.is_empty()))
+        {
+            let open = OwnerOpen {
+                thread: ctx.thread_id.clone(),
+                turn: ctx.turn_id.clone(),
+                call_id: ctx.call_id.as_str().to_owned(),
+                owner: owner.to_owned(),
+                args,
+                text: text.clone(),
+                meta: meta.clone(),
+                tabs: tabs.clone(),
+            };
+            if let Err(reason) = opens.opened(open).await {
+                text.push_str(&uncarded_note(&reason));
+            }
         }
-        output.meta = owner_meta(&value);
+        let mut output = text_output(text);
+        output.parts.extend(image);
+        output.meta = meta;
         Ok(output)
     }
 }
@@ -459,6 +520,105 @@ mod tests {
         assert_eq!(call(json!({"text": "shown", "ownerSessionId": ""})).await.0, None);
         assert_eq!(call(json!({"text": "shown", "ownerSessionId": "../evil"})).await.0, None);
         assert_eq!(call(json!({"text": "shown", "ownerSessionId": "a".repeat(129)})).await.0, None);
+    }
+
+    /// A host that gives every command the same answer.
+    struct Answering(Result<Value, HostCommandError>);
+
+    #[async_trait]
+    impl HostCommands for Answering {
+        async fn browser(&self, _: &ThreadId, _: &str, _: JsonValue, _: &mixdog_rt::CancellationToken) -> Result<JsonValue, HostCommandError> {
+            unreachable!()
+        }
+
+        async fn visualize(&self, _: &ThreadId, _: &str, _: &str, _: JsonValue, _: &mixdog_rt::CancellationToken) -> Result<JsonValue, HostCommandError> {
+            self.0.clone()
+        }
+    }
+
+    #[derive(Default)]
+    struct Recorded(std::sync::Mutex<Vec<OwnerOpen>>);
+
+    #[async_trait]
+    impl OwnerOpens for Recorded {
+        async fn opened(&self, open: OwnerOpen) -> Result<(), String> {
+            self.0.lock().unwrap().push(open);
+            Ok(())
+        }
+    }
+
+    /// A conversation that could not store its card of an open.
+    struct Unstored;
+
+    #[async_trait]
+    impl OwnerOpens for Unstored {
+        async fn opened(&self, _: OwnerOpen) -> Result<(), String> {
+            Err("its store refused the write".to_owned())
+        }
+    }
+
+    /// An open shown in another conversation's panel whose card that conversation could not store still succeeds, and its
+    /// result says the tab has no card there; one whose card is stored says nothing of it.
+    #[tokio::test]
+    async fn an_open_whose_owner_could_not_store_its_card_says_so_in_its_result() {
+        let tabs = json!([{"id": "v2", "kind": "html", "label": "A", "target": "/w/site/a.html"}]);
+        let answer = json!({"text": "Showing a.html as tab v2 (version 1).", "tabs": tabs, "ownerSessionId": "sess_lead1x"});
+        let open = json!({"action": "open", "input": {"targets": ["site/a.html"], "label": "A"}});
+        let text = |opens: Arc<dyn OwnerOpens>| {
+            let (answer, open) = (answer.clone(), open.clone());
+            async move {
+                let tool = VisualizeTool::new(Arc::new(Answering(Ok(answer))), crate::desktop::pending::tests::waits(40)).with_owner_opens(opens);
+                let out = tool.call(&crate::orch::tests::ctx(), open).await.expect("the open itself succeeded");
+                out.parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        ToolPart::Text(text) => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect::<String>()
+            }
+        };
+        let stored = text(Arc::new(Recorded::default())).await;
+        assert_eq!(stored, "Showing a.html as tab v2 (version 1).\nv2 html A → /w/site/a.html");
+        let unstored = text(Arc::new(Unstored)).await;
+        assert_eq!(unstored, format!("{stored}{}", uncarded_note("its store refused the write")));
+    }
+
+    /// The conversation that holds a tab another session opened is told of the open the desktop confirmed: not of a `verify`
+    /// open, a failed one, a session's own one, or a web page (the browser panel's).
+    #[tokio::test]
+    async fn a_confirmed_open_in_another_conversations_panel_is_told_to_that_conversation_only() {
+        let opened = |answer: Result<Value, HostCommandError>, args: Value| async move {
+            let opens = Arc::new(Recorded::default());
+            let tool = VisualizeTool::new(Arc::new(Answering(answer)), crate::desktop::pending::tests::waits(40)).with_owner_opens(opens.clone());
+            let _ = tool.call(&crate::orch::tests::ctx(), args).await;
+            opens.0.lock().unwrap().clone()
+        };
+        let tabs = json!([{"id": "v2", "kind": "html", "label": "A", "target": "/w/site/a.html"}]);
+        let shown = || Ok(json!({"text": "Showing a.html as tab v2 (version 1).", "tabs": tabs, "ownerSessionId": "sess_lead1x"}));
+        let open = json!({"action": "open", "input": {"targets": ["site/a.html"], "label": "A"}});
+        assert_eq!(
+            opened(shown(), open.clone()).await,
+            [OwnerOpen {
+                thread: ThreadId::from("sess_lead1"),
+                turn: TurnId::from("r"),
+                call_id: "c".to_owned(),
+                owner: "sess_lead1x".to_owned(),
+                args: open.clone(),
+                text: "Showing a.html as tab v2 (version 1).\nv2 html A → /w/site/a.html".to_owned(),
+                meta: json!({"code": "visualize_owner", "missing": [], "ownerSessionId": "sess_lead1x"}),
+                tabs: tabs.clone(),
+            }]
+        );
+        let verify = json!({"action": "open", "input": {"targets": ["site/a.html"], "verify": true}});
+        assert_eq!(opened(shown(), verify).await, []);
+        let failed = Err(HostCommandError::Rpc { code: -32000, message: "site/a.html does not exist".into(), timing: None });
+        assert_eq!(opened(failed, open.clone()).await, []);
+        assert_eq!(opened(Ok(json!({"text": "Showing a.html as tab v2 (version 1).", "tabs": tabs})), open.clone()).await, []);
+        let untabbed = Ok(json!({"text": "Checked a.html.", "ownerSessionId": "sess_lead1x"}));
+        assert_eq!(opened(untabbed, open).await, []);
+        let page = json!({"action": "open", "input": {"targets": ["https://example.com"]}});
+        assert_eq!(opened(shown(), page).await, []);
     }
 
     #[async_trait]

@@ -210,6 +210,7 @@ impl SessionActor {
             return;
         };
         let previous = index.checked_sub(1).map(|i| window[i].item.id().clone());
+        let taken = self.turns_from(ordinal);
         let record = Record::Rewind(RewindRecord { to_ordinal: ordinal, reason: RewindReason::Rewind, op: None });
         self.transcript_rewritten = true;
         self.deps.side.forget(&self.id, crate::session::turn_ops::SideEnd::Transcript);
@@ -218,6 +219,7 @@ impl SessionActor {
         if let Some(reset) = self.provider_state_change(None) {
             self.accept_record(reset, Class::Normal, Display::None, Vec::new(), Vec::new());
         }
+        self.reshow_owner_opens(ordinal, &|turn| turn.is_some_and(|turn| taken.contains(turn)));
     }
 
     pub(super) fn stop_queued(&mut self, qid: &str, canceller: &str) -> Option<(Option<String>, StopWait)> {

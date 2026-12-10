@@ -3466,6 +3466,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         ids: Arc::new(|| format!("secret_{}", mixdog_ai::registry::accounting::random_uuid())),
         host: pool_host,
         pending: pending_waits.clone(),
+        owner_opens: Arc::new(crate::late_session::LateOwnerOpens(late.clone())),
         terminals: Arc::new(mixdog_tools::desktop::terminal::TabsTerminalPort::new(
             terminal.tabs().clone(),
             Arc::new(mixdog_tools::desktop::reveal::NotifyingTerminalHost::new(

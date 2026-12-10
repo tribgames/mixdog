@@ -525,7 +525,7 @@ impl MemStore {
             Slot::Inline(header) => header.clone(),
             _ => Header::new(),
         };
-        // The header fold: each change removes its `unset` keys, then merges its `set`.
+        // The header fold: each change removes its `unset` keys, merges its `set`, then applies its `patch`.
         for (_, record) in &records {
             // A Stop's disposition folds into the header too (`work_stops::apply`).
             if let Record::WorkStop(stop) = record {
@@ -544,6 +544,7 @@ impl MemStore {
             for (key, value) in &change.set {
                 header.insert(key.clone(), value.clone());
             }
+            mixdog_store::header_patch::apply_patches(&mut header, &change.patch);
         }
         Ok(header)
     }

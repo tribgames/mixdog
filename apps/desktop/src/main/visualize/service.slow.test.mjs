@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 
 import { filePreviewServable, registerFilePreview, resolveFilePreview } from '../file-preview.ts';
@@ -261,6 +261,12 @@ test("a sub-agent's or room member's open lands in its owner conversation's pane
       'no tab under the unlisted child session'
     );
     assert.equal(opened.ownerSessionId, 'sess_lead', 'the owner rides as a field for the chat cards');
+    // The owner's card of the tab reopens the file from any folder: the answer names it as resolved, beside the
+    // target as asked.
+    assert.equal(opened.tabs[0].target, 'site/index.html');
+    assert.equal(opened.tabs[0].paths.length, 1);
+    assert.ok(isAbsolute(opened.tabs[0].paths[0]), opened.tabs[0].paths[0]);
+    assert.equal(realpathSync(opened.tabs[0].paths[0]), realpathSync(join(cwd, 'site/index.html')));
     // Its later actions find the tab under the owner too.
     const closed = await service.execute({ sessionId: 'sess_child', cwd, action: 'close', input: { tab: 'v1' } });
     assert.match(closed.text, /^Closed visualize tab v1\./);

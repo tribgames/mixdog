@@ -231,6 +231,13 @@ impl SessionDirectory {
             }
             Err(Carry { error, appended: true }) => return Err(error),
         };
+        // The conversation is copied by here, into a thread that may have been there before: a card that cannot be recorded
+        // leaves the copy without it, and the copy stands.
+        if super::owner_opens::entries(&snapshot.header).next().is_some()
+            && let Ok(carried) = self.rows_of(heir.as_str()).await
+        {
+            let _ = self.carry_owner_opens(&snapshot.header, heir, &carried).await;
+        }
         let held = handle.cell.header.load();
         Ok(Reply::Value(json!({
             "thread": handle.cell.view.load_full().summary.clone(),

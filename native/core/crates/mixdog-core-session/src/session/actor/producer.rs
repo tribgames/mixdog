@@ -342,6 +342,7 @@ impl SessionActor {
                 // A hidden prompt with no shown row after it takes no row from the screen: Node's store never held one, so its
                 // rows are not replaced (no `structureRevision`).
                 let note = cut.map(|cut| self.history_reset(HistoryResetReason::Rewind, self.before_rewind(cut)));
+                let taken = self.turns_from(ordinal);
                 let record = Record::Rewind(RewindRecord { to_ordinal: ordinal, reason: RewindReason::Rewind, op: None });
                 self.transcript_rewritten = true;
                 self.deps.side.forget(&self.id, crate::session::turn_ops::SideEnd::Transcript);
@@ -366,6 +367,7 @@ impl SessionActor {
                         self.accept_record(reset, Class::Normal, Display::None, Vec::new(), effects);
                     }
                 }
+                self.reshow_owner_opens(ordinal, &|turn| turn.is_some_and(|turn| taken.contains(turn)));
             }
             ProducerMsg::TakeSteers { turn, request, reply } => {
                 self.take_steers(turn, request, reply, std::collections::HashMap::new());

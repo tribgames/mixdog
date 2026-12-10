@@ -764,6 +764,12 @@ export function* mergeToolRowsSteps(
     if (!item) continue;
     if (++seen % ROWS_PER_STEP === 0) yield;
     if (item.kind === 'tool' && isTranscriptHiddenToolRow(item)) continue;
+    // Another session's open this conversation keeps belongs to the launch it names: it joins no run of the calls around it,
+    // and ends none.
+    if (item.kind === 'tool' && item.openedBy !== undefined) {
+      merged.push(item);
+      continue;
+    }
     const live = liveRows.has(item);
     if (!(live ? liveMergeable(item) : mergeable(item))) {
       yield* flushRun();

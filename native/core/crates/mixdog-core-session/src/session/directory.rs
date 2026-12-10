@@ -2893,6 +2893,22 @@ impl SessionDirectory {
         handle.inbox.send(Inbox::CompletionCard { content, meta }).await.is_ok()
     }
 
+    /// The card `key` of a visualize open another session drew in `owner`'s panel, recorded by `owner` once as `row`:
+    /// answered when that record is durable, or with why it is not. A thread not loaded is opened for it.
+    pub(crate) async fn record_owner_open(&self, owner: &ThreadId, key: String, row: Value) -> Result<(), String> {
+        let handle = match self.inner.loaded(owner) {
+            Some(handle) => handle,
+            None => self.inner.open(owner, &CallContext::internal("visualize-open")).await.map_err(|error| format!("its thread did not open: {error:?}"))?,
+        };
+        let (stored, written) = tokio::sync::oneshot::channel();
+        handle.inbox.send(Inbox::OwnerOpen { key, row, stored }).await.map_err(|_| "its thread closed".to_owned())?;
+        match written.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(format!("its record was not stored: {error:?}")),
+            Err(_) => Err("its record was not stored".to_owned()),
+        }
+    }
+
     /// `notifySessionUi(id, 'Desktop settings request', { kind: 'setup-ui', id: request })`, and
     /// whether the thread took it. Node's taker is the session runtime's own store, bound when
     /// the runtime is created whoever views it (`local-session-runtime.mjs:487`), so a thread

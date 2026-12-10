@@ -459,8 +459,19 @@ export function createVisualizeService(deps: VisualizeServiceDeps) {
       const owner = deps.ownerSessionId?.(parsed.sessionId) || parsed.sessionId;
       if (owner === parsed.sessionId) return run(parsed);
       const result = await run({ ...parsed, sessionId: owner });
+      // The opener works in its own folder: the owner's card of the tab reopens the files it resolved there.
+      const held = sessions.get(owner)?.tabs;
+      const tabs = result.tabs?.map((tab) => {
+        const state = held?.find((candidate) => candidate.id === tab.id);
+        return state && !state.url && !state.inline ? { ...tab, paths: state.targets.map((target) => target.path) } : tab;
+      });
       // The note is for the model; the field is what chat cards read.
-      return { ...result, text: `${result.text}\n${visualizeOwnerNote(owner)}`, ownerSessionId: owner };
+      return {
+        ...result,
+        ...(tabs ? { tabs } : {}),
+        text: `${result.text}\n${visualizeOwnerNote(owner)}`,
+        ownerSessionId: owner,
+      };
     },
     /** See `createProblemTracker`. */
     reportConsole: problems.reportConsole,

@@ -243,6 +243,18 @@ impl mixdog_core::run_host::handoff_env::TurnAborts for LateAborts {
     }
 }
 
+/// The visualize opens a session drew in the panel of the conversation it works for, recorded for that conversation by the live
+/// directory. A tool runs only inside a turn, so the directory is bound by then.
+pub struct LateOwnerOpens(pub Arc<LateDirectory>);
+
+#[async_trait]
+impl mixdog_tools::desktop::visualize::OwnerOpens for LateOwnerOpens {
+    async fn opened(&self, open: mixdog_tools::desktop::visualize::OwnerOpen) -> Result<(), String> {
+        let directory = self.0.directory().ok_or_else(|| "no session directory is bound".to_owned())?;
+        mixdog_tools::desktop::visualize::OwnerOpens::opened(&*directory, open).await
+    }
+}
+
 /// The computer helper pool as the secret fill and the handoff env read it. TRUE CYCLE: the pool wraps each session's backend with the fill's redaction, and the fill
 /// types its Computer Use commands on the pool's helper: the pool is built second and bound here. `None` inside is "no helper binary on this machine" (the tool is then
 /// not registered, and a fill finds "no desktop control is attached").

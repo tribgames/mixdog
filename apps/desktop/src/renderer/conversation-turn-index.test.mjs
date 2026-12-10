@@ -473,3 +473,18 @@ test('two consecutive turndone turns with distinct checkpointIds keep separate p
     'later distinct turndone reveals on its own row once idle'
   );
 });
+
+test('a history window that begins after a turn’s prompt and ends before its end draws none of its cards early', () => {
+  // The window's rows of the turn: what it did, then a notice; its prompt above the window, its end below it.
+  const rows = [
+    toolRow('seg', 'tool1', [open('o1', 'site/a.html', 'v1', 2)]),
+    replyRow('seg', 'Opened the page.', 4),
+    { _tag: 'AssistantPart', key: 'n1', turnKey: 'seg', item: { kind: 'notice', id: 'n1', text: 'Saved.', at: 5 } },
+  ];
+  const turn = createTurnIndexer(visualizedTargets).turnOf(rows, 'seg');
+  assert.deepEqual(
+    rows.map((_, at) => turnCardsRevealed(turn, at, { trailingTurnRunning: false })),
+    [false, false, false],
+    'no row of the window shows the turn’s cards'
+  );
+});

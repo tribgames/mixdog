@@ -906,6 +906,8 @@ impl SessionActor {
         // What the whole lineage loses, not what of it is in view.
         let value = json!({ "text": text, "removed": target.get("removed"), "messages": target.get("messages") });
         let record = Record::Rewind(RewindRecord { to_ordinal: ordinal, reason: RewindReason::Rewind, op: self.op_ref(req, Some(&value))? });
+        let taken = self.turns_from(ordinal);
+        let cards = self.owner_opens_after_rewind(ordinal, &|turn| turn.is_some_and(|turn| taken.contains(turn)));
         self.transcript_rewritten = true;
         // The saved request carried the truncated transcript (`session-crud.mjs:475`).
         self.deps.side.forget(&self.id, crate::session::turn_ops::SideEnd::Transcript);
@@ -919,6 +921,7 @@ impl SessionActor {
         if let Some(reset) = self.agent_session_reset() {
             records.push((reset, Class::Normal, Display::None, Vec::new()));
         }
+        records.extend(cards.into_iter().map(|(record, display)| (record, Class::Normal, display, Vec::new())));
         Ok(Plan { kind: PlanKind::Records(records, vec![Change::PromptWithout(text)]), value, after: Some(false), prompt: None })
     }
 
@@ -945,12 +948,14 @@ impl SessionActor {
                 change.unset.push(PROVIDER_STATE.into());
             }
         }
-        // An external agent's session still holds the cleared conversation.
-        let agent_session = crate::session::turn_ops::AGENT_SESSION;
-        if self.projected.header.contains_key(agent_session) {
-            change.set.shift_remove(agent_session);
-            if !change.unset.iter().any(|key| key == agent_session) {
-                change.unset.push(agent_session.into());
+        // An external agent's session still holds the cleared conversation; the cards of work it launched go with it (the
+        // copy a clear keeps records them).
+        for key in [crate::session::turn_ops::AGENT_SESSION, crate::session::owner_opens::VISUAL_OPENS_KEY] {
+            if self.projected.header.contains_key(key) {
+                change.set.shift_remove(key);
+                if !change.unset.iter().any(|unset| unset == key) {
+                    change.unset.push(key.into());
+                }
             }
         }
         // The clear's own facts (`clearSessionMessages`, `session-crud.mjs`): its stage and when it happened. The

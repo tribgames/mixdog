@@ -78,6 +78,7 @@ mod message_reactions;
 mod model_switch;
 mod ops;
 mod outbox;
+mod owner_opens;
 mod pending;
 pub mod pending_read;
 pub mod pending_resume;

@@ -694,6 +694,12 @@ pub fn merge_tool_rows_steps(rows: &[RowRef<'_>], mut yield_point: impl FnMut())
         if text(fld(Some(value), "kind")) == "tool" && is_transcript_hidden_tool_row(value) {
             continue;
         }
+        // Another session's open this conversation keeps belongs to the launch it names: it joins no run of the calls around
+        // it, and ends none (`packages/protocol-client/src/rows.ts`).
+        if text(fld(Some(value), "kind")) == "tool" && fld(Some(value), "openedBy").is_some() {
+            merged.push(value.clone());
+            continue;
+        }
         let live = item.live;
         if !(if live { live_mergeable(value) } else { mergeable(value) }) {
             flush(run.take(), &mut merged, &mut live_cards, &mut yield_point);

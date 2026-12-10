@@ -34,6 +34,9 @@ export interface VisualizeTabSummary {
   label: string;
   kind: string;
   target: string;
+  /** A file tab opened for another session's work: its files as resolved, which the conversation that holds the tab
+   *  reopens from whatever folder it is in. */
+  paths?: string[];
 }
 
 export interface VisualizeInlineImage {

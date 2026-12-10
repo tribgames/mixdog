@@ -30,6 +30,7 @@ use crate::desktop::host::HostCommands;
 use crate::desktop::terminal::CommandPolicy;
 use crate::desktop::terminal::TerminalPort;
 use crate::desktop::terminal::TerminalTool;
+use crate::desktop::visualize::OwnerOpens;
 use crate::desktop::visualize::VisualizeTool;
 use crate::state::ask_user::AskUserTool;
 use crate::state::goal::GoalPort;
@@ -67,6 +68,8 @@ pub struct Services {
     /// The pending UI waits (new-tab page ids); the same instance is the
     /// domain service that receives `ui/newTab/created`.
     pub pending: crate::desktop::pending::PendingWaits,
+    /// Where a visualize open drawn in the panel of the conversation the caller works for is recorded for it.
+    pub owner_opens: Arc<dyn OwnerOpens>,
     pub terminals: Arc<dyn TerminalPort>,
     pub command_policy: Arc<dyn CommandPolicy>,
     /// `None` where the OS has no computer-use backend.
@@ -93,7 +96,7 @@ pub fn tools(s: Services) -> Vec<Arc<dyn Tool>> {
         Arc::new(OfficeTool::new(s.ext_pool, s.office_writes, s.data_dir.clone())),
         Arc::new(BrowserTool::browser(s.host.clone())),
         Arc::new(BrowserTool::devtools(s.host.clone())),
-        Arc::new(VisualizeTool::new(s.host, s.pending).with_data_dir(s.data_dir)),
+        Arc::new(VisualizeTool::new(s.host, s.pending).with_data_dir(s.data_dir).with_owner_opens(s.owner_opens)),
         Arc::new(TerminalTool::new(s.terminals, s.command_policy)),
     ];
     if let Some(sessions) = s.computer {

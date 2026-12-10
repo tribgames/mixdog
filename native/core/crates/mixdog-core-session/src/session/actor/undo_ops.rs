@@ -346,6 +346,8 @@ impl SessionActor {
             if let Some(reset) = self.agent_session_reset() {
                 self.accept_record(reset, Class::Normal, Display::None, Vec::new(), Vec::new());
             }
+            let taken = &durable.affected_turns;
+            self.reshow_owner_opens(durable.cut_ordinal, &|turn| turn.is_some_and(|turn| taken.iter().any(|taken| taken == turn)));
         }
         // Drop queued entries matching the same predicate the confirmed preview showed.
         let drop_qids: Vec<String> = self

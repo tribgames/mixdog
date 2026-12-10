@@ -1331,9 +1331,19 @@ fn fresh_heir_state(header: &mut mixdog_store::schema::record::Header) {
         header.shift_remove(key);
     }
     header.retain(|key, _| !key.starts_with("contextPressureBaseline"));
-    for key in
-        ["providerState", "pendingRoute", "wireRoute", "activeTurnCheckpoint", "lastHeartbeatAt", "clientHostPid", "pendingProjectMove", "projectMoveFailed"]
-    {
+    // The cards of work the source launched are recorded for the heir from the launches it carries
+    // (`SessionDirectory::carry_owner_opens`), each with a row of its own.
+    for key in [
+        "providerState",
+        "pendingRoute",
+        "wireRoute",
+        "activeTurnCheckpoint",
+        "lastHeartbeatAt",
+        "clientHostPid",
+        "pendingProjectMove",
+        "projectMoveFailed",
+        super::owner_opens::VISUAL_OPENS_KEY,
+    ] {
         header.shift_remove(key);
     }
     header.insert("closed".into(), json!(false));
