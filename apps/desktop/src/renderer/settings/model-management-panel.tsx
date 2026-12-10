@@ -370,8 +370,7 @@ export function ModelManagementPanel({ api, data, snapshot, run, openCategory }:
           refreshError={refreshError}
           onRefresh={() => void refresh()}
           onOpenProviders={openCategory && (() => openCategory('providers'))}
-          onSave={async (changes, byProvider) => {
-            const groups = byProvider ?? [{ provider: open.id, changes }];
+          onSave={async (groups) => {
             for (const group of groups) {
               await run('setModelPreferences', [group.provider, group.changes], 'model-preferences', true, false, 'throw');
             }
@@ -425,10 +424,8 @@ export function ModelManagementCard({
   onRefresh(): void;
   /** Opens the Providers page, where a sign-in is made; absent where the host has none. */
   onOpenProviders?: () => void;
-  onSave(
-    changes: ModelPreferenceChange[],
-    byProvider?: readonly ProviderModelPreferenceChanges[]
-  ): Promise<void>;
+  /** The pending changes, grouped by the provider each row is saved under. */
+  onSave(groups: readonly ProviderModelPreferenceChanges[]): Promise<void>;
   onClose(): void;
 }) {
   const titleId = useId();
@@ -490,7 +487,7 @@ export function ModelManagementCard({
     setSaving(true);
     setError('');
     try {
-      await onSave(changes, changesByProvider);
+      await onSave(changesByProvider);
       onClose();
     } catch (reason) {
       setError(errorMessage(reason));

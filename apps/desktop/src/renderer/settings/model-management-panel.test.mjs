@@ -470,3 +470,55 @@ test('an open Antigravity ACP card keeps its edits when the other preset arrives
   );
   assert.match(card().textContent, /1 changed/);
 });
+
+test('a grouped card whose second provider refuses the save stays open with the error, and saves on the next try', async (t) => {
+  let refuse = true;
+  const calls = [];
+  const root = createRoot(document.querySelector('main'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+  });
+  await act(async () =>
+    root.render(
+      React.createElement(ModelManagementPanel, {
+        api: {},
+        data: {
+          providerSetup: {
+            oauth: [{ id: 'openai-oauth', name: 'OpenAI', group: 'oauth', authenticated: true }],
+            api: [],
+            local: [],
+          },
+          models: [
+            option('openai-oauth', 'gpt-5.5'),
+            option('acp-antigravity', 'gemini-4-neon', { display: 'Antigravity · Gemini 4 Neon', runner: 'acp' }),
+            option('acp-antigravity-cli', 'claude-opus-5-5', {
+              display: 'Antigravity · Claude Opus 5.5',
+              runner: 'acp',
+            }),
+          ],
+          __loadedSections: ['providerSetup', 'models'],
+        },
+        snapshot: { provider: 'openai-oauth', model: 'gpt-5.5' },
+        pending: '',
+        run: async (_capability, [provider]) => {
+          calls.push(provider);
+          if (provider === 'acp-antigravity-cli' && refuse) throw new Error('the agent refused the save');
+        },
+        confirm: () => {},
+      })
+    )
+  );
+  await click(document.querySelector('[data-model-provider="acp:antigravity-oauth"]'));
+  await click(card().querySelector('[data-model-row="gemini-4-neon"] .model-mgmt-star'));
+  await click(card().querySelector('[data-model-row="claude-opus-5-5"] .model-mgmt-star'));
+
+  await click(button('Save', card()));
+  assert.ok(card(), 'the card stays open');
+  assert.ok(card().querySelector('[role="alert"]'), 'the failure is shown in the card');
+  assert.equal(button('Save', card()).disabled, false);
+
+  refuse = false;
+  await click(button('Save', card()));
+  assert.equal(card(), null);
+  assert.equal(calls.at(-1), 'acp-antigravity-cli');
+});
