@@ -14,7 +14,7 @@
     "properties": {
       "task_id": {
         "type": "string",
-        "description": "Background task_id (shell or agent task_id, not a sess_* session id); required for read/wait/cancel."
+        "description": "Required for read/wait/cancel."
       },
       "action": {
         "type": "string",

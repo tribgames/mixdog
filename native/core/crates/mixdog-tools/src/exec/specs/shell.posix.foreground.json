@@ -19,7 +19,7 @@
       },
       "cwd": {
         "type": "string",
-        "description": "Working directory; default the Project. Use it instead of cd/Set-Location."
+        "description": "Working directory; default the Project. Use it instead of cd."
       },
       "timeout_ms": {
         "type": "integer",

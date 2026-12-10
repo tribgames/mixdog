@@ -9,7 +9,7 @@
     "openWorldHint": true,
     "agentHidden": false
   },
-  "description": "Scoped background agents. First spawn: {\"action\":\"spawn\",\"agent\":\"<role-id>\",\"prompt\":\"<brief>\"}. spawn/send returns task_id (or queued target+depth). One tag/scope; never mint a new tag on expiry/loss (same-tag spawn resumes/respawns; close first for fresh). isolation=\"worktree\" uses a copy until integrated. status: progress; read: missed notice. send resumes idle; close/cancel/cleanup closes. No heartbeat spawn/send.",
+  "description": "Scoped background agents. First spawn: {\"action\":\"spawn\",\"agent\":\"<role-id>\",\"prompt\":\"<brief>\"}. spawn/send returns task_id (or queued target+depth). One tag/scope; never mint a new tag on expiry/loss (same-tag spawn resumes/respawns; close first for fresh). No heartbeat spawn/send.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -26,7 +26,7 @@
           "cleanup",
           "integrate"
         ],
-        "description": "spawn: agent + prompt/message/file; send: tag/sessionId + prompt/message/file; integrate/read/close/cancel: target (tag/sessionId/task_id; cancel closes+cancels; integrate applies copy unstaged, then removes it unless work remains); status: target, or none=list; cleanup closes delivered idle agents; list: tag filters inactive."
+        "description": "spawn: agent + prompt/message/file; send: tag/sessionId + prompt/message/file, resumes idle; integrate/read/close/cancel: target (tag/sessionId/task_id; read: missed notice; cancel closes+cancels; integrate applies copy unstaged, then removes it unless work remains); status: target's progress, or none=list; cleanup closes delivered idle agents; list: tag filters inactive."
       },
       "task_id": {
         "type": "string",
@@ -65,7 +65,7 @@
         "enum": [
           "worktree"
         ],
-        "description": "spawn only, not with cwd (same-tag inherits): copy + build dir."
+        "description": "spawn only, not with cwd (same-tag inherits): copy + build dir until integrated."
       },
       "context": {
         "type": "string",

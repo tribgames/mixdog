@@ -1,7 +1,7 @@
 {
   "name": "todo",
   "title": "Todo",
-  "description": "Session step list (Lead and agents keep their own). set replaces step list; init refuses over unfinished work. Supply items or phases. advance closes active and starts next pending. done closes active (or listed) and may start another. drop drops one or several. append adds to named/last phase. set/init/view show full list; other ops show change + next step.",
+  "description": "Session step list (Lead and agents keep their own). set replaces step list; init refuses over unfinished work. advance closes active and starts next pending. done closes active (or listed) and may start another. drop abandons; rm removes.",
   "annotations": {
     "title": "Todo",
     "readOnlyHint": false,
@@ -167,7 +167,7 @@
             "minItems": 1
           }
         ],
-        "description": "done/start/drop/rm: the step's exact wording (instead of index); done and drop also take a list."
+        "description": "The step's exact wording instead of index; same ops and list rule."
       }
     },
     "required": [
