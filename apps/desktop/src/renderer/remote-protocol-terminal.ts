@@ -129,7 +129,7 @@ type HeldTab = {
   retry?: ReturnType<typeof setTimeout>;
 };
 type ListedTab = { id?: unknown; tab?: unknown; terminal?: unknown; running?: unknown };
-type TerminalOutput = { id: string; data: string; reset?: true };
+type TerminalOutput = { id: string; data: string; reset?: true; replayGrids?: unknown };
 
 /** The terminal a frame of the terminal lane names. */
 const frameTerminal = (params: unknown): TerminalId | undefined =>
@@ -181,7 +181,8 @@ export function followTerminalOutput(
         if (cut) {
           output.end(id);
           tab.terminal.cut = cut;
-          emit({ id, data: terminalReply(reply).replay, reset: true });
+          const { replay, replayGrids } = terminalReply(reply);
+          emit({ id, data: replay, reset: true, ...(replayGrids !== undefined ? { replayGrids } : {}) });
         }
         for (const frame of recovery.frames) {
           if (!('params' in frame)) ended(id, tab, frame.exit);
@@ -379,8 +380,8 @@ export const adapter: PhoneProtocolAdapter = {
   calls: {
     // The six terminal-lane methods (termEnsure, termAttach, termProfiles, termWrite, termResize, termDispose) are ordered by the
     // connection's one call queue (remote-protocol-queue.ts), which the router enters for every call; the adapter has no lane of its own.
-    termEnsure: async ([id, cwd, shell], host) => {
-      const { method, params } = terminalEnsureRequest(id, cwd, shell);
+    termEnsure: async ([id, cwd, shell, size], host) => {
+      const { method, params } = terminalEnsureRequest(id, cwd, shell, size);
       const held = remembered.get(host.ctx);
       const reply = await rpc(host.client(), method, params);
       if (held === remembered.get(host.ctx)) held?.remember(reply);

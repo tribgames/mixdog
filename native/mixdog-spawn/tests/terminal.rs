@@ -180,6 +180,40 @@ fn replay_window_keeps_cursors_stable_across_trimming() {
     assert_eq!(cursor_epoch(1_700_000_000_000), 1_700_000_000_000_000);
 }
 
+/// The replay says which grid each part of it was written at, counted in the units of the window it reads. Every resize a live view went
+/// through is named, those with no output between included (a narrower grid clamps the cursor and rewraps), a repeat of the same grid is
+/// not, and a grid whose output has been trimmed away is no longer named.
+#[test]
+fn replay_window_names_the_grid_each_part_was_written_at() {
+    let grid = |at, cols, rows| ReplayGrid { at, cols, rows };
+    let mut buffer = ReplayBuffer::new(10, 100);
+    assert_eq!(buffer.window_grids(), vec![]);
+    buffer.set_grid(80, 24);
+    buffer.set_grid(47, 15);
+    buffer.append("abcd");
+    buffer.set_grid(47, 15);
+    buffer.set_grid(120, 30);
+    buffer.append("efg");
+    // Nothing in the window was written at 80x24: the window starts at 47x15.
+    assert_eq!(buffer.window_grids(), vec![grid(0, 47, 15), grid(4, 120, 30)]);
+    // Narrow and back with no output between: both resizes stay.
+    buffer.set_grid(60, 20);
+    buffer.set_grid(120, 30);
+    assert_eq!(buffer.window_grids(), vec![grid(0, 47, 15), grid(4, 120, 30), grid(7, 60, 20), grid(7, 120, 30)]);
+    buffer.set_grid(60, 20);
+    buffer.append("hij");
+    assert_eq!(buffer.read(), "abcdefghij");
+    assert_eq!(buffer.window_grids(), vec![grid(0, 47, 15), grid(4, 120, 30), grid(7, 60, 20), grid(7, 120, 30), grid(7, 60, 20)]);
+    // "abc" trimmed: the window starts inside the 47x15 part.
+    buffer.append("klm");
+    assert_eq!(buffer.read(), "defghijklm");
+    assert_eq!(buffer.window_grids(), vec![grid(0, 47, 15), grid(1, 120, 30), grid(4, 60, 20), grid(4, 120, 30), grid(4, 60, 20)]);
+    // "defg" trimmed too: the window starts where the last of the three resizes was in force.
+    buffer.append("nopq");
+    assert_eq!(buffer.read(), "hijklmnopq");
+    assert_eq!(buffer.window_grids(), vec![grid(0, 60, 20)]);
+}
+
 #[test]
 fn shell_integration_plans_match_the_node_twin() {
     let recorded = fixture("tests/fixtures/terminal-pipeline.json");
@@ -1131,7 +1165,8 @@ fn the_replay_window_holds_200000_units_at_its_boundary() {
         }
         let (replay_lead, replay) = buffer.read_window();
         let terminal = TerminalId { core: "core".into(), incarnation: 1 };
-        let reply = mixdog_spawn::service::attached_reply(&Attached { id: "term_window".into(), replay, replay_lead, terminal, size_owner: None }, "");
+        let attached = Attached { id: "term_window".into(), replay, replay_lead, terminal, size_owner: None, replay_grids: Vec::new(), spawned: false };
+        let reply = mixdog_spawn::service::attached_reply(&attached, "");
         let units: Vec<u64> = reply
             .get("replayLeadUnit")
             .map(|lead| lead.as_u64().unwrap())

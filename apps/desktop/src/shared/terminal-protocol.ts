@@ -7,15 +7,39 @@ import type { TerminalSizeOwner, TerminalSizeOwnerEvent } from './terminal-size-
 
 const text = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
 
-/** `termEnsure(id, cwd, shell)`: each value counts only as a non-empty string; with no id the core makes one. */
+export type TerminalEnsureSize = { cols: number; rows: number };
+
+/** A positive grid within the core's PTY bounds, 2..500 x 2..200. */
+const ptyGrid = (cols: number, rows: number): TerminalEnsureSize => ({
+  cols: Math.max(2, Math.min(500, cols)),
+  rows: Math.max(2, Math.min(200, rows)),
+});
+
+function positiveGridSize(value: unknown): TerminalEnsureSize | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { cols, rows } = value as { cols?: unknown; rows?: unknown };
+  const c = typeof cols === 'number' && Number.isFinite(cols) ? Math.floor(cols) : 0;
+  const r = typeof rows === 'number' && Number.isFinite(rows) ? Math.floor(rows) : 0;
+  if (!(c > 0 && r > 0)) return undefined;
+  return ptyGrid(c, r);
+}
+
+/** `termEnsure(id, cwd, shell, size?)`: each string counts only when non-empty; a positive `{ cols, rows }`
+ *  size is floored and clamped to `2..500 x 2..200` as initial PTY dimensions; with no id the core makes one. */
 export function terminalEnsureRequest(
   tabId: unknown,
   cwd: unknown,
-  profile: unknown
+  profile: unknown,
+  size?: unknown
 ): { method: 'terminal/ensure'; params: Record<string, unknown> } {
   const options: Record<string, unknown> = {};
   if (text(cwd)) options.cwd = cwd;
   if (text(profile)) options.profile = profile;
+  const grid = positiveGridSize(size);
+  if (grid) {
+    options.cols = grid.cols;
+    options.rows = grid.rows;
+  }
   return { method: 'terminal/ensure', params: { ...(text(tabId) ? { tabId } : {}), options } };
 }
 
@@ -43,13 +67,43 @@ export function terminalResizeRequest(
   };
 }
 
+/** The grid the PTY had from `at` (UTF-16 units into the replay) on. */
+export type TerminalReplayGrid = { at: number; cols: number; rows: number };
+
+/** The `replayGrids` of an answer for a replay `length` units long: the first at 0, each later one no earlier (resizes with no output
+ *  between share a place) and within the replay, every size positive and taken within the core's PTY bounds. Anything else (or none,
+ *  from a core that does not record them) is undefined. */
+export function terminalReplayGrids(value: unknown, length: number): TerminalReplayGrid[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const grids: TerminalReplayGrid[] = [];
+  for (const entry of value as { at?: unknown; cols?: unknown; rows?: unknown }[]) {
+    const { at, cols, rows } = entry ?? {};
+    const previous = grids.at(-1);
+    if (
+      !Number.isSafeInteger(at) ||
+      !Number.isSafeInteger(cols) ||
+      !Number.isSafeInteger(rows) ||
+      (cols as number) <= 0 ||
+      (rows as number) <= 0 ||
+      (at as number) > length ||
+      (previous ? (at as number) < previous.at : at !== 0)
+    )
+      return undefined;
+    grids.push({ at: at as number, ...ptyGrid(cols as number, rows as number) });
+  }
+  return grids;
+}
+
 /** The answer is `{id, replay, sizeOwner?}`; `sizeOwner` is left out when no phone owns the size, where the core writes null.
  *  `client` is the asking connection's key in the core's size-owner events; it is not part of the answer. `replayLeadUnit` is the lone
- *  low surrogate the replay starts with when its window cut a non-BMP character (the core's JSON cannot hold it): it goes back in front. */
+ *  low surrogate the replay starts with when its window cut a non-BMP character (the core's JSON cannot hold it): it goes back in front,
+ *  and `replayGrids` count it. `spawned` (an ensure's) and `replayGrids` pass as the core gave them. */
 export function terminalReply(reply: unknown): {
   id: string;
   replay: string;
   sizeOwner?: { cols: number; rows: number; own: boolean };
+  replayGrids?: unknown;
+  spawned?: unknown;
 } {
   const { client: _client, sizeOwner, replayLeadUnit, ...rest } = (reply ?? {}) as Record<string, unknown>;
   if (typeof replayLeadUnit === 'number' && typeof rest.replay === 'string')

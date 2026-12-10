@@ -11,6 +11,7 @@ const xtermState = {
   webgls: [],
   searches: [],
   disposeOrder: [],
+  proposedGrid: { cols: 80, rows: 24 },
 };
 globalThis.__mixdogXtermTestState = xtermState;
 
@@ -79,7 +80,10 @@ const fitStubUrl = dataModule(`
       this.disposed = false;
       globalThis.__mixdogXtermTestState.fits.push(this);
     }
-    proposeDimensions() { return { cols: 80, rows: 24 }; }
+    proposeDimensions() {
+      const grid = globalThis.__mixdogXtermTestState.proposedGrid;
+      return grid ? { ...grid } : undefined;
+    }
     fit() {}
     dispose() { this.disposed = true; }
   }
@@ -2737,5 +2741,411 @@ test('the terminal tab menu renames (also by double-click), restarts, clears and
     await act(async () => root.unmount());
     releaseSessionTerminalTabs(sid);
     host.remove();
+  }
+});
+
+/** The pane's box is `box` and xterm fits `grid` cells in it (none: no cell metrics), for the rest of the test. */
+function showPaneAt(t, grid, box = { width: 640, height: 320 }) {
+  const previous = xtermState.proposedGrid;
+  xtermState.proposedGrid = grid;
+  t.after(() => {
+    xtermState.proposedGrid = previous;
+  });
+  const rect = { current: box };
+  t.mock.method(window.HTMLElement.prototype, 'getBoundingClientRect', () => ({
+    ...rect.current,
+    top: 0,
+    left: 0,
+    right: rect.current.width,
+    bottom: rect.current.height,
+    x: 0,
+    y: 0,
+    toJSON() {},
+  }));
+  return rect;
+}
+
+/** Every non-empty write into xterm with the grid xterm had when it was given it. */
+async function recordWrites(t) {
+  const { Terminal } = await import('@xterm/xterm');
+  const write = Terminal.prototype.write;
+  const seen = [];
+  t.mock.method(Terminal.prototype, 'write', function recordGrid(data, callback) {
+    if (String(data)) seen.push({ data: String(data), cols: this.cols, rows: this.rows });
+    return write.call(this, data, callback);
+  });
+  return seen;
+}
+
+/** The fake desktop, its ensure recording the size each one asked for and answering `answer(id)` (the fake's own by default). */
+function recordEnsures(answer) {
+  const desktop = installFakeDesktop();
+  const ensure = window.mixdogDesktop.termEnsure;
+  const asked = [];
+  window.mixdogDesktop.termEnsure = async (id, _cwd, _shell, size) => {
+    asked.push({ id, size: size ?? null });
+    return answer ? answer(id) : ensure(id);
+  };
+  return { desktop, asked };
+}
+
+const VIEW_STATES = 'mixdog.desktop-terminal-view.v1';
+const saveViewport = (t, id, cols, rows) => {
+  window.localStorage.setItem(VIEW_STATES, JSON.stringify({ [id]: { cols, rows, scrollY: 0, atBottom: true } }));
+  t.after(() => window.localStorage.removeItem(VIEW_STATES));
+};
+
+test('a pane asks for its shell at the grid it shows: a utility tab and a session tab, on the desktop and on the phone', async (t) => {
+  showPaneAt(t, { cols: 112, rows: 31 });
+  const desktop = recordEnsures();
+  for (const terminalId of ['term_sized_utility', 'session-terminal:sized:2'])
+    await (await mountPane({ terminalId })).unmount();
+
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+    },
+    configurable: true,
+  });
+  Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+  try {
+    xtermState.proposedGrid = { cols: 44, rows: 16 };
+    const phone = recordEnsures();
+    window.mixdogDesktop.remoteTermSizeOwner = true;
+    for (const terminalId of ['term_sized_phone', 'session-terminal:sized:3'])
+      await (await mountPane({ terminalId })).unmount();
+    assert.deepEqual(desktop.asked, [
+      { id: 'term_sized_utility', size: { cols: 112, rows: 31 } },
+      { id: 'session-terminal:sized:2', size: { cols: 112, rows: 31 } },
+    ]);
+    assert.deepEqual(phone.asked, [
+      { id: 'term_sized_phone', size: { cols: 44, rows: 16 } },
+      { id: 'session-terminal:sized:3', size: { cols: 44, rows: 16 } },
+    ]);
+  } finally {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    else delete globalThis.navigator;
+    if (originalWidth) Object.defineProperty(window, 'innerWidth', originalWidth);
+  }
+});
+
+test('a pane with no grid to measure asks for its shell at once with no size', async (t) => {
+  const rect = showPaneAt(t, { cols: 72, rows: 19 });
+  const { asked } = recordEnsures();
+  const open = async (props) => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => root.render(React.createElement(TerminalPane, { cwd: 'C:/proj', active: true, ...props })));
+    const at = asked.at(-1);
+    await act(async () => root.unmount());
+    host.remove();
+    return at;
+  };
+  assert.deepEqual(await open({ terminalId: 'term_measured' }), { id: 'term_measured', size: { cols: 72, rows: 19 } });
+  rect.current = { width: 0, height: 0 };
+  assert.deepEqual(await open({ terminalId: 'term_empty_box' }), { id: 'term_empty_box', size: null });
+  rect.current = { width: 640, height: 320 };
+  assert.deepEqual(await open({ terminalId: 'term_hidden', active: false }), { id: 'term_hidden', size: null });
+  document.body.dataset.parked = 'true';
+  try {
+    assert.deepEqual(await open({ terminalId: 'term_parked' }), { id: 'term_parked', size: null });
+  } finally {
+    delete document.body.dataset.parked;
+  }
+  Object.defineProperty(document, 'fonts', {
+    value: { check: () => false, load: () => Promise.resolve([]) },
+    configurable: true,
+  });
+  try {
+    assert.deepEqual(await open({ terminalId: 'term_fallback_face' }), { id: 'term_fallback_face', size: null });
+  } finally {
+    delete document.fonts;
+  }
+  xtermState.proposedGrid = undefined;
+  assert.deepEqual(await open({ terminalId: 'term_no_cells' }), { id: 'term_no_cells', size: null });
+});
+
+test('a shell the ensure started has its first output parsed at its spawn grid, never at a viewport saved under the id', async (t) => {
+  showPaneAt(t, { cols: 44, rows: 16 });
+  // Another window restored the same tab id and saved its 80x24 viewport.
+  saveViewport(t, 'term_spawned_here', 80, 24);
+  const seen = await recordWrites(t);
+  recordEnsures((id) => ({ id, replay: 'PS C:\\proj> ', spawned: true, replayGrids: [{ at: 0, cols: 44, rows: 16 }] }));
+  const pane = await mountPane({ terminalId: 'term_spawned_here' });
+  try {
+    assert.deepEqual(seen, [{ data: 'PS C:\\proj> ', cols: 44, rows: 16 }]);
+    const saved = JSON.parse(window.localStorage.getItem(VIEW_STATES) || '{}').term_spawned_here;
+    assert.ok(
+      !saved || (saved.cols === 44 && saved.rows === 16),
+      `the other window's viewport is gone: ${JSON.stringify(saved)}`
+    );
+  } finally {
+    await pane.unmount();
+  }
+});
+
+test("a running shell's replay is parsed at each grid the PTY wrote it at, whatever grid the pane or a saved viewport has", async (t) => {
+  showPaneAt(t, { cols: 44, rows: 16 });
+  saveViewport(t, 'term_joined_grids', 60, 20);
+  const seen = await recordWrites(t);
+  const replay = 'drawn at 80|drawn at 120';
+  recordEnsures((id) => ({
+    id,
+    replay,
+    spawned: false,
+    replayGrids: [
+      { at: 0, cols: 80, rows: 24 },
+      { at: 12, cols: 120, rows: 30 },
+    ],
+  }));
+  const pane = await mountPane({ terminalId: 'term_joined_grids' });
+  try {
+    assert.deepEqual(seen, [
+      { data: 'drawn at 80|', cols: 80, rows: 24 },
+      { data: 'drawn at 120', cols: 120, rows: 30 },
+    ]);
+  } finally {
+    await pane.unmount();
+  }
+});
+
+test('a core that names no replay grids leaves the replay to the saved viewport, as before', async (t) => {
+  showPaneAt(t, { cols: 44, rows: 16 });
+  saveViewport(t, 'term_old_core', 80, 24);
+  const seen = await recordWrites(t);
+  recordEnsures((id) => ({ id, replay: 'PS C:\\proj> ' }));
+  const pane = await mountPane({ terminalId: 'term_old_core' });
+  try {
+    assert.deepEqual(seen, [{ data: 'PS C:\\proj> ', cols: 80, rows: 24 }]);
+  } finally {
+    await pane.unmount();
+  }
+});
+
+test('no fit and no followed grid resizes xterm while a replay is parsed; both land once it is', async (t) => {
+  showPaneAt(t, { cols: 44, rows: 16 });
+  const { Terminal } = await import('@xterm/xterm');
+  const write = Terminal.prototype.write;
+  let parsed = null;
+  t.mock.method(Terminal.prototype, 'write', function parseLater(data, callback) {
+    if (!String(data)) return write.call(this, data, callback);
+    write.call(this, data);
+    parsed = callback;
+  });
+  const id = 'term_replay_hold';
+  const { desktop } = recordEnsures(() => ({
+    id,
+    replay: 'scrollback',
+    spawned: false,
+    replayGrids: [{ at: 0, cols: 80, rows: 24 }],
+  }));
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const render = (active) =>
+    act(async () => root.render(React.createElement(TerminalPane, { terminalId: id, cwd: 'C:/proj', active })));
+  try {
+    await render(true);
+    await flush();
+    assert.ok(parsed, 'the replay is being parsed');
+    const term = xtermState.terminals.at(-1);
+    const resizes = [];
+    const resize = term.resize;
+    term.resize = function recordResize(cols, rows) {
+      resizes.push([cols, rows]);
+      resize.call(this, cols, rows);
+    };
+    const fit = xtermState.fits.at(-1);
+    let fits = 0;
+    fit.fit = () => {
+      fits += 1;
+    };
+    assert.ok(desktop.sizeOwnerListeners.size > 0, 'the pane follows size owners');
+    await act(async () => {
+      for (const listener of [...desktop.sizeOwnerListeners]) listener({ id, cols: 50, rows: 20, own: false });
+    });
+    await render(false);
+    await render(true);
+    await flush();
+    assert.deepEqual({ resizes, fits }, { resizes: [], fits: 0 }, 'nothing resized xterm under the replay');
+    await act(async () => parsed());
+    await untilTrue(() => term.cols === 50 && term.rows === 20, 'the followed grid lands once the replay is parsed');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+/** `recordWrites`, and while `held.on` xterm parses nothing written until `held.release()`. */
+async function recordHeldWrites(t) {
+  const { Terminal } = await import('@xterm/xterm');
+  const write = Terminal.prototype.write;
+  const seen = [];
+  const held = {
+    on: false,
+    parse: [],
+    release() {
+      held.on = false;
+      for (const parsed of held.parse.splice(0)) parsed?.();
+    },
+  };
+  t.mock.method(Terminal.prototype, 'write', function recordGrid(data, callback) {
+    if (String(data)) seen.push({ data: String(data), cols: this.cols, rows: this.rows });
+    if (!held.on || !String(data)) return write.call(this, data, callback);
+    write.call(this, data);
+    held.parse.push(callback);
+  });
+  return { seen, held };
+}
+
+test('a grid claimed while a replay is parsed is taken before the first output after it, on an attach and on a redraw', async (t) => {
+  showPaneAt(t, { cols: 44, rows: 16 });
+  const { seen, held } = await recordHeldWrites(t);
+  const id = 'term_follow_handoff';
+  const { desktop } = recordEnsures(() => ({
+    id,
+    replay: 'screen',
+    spawned: false,
+    replayGrids: [{ at: 0, cols: 80, rows: 24 }],
+  }));
+  desktop.attachedTabs.add(id);
+  const claim = (cols, rows) =>
+    act(async () => {
+      for (const listener of [...desktop.sizeOwnerListeners]) listener({ id, cols, rows, own: false });
+    });
+  held.on = true;
+  const pane = await mountPane({ terminalId: id });
+  try {
+    assert.deepEqual(seen, [{ data: 'screen', cols: 80, rows: 24 }]);
+    await act(async () => desktop.emitOutput(id, 'live'));
+    await claim(50, 20);
+    await act(async () => held.release());
+    assert.deepEqual(seen.slice(1), [{ data: 'live', cols: 50, rows: 20 }], "the phone's redraw is parsed at its grid");
+
+    // A redraw after a lost link: each part at its grid, then the grid claimed meanwhile before the output after it.
+    seen.length = 0;
+    held.on = true;
+    await act(async () => {
+      for (const listener of [...desktop.dataListeners])
+        listener({
+          id,
+          data: 'WIDEnarrow',
+          reset: true,
+          replayGrids: [
+            { at: 0, cols: 120, rows: 30 },
+            { at: 4, cols: 60, rows: 18 },
+          ],
+        });
+    });
+    await act(async () => desktop.emitOutput(id, 'after'));
+    await claim(70, 22);
+    await act(async () => held.release());
+    assert.deepEqual(seen, [
+      { data: 'WIDE', cols: 120, rows: 30 },
+      { data: 'narrow', cols: 60, rows: 18 },
+      { data: 'after', cols: 70, rows: 22 },
+    ]);
+  } finally {
+    await pane.unmount();
+  }
+});
+
+test('a warmed-up shell with no output yet has its first output parsed at its grid', async (t) => {
+  const seen = await recordWrites(t);
+  const desktop = installFakeDesktop();
+  const id = 'term_warm_quiet';
+  window.mixdogDesktop.termAttach = async (tabId) => {
+    desktop.attachedTabs.add(tabId);
+    return { id: tabId, replay: '', replayGrids: [{ at: 0, cols: 44, rows: 16 }] };
+  };
+  try {
+    assert.equal(await prewarmTerminal(id), true);
+    await act(async () => desktop.emitOutput(id, 'PS C:\\proj> '));
+    assert.deepEqual(seen, [{ data: 'PS C:\\proj> ', cols: 44, rows: 16 }]);
+  } finally {
+    await disposeTerminalPane(id);
+  }
+});
+
+test("a shell the open started under the id a warm-up attached is drawn from its own replay, not left under the exited shell's screen", async (t) => {
+  showPaneAt(t, { cols: 44, rows: 16 });
+  installFakeDesktop();
+  const id = 'term_warm_respawned';
+  // A phone's shim: no feed generations to tell the shells apart.
+  window.mixdogDesktop.termAttach = async (tabId) => ({ id: tabId, replay: 'exited shell screen' });
+  window.mixdogDesktop.termEnsure = async (tabId) => ({
+    id: tabId,
+    replay: 'PS C:\\proj> ',
+    spawned: true,
+    replayGrids: [{ at: 0, cols: 44, rows: 16 }],
+  });
+  assert.equal(await prewarmTerminal(id), true);
+  const seen = await recordWrites(t);
+  const pane = await mountPane({ terminalId: id });
+  try {
+    assert.deepEqual(pane.term.writes, ['PS C:\\proj> '], 'the screen is the new shell alone');
+    assert.deepEqual(seen, [{ data: 'PS C:\\proj> ', cols: 44, rows: 16 }]);
+  } finally {
+    await pane.unmount();
+    await disposeTerminalPane(id);
+  }
+});
+
+test("with a core that names no grids, a new pane parses a running shell's replay at the grid xterm had, as before", async (t) => {
+  showPaneAt(t, { cols: 44, rows: 16 });
+  const seen = await recordWrites(t);
+  recordEnsures((id) => ({ id, replay: 'an 80-column reply' }));
+  const pane = await mountPane({ terminalId: 'term_old_core_join' });
+  try {
+    assert.deepEqual(seen, [{ data: 'an 80-column reply', cols: 80, rows: 24 }]);
+  } finally {
+    await pane.unmount();
+  }
+});
+
+test('an ensure that started the shell after its pane closed leaves the viewport another window saved under the id', async (t) => {
+  showPaneAt(t, { cols: 44, rows: 16 });
+  const id = 'term_late_spawn';
+  let answer = () => {};
+  const answered = new Promise((resolve) => {
+    answer = resolve;
+  });
+  recordEnsures(async () => {
+    await answered;
+    return { id, replay: 'PS> ', spawned: true, replayGrids: [{ at: 0, cols: 44, rows: 16 }] };
+  });
+  const pane = await mountPane({ terminalId: id });
+  await pane.unmount();
+  // The window still showing the tab saves its viewport meanwhile.
+  saveViewport(t, id, 60, 20);
+  await act(async () => answer());
+  await flush();
+  const saved = JSON.parse(window.localStorage.getItem(VIEW_STATES) || '{}')[id];
+  assert.deepEqual(saved && { cols: saved.cols, rows: saved.rows }, { cols: 60, rows: 20 });
+});
+
+test('the ensure carries the grid the pane had before the keypad its focus raises', async (t) => {
+  showPaneAt(t, { cols: 44, rows: 16 });
+  const { clearTerminalFocusRequest, requestTerminalFocus } = await import('./terminal-command-request.ts');
+  const { asked } = recordEnsures();
+  const { Terminal } = await import('@xterm/xterm');
+  t.mock.method(Terminal.prototype, 'focus', function raiseKeypad() {
+    this.focusCalls += 1;
+    xtermState.proposedGrid = { cols: 44, rows: 9 };
+  });
+  const id = 'term_focus_keypad';
+  requestTerminalFocus('', id);
+  try {
+    const pane = await mountPane({ terminalId: id });
+    await pane.unmount();
+    assert.equal(pane.term.focusCalls, 1, 'the requested focus was taken');
+    assert.deepEqual(asked, [{ id, size: { cols: 44, rows: 16 } }]);
+  } finally {
+    clearTerminalFocusRequest();
   }
 });

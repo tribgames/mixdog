@@ -503,6 +503,23 @@ test('termEnsure without a tab id sends none: the core spawns a new terminal and
   assert.equal(routeDesktopOperation('termEnsure', ['t9', R, null]).params.tabId, 't9');
 });
 
+test('termEnsure forwards valid positive cols/rows in options, clamps bounds, and omits invalid sizes', () => {
+  assert.deepEqual(routeDesktopOperation('termEnsure', ['t1', R, 'bash', { cols: 112, rows: 31 }]), {
+    method: 'terminal/ensure',
+    params: { tabId: 't1', options: { cwd: R, profile: 'bash', cols: 112, rows: 31 } },
+  });
+  assert.deepEqual(routeDesktopOperation('termEnsure', ['t1', R, null, { cols: 1.9, rows: 999 }]), {
+    method: 'terminal/ensure',
+    params: { tabId: 't1', options: { cwd: R, cols: 2, rows: 200 } },
+  });
+  for (const invalid of [null, undefined, { cols: 0, rows: 24 }, { cols: 80, rows: 0 }, { cols: Number.NaN, rows: 20 }]) {
+    assert.deepEqual(routeDesktopOperation('termEnsure', ['t1', R, null, invalid]), {
+      method: 'terminal/ensure',
+      params: { tabId: 't1', options: { cwd: R } },
+    });
+  }
+});
+
 test('an argument the core has no param for is refused, not dropped', () => {
   assert.throws(() => routeDesktopOperation('gitCommit', [R, 'm', 'extra']), /takes at most 2 arguments/);
   assert.throws(() => routeDesktopOperation('updateSessionRetention', ['nope', 1]), /retention setting is invalid/);

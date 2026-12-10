@@ -53,6 +53,15 @@ test('ordinary desktop buffering keeps its existing delay', (t) => {
   buffer.dispose();
 });
 
+test('a reset delivers the grids the screen was written at with it', () => {
+  const delivered = [];
+  const buffer = new TerminalDataBufferer((event) => delivered.push(event));
+  const grids = [{ at: 0, cols: 44, rows: 16 }];
+  buffer.reset('term', 'SCREEN', grids);
+  assert.deepEqual(delivered, [{ id: 'term', data: 'SCREEN', reset: true, replayGrids: grids }]);
+  buffer.dispose();
+});
+
 test('a reset drops the output not yet sent and delivers the screen at once, counted in flight until acknowledged', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const delivered = [];

@@ -129,7 +129,8 @@ pub fn terminal_json(terminal: &TerminalId) -> Value {
 /// The answer to an ensure or attach: Node's `{id, replay, sizeOwner}`, the asking connection's key and the `terminal` it is
 /// ([`terminal_json`]). A replay window that starts inside a non-BMP character carries the lone low surrogate Node's string starts with
 /// as `replayLeadUnit`, which the adapter puts back in front of `replay` (JSON text from the core cannot hold a lone surrogate); the
-/// field is absent otherwise.
+/// field is absent otherwise. `replayGrids` (`[{at, cols, rows}]`, `at` in UTF-16 units of the replay with its lead unit) are the grids
+/// the replay was written at, the last the PTY's size now; `spawned` is true when this ensure started the shell.
 pub fn attached_reply(attached: &Attached, client: &str) -> Value {
     let mut reply = json!({
         "id": attached.id,
@@ -137,9 +138,14 @@ pub fn attached_reply(attached: &Attached, client: &str) -> Value {
         "sizeOwner": client_owner(attached.size_owner.as_ref(), client),
         "client": client,
         "terminal": terminal_json(&attached.terminal),
+        "spawned": attached.spawned,
     });
     if let Some(lead) = attached.replay_lead {
         reply["replayLeadUnit"] = json!(lead);
+    }
+    if !attached.replay_grids.is_empty() {
+        reply["replayGrids"] =
+            attached.replay_grids.iter().map(|grid| json!({ "at": grid.at, "cols": grid.cols, "rows": grid.rows })).collect::<Vec<_>>().into();
     }
     reply
 }

@@ -124,6 +124,66 @@ test('the requests equal the ones main sent for the same IPC calls', async () =>
   ]);
 });
 
+test('termEnsure sends initial cols/rows alongside an AbortSignal', async () => {
+  const { api, calls } = setup({
+    answers: {
+      'terminal/ensure': { id: 't1', replay: '', sizeOwner: null },
+      'terminal/attach': { id: 't1', replay: '', subscription: { mode: 'snapshot', epoch: 'e1', startSeq: 1 } },
+    },
+  });
+  const ac = new AbortController();
+  await api.termEnsure('t1', '/r', 'pwsh', { cols: 112, rows: 31 }, ac.signal);
+  assert.deepEqual(calls[0], {
+    method: 'terminal/ensure',
+    params: { tabId: 't1', options: { cwd: '/r', profile: 'pwsh', cols: 112, rows: 31 } },
+  });
+});
+
+test('two ensures of a tab at once each learn whether they started its shell, while sharing one attach and its replay grids', async () => {
+  const spawnedAnswers = [true, false];
+  const grids = [{ at: 0, cols: 47, rows: 15 }];
+  let answerAttach;
+  const attachAsked = new Promise((asked) => {
+    answerAttach = asked;
+  });
+  const { api, calls } = setup({
+    answers: {
+      'terminal/ensure': () => ({ id: 't1', replay: '', sizeOwner: null, spawned: spawnedAnswers.shift() }),
+      'terminal/attach': () =>
+        new Promise((resolve) =>
+          answerAttach(() =>
+            resolve({
+              id: 't1',
+              replay: 'PS> ',
+              replayGrids: grids,
+              spawned: false,
+              subscription: { mode: 'snapshot', epoch: 'e1', startSeq: 1 },
+            })
+          )
+        ),
+    },
+  });
+  const starter = api.termEnsure('t1', '/r', 'pwsh', { cols: 47, rows: 15 });
+  const joiner = api.termEnsure('t1', '/r', 'pwsh', { cols: 90, rows: 30 });
+  const answer = await attachAsked;
+  // The fake answers settle in microtasks: past one task, the joiner's ensure has been answered and joined the attach in flight.
+  await wait(0);
+  answer();
+  const [started, joined] = await Promise.all([starter, joiner]);
+  assert.equal(calls.filter((call) => call.method === 'terminal/attach').length, 1, 'one attach serves both');
+  assert.equal(started.spawned, true, 'the ensure that started the shell is told so');
+  assert.equal(joined.spawned, undefined, 'the ensure that joined it is not');
+  for (const session of [started, joined]) {
+    assert.equal(session.replay, 'PS> ');
+    assert.deepEqual(session.replayGrids, grids);
+    assert.equal(
+      api.terminalSessionGeneration(session),
+      api.terminalFeedGeneration('t1'),
+      'each answer is the feed generation'
+    );
+  }
+});
+
 test('ensure and attach answer {id, replay} and a size owner that is never this window', async () => {
   const owner = { cols: 100, rows: 30, owner: 'phone-1' };
   const { api } = setup({
@@ -381,6 +441,29 @@ test('a snapshot answered to a new link is drawn anew, as a reset', async () => 
   rig.replace();
   await wait(30);
   assert.deepEqual(seen, [{ id: 't1', data: 'SCREEN', reset: true }]);
+});
+
+test('a snapshot redrawn after a new link carries the grids the core wrote it at, so the page parses each part at its own', async () => {
+  const grids = [
+    { at: 0, cols: 120, rows: 30 },
+    { at: 4, cols: 44, rows: 16 },
+  ];
+  const replies = [
+    { id: 't1', replay: 'first', subscription: { mode: 'snapshot', epoch: 'e1', startSeq: 5 } },
+    {
+      id: 't1',
+      replay: 'WIDEnarrow',
+      replayGrids: grids,
+      subscription: { mode: 'snapshot', epoch: 'e2', startSeq: 1 },
+    },
+  ];
+  const rig = setup({ answers: { 'terminal/attach': () => replies.shift() } });
+  const seen = [];
+  rig.api.subscribeTermData((event) => seen.push(event));
+  await rig.api.termAttach('t1');
+  rig.replace();
+  await wait(30);
+  assert.deepEqual(seen, [{ id: 't1', data: 'WIDEnarrow', reset: true, replayGrids: grids }]);
 });
 
 test('a status that turns ready attaches the tabs again, once', async () => {

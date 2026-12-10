@@ -17,6 +17,18 @@ pub struct ReplayBuffer {
     limit: usize,
     appended: u64,
     start_offset: u64,
+    /// The PTY's grid from each absolute position on: output is laid out for the grid it was written at, so a reader parses each part
+    /// at its own grid.
+    grids: VecDeque<ReplayGrid>,
+}
+
+/// The grid the output from `at` on was written at. In [`ReplayBuffer::window_grids`] `at` counts UTF-16 units from the window's
+/// first unit (the lone lead unit of [`ReplayBuffer::read_window`] included).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ReplayGrid {
+    pub at: u64,
+    pub cols: u16,
+    pub rows: u16,
 }
 
 /// Output after a cursor.
@@ -33,7 +45,16 @@ impl ReplayBuffer {
     /// `start_offset` lets a recreated terminal begin above every cursor its predecessor
     /// issued, so those stale cursors fall below the oldest retained position.
     pub fn new(limit: usize, start_offset: u64) -> Self {
-        Self { units: VecDeque::new(), limit: limit.max(1), appended: start_offset, start_offset }
+        Self { units: VecDeque::new(), limit: limit.max(1), appended: start_offset, start_offset, grids: VecDeque::new() }
+    }
+
+    /// The PTY is `cols` x `rows` from here on. A resize with no output since the last one is kept too: a narrower grid clamps a
+    /// terminal's cursor and rewraps its lines, which a reader only repeats by passing through it.
+    pub fn set_grid(&mut self, cols: u16, rows: u16) {
+        if self.grids.back().is_some_and(|last| (last.cols, last.rows) == (cols, rows)) {
+            return;
+        }
+        self.grids.push_back(ReplayGrid { at: self.appended, cols, rows });
     }
 
     pub fn append(&mut self, text: &str) {
@@ -45,11 +66,26 @@ impl ReplayBuffer {
         if units.len() >= self.limit {
             self.units.clear();
             self.units.extend(&units[units.len() - self.limit..]);
-            return;
+        } else {
+            self.units.extend(units);
+            let overflow = self.units.len().saturating_sub(self.limit);
+            self.units.drain(..overflow);
         }
-        self.units.extend(units);
-        let overflow = self.units.len().saturating_sub(self.limit);
-        self.units.drain(..overflow);
+        let oldest = self.oldest();
+        while self.grids.len() > 1 && self.grids[1].at <= oldest {
+            self.grids.pop_front();
+        }
+    }
+
+    fn oldest(&self) -> u64 {
+        self.appended - self.units.len() as u64
+    }
+
+    /// The grids of the window [`Self::read_window`] reads, in order, the first at 0 (resizes with no output between share an `at`);
+    /// none before any grid was set.
+    pub fn window_grids(&self) -> Vec<ReplayGrid> {
+        let oldest = self.oldest();
+        self.grids.iter().map(|grid| ReplayGrid { at: grid.at.saturating_sub(oldest), ..*grid }).collect()
     }
 
     pub fn read(&self) -> String {

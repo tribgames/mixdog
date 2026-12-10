@@ -12,6 +12,8 @@ export interface SizeFollowingView {
   followSize: { cols: number; rows: number } | null;
   term: { resize(cols: number, rows: number): void };
   refit?: (() => void) | null;
+  /** A replay being parsed at the grids the PTY wrote it at: the followed grid is applied right after it (trackReplay). */
+  gridReplay?: Promise<void> | null;
 }
 
 /** A phone showing a PTY owns its size: every other view follows that grid
@@ -26,6 +28,7 @@ export function applySizeOwner(view: SizeFollowingView, owner: TermSizeOwner): v
     return;
   }
   view.followSize = { cols: owner.cols, rows: owner.rows };
+  if (view.gridReplay) return;
   try {
     view.term.resize(owner.cols, owner.rows);
   } catch {

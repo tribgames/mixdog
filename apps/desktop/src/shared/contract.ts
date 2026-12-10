@@ -853,17 +853,30 @@ export interface DesktopApi {
    *  null. Synchronous so the first paint can use it; absent on the phone/remote surface. */
   readRendererCache?(name: RendererCacheName): string | null;
   writeRendererCache?(name: RendererCacheName, text: string): void;
-  /** Dock terminal: create or reattach the shared PTY (main-process owned). */
+  /** Dock terminal: create or reattach the shared PTY (main-process owned). `size` is the pane's grid a shell this call starts
+   *  starts at (the core's default without it); a running shell keeps its own. `spawned`: this call started the shell.
+   *  `replayGrids`: the core's `[{at, cols, rows}]`, the grids the replay was written at (read by `terminalReplayGrids`); absent
+   *  from a core that does not record them. */
   termEnsure?(
     id: string | null,
     cwd?: string | null,
-    shell?: string | null
-  ): Promise<{ id: string; replay: string; sizeOwner?: { cols: number; rows: number; own: boolean } }>;
+    shell?: string | null,
+    size?: { cols: number; rows: number } | null
+  ): Promise<{
+    id: string;
+    replay: string;
+    sizeOwner?: { cols: number; rows: number; own: boolean };
+    replayGrids?: unknown;
+    spawned?: unknown;
+  }>;
   /** Warm-ups: attach to a PTY that is already running (its replay), or null
    *  when it is not running. Never starts or changes a process. */
-  termAttach?(
-    id: string
-  ): Promise<{ id: string; replay: string; sizeOwner?: { cols: number; rows: number; own: boolean } } | null>;
+  termAttach?(id: string): Promise<{
+    id: string;
+    replay: string;
+    sizeOwner?: { cols: number; rows: number; own: boolean };
+    replayGrids?: unknown;
+  } | null>;
   /** Detach this window's output feed subscription for a hidden terminal without ending its PTY. */
   termDetach?(id: string): void;
   termWrite?(id: string, data: string): void;
@@ -872,7 +885,9 @@ export interface DesktopApi {
   termResize?(id: string, cols: number, rows: number, phoneOwner?: boolean): void;
   termAcknowledge?(id: string, charCount: number): void;
   termDispose?(id: string): Promise<void>;
-  subscribeTermData?(listener: (event: { id: string; data: string; reset?: true }) => void): () => void;
+  subscribeTermData?(
+    listener: (event: { id: string; data: string; reset?: true; replayGrids?: unknown }) => void
+  ): () => void;
   /** A phone claimed, released or lost a PTY's size; other views follow or re-fit. */
   subscribeTermSizeOwner?(listener: (event: TerminalSizeOwnerEvent) => void): () => void;
   /** Every live terminal whose command activity is known (integrated shells). */

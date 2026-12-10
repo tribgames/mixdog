@@ -11,12 +11,15 @@ import { TerminalDataBufferer, type TerminalDataEvent } from './terminal-data-bu
 import type { DirectContext } from './context';
 
 /** What the pane gets of a tab: its id, the screen up to the feed's position and who owns the size (never this window), and which
- *  terminal of the id that is (none from a core that predates terminal names). */
+ *  terminal of the id that is (none from a core that predates terminal names). `replayGrids` and `spawned` are the core's, as it sent
+ *  them (`terminalReplayGrids` reads the grids); `spawned` belongs to one ensure call, never to an attach that several share. */
 export type TerminalSession = {
   id: string;
   replay: string;
   sizeOwner?: { cols: number; rows: number; own: boolean };
   terminal?: TerminalId;
+  replayGrids?: unknown;
+  spawned?: true;
 };
 
 /** `a` is a later terminal of the id than `b`, or another run's: what `b` was attached for does not show it. */
@@ -54,6 +57,8 @@ export function sessionOf(value: object): TerminalSession {
     replay: String(result.replay || ''),
     ...(owner ? { sizeOwner: { cols: Number(owner.cols) || 0, rows: Number(owner.rows) || 0, own: false } } : {}),
     ...(terminal ? { terminal } : {}),
+    ...(result.replayGrids !== undefined ? { replayGrids: result.replayGrids } : {}),
+    ...(result.spawned === true ? { spawned: true as const } : {}),
   };
 }
 
@@ -411,7 +416,7 @@ export function createTerminalFeed(
             if (needsRedraw) {
               // What the page shows is not this screen's past: a half character left from the old link is dropped, the feed's
               // position is the snapshot's (frames follow from startSeq), and the page draws the screen anew.
-              buffer.reset(id, session.replay);
+              buffer.reset(id, session.replay, session.replayGrids);
             }
             if (events.length) applyHeldEvents(id, events, resolvedTerminal, value);
             return session;

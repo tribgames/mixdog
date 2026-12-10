@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-const { base64Decoder, createTerminalOutputDecoder } = await import('./terminal-protocol.ts');
+const { base64Decoder, createTerminalOutputDecoder, terminalReplayGrids } = await import('./terminal-protocol.ts');
 
 const b64 = (bytes) => Buffer.from(bytes).toString('base64');
 const utf8 = (text) => [...Buffer.from(text, 'utf8')];
@@ -37,6 +37,42 @@ test('surrogate units carried at frame edges rebuild a non-BMP character', () =>
 test('without a native or Node base64 decoder, output still decodes byte for byte', () => {
   const bytes = utf8('é한😀\u0000\u00ff');
   assert.deepEqual([...base64Decoder({})(b64(bytes))], bytes);
+});
+
+test('resizes with no output between keep their place in the replay grids, so the page goes through each of them', () => {
+  const grids = [
+    { at: 0, cols: 80, rows: 24 },
+    { at: 3, cols: 40, rows: 12 },
+    { at: 3, cols: 80, rows: 24 },
+  ];
+  assert.deepEqual(terminalReplayGrids(grids, 6), grids);
+  assert.equal(
+    terminalReplayGrids(
+      [
+        { at: 0, cols: 80, rows: 24 },
+        { at: 4, cols: 40, rows: 12 },
+        { at: 3, cols: 80, rows: 24 },
+      ],
+      6
+    ),
+    undefined
+  );
+});
+
+test('a replay grid beyond the PTY bounds of the core is taken at those bounds, 500 x 200', () => {
+  assert.deepEqual(
+    terminalReplayGrids(
+      [
+        { at: 0, cols: 1_000_000, rows: 2 ** 40 },
+        { at: 2, cols: 1, rows: 1 },
+      ],
+      4
+    ),
+    [
+      { at: 0, cols: 500, rows: 200 },
+      { at: 2, cols: 2, rows: 2 },
+    ]
+  );
 });
 
 test('a replay cut skips bytes it already holds and frames of another stream', () => {

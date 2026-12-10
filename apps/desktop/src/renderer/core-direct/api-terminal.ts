@@ -214,8 +214,15 @@ export function createTerminalApi(
     terminalSessionGeneration(session: unknown): number | null {
       return session && typeof session === 'object' ? feed.sessionGeneration(session as TerminalSession) : null;
     },
-    async termEnsure(id: unknown, cwd: unknown, profile: unknown, signalArg?: unknown): Promise<TerminalSession> {
-      const signal = isAbortSignal(signalArg) ? signalArg : undefined;
+    async termEnsure(
+      id: unknown,
+      cwd: unknown,
+      profile: unknown,
+      sizeOrSignal?: unknown,
+      signalArg?: unknown
+    ): Promise<TerminalSession> {
+      const signal = isAbortSignal(sizeOrSignal) ? sizeOrSignal : isAbortSignal(signalArg) ? signalArg : undefined;
+      const size = isAbortSignal(sizeOrSignal) ? undefined : sizeOrSignal;
       const requestedId = typeof id === 'string' && id ? id : null;
       let cancelled = false;
       let ensuredId: string | null = null;
@@ -242,6 +249,7 @@ export function createTerminalApi(
           requestedId,
           typeof cwd === 'string' && cwd ? cwd : null,
           typeof profile === 'string' && profile ? profile : null,
+          ...(size !== undefined ? [size] : []),
         ]);
         const value = await ctx.call(method, params);
         if (!value || typeof value !== 'object') {
@@ -292,7 +300,13 @@ export function createTerminalApi(
         ) {
           feed.detach(ensured.id);
         }
-        return attachedSession ?? ensured;
+        if (!attachedSession) return ensured;
+        // The attach may be shared with other callers (a warm-up, a concurrent ensure): whether a shell was started is this call's own.
+        const { spawned: _spawned, ...shared } = attachedSession;
+        const own: TerminalSession = ensured.spawned ? { ...shared, spawned: true } : shared;
+        const gen = feed.sessionGeneration(attachedSession);
+        if (gen !== null) feed.tagSession(own, gen);
+        return own;
       } finally {
         signal?.removeEventListener('abort', onAbort);
         if (ensuredId) releaseInflight(ensuredId, entry, attached, keepConsumer);

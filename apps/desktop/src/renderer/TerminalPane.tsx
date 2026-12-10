@@ -27,6 +27,7 @@ import {
   onTerminalCommandRequested,
   registerActiveTerminalFocus,
 } from './terminal-command-request';
+import { terminalReplayGrids } from '../shared/terminal-protocol';
 import {
   CONNECTION_REATTACHED_EVENT,
   connectionLinkView,
@@ -104,6 +105,8 @@ type TerminalView = {
   /** A scrollback replay still being written into `term` (trackReplay): the
    *  screen is not complete until it settles, whoever started it. */
   replayPending: Promise<void> | null;
+  /** That replay parsed at the PTY's grids: no fit or followed grid resizes `term` under it. */
+  gridReplay: Promise<void> | null;
   /** Live ensure/attach calls currently binding this view; closes the gap
    *  between API settlement and `view.id` assignment during mount handoff. */
   inflightAttachCount: number;
@@ -115,6 +118,8 @@ type TerminalView = {
   abortController: AbortController;
   /** Set only when the tab/session itself is explicitly closed (disposeTerminalPane). */
   ptyDisposed: boolean;
+  /** xterm measured its cells with the configured face: it was loaded when xterm opened. */
+  fontAtOpen: boolean;
 };
 interface TerminalViewState {
   cols: number;
@@ -222,6 +227,33 @@ function clearTerminalViewState(key: string): void {
   });
 }
 
+const TERMINAL_FONT = '400 13px "JetBrains Mono Variable"';
+
+/** The configured face is loaded (or the document has no font loading to wait for). xterm measures its cells once, at open. */
+function terminalFontLoaded(): boolean {
+  try {
+    return document.fonts?.check(TERMINAL_FONT) ?? true;
+  } catch {
+    return false;
+  }
+}
+
+/** The grid the pane shows the user now, or null when it shows none that can be measured: a parked or empty box, cells xterm
+ *  measured with a fallback face, or no cell metrics yet. */
+function measurePaneGrid(view: TerminalView, container: HTMLElement): { cols: number; rows: number } | null {
+  if (!view.fontAtOpen || container.closest('[data-parked="true"]')) return null;
+  const box = container.getBoundingClientRect();
+  if (box.width < 1 || box.height < 1) return null;
+  let proposed: { cols: number; rows: number } | undefined;
+  try {
+    proposed = view.fit.proposeDimensions();
+  } catch {
+    return null;
+  }
+  if (!proposed || !(proposed.cols > 0 && proposed.rows > 0)) return null;
+  return { cols: Math.floor(proposed.cols), rows: Math.floor(proposed.rows) };
+}
+
 function fitTerminalView(view: TerminalView, restore?: TerminalViewState | null): void {
   const current = restore ?? currentTerminalViewState(view);
   if (view.followSize) view.term.resize(view.followSize.cols, view.followSize.rows);
@@ -295,6 +327,7 @@ type AbortableTerminalDesktop = {
     id: string | null,
     cwd?: string | null,
     shell?: string | null,
+    size?: { cols: number; rows: number } | null,
     signal?: AbortSignal
   ) => ReturnType<NonNullable<typeof window.mixdogDesktop.termEnsure>>;
   termAttach?: (id: string, signal?: AbortSignal) => ReturnType<NonNullable<typeof window.mixdogDesktop.termAttach>>;
@@ -308,8 +341,14 @@ type AbortableTerminalDesktop = {
   terminalSessionGeneration?: (session: unknown) => number | null;
 };
 
-function callTermEnsure(id: string | null, cwd: string | null, shell: string | null, signal: AbortSignal) {
-  return (window.mixdogDesktop as AbortableTerminalDesktop).termEnsure?.(id, cwd, shell, signal);
+function callTermEnsure(
+  id: string | null,
+  cwd: string | null,
+  shell: string | null,
+  size: { cols: number; rows: number } | null,
+  signal: AbortSignal
+) {
+  return (window.mixdogDesktop as AbortableTerminalDesktop).termEnsure?.(id, cwd, shell, size, signal);
 }
 
 function callTermAttach(id: string, signal: AbortSignal) {
@@ -520,10 +559,12 @@ function terminalView(key: string): TerminalView {
     warmed: false,
     warmRestore: null,
     replayPending: null,
+    gridReplay: null,
     inflightAttachCount: 0,
     handedOffPtyIds: new Set(),
     abortController: new AbortController(),
     ptyDisposed: false,
+    fontAtOpen: false,
   };
   terminalViews.set(key, created);
   watchTerminalSizeOwner();
@@ -537,7 +578,7 @@ function armTerminalMonoRefresh() {
   terminalMonoRefreshArmed = true;
   try {
     void document.fonts
-      .load('400 13px "JetBrains Mono Variable"')
+      .load(TERMINAL_FONT)
       .then(() => {
         for (const view of terminalViews.values()) {
           try {
@@ -546,7 +587,9 @@ function armTerminalMonoRefresh() {
             /* atlas rebuilds lazily */
           }
           try {
-            if (!view.followSize) view.fit.fit();
+            // A replay being parsed keeps the PTY's grid: the pane's fit waits for it.
+            if (view.gridReplay) view.refit?.();
+            else if (!view.followSize) view.fit.fit();
             view.term.refresh(0, Math.max(0, view.term.rows - 1));
           } catch {
             /* a detached terminal refits on its next mount */
@@ -593,13 +636,15 @@ export function prewarmTerminal(terminalId: string): Promise<boolean> {
       if (attachedGen !== undefined) view.feedGen = attachedGen;
       view.handedOffPtyIds.delete(attached.id);
       applyEnsuredSizeOwner(view, attached.sizeOwner);
-      if (attached.replay) {
-        view.warmRestore = readTerminalViewState(terminalId);
-        if (view.warmRestore) view.term.resize(view.warmRestore.cols, view.warmRestore.rows);
+      // The replay is parsed at the grids the PTY wrote it at, and xterm left at its grid for the output after it, an empty replay
+      // too; a core that does not name them leaves the saved grid's guess.
+      const grids = terminalReplayGrids(attached.replayGrids, attached.replay.length);
+      if (!attached.replay) clearTerminalViewState(terminalId);
+      if (attached.replay || grids) {
+        view.warmRestore = attached.replay ? readTerminalViewState(terminalId) : null;
+        if (!grids && view.warmRestore) view.term.resize(view.warmRestore.cols, view.warmRestore.rows);
         view.localEcho?.reset();
-        replayWrite = trackReplay(view, attached.replay);
-      } else {
-        clearTerminalViewState(terminalId);
+        replayWrite = trackReplay(view, attached.replay, undefined, grids);
       }
       attachTerminalOutput(view, subscribeViewTermData(view), acknowledgeTerminalOutput);
       view.warmed = true;
@@ -885,8 +930,22 @@ export default function TerminalPane({
         if (!disposed && viewStateReady) writeTerminalViewState(key, view);
       }, 120);
     };
+    // A replay is parsed at the grids the PTY wrote it at: no fit resizes xterm under it, and one held back runs once it is written.
+    let fitHeldOn: Promise<void> | null = null;
     const fitScheduler = new StableTerminalFitScheduler<TerminalViewState>({
-      isActive: () => !disposed && activeRef.current,
+      isActive: () => {
+        if (disposed || !activeRef.current) return false;
+        const replay = view.gridReplay;
+        if (!replay) return true;
+        if (fitHeldOn !== replay) {
+          fitHeldOn = replay;
+          void replay.then(() => {
+            if (fitHeldOn === replay) fitHeldOn = null;
+            if (!disposed) fitScheduler.schedule();
+          });
+        }
+        return false;
+      },
       isMeasurable: () => {
         const rect = container.getBoundingClientRect();
         return rect.width >= 1 && rect.height >= 1;
@@ -919,27 +978,13 @@ export default function TerminalPane({
       fitScheduler.schedule();
     };
     view.refit = refit;
-    // Phone: send the PTY ensure before the blocking xterm attach so the
-    // relay round trip overlaps it instead of following it.
-    let earlyEnsure: ReturnType<NonNullable<typeof window.mixdogDesktop.termEnsure>> | null = null;
-    if (!attachOnlyRef.current && isMobileRemoteSurface() && connectionLinkView()?.terminalsAvailable !== false) {
-      earlyEnsure =
-        callTermEnsure(view.id ?? terminalId ?? null, cwd, shell || null, view.abortController.signal) ?? null;
-      earlyEnsure?.catch(() => {});
-    }
     if (term.element) container.appendChild(term.element);
-    else term.open(container);
+    else {
+      view.fontAtOpen = terminalFontLoaded();
+      term.open(container);
+    }
     if (activeRef.current || view.warmed) tryEnableWebglRenderer(view);
     view.warmed = false;
-    // A phone raises its keypad only for a focus inside the opening tap's activation window,
-    // and only when an explicit user action requested focus.
-    if (activeRef.current && !attachOnlyRef.current && revealedRef.current && consumeTerminalFocus(key)) {
-      try {
-        term.focus();
-      } catch {
-        /* element not measurable yet */
-      }
-    }
     if (terminalPaintsAtOnce(key)) {
       const restore = view.warmRestore;
       view.warmRestore = null;
@@ -959,11 +1004,13 @@ export default function TerminalPane({
       const shellChanged = previousShell !== undefined && previousShell !== shell;
       // A warm-up never respawns: the open's ensure applies the shell change.
       if (mode === 'attach' && shellChanged) return;
+      // Only the core knows whether this ensure starts the shell: it always carries the grid the user sees, which a shell it starts
+      // starts at and a running one ignores. It is the pane's layout when the ensure is asked for, read before this mount focuses the
+      // terminal (so before any keypad that focus raises). A pane that cannot be measured asks at once, with none (the core's default).
+      const size = mode === 'ensure' && activeRef.current ? measurePaneGrid(view, container) : null;
       // A strip shell change respawns THIS tab's PTY: dispose the old
       // process, clear the scrollback, and let ensure() below create the
       // replacement under the same terminal id (tab identity holds).
-      const early = shellChanged ? null : earlyEnsure;
-      earlyEnsure = null;
       if (shellChanged) {
         const previous = view.id || terminalId || key;
         detachTerminalOutput(view);
@@ -983,7 +1030,7 @@ export default function TerminalPane({
         if (disposed) return;
       }
       const ensureNow = () =>
-        callTermEnsure(view.id ?? terminalId ?? null, cwd, shell || null, view.abortController.signal);
+        callTermEnsure(view.id ?? terminalId ?? null, cwd, shell || null, size, view.abortController.signal);
       const untrackInflight = trackInflightView(key, view);
       view.inflightAttachCount += 1;
       let ensured: Awaited<ReturnType<typeof ensureNow>> | null | undefined;
@@ -992,8 +1039,7 @@ export default function TerminalPane({
       let reattached = false;
       let disposeAfterMountId: string | null = null;
       try {
-        if (early) ensured = await early;
-        else if (mode === 'attach') {
+        if (mode === 'attach') {
           const liveFeedGen = view.id !== null ? getTerminalFeedGeneration(view.id) : null;
           const upToDate =
             view.id !== null &&
@@ -1027,15 +1073,19 @@ export default function TerminalPane({
             handOffOrDetachPty(key, ensured.id, view);
           }
         } else {
+          // A viewport saved under the id is another view's or an earlier shell's, never this new one's.
+          if (ensured.spawned === true) clearTerminalViewState(key);
           isNewPty = view.id !== ensured.id;
           const sessionGen = alreadyAttached ? undefined : getTerminalSessionGeneration(ensured);
           // Redraw from snapshot only when the authoritative feed generation differs from what this
           // view has already rendered (e.g. replacement PTY or post-outage snapshot), never when a
-          // relink resumed seamlessly in replay mode on the same generation.
+          // relink resumed seamlessly in replay mode on the same generation. A shell this ensure
+          // started under the id the view holds (the warmed one exited) is never what it shows.
           reattached =
             !isNewPty &&
             !alreadyAttached &&
-            (sessionGen !== undefined ? sessionGen !== null && view.feedGen !== sessionGen : replayOnReattach);
+            (ensured.spawned === true ||
+              (sessionGen !== undefined ? sessionGen !== null && view.feedGen !== sessionGen : replayOnReattach));
           replayOnReattach = false;
           view.id = ensured.id;
           if (sessionGen !== undefined && (isNewPty || reattached)) {
@@ -1057,7 +1107,7 @@ export default function TerminalPane({
       if (!alreadyAttached) applyEnsuredSizeOwner(view, ensured.sizeOwner);
       view.shell = shell;
       terminalShells.set(key, shell);
-      if (isNewPty) fitScheduler.invalidateResize();
+      if (isNewPty || ensured.spawned === true) fitScheduler.invalidateResize();
       // A warm-up's replay still being written (opened mid-replay) finishes
       // before this pane fits and reports ready, with its saved viewport.
       let replayWrite: Promise<void> | null = view.replayPending;
@@ -1065,24 +1115,33 @@ export default function TerminalPane({
         pendingRestore = view.warmRestore;
         view.warmRestore = null;
       }
-      if (isNewPty && ensured.replay) {
-        pendingRestore = readTerminalViewState(key);
-        if (pendingRestore) term.resize(pendingRestore.cols, pendingRestore.rows);
-        view.localEcho?.reset();
-        replayWrite = trackReplay(view, ensured.replay);
-      } else if (isNewPty) {
+      // The replay is parsed at the grids the PTY wrote it at (a shell this ensure started: its spawn grid), leaving xterm at the
+      // PTY's grid for the output after it. A core that does not name them leaves the saved grid's guess.
+      const grids = terminalReplayGrids(ensured.replayGrids, ensured.replay?.length ?? 0);
+      if (isNewPty && !ensured.replay) {
         // A restored tab backed by a fresh PTY must not inherit the old
         // process's viewport position.
         clearTerminalViewState(key);
-      } else if (reattached) {
+      }
+      if (isNewPty && (ensured.replay || grids)) {
+        pendingRestore = ensured.replay && ensured.spawned !== true ? readTerminalViewState(key) : null;
+        if (!grids && pendingRestore) term.resize(pendingRestore.cols, pendingRestore.rows);
         view.localEcho?.reset();
-        replayWrite = trackReplay(view, ensured.replay, () => {
-          try {
-            term.reset();
-          } catch {
-            /* disposed mid-reattach */
-          }
-        });
+        replayWrite = trackReplay(view, ensured.replay, undefined, grids);
+      } else if (!isNewPty && reattached) {
+        view.localEcho?.reset();
+        replayWrite = trackReplay(
+          view,
+          ensured.replay,
+          () => {
+            try {
+              term.reset();
+            } catch {
+              /* disposed mid-reattach */
+            }
+          },
+          grids
+        );
       }
       // A retry after a failed attempt must not stack a second subscription
       // or key handler onto the same view.
@@ -1210,6 +1269,16 @@ export default function TerminalPane({
     // A server without terminals: the pane says so instead of retrying.
     if (connectionLinkView()?.terminalsAvailable !== false) attemptEnsure();
     else onReadyRef.current?.();
+    // A phone raises its keypad only for a focus inside the opening tap's activation window,
+    // and only when an explicit user action requested focus. After the ensure above read the
+    // pane's grid: the keypad this raises shrinks it afterwards on every entry path alike.
+    if (activeRef.current && !attachOnlyRef.current && revealedRef.current && consumeTerminalFocus(key)) {
+      try {
+        term.focus();
+      } catch {
+        /* element not measurable yet */
+      }
+    }
     return () => {
       disposed = true;
       openRef.current = null;

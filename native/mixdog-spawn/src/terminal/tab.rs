@@ -278,16 +278,20 @@ impl Tab {
         let _ = self.pumped(PumpPoint::Taken(taken));
     }
 
-    /// Applies the tab's current size to its PTY. Called without the state lock.
+    /// Applies the tab's current size to its PTY, and names it the replay's grid from the next output admitted. Called without the state
+    /// lock.
     pub(super) fn sync_size(&self) {
         let _gate = self.gate();
         let ((cols, rows), exited) = {
             let state = self.lock();
             (state.size, state.exited)
         };
-        if !exited {
-            // A racing exit is not an error.
-            let _ = self.manager.resize_pty(&self.handle, PtySize { cols, rows });
+        // A racing exit is not an error.
+        if !exited && self.manager.resize_pty(&self.handle, PtySize { cols, rows }).is_ok() {
+            // After the OS took the size: output admitted before is the old grid's. Output the shell wrote before the resize and the
+            // pump has not admitted yet (in the PTY's pipe or the reader's hand) is admitted after and named the new grid: no OS call
+            // tells it apart.
+            self.lock().buffer.set_grid(cols, rows);
         }
     }
 

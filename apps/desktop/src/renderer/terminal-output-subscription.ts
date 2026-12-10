@@ -1,3 +1,4 @@
+import { terminalReplayGrids } from '../shared/terminal-protocol.ts';
 import { trackReplay } from './terminal-replay-state.ts';
 
 export interface TerminalOutputOwner {
@@ -7,17 +8,19 @@ export interface TerminalOutputOwner {
     writeReplay?(data: string, before?: () => void): Promise<void>;
   };
   localEcho: { onIncoming(data: string): string; reset?(): void } | null;
-  /** The xterm a reset event clears; absent in views that only receive output. */
-  term?: { reset(): void };
+  /** The xterm a reset event clears and sizes to the grids it was written at; absent in views that only receive output. */
+  term?: { reset(): void; resize(cols: number, rows: number): void };
+  /** Fits the view's pane again once a reset left xterm at the PTY's grid. */
+  refit?: (() => void) | null;
   /** The replay write still in flight (terminal-replay-state). */
   replayPending?: Promise<void> | null;
   /** Live PTY output subscription; owned by the terminal view, not by a mount. */
   unsubscribeOutput?: (() => void) | null;
 }
 
-/** `reset` marks a replay of the whole screen after a server reattach. */
+/** `reset` marks a replay of the whole screen after a server reattach, `replayGrids` the core's grids of it. */
 type SubscribeTermData = (
-  listener: (event: { id: string; data: string; reset?: true }, gen?: number) => void
+  listener: (event: { id: string; data: string; reset?: true; replayGrids?: unknown }, gen?: number) => void
 ) => () => void;
 
 /** Attach the view's PTY output feed once. It outlives pane mounts, so a hidden
@@ -44,8 +47,11 @@ export function attachTerminalOutput(
       };
       if (view.writer.writeReplay) {
         const { id, data } = event;
-        void trackReplay(view as Parameters<typeof trackReplay>[0], data, reset).then(() => {
+        const grids = terminalReplayGrids(event.replayGrids, data.length);
+        void trackReplay(view as Parameters<typeof trackReplay>[0], data, reset, grids).then(() => {
           if (data) acknowledge?.(id, data.length, gen);
+          // xterm was left at the PTY's grid, which output after it is written at; the pane's fit resizes both together.
+          if (grids) view.refit?.();
         });
       } else reset();
       return;

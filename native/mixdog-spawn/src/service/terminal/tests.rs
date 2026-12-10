@@ -723,3 +723,69 @@ fn a_refused_shell_names_the_program_and_the_os_error() {
 async fn still_pending<F: std::future::Future + ?Sized>(mut future: std::pin::Pin<&mut F>) -> bool {
     std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx).is_pending())).await
 }
+
+/// `terminal/ensure` with `options.cols`/`options.rows` starts the shell on a console of that size, as the shell itself reads it. Of two
+/// ensures of the id at once, the one that started the shell is told so and the other is not; the joiner's size changes nothing, and both
+/// are told the replay's grid is the spawn's.
+#[cfg(windows)]
+#[test]
+fn terminal_ensure_starts_the_shell_at_the_requested_size() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let manager = LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, ProcessConfig::default());
+        let scoped = Arc::new(MockScopedFeeds::new(MockLimits::default()));
+        let feeds = ProcessFeeds::new(manager.clone(), Arc::clone(&scoped) as Arc<dyn ScopedFeeds>);
+        let publisher: Arc<dyn StatePublisher> = Arc::new(MockStatePublisher::default());
+        let service = TerminalService::new(manager, feeds, publisher, TerminalServiceConfig::default());
+        let id = format!("term_initial_size_{}", std::process::id());
+        // An unknown or empty profile falls back to the OS default, which may be cmd: name a PowerShell that was found.
+        let profile = service
+            .tabs
+            .profiles()
+            .await
+            .into_iter()
+            .map(|profile| profile.id)
+            .find(|profile| profile == "pwsh" || profile == "windows-powershell")
+            .expect("Windows has a PowerShell");
+        let ensure = |op: &str, cols: u32, rows: u32| CoreRequest {
+            method: Method("terminal/ensure"),
+            params: json!({ "opId": op, "tabId": id, "options": { "profile": profile, "cols": cols, "rows": rows } }),
+            op: None,
+            ctx: mixdog_core_api::call::CallContext::internal("test"),
+        };
+        let (first, second) =
+            within("both ensures were answered", async { tokio::join!(service.call(ensure("op-first", 47, 15)), service.call(ensure("op-second", 90, 30))) })
+                .await;
+        let (Ok(Reply::Value(first)), Ok(Reply::Value(second))) = (first, second) else {
+            panic!("an ensure answers a value");
+        };
+        assert_eq!((&first["spawned"], &second["spawned"]), (&json!(true), &json!(false)), "the first ensure started the shell, the second joined it");
+        let spawn_grid = json!([{ "at": 0, "cols": 47, "rows": 15 }]);
+        assert_eq!((&first["replayGrids"], &second["replayGrids"]), (&spawn_grid, &spawn_grid), "each replay is at the spawn's grid");
+
+        let mut output = service.tabs.subscribe_output(&id).expect("the tab is live");
+        let line = "Write-Host ('SIZE=' + $Host.UI.RawUI.WindowSize.Width + 'x' + $Host.UI.RawUI.WindowSize.Height + ';')\r";
+        if let Some(pending) = service.tabs.write(&id, line) {
+            pending.finish().await;
+        }
+        // The echoed command has a quote after `SIZE=`; the shell's answer has digits, and is whole once its `;` has arrived.
+        let printed = |text: &str| {
+            text.match_indices("SIZE=")
+                .map(|(at, _)| &text[at + 5..])
+                .find(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+                .and_then(|rest| rest.split_once(';'))
+                .map(|(size, _)| size.to_owned())
+        };
+        let seen = within("the shell printed the console size it sees", async {
+            loop {
+                if let Some(seen) = printed(&service.tabs.snapshot(&id, None).expect("the tab is live").text) {
+                    break seen;
+                }
+                output.changed().await.expect("the tab's output goes on");
+            }
+        })
+        .await;
+        service.tabs.dispose(&id);
+        assert_eq!(seen, "47x15", "the shell's console size");
+    });
+}

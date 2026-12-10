@@ -175,7 +175,7 @@ const OPERATION_ROUTES: Readonly<Record<string, Mapper>> = {
 
   // terminals; the size owner is the calling connection, so a force flag and client id have no param
   // With no id the core spawns a new terminal and answers the id it made.
-  termEnsure: ([tabId, cwd, profile]) => terminalEnsureRequest(tabId, cwd, profile),
+  termEnsure: ([tabId, cwd, profile, size]) => terminalEnsureRequest(tabId, cwd, profile, size),
   // `resumeFrom` ({ epoch, seq }) asks the core to continue the replay after that point; left out when not given.
   termAttach: ([tabId, resumeFrom]) => ({ method: 'terminal/attach', params: defined({ tabId, resumeFrom }) }),
   termProfiles: positional('terminal/profiles', []),

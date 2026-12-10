@@ -251,6 +251,23 @@ test('a gap replay recovers every live held tab and holds the terminal its attac
   assert.deepEqual(asked, ['term_a', 'term_b', 'term_c']);
 });
 
+test('a gap replay carries the grids the core wrote it at, so the page parses each part at its own', async () => {
+  const grids = [
+    { at: 0, cols: 120, rows: 30 },
+    { at: 4, cols: 44, rows: 16 },
+  ];
+  const events = [];
+  const output = followTerminalOutput(
+    async () => ({ replay: 'WIDEnarrow', replayGrids: grids, replayCut: { stream: 's', offset: 0 }, terminal: T(1) }),
+    (event) => events.push(event),
+    () => true
+  );
+  output.hold('t1', T(1));
+  output.gap();
+  await tick();
+  assert.deepEqual(events, [{ id: 't1', data: 'WIDEnarrow', reset: true, replayGrids: grids }]);
+});
+
 test('a late exit of an earlier terminal of the id does not end the terminal the phone holds now', async () => {
   const { output, held } = follower();
   output.hold('t1', T(5));
@@ -464,4 +481,64 @@ test('the adapter judges the terminals its ensure and attach answer name by the 
   exited(T(7));
   assert.deepEqual(await gap(), []);
   stop();
+});
+
+test('phone termEnsure relays initial cols/rows through remote-shim-api and the terminal protocol adapter', async () => {
+  const { createRemoteApi } = await import('./remote-shim-api.ts');
+  const sent = [];
+  const client = {
+    status: { state: 'ready' },
+    store: {
+      section: () => undefined,
+      subscribe: () => () => undefined,
+    },
+    on: () => () => undefined,
+    call: async (method, params) => {
+      sent.push({ method, params });
+      return { id: params.tabId, replay: '', sizeOwner: null };
+    },
+  };
+  const host = {
+    ctx: {
+      activeLanes: new Set(),
+      termListeners: new Set(),
+      termActivityListeners: new Set(),
+      termSizeOwnerListeners: new Set(),
+      folderChangeListeners: new Set(),
+      terminalRunListeners: new Set(),
+      fanOut: () => undefined,
+      phone: { start: async () => undefined },
+    },
+    client: () => client,
+    declareLane: () => undefined,
+  };
+  const routed = [];
+  const api = createRemoteApi({
+    ...host.ctx,
+    stateListeners: new Set(),
+    termSizeOwnerListeners: new Set(),
+    call: async (method, params) => {
+      routed.push({ method, params });
+      return adapter.calls[method](params, host);
+    },
+    fire: () => undefined,
+    invoke: async () => undefined,
+    readCatalog: async () => undefined,
+    laneSubscription: () => () => undefined,
+    connect: async () => undefined,
+    dispatchState: () => undefined,
+    requestResync: () => undefined,
+    resetDeltaState: () => undefined,
+    publishLanes: () => undefined,
+  });
+
+  const ensured = await api.termEnsure('term_phone', '/r', 'pwsh', { cols: 44, rows: 16 });
+  assert.deepEqual(ensured, { id: 'term_phone', replay: '' });
+  assert.deepEqual(routed, [{ method: 'termEnsure', params: ['term_phone', '/r', 'pwsh', { cols: 44, rows: 16 }] }]);
+  assert.deepEqual(sent, [
+    {
+      method: 'terminal/ensure',
+      params: { tabId: 'term_phone', options: { cwd: '/r', profile: 'pwsh', cols: 44, rows: 16 } },
+    },
+  ]);
 });
