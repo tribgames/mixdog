@@ -413,6 +413,79 @@ test('re-opening mid-collapse keeps data-disclosure-animating set across stale c
   assert.equal(reveal.dataset.disclosureAnimating, undefined);
 });
 
+test('a previewed call closed by hand keeps its preview until it has closed, and opens in full', async (t) => {
+  const { root, document, window } = installTestDom(t, {
+    rootId: 'root',
+    expose: ['Node', 'Element', 'HTMLElement', 'MouseEvent', 'Event', 'CustomEvent'],
+  });
+  const frames = [];
+  window.requestAnimationFrame = (cb) => {
+    frames.push(cb);
+    return frames.length;
+  };
+  window.cancelAnimationFrame = () => {};
+  window.matchMedia = () => ({ matches: false });
+
+  const { setToolActivityExpansion } = await import('./tool-activity-expansion.ts');
+  const { ToolActivityGroup, resetToolDisclosureScope } = await import('./transcript-tool-ui.tsx');
+  const scope = 'test-preview-close';
+  setToolActivityExpansion('commands');
+  resetToolDisclosureScope(scope);
+  try {
+    await closePreviewedCall(document, window, root, frames, ToolActivityGroup, scope);
+  } finally {
+    setToolActivityExpansion('collapsed');
+    resetToolDisclosureScope(scope);
+  }
+});
+
+async function closePreviewedCall(document, window, root, frames, ToolActivityGroup, scope) {
+  const lines = Array.from({ length: 12 }, (_, index) => `out-line-${index + 1}`);
+  const call = {
+    id: 'call-preview-close',
+    kind: 'tool',
+    name: 'shell',
+    args: { command: 'npm test' },
+    result: lines.join('\n'),
+    status: 'done',
+  };
+  await act(async () => {
+    root.render(React.createElement(ToolActivityGroup, { items: [call], disclosureScope: scope }));
+  });
+
+  const item = document.querySelector('article.tool-activity-item');
+  const shown = () => item.textContent;
+  assert.match(shown(), /out-line-5\b/, 'the preview shows the head of the output');
+  assert.doesNotMatch(shown(), /out-line-6\b/, 'the preview stops after five lines');
+  assert.match(shown(), /\+7 lines/, 'the preview says how much it leaves out');
+
+  const toggle = item.querySelector('[aria-expanded="true"]');
+  assert.ok(toggle, 'the previewed call reads as open');
+  await act(async () => {
+    toggle.click();
+  });
+  assert.equal(item.querySelector('[aria-expanded="true"]'), null, 'the call reads as closed at once');
+  assert.match(shown(), /out-line-5\b/, 'the closing body is still drawn');
+  assert.doesNotMatch(shown(), /out-line-6\b/, 'the closing body is the preview, not the full output');
+  assert.match(shown(), /\+7 lines/);
+
+  await act(async () => {
+    item.dispatchEvent(makeTransitionEndEvent(window, 'grid-template-rows'));
+  });
+  assert.doesNotMatch(shown(), /out-line-1\b/, 'the closed call draws no body');
+
+  await act(async () => {
+    item.querySelector('[aria-expanded="false"]').click();
+  });
+  while (frames.length) {
+    await act(async () => {
+      frames.shift()();
+    });
+  }
+  assert.match(shown(), /out-line-12\b/, 'a call opened by hand shows its whole output');
+  assert.doesNotMatch(shown(), /\+7 lines/);
+}
+
 test('automatic ToolActivityGroup open from incoming live call bypasses 2-rAF while user clicks still animate', async (t) => {
   const { root, document, window } = installTestDom(t, {
     rootId: 'root',

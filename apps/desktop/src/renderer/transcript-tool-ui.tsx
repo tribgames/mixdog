@@ -1390,8 +1390,12 @@ function ToolActivityItem({
     () => (fullOutput.copyPending ? { load: fullOutput.load, failed: fullOutput.failed } : null),
     [fullOutput.copyPending, fullOutput.load, fullOutput.failed]
   );
+  // Choosing a row lifts its preview only on the way open: a preview closing by hand closes from the height it shows.
+  const previewedRef = useRef(!chosen);
+  if (panelOpen) previewedRef.current = !chosen;
+  const previewing = previewedRef.current;
   const resolvedPreview =
-    rendered && presentation.hasDetails ? resolveToolActivityPreviewState(presentation, !chosen) : null;
+    rendered && presentation.hasDetails ? resolveToolActivityPreviewState(presentation, previewing) : null;
   const liveTail = presentation.pending && presentation.command ? liveTailLines(item.liveOutput || liveOutput, 5) : '';
   const terminalRun = useMemo(() => desktopToolActivityTerminalRuns([item], scope)[0], [item, scope]);
 
@@ -1429,7 +1433,7 @@ function ToolActivityItem({
           renderToolActivityDetails(
             presentation,
             contentId,
-            chosen ? null : keepOpen,
+            previewing ? keepOpen : null,
             openDiff,
             <FullToolOutputButton output={fullOutput} />,
             resolvedPreview.mode,
