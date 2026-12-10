@@ -89,7 +89,7 @@ const PROBES = `
     const box = (node) => { const b = node.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, height: b.height }; };
     return {
       row: Boolean(row),
-      title: row?.querySelector('.dock-header-title')?.textContent ?? null,
+      title: row?.querySelector('.dock-header-chip')?.textContent ?? null,
       label: row?.getAttribute('aria-label') ?? null,
       rowBox: row ? box(row) : null,
       closeBox: close ? box(close) : null,

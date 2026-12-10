@@ -1,24 +1,12 @@
-import {
-  Columns2,
-  Download,
-  ExternalLink,
-  FileDiff,
-  FileText as FileIcon,
-  FolderOpen,
-  ListTree,
-  PanelTop,
-  Save,
-  X,
-} from 'lucide-react';
+import { Columns2, Copy, FileText as FileIcon, FolderOpen, ListTree, PanelTop, Pin, Save, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from './i18n';
 import { sideFileKey, type PaneSideDockFile } from './side-file-tabs';
-import { EditorViewSwitch, type EditorViewControls } from './editor-view-switch';
-import { DockHeaderRow, type DockAction } from './pane-dock-chrome';
+import { editorViewModeLabel, type EditorViewControls } from './editor-view-switch';
+import { DockHeaderRow, type DockAction, type DockExternalOpen } from './pane-dock-chrome';
 import { useMobileBack } from './mobile-back';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
-import { useMobileRemoteSurface } from './mobile-surface';
 import { useZoomBarVisible, zoomBarAction } from './zoom-bar-pref';
 import { markTabStripFades, scrollTabStripByWheel, useTabStripFades } from './tab-strip-fades';
 import './tab-strip.css';
@@ -86,9 +74,17 @@ export function SideChipStrip({
   );
 }
 
-/** File dock actions. Only Save (while dirty) is a header button; the rest are
- *  real actions in ⋯ (reveal, open in main tab, format…). Status (problems,
- *  cursor, language, view toggle) lives in the second row, not here. */
+/** The file header's open-outside button: the OS default app on the host, a
+ *  download (and share) on a paired device; dimmed until the editor reports. */
+export function sideFileExternal(chrome: SideFileChrome | null): DockExternalOpen {
+  if (chrome?.download) return { label: t('Download / Share'), onOpen: chrome.download };
+  return { label: t('Open in default app'), onOpen: chrome?.openDefault };
+}
+
+/** File dock ⋯ actions, in the approved order: the view switch (Preview /
+ *  Rich / Source) and the outline, Save, the file's places (reveal, copy
+ *  path, main tab, keep open), then formatting and the zoom bar. Status
+ *  (problems, cursor, language) lives in the footer row, not here. */
 export function sideFileActions(
   chrome: SideFileChrome | null,
   /** Absent with a single tab: the pane has no main tab for the file. */
@@ -96,14 +92,25 @@ export function sideFileActions(
   onKeepOpen?: () => void
 ): DockAction[] {
   const actions: DockAction[] = [];
-  if (onKeepOpen) actions.push({ id: 'keep-open', label: t('Keep Open'), onSelect: onKeepOpen });
+  const toggle = chrome?.viewToggle;
+  if (toggle) {
+    for (const mode of toggle.modes) {
+      actions.push({
+        id: `view-${mode}`,
+        label: editorViewModeLabel(toggle, mode),
+        checked: toggle.value === mode,
+        onSelect: () => toggle.onChange(mode),
+      });
+    }
+  }
   if (chrome?.toc) {
     actions.push({
       id: 'toc',
       label: t('Table of contents'),
       icon: ListTree,
-      inline: true,
       checked: chrome.toc.open,
+      checkbox: true,
+      separatorBefore: actions.length > 0,
       onSelect: chrome.toc.onToggle,
     });
   }
@@ -112,43 +119,42 @@ export function sideFileActions(
       id: 'preview-side',
       label: t('Open Preview to the Side'),
       icon: Columns2,
-      inline: true,
+      separatorBefore: actions.length > 0 && !chrome.toc,
       onSelect: chrome.sideBySide.onOpen,
     });
   }
-  if (chrome?.editable && chrome.dirty) {
+  if (chrome?.editable) {
     actions.push({
       id: 'save',
       label: t('Save'),
       icon: Save,
-      inline: true,
+      detail: 'Ctrl+S',
+      separatorBefore: actions.length > 0,
       onSelect: chrome.save,
-      disabled: chrome.saving,
+      disabled: !chrome.dirty || chrome.saving,
     });
   }
-  if (chrome?.openDefault) {
-    actions.push({
-      id: 'open-default',
-      label: t('Open in default app'),
-      icon: ExternalLink,
-      onSelect: chrome.openDefault,
-    });
-  }
-  if (chrome?.download) {
-    actions.push({ id: 'download', label: t('Download / Share'), icon: Download, onSelect: chrome.download });
-  }
+  const places = actions.length;
   if (chrome?.reveal) {
     actions.push({ id: 'reveal', label: t('Reveal in Explorer'), icon: FolderOpen, onSelect: chrome.reveal });
-  } else if (chrome?.copyPath) {
-    actions.push({ id: 'copy-path', label: t('Copy path'), icon: FolderOpen, onSelect: chrome.copyPath });
+  }
+  if (chrome?.copyPath) {
+    actions.push({ id: 'copy-path', label: t('Copy path'), icon: Copy, onSelect: chrome.copyPath });
   }
   if (onOpenInMain) {
     actions.push({ id: 'open-main', label: t('Open in main tab'), icon: PanelTop, onSelect: onOpenInMain });
   }
+  if (onKeepOpen) actions.push({ id: 'keep-open', label: t('Keep Open'), icon: Pin, onSelect: onKeepOpen });
+  if (places > 0 && actions.length > places) actions[places] = { ...actions[places], separatorBefore: true };
   if (chrome?.format) {
-    actions.push({ id: 'format', label: t('Format Document'), onSelect: chrome.format });
+    actions.push({
+      id: 'format',
+      label: t('Format Document'),
+      separatorBefore: actions.length > 0,
+      onSelect: chrome.format,
+    });
   }
-  if (chrome?.zoomable) actions.push(zoomBarAction(true));
+  if (chrome?.zoomable) actions.push(zoomBarAction(actions.length > 0 && !chrome.format));
   return actions;
 }
 
@@ -217,24 +223,24 @@ function SideFileTabMenu({
 }
 
 /** The side-dock file header: ONE row — the file tabs (monochrome icon + name,
- *  path tooltip; the preview tab in italics) on the left, the active file's
- *  actions and the pane close at the right. */
+ *  path tooltip, a dot while unsaved; the preview tab in italics) on the left,
+ *  external open, expand, ⋯ and the pane close at the right. */
 export function SideFileStrip({
   files,
   activeKey,
   chrome,
+  isDirty,
   onSelect,
   onCloseTab,
   onKeep,
   onOpenInMain,
   onClose,
-  leadingTab,
 }: {
   files: readonly PaneSideDockFile[];
   activeKey: string | null;
-  /** A panel-view tab (the session's Changes) kept in front of the file tabs. */
-  leadingTab?: { label: string; onSelect(): void };
   chrome: SideFileChrome | null;
+  /** The tab's file holds unsaved edits. */
+  isDirty?(fileKey: string): boolean;
   onSelect(fileKey: string): void;
   onCloseTab(fileKey: string): void;
   onKeep(fileKey: string): void;
@@ -244,14 +250,10 @@ export function SideFileStrip({
   const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null);
   const dismissMenu = useCallback(() => setMenu(null), []);
   useZoomBarVisible();
-  // The phone sheet's header names the open file alone: its ⋯ menu already
-  // switches back to Changes, and a Changes chip ahead of the file takes the
-  // header's start (and a share of its narrow width) from the file name.
-  const phone = useMobileRemoteSurface();
   const activePreview = files.find((file) => file.preview && sideFileKey(file) === activeKey);
   const menuFile = menu ? files.find((file) => sideFileKey(file) === menu.key) : undefined;
   const strip = useRef<HTMLDivElement | null>(null);
-  useTabStripFades(strip, `${leadingTab && !phone ? 'changes|' : ''}${activeKey}|${files.map(sideFileKey).join('|')}`);
+  useTabStripFades(strip, `${activeKey}|${files.map(sideFileKey).join('|')}`);
   return (
     <>
       <DockHeaderRow
@@ -265,24 +267,10 @@ export function SideFileStrip({
             onScroll={(event) => markTabStripFades(event.currentTarget)}
             onWheel={scrollTabStripByWheel}
           >
-            {leadingTab && !phone && (
-              <div className="browser-tab dock-header-chip" data-side-leading-tab="">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected="false"
-                  className="browser-tab-select"
-                  title={leadingTab.label}
-                  onClick={leadingTab.onSelect}
-                >
-                  <FileDiff size={14} aria-hidden="true" />
-                  <span>{leadingTab.label}</span>
-                </button>
-              </div>
-            )}
             {files.map((file) => {
               const key = sideFileKey(file);
               const active = key === activeKey;
+              const dirty = isDirty?.(key) === true;
               const name = file.rel.split('/').at(-1) ?? file.rel;
               const tabClass = `browser-tab dock-header-chip${active ? ' is-active' : ''}${file.preview ? ' is-preview' : ''}`;
               return (
@@ -307,6 +295,7 @@ export function SideFileStrip({
                   >
                     <FileIcon size={15} aria-hidden="true" />
                     <span>{name}</span>
+                    {dirty && <i className="browser-tab-dirty" role="img" aria-label={t('Unsaved')} />}
                   </button>
                   <button
                     type="button"
@@ -321,7 +310,7 @@ export function SideFileStrip({
             })}
           </div>
         }
-        controlsLead={chrome?.viewToggle && <EditorViewSwitch toggle={chrome.viewToggle} />}
+        external={sideFileExternal(chrome)}
         actions={sideFileActions(
           chrome,
           onOpenInMain,

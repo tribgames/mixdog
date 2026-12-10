@@ -56,8 +56,13 @@ export function registerServerFileIpc({
   handle(DESKTOP_IPC.serverDownloadStep, (_event, downloadId) => server.downloads.step(downloadId));
   handle(DESKTOP_IPC.serverDownloadFinish, (_event, downloadId) => server.downloads.finish(downloadId));
   handle(DESKTOP_IPC.serverDownloadAbort, (_event, downloadId) => server.downloads.abort(downloadId));
-  handle(DESKTOP_IPC.openServerDownload, async (_event, path, confirmedPath) =>
-    launchFile(await server.downloads.requireDownloaded(path), (file) => shell.openPath(file), confirmedPath)
+  handle(DESKTOP_IPC.openServerDownload, async (_event, path, confirmedPath, alwaysConfirm) =>
+    launchFile(
+      await server.downloads.requireDownloaded(path),
+      (file) => shell.openPath(file),
+      confirmedPath,
+      alwaysConfirm
+    )
   );
   handle(DESKTOP_IPC.serverTrashInfo, async (_event, projectPath) =>
     invokeDesktopOperation('serverTrashInfo', [await projectDirectory(requiredString(projectPath, 'projectPath'))])

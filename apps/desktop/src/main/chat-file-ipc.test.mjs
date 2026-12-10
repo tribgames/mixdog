@@ -173,3 +173,45 @@ test('external selected executables need the same confirmation through editor IP
   await open(canonical);
   assert.deepEqual(f.opened, [canonical]);
 });
+
+test('a launch offered for any file type asks first, even for a type no list marks as risky', async (t) => {
+  const f = await fixture(t);
+  const file = join(f.directory, 'tool.py');
+  await writeFile(file, 'print(1)');
+  const [target] = await f.handlers.get(DESKTOP_IPC.resolveLocalPaths)(f.event, [file]);
+  const open = (confirmedPath, alwaysConfirm) =>
+    f.handlers.get(DESKTOP_IPC.openFilePath)(
+      f.event,
+      target.projectPath,
+      target.relPath,
+      target.accessToken,
+      confirmedPath,
+      alwaysConfirm
+    );
+  const canonical = await realpath(file);
+  assert.deepEqual(await open(undefined, true), { confirmationPath: canonical });
+  assert.deepEqual(f.opened, [], 'nothing runs before the answer');
+  await open(canonical, true);
+  assert.deepEqual(f.opened, [canonical]);
+});
+
+const openOffered = async (f, file) => {
+  const [target] = await f.handlers.get(DESKTOP_IPC.resolveLocalPaths)(f.event, [file]);
+  return f.handlers.get(DESKTOP_IPC.openFilePath)(
+    f.event,
+    target.projectPath,
+    target.relPath,
+    target.accessToken,
+    undefined,
+    true
+  );
+};
+
+test('a launch offered for any file type opens a picture without asking', async (t) => {
+  const f = await fixture(t);
+  const picture = join(f.directory, 'shot.png');
+  await writeFile(picture, 'png');
+  assert.equal(await openOffered(f, picture), undefined);
+  assert.deepEqual(f.opened, [await realpath(picture)]);
+});
+

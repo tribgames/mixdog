@@ -1,4 +1,6 @@
+import { GitCompare } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { DockAction } from './pane-dock-chrome';
 import { SESSION_DIFF_STYLE_KEY } from './desktop-types';
 import { diffModeActions, useDiffViewState, type DiffViewState } from './diff-header-controls';
 import { t } from './i18n';
@@ -14,10 +16,19 @@ import {
   useSessionChangesSource,
   type SessionChangesSource,
 } from './session-changes-store';
-import { SessionDiffFrame, SessionDiffHeader, sessionDiffStatus } from './session-diff-chrome';
+import {
+  SessionDiffFrame,
+  SessionDiffHeader,
+  SessionDiffLeadLine,
+  sessionDiffFileExternal,
+  sessionDiffListExternal,
+  sessionDiffMenuActions,
+  sessionDiffStatus,
+} from './session-diff-chrome';
 import { closeSessionDiffTurn, useSessionDiffTurnLifetime, useSessionDiffTurnTarget } from './session-diff-focus';
-import { gitRowOpenPath, type SessionDiffRow } from './session-diff-model';
-import { SessionDiffScope } from './session-diff-scope';
+import { gitRowOpenPath, sessionDiffRowOpenPath, type SessionDiffRow } from './session-diff-model';
+import { changesTabTitle, SessionDiffScope } from './session-diff-scope';
+import { fileBaseName } from './text-format';
 import { SessionDiffStack } from './session-diff-section';
 import { SessionDiffTabStrip } from './session-diff-tab-strip';
 import { SessionDiffTurnView } from './SessionDiffTurnView';
@@ -57,6 +68,27 @@ function SessionChangesSourceSelect({
   );
 }
 
+/** The same pick as a ⋯ item: the current base as its detail, the sources as its submenu. */
+function sessionChangesBaseAction(
+  source: SessionChangesSource,
+  onChange: (source: SessionChangesSource) => void
+): DockAction {
+  return {
+    id: 'changes-base',
+    label: t('Comparison base'),
+    icon: GitCompare,
+    detail: sessionChangesSourceLabel(source),
+    submenu: SESSION_CHANGES_SOURCES.map((value) => ({
+      id: `changes-base-${value}`,
+      label: sessionChangesSourceLabel(value),
+      checked: value === source,
+      separatorBefore: value === 'branch',
+      onSelect: () => onChange(value),
+    })),
+    onSelect() {},
+  };
+}
+
 type SessionDiffPaneProps = {
   sessionId: string;
   active: boolean;
@@ -66,7 +98,7 @@ type SessionDiffPaneProps = {
   onClose?(): void;
   /** Opens a changed file (a project-relative or absolute path) as a tab of this side panel. */
   onOpenFile?(path: string): void;
-  /** The panel's open file tabs, drawn next to the Changes tab. */
+  /** The panel's open side file tabs: closing the last Changes or file-diff tab falls back to them. */
   fileTabs?: SessionDiffFileTabs;
   /** The host mounts `DiffHeaderControls` itself: hide the in-pane header. */
   headerControlsExternal?: boolean;
@@ -102,7 +134,6 @@ export function SessionDiffPane(props: SessionDiffPaneProps) {
           key={turn.checkpointId}
           target={turn}
           cwd={props.cwd}
-          fileTabs={props.fileTabs}
           headerControlsExternal={props.headerControlsExternal}
           viewState={viewState}
           onClose={props.onClose}
@@ -237,20 +268,29 @@ function SessionDiffSource({
     expandRow,
     select: setSelectedPath,
   });
-  const hasTabs = Boolean(pendingPath) || tabRows.length > 0 || (fileTabs?.tabs.length ?? 0) > 0;
-  const tabStrip = hasTabs ? (
+  // The Changes panel (the list) and the file-diff panel never share a strip.
+  const fileMode = Boolean(pendingPath) || focusRow !== null;
+  const tabStrip = (
     <SessionDiffTabStrip
       pendingPath={pendingPath}
+      fileMode={fileMode}
       showChanges={showChanges}
+      changesTitle={changesTabTitle(rows, untrackedOmitted, showCount)}
       focusRow={focusRow}
       tabRows={tabRows}
-      fileTabs={fileTabs}
       onShowAllFiles={tabs.showAllFiles}
       onCloseChanges={tabs.closeChanges}
       onOpenDiffTab={tabs.openDiffTab}
-      onCloseDiffTab={tabs.closeDiffTab}
+      onCloseDiffTab={(path) =>
+        tabs.closeDiffTab(
+          path,
+          tabRows.map((row) => row.path),
+          focusRow?.path
+        )
+      }
     />
-  ) : null;
+  );
+  const sourceSelect = repository && <SessionChangesSourceSelect source={source} base={base} onChange={setSource} />;
   const scope = (
     <SessionDiffScope
       pendingPath={pendingPath}
@@ -263,15 +303,42 @@ function SessionDiffSource({
       onRevert={revertFile}
     />
   );
+  const leadLine = (
+    <SessionDiffLeadLine fileMode={fileMode}>
+      {!fileMode && sourceSelect}
+      {!fileMode && sourceSelect && showCount && (
+        <span className="session-diff-summary-dot" aria-hidden="true">
+          ·
+        </span>
+      )}
+      {scope}
+    </SessionDiffLeadLine>
+  );
+  const focusOpenPath = focusRow ? sessionDiffRowOpenPath(focusRow) : null;
+  const focusProjectPath =
+    focusOpenPath === null ? null : repository && root ? gitRowOpenPath(root, cwd ?? '', focusOpenPath) : focusOpenPath;
   const header = !headerControlsExternal && (
     <SessionDiffHeader
       tabStrip={tabStrip}
-      source={repository && <SessionChangesSourceSelect source={source} base={base} onChange={setSource} />}
-      scope={scope}
-      actions={[...diffModeActions(viewMode, onViewModeChange, splitAvailable), ...collapseActions]}
+      external={fileMode ? sessionDiffFileExternal(sessionId, cwd, focusProjectPath) : sessionDiffListExternal()}
+      actions={sessionDiffMenuActions({
+        file: fileMode
+          ? {
+              openLabel:
+                focusRow && focusOpenPath === null ? t('Deleted files cannot be opened') : t('Open file in tab'),
+              onOpen: onOpenFile && focusOpenPath !== null ? () => onOpenFile(focusOpenPath) : undefined,
+              revertLabel: t('Revert {{file}}', { file: fileBaseName(focusRow?.path ?? pendingPath) }),
+              onRevert: focusRow && canRevertPath(focusRow.path) ? () => revertFile(focusRow.path) : undefined,
+            }
+          : null,
+        modeActions: diffModeActions(viewMode, onViewModeChange, splitAvailable),
+        base: repository ? sessionChangesBaseAction(source, setSource) : undefined,
+        refreshDisabled: !sessionId || loading,
+        onRefresh: () => void refresh(true),
+        collapseActions,
+        onShowList: tabs.showAllFiles,
+      })}
       onClose={onClose}
-      refreshDisabled={!sessionId || loading}
-      onRefresh={() => void refresh(true)}
     />
   );
 
@@ -313,12 +380,14 @@ function SessionDiffSource({
         canRevertPath={canRevertPath}
         onRevert={revertFile}
         onOpenFile={onOpenFile}
+        onShowDiff={tabs.openDiffTab}
       />
     );
   }
   return (
     <SessionDiffFrame>
       {header}
+      {leadLine}
       {revertError && <p className="session-diff-notice">{revertError}</p>}
       {body}{' '}
     </SessionDiffFrame>

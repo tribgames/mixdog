@@ -6,23 +6,31 @@ import { ErrorNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { InitialSurface } from './InitialSurface';
 import { resolveSelectedRow } from './session-changes-store';
-import { SessionDiffFrame, SessionDiffHeader, sessionDiffStatus } from './session-diff-chrome';
+import {
+  SessionDiffFrame,
+  SessionDiffHeader,
+  SessionDiffLeadLine,
+  sessionDiffFileExternal,
+  sessionDiffListExternal,
+  sessionDiffMenuActions,
+  sessionDiffStatus,
+} from './session-diff-chrome';
 import { closeSessionDiffTurn, type SessionDiffTurnTarget } from './session-diff-focus';
-import { gitRowOpenPath, isAbsolutePath } from './session-diff-model';
-import { SessionDiffScope } from './session-diff-scope';
+import { gitRowOpenPath, isAbsolutePath, sessionDiffRowOpenPath } from './session-diff-model';
+import { changesTabTitle, SessionDiffScope } from './session-diff-scope';
 import { SessionDiffStack } from './session-diff-section';
 import { SessionDiffTabStrip } from './session-diff-tab-strip';
+import { fileBaseName } from './text-format';
 import { normalizeChangePath } from './turn-changes-model';
 import { fileHeaderToggle, useSessionDiffCollapse } from './use-session-diff-collapse';
-import type { SessionDiffFileTabs } from './use-session-diff-tabs';
 import { useSessionDiffTurn } from './use-session-diff-turn';
 
 /** A file the view was opened on, as it was asked for: the record's own path,
  *  or a tool call's path with that call's folder (`cwd`; '' = the session's). */
 type Asked = { path: string; cwd?: string };
 
-/** The turn view's own tab strip: its list ("Changes") and the files opened
- *  in it; `focus` is the selected file (null = the list). A file has its tab
+/** The turn view's own tabs: its list ("Changes") and the files opened in it,
+ *  never in one strip; `focus` is the selected file (null = the list). A file has its tab
  *  from the moment it is asked for, whatever the record answers of it. */
 type TurnTabs = { files: readonly Asked[]; focus: Asked | null; listOpen: boolean };
 
@@ -83,7 +91,6 @@ function TurnScopeLabel({ onBack }: { onBack(): void }) {
 export function SessionDiffTurnView({
   target,
   cwd,
-  fileTabs,
   headerControlsExternal,
   viewState,
   onClose,
@@ -92,7 +99,6 @@ export function SessionDiffTurnView({
   target: SessionDiffTurnTarget;
   /** The session's folder: a tool call's path is under it, opened files relative to it. */
   cwd?: string;
-  fileTabs?: SessionDiffFileTabs;
   headerControlsExternal?: boolean;
   viewState: DiffViewState;
   onClose?(): void;
@@ -165,43 +171,65 @@ export function SessionDiffTurnView({
     [openPath, root, cwd]
   );
 
-  const hasTabs = openTabs.length > 0 || (fileTabs?.tabs.length ?? 0) > 0;
+  // The list and a file's diff are separate panels: never one strip.
+  const fileMode = focus !== null;
+  const showList = () => setTabs(withOpened(tabs, null));
+  const focusOpenPath = focusRow ? sessionDiffRowOpenPath(focusRow) : null;
+  const focusProjectPath =
+    focusOpenPath !== null && root && !isAbsolutePath(focusOpenPath)
+      ? gitRowOpenPath(root, cwd ?? '', focusOpenPath)
+      : focusOpenPath;
   const header = !headerControlsExternal && (
     <SessionDiffHeader
       tabStrip={
-        hasTabs ? (
-          <SessionDiffTabStrip
-            pendingPath=""
-            showChanges={tabs.listOpen}
-            focusRow={focus}
-            tabRows={openTabs}
-            fileTabs={fileTabs}
-            onShowAllFiles={() => setTabs(withOpened(tabs, null))}
-            onCloseChanges={closeList}
-            onOpenDiffTab={openTab}
-            onCloseDiffTab={closeTab}
-          />
-        ) : null
-      }
-      source={<TurnScopeLabel onBack={leave} />}
-      scope={
-        <SessionDiffScope
-          // A file the record has not answered of, or does not list, is named by its path alone.
-          pendingPath={focus && !focusRow ? focus.path : ''}
-          focusRow={focusRow}
-          rows={turn.rows}
-          unlistedCount={0}
-          showCount={turn.answered}
-          onOpenFile={onOpenFile}
-          canRevertPath={cannotRevert}
-          onRevert={noRevert}
+        <SessionDiffTabStrip
+          pendingPath=""
+          fileMode={fileMode}
+          showChanges={tabs.listOpen}
+          changesTitle={changesTabTitle(turn.rows, 0, turn.answered)}
+          focusRow={focus}
+          tabRows={openTabs}
+          onShowAllFiles={showList}
+          onCloseChanges={closeList}
+          onOpenDiffTab={openTab}
+          onCloseDiffTab={closeTab}
         />
       }
-      actions={[...diffModeActions(viewMode, onViewModeChange, splitAvailable), ...collapseActions]}
+      external={fileMode ? sessionDiffFileExternal(sessionId, cwd, focusProjectPath) : sessionDiffListExternal()}
+      actions={sessionDiffMenuActions({
+        file: focus
+          ? {
+              openLabel:
+                focusRow && focusOpenPath === null ? t('Deleted files cannot be opened') : t('Open file in tab'),
+              onOpen: onOpenFile && focusOpenPath !== null ? () => onOpenFile(focusOpenPath) : undefined,
+              revertLabel: t('Revert {{file}}', { file: fileBaseName(focus.path) }),
+            }
+          : null,
+        modeActions: diffModeActions(viewMode, onViewModeChange, splitAvailable),
+        refreshDisabled: turn.loading,
+        onRefresh: turn.refresh,
+        collapseActions,
+        onShowList: showList,
+      })}
       onClose={onClose}
-      refreshDisabled={turn.loading}
-      onRefresh={turn.refresh}
     />
+  );
+  const leadLine = (
+    <SessionDiffLeadLine fileMode={fileMode}>
+      {/* Back leaves the turn from its list and its files alike. */}
+      <TurnScopeLabel onBack={leave} />
+      <SessionDiffScope
+        // A file the record has not answered of, or does not list, is named by its path alone.
+        pendingPath={focus && !focusRow ? focus.path : ''}
+        focusRow={focusRow}
+        rows={turn.rows}
+        unlistedCount={0}
+        showCount={turn.answered}
+        onOpenFile={onOpenFile}
+        canRevertPath={cannotRevert}
+        onRevert={noRevert}
+      />
+    </SessionDiffLeadLine>
   );
   const note = (text: string) => (
     <p className="utility-dock-empty mx-empty-state" ref={emptyStateHost}>
@@ -251,11 +279,13 @@ export function SessionDiffTurnView({
       canRevertPath={cannotRevert}
       onRevert={noRevert}
       onOpenFile={onOpenFile}
+      onShowDiff={(path) => setTabs(withOpened(tabs, { path }))}
     />
   );
   return (
     <SessionDiffFrame>
       {header}
+      {leadLine}
       {body}
     </SessionDiffFrame>
   );

@@ -75,9 +75,8 @@ function FocusFileScope({
   );
 }
 
-/** The Changes tab sums every file in the composer chip's short form
- *  ("Files 3 +12 −4"). A narrow pane beside the source picker drops the
- *  count (27-search-review.css) rather than clip it; the tooltip keeps it. */
+/** The Changes panel's totals after the base picker ("+12 −4"); the file
+ *  count rides the tooltip and the Changes tab's title. */
 function ChangesScope({
   rows,
   unlistedCount,
@@ -89,23 +88,32 @@ function ChangesScope({
 }) {
   // Summed when the list was adopted (its shared index).
   const { additions, deletions } = rowListIndex(rows);
-  const total = rows.length + unlistedCount;
-  // A capped list reads "1000 of 200000 changed files"; the counts cover the listed rows.
-  const count = unlistedCount
-    ? changedFilesLabel(total, rows.length)
-    : rows.length === 1
-      ? t('1 file changed')
-      : t('{{count}} files changed', { count: rows.length });
   return (
-    <span className="session-diff-summary session-diff-scope" title={showCount ? count : undefined}>
-      {showCount && <span className="session-diff-count">{t('Files {{count}}', { count: total })}</span>}
+    <span
+      className="session-diff-summary session-diff-scope"
+      title={showCount ? changesCountLabel(rows, unlistedCount) : undefined}
+    >
       {showCount && <DiffStats additions={additions} deletions={deletions} />}
     </span>
   );
 }
 
-/** Row 2 belongs to the selected tab: the file being read, the selected
- *  file, or every file's totals. */
+/** "3 files changed" (a capped list: "1000 of 200000 changed files"). */
+function changesCountLabel(rows: readonly SessionDiffRow[], unlistedCount: number): string {
+  if (unlistedCount) return changedFilesLabel(rows.length + unlistedCount, rows.length);
+  return rows.length === 1 ? t('1 file changed') : t('{{count}} files changed', { count: rows.length });
+}
+
+/** The Changes tab's tooltip: "Changes — Files 3 · +12 −4" once counted. */
+export function changesTabTitle(rows: readonly SessionDiffRow[], unlistedCount: number, showCount: boolean): string {
+  if (!showCount) return t('Changes');
+  const { additions, deletions } = rowListIndex(rows);
+  const files = t('Files {{count}}', { count: rows.length + unlistedCount });
+  return `${t('Changes')} — ${files} · +${additions} −${deletions}`;
+}
+
+/** The body's first line belongs to the panel: the file being read, the
+ *  selected file, or every file's totals. */
 export function SessionDiffScope({
   pendingPath,
   focusRow,

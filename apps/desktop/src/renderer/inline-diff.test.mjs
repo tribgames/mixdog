@@ -114,7 +114,7 @@ test('the pane stacks every changed file with its diff in one scroll: no list le
     assert.equal(sections[0].querySelector('.session-diff-section-title').title, 'src/cart.js');
     assert.equal(q('.session-diff-back'), null);
     assert.equal(q('.session-diff-files'), null);
-    assert.match(q('.session-diff-toolbar .session-diff-scope').title, /2 files changed/);
+    assert.match(q('.session-diff-summary-line .session-diff-scope').title, /2 files changed/);
   } finally {
     await view.done();
   }
@@ -498,9 +498,13 @@ for (const [state, sessionId, invoke, expectCount, expectRefreshDisabled] of [
       assert.equal(q('[data-dock-header]').length, 1);
       assert.equal(q('[aria-label="Changes"]').length >= 1, true);
       assert.equal(q('[aria-label="Close panel"]').length, 1);
-      assert.equal(q('.session-diff-toolbar .session-diff-scope[title]').length, expectCount ? 1 : 0);
-      const refresh = view.container.querySelector('[aria-label="Refresh"]');
-      if (refresh) assert.equal(refresh.disabled, expectRefreshDisabled);
+      assert.equal(q('.session-diff-summary-line .session-diff-scope[title]').length, expectCount ? 1 : 0);
+      // Refresh is a ⋯ item of the one row.
+      await view.click(view.container.querySelector('.dock-header-more'));
+      const refresh = [...document.querySelectorAll('.dock-header-menu button')].find(
+        (item) => item.textContent === 'Refresh'
+      );
+      assert.equal(refresh.disabled, expectRefreshDisabled);
     } finally {
       await view.done();
     }

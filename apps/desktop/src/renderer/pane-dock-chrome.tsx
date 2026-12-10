@@ -1,10 +1,11 @@
 // The ONE header row every side surface shares (file, terminal, browser,
 // diff): the surface identity on the left, pane controls at the right end —
-// a ⋯ menu, expand where supported, and close. These right-end controls are
-// fixed — they never fold or clip. Every other action lives in ⋯ regardless of
-// width (the one exception is an `inline` action such as Save while dirty).
-// The left identity takes the remaining width and ellipsizes.
-import { Check, Maximize2, MoreHorizontal, Minimize2, X } from 'lucide-react';
+// external open where the surface has one, expand where supported, a ⋯ menu
+// and close. These right-end controls are fixed — they never fold or clip.
+// Every other action lives in ⋯ regardless of width (the one exception is an
+// `inline` action such as Visualize's comment toggle). The left identity
+// takes the remaining width and ellipsizes.
+import { Check, ChevronRight, ExternalLink, Maximize2, MoreHorizontal, Minimize2, X } from 'lucide-react';
 import {
   createContext,
   useCallback,
@@ -33,7 +34,7 @@ export interface DockAction {
   label: string;
   icon?: ComponentType<{ size?: number; 'aria-hidden'?: boolean }>;
   onSelect(): void;
-  /** A visible header button instead of a ⋯ item (Save while the file is dirty). */
+  /** A visible header button instead of a ⋯ item (Visualize's comment toggle). */
   inline?: boolean;
   /** Legacy no-op: every non-`inline` action is already a ⋯ item. */
   menuOnly?: boolean;
@@ -55,10 +56,18 @@ export interface DockAction {
   separatorBefore?: boolean;
   /** Menu only: a destructive item. */
   danger?: boolean;
-  /** Inline only: the button opens this menu (same menu as ⋯) instead of
+  /** Inline: the button opens this menu (same menu as ⋯) instead of
    *  selecting; `label` names the button and the menu, `attention` tints it
-   *  and `detail` is its tooltip. */
+   *  and `detail` is its tooltip. A ⋯ item: picking it shows these items in
+   *  the menu's place. */
   submenu?: readonly DockAction[];
+}
+
+/** The header's open-outside button: absent where the surface has nothing to
+ *  hand out, dimmed (no `onOpen`) while it has no target. */
+export interface DockExternalOpen {
+  label: string;
+  onOpen?(): void;
 }
 
 /** In-flow dock surfaces (file, diff, Changes) share the dock's expanded
@@ -154,7 +163,17 @@ function menuNavigationTarget(key: string, enabled: HTMLButtonElement[], index: 
 }
 
 /** On a phone sheet (`sheet`) the check stands at the row's end and the row keeps its glyph. */
-function DockMenuItemButton({ item, sheet, onPick }: { item: DockAction; sheet: boolean; onPick(): void }) {
+function DockMenuItemButton({
+  item,
+  sheet,
+  onPick,
+  onOpenSubmenu,
+}: {
+  item: DockAction;
+  sheet: boolean;
+  onPick(): void;
+  onOpenSubmenu(item: DockAction): void;
+}) {
   const Glyph = item.icon;
   let glyph: ReactNode = null;
   if (item.checked && !sheet) glyph = <Check size={14} aria-hidden={true} />;
@@ -165,6 +184,8 @@ function DockMenuItemButton({ item, sheet, onPick }: { item: DockAction; sheet: 
       type="button"
       role={dockMenuItemRole(item)}
       aria-checked={item.checked}
+      aria-haspopup={item.submenu ? 'menu' : undefined}
+      data-menu-item={item.id}
       className={
         [item.separatorBefore ? 'has-separator' : '', item.danger ? 'danger' : ''].filter(Boolean).join(' ') ||
         undefined
@@ -172,6 +193,10 @@ function DockMenuItemButton({ item, sheet, onPick }: { item: DockAction; sheet: 
       data-attention={item.attention || item.badge ? 'true' : undefined}
       disabled={item.disabled}
       onClick={() => {
+        if (item.submenu) {
+          onOpenSubmenu(item);
+          return;
+        }
         onPick();
         item.onSelect();
       }}
@@ -181,6 +206,7 @@ function DockMenuItemButton({ item, sheet, onPick }: { item: DockAction; sheet: 
       {(item.detail || item.badge) && (
         <small className="dock-header-menu-detail">{item.detail || String(item.badge)}</small>
       )}
+      {item.submenu && !sheet && <ChevronRight className="dock-header-menu-chevron" size={14} aria-hidden={true} />}
       {sheet && item.checked && <Check className="dock-header-menu-check" size={20} aria-hidden={true} />}
     </button>
   );
@@ -230,6 +256,20 @@ export function DockOverflowMenu({
   const TriggerGlyph = opener?.icon ?? MoreHorizontal;
   const triggerLabel = opener?.label ?? t('More actions');
   const [open, setOpen] = useState(false);
+  // The ⋯ item whose own items show in the menu's place (Versions, Device view…).
+  const [submenuOf, setSubmenuOf] = useState<string | null>(null);
+  const submenuItem = submenuOf === null ? undefined : items.find((item) => item.id === submenuOf);
+  const shownItems = submenuItem?.submenu ?? items;
+  const menuLabel = submenuItem?.label ?? triggerLabel;
+  // The key listener attaches once per open, so it reads the shown level from
+  // a ref; `returnTo` is the parent item a step back focuses.
+  const submenuRef = useRef(submenuOf);
+  submenuRef.current = submenuOf;
+  const returnTo = useRef<string | null>(null);
+  const leaveSubmenu = () => {
+    returnTo.current = submenuRef.current;
+    setSubmenuOf(null);
+  };
   const [placement, setPlacement] = useState<CSSProperties>({});
   const root = useRef<HTMLDivElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
@@ -258,10 +298,14 @@ export function DockOverflowMenu({
     trigger.current?.focus();
   };
   useMobileBack(open, close);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: enabledItems only reads refs; focus moves once per open
+  // biome-ignore lint/correctness/useExhaustiveDependencies: enabledItems only reads refs; focus moves once per open and per submenu
   useEffect(() => {
-    if (open) enabledItems()[0]?.focus();
-  }, [open]);
+    if (!open) return;
+    const enabled = enabledItems();
+    const parent = returnTo.current;
+    returnTo.current = null;
+    (enabled.find((button) => parent !== null && button.dataset.menuItem === parent) ?? enabled[0])?.focus();
+  }, [open, submenuOf]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: close/enabledItems only touch refs and the stable setOpen; listeners attach per open
   useEffect(() => {
     if (!open) return undefined;
@@ -277,7 +321,13 @@ export function DockOverflowMenu({
       if (event.key === 'Escape') {
         if (event.isComposing) return;
         event.preventDefault();
-        close();
+        if (submenuRef.current !== null) leaveSubmenu();
+        else close();
+        return;
+      }
+      if (event.key === 'ArrowLeft' && submenuRef.current !== null) {
+        event.preventDefault();
+        leaveSubmenu();
         return;
       }
       if (event.key === 'Tab') {
@@ -336,7 +386,10 @@ export function DockOverflowMenu({
         data-tooltip={opener?.tooltip ?? triggerLabel}
         onClick={() =>
           commitImmediateOverlay(() => {
-            if (!open) place();
+            if (!open) {
+              place();
+              setSubmenuOf(null);
+            }
             setOpen(!open);
           })
         }
@@ -352,13 +405,19 @@ export function DockOverflowMenu({
             ref={menu}
             className="dock-header-menu"
             role="menu"
-            aria-label={triggerLabel}
+            aria-label={menuLabel}
             data-phone-sheet={sheet ? '' : undefined}
             style={sheet ? undefined : placement}
           >
-            {sheet && <PhoneSheetHead title={triggerLabel} />}
-            {items.map((item) => (
-              <DockMenuItemButton key={item.id} item={item} sheet={sheet} onPick={close} />
+            {sheet && <PhoneSheetHead title={menuLabel} />}
+            {shownItems.map((item) => (
+              <DockMenuItemButton
+                key={item.id}
+                item={item}
+                sheet={sheet}
+                onPick={close}
+                onOpenSubmenu={(parent) => setSubmenuOf(parent.id)}
+              />
             ))}
           </div>,
           document.body
@@ -378,15 +437,14 @@ export function DockHeaderRow({
   restoreLabel,
   className,
   ariaLabel,
-  controlsLead,
+  external,
 }: {
   /** Accessible name for the row when it carries no visible title. */
   ariaLabel?: string;
-  /** A control group drawn before the action buttons (the file view switch). */
-  controlsLead?: ReactNode;
   /** The surface identity: file chip, tab strip, or title text. */
   left: ReactNode;
   actions?: readonly DockAction[];
+  external?: DockExternalOpen;
   onClose?(): void;
   closeLabel?: string;
   expanded?: boolean;
@@ -420,11 +478,21 @@ export function DockHeaderRow({
     >
       <div className="dock-header-left">{left}</div>
       <div className="dock-header-controls">
-        {controlsLead}
         {inline.map((action) => (
           <DockInlineAction key={action.id} action={action} />
         ))}
-        {menu.length > 0 && <DockOverflowMenu items={menu} />}
+        {external && (
+          <button
+            type="button"
+            className="browser-pane-nav-button dock-header-external"
+            aria-label={external.label}
+            data-tooltip={external.label}
+            disabled={!external.onOpen}
+            onClick={external.onOpen}
+          >
+            <ExternalLink size={15} aria-hidden="true" />
+          </button>
+        )}
         {toggleExpanded && (
           <button
             type="button"
@@ -436,6 +504,7 @@ export function DockHeaderRow({
             {isExpanded ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
           </button>
         )}
+        {menu.length > 0 && <DockOverflowMenu items={menu} />}
         {onClose && (
           <button
             type="button"

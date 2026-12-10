@@ -114,6 +114,7 @@ function shellMenuActions(
     return [{ id: 'shell-none', label: t('No shells detected'), disabled: true, onSelect() {} }];
   }
   return [
+    { id: 'shell-heading', label: t('New tab'), disabled: true, onSelect() {} },
     { id: 'shell-default', label: defaultShellLabel, icon: Plus, onSelect: () => openTab('') },
     ...shells.profiles.map((profile) => ({
       id: `shell-${profile.id}`,

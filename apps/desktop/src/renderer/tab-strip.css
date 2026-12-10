@@ -377,8 +377,8 @@
 .dock-header-chip .browser-tab-select {
   cursor: default;
 }
-/* The Visualize strip, several chips in one side strip (Changes + opened
-   files) and the Changes pane's own tabs: tabs shrink together from 160px,
+/* The Visualize strip, several file chips in one side strip and the
+   file-diff panel's tabs: tabs shrink together from 160px,
    each ellipsizing its own label, down to a floor that still reads a few
    characters; the selected tab keeps a wider floor with its close button.
    Past the floors the strip scrolls with faded edges. Off the phone only for
@@ -558,6 +558,35 @@ html[data-mixdog-mobile-tabs] .browser-tab:not(.is-active) .browser-tab-close {
   padding-left: 12px;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
+}
+.dock-header-menu-chevron {
+  flex: none;
+  margin-left: 4px;
+  color: var(--mx-text-muted);
+}
+.dock-header-menu > button > span:nth-child(2):has(+ .dock-header-menu-chevron) {
+  margin-right: auto;
+}
+/* An unsaved file tab: a dot after its name, inside the select button. */
+.browser-tab-dirty {
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.8;
+}
+/* A tab shrunk to its floor keeps its name's few readable characters: the dot
+   rides on the file icon's corner instead of taking label width. */
+@container (max-width: 104px) {
+  .browser-tab:not(.is-active) > .browser-tab-select > .browser-tab-dirty {
+    position: absolute;
+    top: calc(50% - 10px);
+    left: 22px;
+    width: 6px;
+    height: 6px;
+    box-shadow: 0 0 0 1.5px var(--mx-sheet-surface, var(--mx-workspace-sheet));
+  }
 }
 .dock-header-menu-glyph {
   display: grid;

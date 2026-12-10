@@ -181,6 +181,7 @@ export const DESKTOP_IPC = {
   visualizeState: 'mixdog:visualize-state',
   visualizeCommand: 'mixdog:visualize-command',
   visualizePaneText: 'mixdog:visualize-pane-text',
+  visualizeOpenFile: 'mixdog:visualize-open-file',
   visualizeFeedbackAttach: 'mixdog:visualize-feedback-attach',
   visualizeCaptureRect: 'mixdog:visualize-capture-rect',
   visualizeConsumeGesture: 'mixdog:visualize-consume-gesture',

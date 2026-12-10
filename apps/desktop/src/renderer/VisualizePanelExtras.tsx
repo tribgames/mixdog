@@ -6,8 +6,10 @@ import { dismissDesktopToast, showDesktopToast, showNoticeToast } from './deskto
 import { type ScreenNotice, WordedError } from './ErrorNotice';
 import { fileDownloadFailureNotice } from './file-download-transfer';
 import { confirmAction } from './app-confirm';
+import { isSshConnectionWindow } from './desktop-connection';
+import { openConfirmedFile } from './file-launch-confirmation';
 import { t } from './i18n';
-import type { DockAction } from './pane-dock-chrome';
+import type { DockAction, DockExternalOpen } from './pane-dock-chrome';
 import { downloadBlob, visualizePaneHasSource, visualizeSourceFileName } from './visualize-source';
 import { readVisualizeInlineBody } from './visualize-inline-body';
 import { downloadVisualizeExport, visualizeRemoteExportAvailable } from './visualize-remote-export';
@@ -22,6 +24,7 @@ import {
   visualizeVersionPosition,
 } from './visualize-store';
 import { missingTarget } from './visualize-failure';
+import { useVisualizeSoloPane } from './visualize-solo-pane';
 
 type Tab = VisualizeSessionState['tabs'][number];
 
@@ -150,12 +153,14 @@ export function visualizeVersionActions(
   if (snapshot !== null && !tab.panes.some((pane) => pane.inline)) {
     items.push({ id: 'version-restore', label: t('Restore'), onSelect: restore });
   }
+  let detail = t('v{{n}} · current', { n: position.newest });
+  if (snapshot !== null) detail = t('Viewing v{{n}} · read-only', { n: snapshot });
+  else if (liveUnkept) detail = t('Current version');
   return {
     id: 'versions',
     label: t('Versions'),
-    detail: snapshot !== null ? t('Viewing v{{n}} · read-only', { n: snapshot }) : t('Versions'),
+    detail,
     icon: History,
-    inline: true,
     attention: snapshot !== null,
     submenu: items,
     onSelect: () => {},
@@ -173,7 +178,6 @@ export function visualizeTurnWorkAction(
     id: 'turn-work',
     label,
     icon: Loader,
-    inline: true,
     attention: true,
     onSelect: () => setNotice({ error: false, text: label }),
   };
@@ -186,7 +190,7 @@ export function useVisualizePanelExtras(
   tab: Tab | null,
   remote: boolean,
   _active = true
-): { actions: DockAction[]; strips: ReactNode; sourceOn: boolean } {
+): { actions: DockAction[]; external: DockExternalOpen; strips: ReactNode; sourceOn: boolean } {
   const tabId = tab?.id ?? '';
   const [sourceTabs, setSourceTabs] = useState<ReadonlySet<string>>(new Set());
   // One toast at a time per panel; a newer outcome replaces the previous one.
@@ -236,6 +240,9 @@ export function useVisualizePanelExtras(
 
   const index = tab ? visualizeExportPane(tab) : 0;
   const pane = tab?.panes[index];
+  // ↗ opens the file on screen: the pane shown alone, else the exported one.
+  const shownIndex = useVisualizeSoloPane(sessionId, tabId, tab?.panes.length ?? 0) ?? index;
+  const shownPane = tab?.panes[shownIndex];
   const run = (task: Promise<unknown>, failed: string) =>
     task.catch((reason: unknown) => setNotice(visualizeFailureNotice(reason, failed)));
   const exportTo = (format: 'png' | 'pdf' | 'project') => {
@@ -256,15 +263,16 @@ export function useVisualizePanelExtras(
       t("Couldn't export this view.")
     );
   };
+  let external: DockExternalOpen = remote
+    ? { label: t('Download / Share') }
+    : { label: t('Open externally — no file') };
   if (tab && pane) {
     if (remote) {
-      actions.push({
-        id: 'download',
-        label: t('Download'),
-        icon: Download,
-        onSelect: () =>
+      external = {
+        label: t('Download / Share'),
+        onOpen: () =>
           void run(downloadPane(sessionId, tabId, tab.revision, index, pane), t("Couldn't download this view.")),
-      });
+      };
       // PNG / PDF: rendered on the host, then this device's own download.
       if (visualizeRemoteExportAvailable()) {
         const exportRemote = (format: 'png' | 'pdf') => {
@@ -290,6 +298,21 @@ export function useVisualizePanelExtras(
         }
       }
     } else {
+      const openFile = window.mixdogDesktop?.visualizeOpenFile;
+      if (shownPane && !shownPane.inline && openFile && !isSshConnectionWindow()) {
+        external = {
+          label: t('Open in default app'),
+          onOpen: () =>
+            void run(
+              openConfirmedFile((confirmedPath) =>
+                confirmedPath
+                  ? openFile(sessionId, tabId, shownIndex, confirmedPath)
+                  : openFile(sessionId, tabId, shownIndex)
+              ),
+              t('Unable to open file')
+            ),
+        };
+      }
       actions.push({ id: 'export-png', label: t('Save as PNG'), icon: Download, onSelect: () => void exportTo('png') });
       if (pane.kind === 'html') {
         actions.push({
@@ -323,5 +346,5 @@ export function useVisualizePanelExtras(
     });
   }
 
-  return { actions, strips: null, sourceOn };
+  return { actions, external, strips: null, sourceOn };
 }

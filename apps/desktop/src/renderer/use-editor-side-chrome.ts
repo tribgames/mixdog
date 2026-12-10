@@ -106,7 +106,6 @@ export function useEditorSideChrome({
   const sideTextEditor = Boolean(load && !preview && !documentPreview && !load.binary && !load.tooLarge);
   const sideViewToggle =
     viewKind && load && !load.binary && !load.tooLarge && (viewKind !== 'svg' || preview) ? viewKind : null;
-  const sideOpenDefault = Boolean(preview || load?.binary || load?.tooLarge);
   const tableText =
     sideViewToggle === 'table' && viewMode === 'rendered' ? (viewSnapshot ?? load?.content ?? '') : null;
   const tableSize = useMemo(() => {
@@ -149,11 +148,12 @@ export function useEditorSideChrome({
     format: formattingAvailable && sideEditable ? formatDocument : undefined,
     save: () => void sideChromeRef.current.save(),
     reveal: remote ? undefined : () => void revealFileFromWindow(projectPath, relPath, accessToken),
-    copyPath: remote ? () => void copyTextToClipboard(explorerAbsolutePath(projectPath, relPath)) : undefined,
-    openDefault:
-      sideOpenDefault && !remote
-        ? () => void openEditorFileExternally(projectPath, relPath, accessToken, sessionId)
-        : undefined,
+    copyPath: () => void copyTextToClipboard(explorerAbsolutePath(projectPath, relPath)),
+    // Offered for every file: the host asks first unless the resolved file is
+    // one the OS only shows.
+    openDefault: remote
+      ? undefined
+      : () => void openEditorFileExternally(projectPath, relPath, accessToken, sessionId, true),
     download: remote
       ? () => void startProjectFileDownload(sessionId, relPath, undefined, accessToken ? projectPath : undefined)
       : undefined,
@@ -178,7 +178,6 @@ export function useEditorSideChrome({
     sideEditable,
     zoomable,
     sideViewToggle,
-    sideOpenDefault,
     viewMode,
     markdownRendered,
     tocOpen,

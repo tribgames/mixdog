@@ -126,7 +126,15 @@ async function showDocks(t, sessionId, list, panes = 1, extra = {}) {
       stack(index).scrollTop = top;
       stack(index).dispatchEvent(new view.window.Event('scroll'));
     });
-  return { view, out, render, paneNode, stack, sections, scrollTo };
+  /** The panel's ⋯ Refresh. */
+  const refresh = async (index = 0) => {
+    await act(async () => paneNode(index).querySelector('.session-diff-header .dock-header-more').click());
+    const item = [...view.document.querySelectorAll('.dock-header-menu button')].find(
+      (button) => button.textContent === 'Refresh'
+    );
+    await act(async () => item.click());
+  };
+  return { view, out, render, paneNode, stack, sections, scrollTo, refresh };
 }
 
 const keydown = (view, key) =>
@@ -147,7 +155,7 @@ test('1: a dock, a second dock and a new pick on an unchanged list read only the
   assert.ok(docks.sections(1).length > 0);
   assert.ok(reads.count < FILES / 2, `a second dock read ${reads.count} row fields`);
   reads.count = 0;
-  await act(async () => docks.sections()[3].querySelector('.session-diff-section-title').click());
+  await act(async () => docks.sections()[3].querySelector('.session-diff-collapse').click());
   assert.equal(docks.sections()[3].dataset.collapsed, undefined, 'the picked file unfolds');
   assert.ok(reads.count < FILES / 2, `a new pick read ${reads.count} row fields`);
 });
@@ -191,11 +199,13 @@ test('3: a refresh that moves the focused file keeps it mounted and focused in t
   const header = docks.sections()[5].querySelector('.session-diff-section-title');
   act(() => header.focus());
   list = [{ path: 'src/new.ts' }, ...list];
-  await act(async () => docks.paneNode().querySelector('.session-diff-refresh').click());
+  // ⋯ Refresh takes focus to the menu and back to ⋯; the header last focused stays pinned.
+  await docks.refresh();
   await settle();
   docks.scrollTo(8000 * 34);
   await settle();
   assert.ok(header.isConnected, 'the focused header stays mounted');
+  act(() => header.focus());
   assert.equal(docks.view.document.activeElement, header);
 });
 
@@ -533,7 +543,7 @@ test('recheck 1: an offscreen file whose measured height becomes an estimate kee
   assert.ok(!docks.sections().some((section) => section.dataset.sessionDiffPath === 'src/f5.ts'), 'f5 is off screen');
   // A refresh moves f5's counts: a new row, its measured height gone.
   list = list.map((file) => (file.path === 'src/f5.ts' ? { ...file, additions: 3 } : file));
-  await act(async () => docks.paneNode().querySelector('.session-diff-refresh').click());
+  await docks.refresh();
   await settle();
   await settle();
   assert.equal(offsetInViewport(docks.stack(), 'src/f20.ts'), 0, 'f20 is still at the top');

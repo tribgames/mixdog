@@ -1513,16 +1513,31 @@ interface VisualizeHeaderAction {
   inline?: boolean;
   checkbox?: boolean;
   separatorBefore?: boolean;
+  submenu?: readonly unknown[];
+  attention?: boolean;
 }
 
+/** The header's order: the inline comment toggle, then ⋯ in groups — the
+ *  view toggles, the tab's state (versions, a running turn), the exports,
+ *  and the zoom bar last. */
 export function visualizeHeaderActions<T extends VisualizeHeaderAction>(actions: readonly T[]): T[] {
-  const toggles = actions.filter((action) => !action.inline && action.checkbox);
-  const menu = actions.filter((action) => !action.inline && !action.checkbox);
-  return [
-    ...actions.filter((action) => action.inline),
-    ...toggles,
-    ...menu.map((action, index) => (index === 0 && toggles.length ? { ...action, separatorBefore: true } : action)),
+  const menu = actions.filter((action) => !action.inline);
+  const zoomBar = menu.filter((action) => action.id === 'zoom-bar');
+  const rest = menu.filter((action) => action.id !== 'zoom-bar');
+  const state = (action: T) => !action.checkbox && Boolean(action.submenu || action.attention);
+  const groups = [
+    rest.filter((action) => action.checkbox),
+    rest.filter(state),
+    rest.filter((action) => !action.checkbox && !state(action)),
+    zoomBar,
   ];
+  const ordered: T[] = [];
+  for (const group of groups) {
+    group.forEach((action, index) => {
+      ordered.push(index === 0 && ordered.length ? { ...action, separatorBefore: true } : action);
+    });
+  }
+  return [...actions.filter((action) => action.inline), ...ordered];
 }
 
 /** A tab's tooltip: its full label, then every target it shows. */

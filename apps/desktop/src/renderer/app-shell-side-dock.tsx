@@ -188,7 +188,6 @@ export function renderPaneSideDockView(
           incomingRail={incomingRail}
           terminalSessionId={surfaceSession('terminal')}
           sessionBound={Boolean(sessionId)}
-          changesTab={changesView}
           onOpenFiles={projectPath ? () => context.paneSideDocks.openFolder(leaf.id, projectPath, filesRel) : undefined}
           groups={groups}
           // Agent mode: no Changes in the phone ⋯ switch; the changes card opens it.

@@ -7,12 +7,12 @@ import { build } from 'esbuild';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 
-// Real CSS and the real strips: the side panel's file header (Changes ahead of
-// the file tabs, as reported at a 430px panel) and the Changes pane's own
-// strip, at the panel's minimum and the reported width, with 2, 5 and 8 file
-// tabs (8 is the most a dock keeps), with and without Changes and with an
-// inline header action (Save while dirty). Names are measured in the shipped UI
-// face (font-faces-styles.ts), never in whatever face the runner's system has.
+// Real CSS and the real strips: the side panel's file header (with and without
+// an unsaved tab's dot) and the Changes pane's strip — its one Changes tab, or
+// its file-diff tabs alone — at the panel's minimum and a 430px panel, with 2,
+// 5 and 8 file tabs (8 is the most a dock keeps), and with an inline header
+// action beside the external open. Names are measured in the shipped UI face
+// (font-faces-styles.ts), never in whatever face the runner's system has.
 const PAGE = `
   import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css';
   import React from 'react';
@@ -31,30 +31,30 @@ const PAGE = `
       nonce: index + 1,
       openedAt: index + 1,
     }));
-    const chrome = inline ? { editable: true, dirty: true, saving: false, save() {} } : null;
+    const chrome = inline ? { editable: true, dirty: true, saving: false, save() {}, openDefault() {} } : null;
+    const rows = files.map((file) => ({ id: file.rel, path: file.rel }));
     const body =
       strip === 'file'
         ? h(SideFileStrip, {
             files,
             activeKey: sideFileKey(files[files.length - 1]),
-            leadingTab: changes ? { label: '변경 사항', onSelect() {} } : undefined,
+            // changes here: the first tab holds unsaved edits (its dot).
+            isDirty: (key) => changes && key === sideFileKey(files[0]),
             chrome,
             onSelect() {}, onCloseTab() {}, onKeep() {}, onOpenInMain() {}, onClose() {},
           })
         : h(DockHeaderRow, {
             className: 'session-diff-header',
             onClose() {},
-            actions: inline ? [{ id: 'save', label: 'Save', icon: () => h('svg', { width: 15, height: 15 }), inline: true, onSelect() {} }] : [],
+            external: { label: 'Open in default app', onOpen() {} },
+            actions: inline ? [{ id: 'comment', label: 'Comment', icon: () => h('svg', { width: 15, height: 15 }), inline: true, onSelect() {} }] : [],
+            // changes: the Changes panel's one tab; otherwise the file-diff panel's tabs alone.
             left: h(SessionDiffTabStrip, {
               pendingPath: '',
-              showChanges: changes,
-              focusRow: null,
-              tabRows: [],
-              fileTabs: {
-                tabs: files.map((file) => ({ key: sideFileKey(file), name: file.rel.split('/').pop(), title: file.rel })),
-                onSelect() {},
-                onClose() {},
-              },
+              fileMode: !changes,
+              showChanges: true,
+              focusRow: changes ? null : rows[rows.length - 1],
+              tabRows: rows,
               onShowAllFiles() {}, onCloseChanges() {}, onOpenDiffTab() {}, onCloseDiffTab() {},
             }),
           });
@@ -183,7 +183,8 @@ test('dock tab strips: names ellipsize inside their tabs, the strip ends before 
       for (const files of [2, 5, 8])
         for (const changes of [true, false])
           for (const inline of [false, true]) {
-            const name = `${strip} ${width}px, ${files} files${changes ? ' + Changes' : ''}${inline ? ', inline action' : ''}`;
+            const variant = strip === 'file' ? ' + unsaved dot' : ', Changes panel';
+            const name = `${strip} ${width}px, ${files} files${changes ? variant : ''}${inline ? ', inline action' : ''}`;
             await t.test(name, async () => {
               await tab.evaluate(
                 (options, panel) => {
@@ -206,7 +207,8 @@ test('dock tab strips: names ellipsize inside their tabs, the strip ends before 
                 });
               }
               assert.deepEqual(errors, []);
-              assert.equal(geometry.tabs.length, files + (changes ? 1 : 0));
+              assert.equal(geometry.tabs.length, strip !== 'file' && changes ? 1 : files);
+              if (strip !== 'file' && changes) assert.equal(geometry.tabs[0].name, 'Changes', 'the list’s one tab');
               assert.ok(
                 geometry.stripRight <= geometry.actionLeft + 0.5,
                 `strip ends at ${geometry.stripRight}, the first action starts at ${geometry.actionLeft}`

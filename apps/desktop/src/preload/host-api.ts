@@ -126,7 +126,8 @@ export function createHostApi({
     serverDownloadStep: (downloadId) => invokeIpc(DESKTOP_IPC.serverDownloadStep, downloadId),
     serverDownloadFinish: (downloadId) => invokeIpc(DESKTOP_IPC.serverDownloadFinish, downloadId),
     serverDownloadAbort: (downloadId) => invokeIpc(DESKTOP_IPC.serverDownloadAbort, downloadId),
-    openServerDownload: (path, confirmedPath) => invokeIpc(DESKTOP_IPC.openServerDownload, path, confirmedPath),
+    openServerDownload: (path, confirmedPath, alwaysConfirm) =>
+      invokeIpc(DESKTOP_IPC.openServerDownload, path, confirmedPath, alwaysConfirm),
     serverTrashInfo: (projectPath) => invokeIpc(DESKTOP_IPC.serverTrashInfo, projectPath),
     subscribeDesktopNotices: (listener) => {
       holdNotices = false;
@@ -173,8 +174,8 @@ export function createHostApi({
     readRendererCache: (name) => ipcRenderer.sendSync(DESKTOP_IPC.readRendererCache, name),
     writeRendererCache: (name, text) => ipcRenderer.send(DESKTOP_IPC.writeRendererCache, name, text),
     revealFile: (cwd, path, accessToken) => invokeIpc(DESKTOP_IPC.revealFile, cwd, path, accessToken),
-    openFilePath: (cwd, path, accessToken, confirmedPath) =>
-      invokeIpc(DESKTOP_IPC.openFilePath, cwd, path, accessToken, confirmedPath),
+    openFilePath: (cwd, path, accessToken, confirmedPath, alwaysConfirm) =>
+      invokeIpc(DESKTOP_IPC.openFilePath, cwd, path, accessToken, confirmedPath, alwaysConfirm),
     openAttachmentImage: (dataUrl, name) => invokeIpc(DESKTOP_IPC.openAttachmentImage, dataUrl, name),
     readAttachmentThumbnail: (attachmentRef) => invokeIpc(DESKTOP_IPC.readAttachmentThumbnail, attachmentRef),
     openAttachmentFile: (dataUrl, name) => invokeIpc(DESKTOP_IPC.openAttachmentFile, dataUrl, name),
@@ -198,6 +199,8 @@ export function createHostApi({
     visualizeState: () => invokeIpc(DESKTOP_IPC.visualizeState),
     visualizeCommand: (command) => invokeIpc(DESKTOP_IPC.visualizeCommand, command),
     visualizePaneText: (sessionId, tabId, index) => invokeIpc(DESKTOP_IPC.visualizePaneText, sessionId, tabId, index),
+    visualizeOpenFile: (sessionId, tabId, index, confirmedPath) =>
+      invokeIpc(DESKTOP_IPC.visualizeOpenFile, sessionId, tabId, index, confirmedPath),
     visualizeFeedbackAttach: (sessionId, tabId) => invokeIpc(DESKTOP_IPC.visualizeFeedbackAttach, sessionId, tabId),
     visualizeCaptureRect: (rect) => invokeIpc(DESKTOP_IPC.visualizeCaptureRect, rect),
     visualizeConsumeGesture: (target) => invokeIpc(DESKTOP_IPC.visualizeConsumeGesture, target),

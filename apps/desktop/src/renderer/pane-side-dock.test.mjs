@@ -27,6 +27,8 @@ import { sessionSideDockEntryForSession } from './session-side-surface-policy.ts
 import { sideFileKey } from './side-file-tabs.ts';
 import { navigationKey } from './text-format.ts';
 import { SideFileEditorPortals } from './side-file-editor-portals.tsx';
+import { DownloadSessionContext } from './project-file-download.ts';
+import { FileDownloadError } from '../shared/file-downloads.ts';
 
 /** A dock as the app draws it: its file editors come from the app's one portal host. */
 const withEditors = (dock) =>
@@ -582,7 +584,8 @@ test('a stored Profile view outside the session groups never titles the Changes 
     assert.equal(document.querySelector('.pane-side-dock-chrome'), null, 'no panel title row over Changes');
     assert.equal(document.body.textContent.includes('Profile'), false);
     await act(async () => root.render(React.createElement(PaneSideDock, props([['routines'], ['session-diff']]))));
-    assert.equal(document.querySelector('.pane-side-dock-chrome .dock-header-title')?.textContent, 'Profile');
+    // The panel is named by an ordinary chip (its icon and title), like every side panel's identity.
+    assert.equal(document.querySelector('.pane-side-dock-chrome .dock-header-chip')?.textContent, 'Profile');
   } finally {
     await act(async () => root.unmount());
     restore();
@@ -651,7 +654,7 @@ test('the side file header is one row with the file chip and its action buttons'
       [...strip.querySelectorAll('.dock-header-controls .browser-pane-nav-button')].map((b) =>
         b.getAttribute('aria-label')
       ),
-      ['Save', 'More actions', 'Expand', 'Close panel']
+      ['Open in default app', 'Expand', 'More actions', 'Close panel']
     );
     assert.equal(strip.querySelector('[aria-label="Problems"]'), null);
     assert.equal(document.querySelector('.editor-breadcrumbs'), null);
@@ -1015,26 +1018,38 @@ test('a :line:column link keeps its column through the dock', () => {
   assert.equal(restored['pane-1'].files[0].column, 3);
 });
 
-test('Open in main tab and Open in default app are ⋯ items with different icons', async () => {
-  const { sideFileActions } = await import('./side-surface-strip.tsx');
-  const actions = sideFileActions(
-    { editable: false, dirty: false, saving: false, save() {}, reveal() {}, openDefault() {} },
-    () => {}
-  );
+test('the side file: default app is the header’s external open; ⋯ holds everything else, Save included', async () => {
+  const { sideFileActions, sideFileExternal } = await import('./side-surface-strip.tsx');
+  const opened = [];
+  const chrome = {
+    editable: false,
+    dirty: false,
+    saving: false,
+    save() {},
+    reveal() {},
+    openDefault: () => opened.push(1),
+  };
+  const actions = sideFileActions(chrome, () => {});
   const byId = (id) => actions.find((a) => a.id === id);
-  assert.ok(byId('open-default') && byId('open-main') && byId('reveal'));
-  assert.notEqual(byId('open-default').icon, byId('open-main').icon);
+  assert.ok(byId('open-main') && byId('reveal'));
+  assert.equal(byId('open-default'), undefined, 'not a ⋯ item');
+  const external = sideFileExternal(chrome);
+  assert.equal(external.label, 'Open in default app');
+  external.onOpen();
+  assert.deepEqual(opened, [1]);
+  assert.equal(sideFileExternal(null).onOpen, undefined, 'dimmed until the editor reports');
+  // A paired device downloads instead.
+  assert.equal(sideFileExternal({ ...chrome, openDefault: undefined, download() {} }).label, 'Download / Share');
   assert.equal(
     actions.some((a) => a.inline),
     false,
-    'nothing but Save-while-dirty is a header button'
+    'no file action is a header button'
   );
-  assert.equal(
-    sideFileActions({ editable: true, dirty: true, saving: false, save() {}, reveal() {} }, () => {}).filter(
-      (a) => a.inline
-    ).length,
-    1
-  );
+  const dirty = sideFileActions({ editable: true, dirty: true, saving: false, save() {}, reveal() {} }, () => {});
+  assert.equal(dirty.filter((a) => a.inline).length, 0);
+  assert.equal(dirty.find((a) => a.id === 'save').disabled, false);
+  const clean = sideFileActions({ editable: true, dirty: false, saving: false, save() {}, reveal() {} }, () => {});
+  assert.equal(clean.find((a) => a.id === 'save').disabled, true, 'nothing to save');
 });
 
 test('default widths: every surface 500 on one shared width; every surface clamps to 280..1160', async () => {
@@ -1105,20 +1120,25 @@ test('the browser ⋯ menu carries device view, copy link, system browser and cr
     credentialStatus: 'idle',
     fillStoredCredential: (id) => fills.push(id),
   });
-  // Every browser action lives in ⋯ (including open in system browser); none is a header button.
+  // Every browser action lives in ⋯; the system browser is the dock header's own external-open button.
   assert.ok(actions.every((item) => !item.inline));
-  assert.ok(actions.some((item) => item.id === 'open-external'));
+  assert.equal(
+    actions.some((item) => item.id === 'open-external'),
+    false
+  );
   assert.equal(
     actions.some((item) => item.id === 'import'),
     false,
     'import moved to the nav row'
   );
   const labels = actions.map((item) => item.label);
-  assert.ok(labels.includes('Device view'));
   assert.equal(labels.includes('Copy link'), false, 'copy link was removed from ⋯');
-  assert.ok(labels.includes('Open in system browser'));
   assert.ok(labels.includes('Fill with stored credentials'));
-  assert.equal(actions.filter((item) => item.checked && item.id !== 'zoom-bar').length, 1);
+  // Device view is one submenu item naming the current device; its presets are a radio set.
+  const device = actions.find((item) => item.id === 'device');
+  assert.equal(device.label, 'Device view');
+  assert.ok(device.detail);
+  assert.equal(device.submenu.filter((item) => item.checked).length, 1);
   const zoomBar = actions.find((item) => item.id === 'zoom-bar');
   assert.equal(zoomBar.label, 'Zoom bar');
   assert.equal(zoomBar.checkbox, true);
@@ -1283,17 +1303,22 @@ const sideFileStripProps = (chrome, files, activeKey, over = {}) => ({
   ...over,
 });
 
-test('side file: ⋯ holds only real actions, Save is the only header button', async () => {
+test('side file: ⋯ holds the view switch, Save and the real actions; no file action is a header button', async () => {
   const { sideFileActions } = await import('./side-surface-strip.tsx');
   const calls = [];
   const actions = sideFileActions(sideFileChrome(calls), () => {});
   assert.deepEqual(
     actions.filter((a) => a.inline).map((a) => a.id),
-    ['save']
+    []
   );
   assert.deepEqual(
-    actions.filter((a) => !a.inline).map((a) => a.id),
-    ['reveal', 'open-main', 'format']
+    actions.map((a) => a.id),
+    ['view-rendered', 'view-source', 'save', 'reveal', 'open-main', 'format']
+  );
+  assert.deepEqual(
+    actions.filter((a) => a.separatorBefore).map((a) => a.id),
+    ['save', 'reveal', 'format'],
+    'view, Save, places and formatting are groups'
   );
   for (const id of ['problems', 'cursor', 'language', 'view'])
     assert.equal(
@@ -1305,7 +1330,7 @@ test('side file: ⋯ holds only real actions, Save is the only header button', a
   assert.deepEqual(calls, ['format']);
 });
 
-test('side file: the header is the single top row and a preview tab carries its hint', async () => {
+test('side file: the header is the single top row, a preview tab carries its hint and an unsaved tab its dot', async () => {
   const { sideFileActions, SideFileStrip } = await import('./side-surface-strip.tsx');
   const { renderToStaticMarkup } = await import('react-dom/server');
   const chrome = sideFileChrome();
@@ -1316,17 +1341,23 @@ test('side file: the header is the single top row and a preview tab carries its 
   assert.equal(header.includes('side-file-status-row'), false, 'no second row under the header');
   const previewTab = sideFileTab('src/deep/b.ts', { preview: true });
   const tabs = renderToStaticMarkup(
-    React.createElement(SideFileStrip, sideFileStripProps(chrome, [deep, previewTab], sideFileKey(previewTab)))
+    React.createElement(
+      SideFileStrip,
+      sideFileStripProps(chrome, [deep, previewTab], sideFileKey(previewTab), {
+        isDirty: (key) => key === sideFileKey(deep),
+      })
+    )
   );
   assert.equal((tabs.match(/class="browser-tab dock-header-chip/g) ?? []).length, 2);
   assert.equal((tabs.match(/is-preview/g) ?? []).length, 1);
   assert.ok(tabs.includes('Preview tab'), 'preview hint');
+  assert.equal((tabs.match(/aria-label="Unsaved"/g) ?? []).length, 1, 'only the unsaved tab is dotted');
   const keepActions = sideFileActions(
     chrome,
     () => {},
     () => {}
   );
-  assert.equal(keepActions[0].id, 'keep-open');
+  assert.ok(keepActions.some((a) => a.id === 'keep-open'));
 });
 
 test('side file status row: source mode shows toggle-less problems, cursor and language; rendered mode is empty', async () => {
@@ -1368,34 +1399,60 @@ test('side file footer exists only when there is something to report', async () 
   );
 });
 
-test('side file header carries the one view switch and outline toggle, left of the action buttons', async () => {
-  const { sideFileActions, SideFileStrip } = await import('./side-surface-strip.tsx');
-  const { renderToStaticMarkup } = await import('react-dom/server');
-  const chrome = sideFileChrome();
+test('side file: the view switch and the outline toggle are reached from ⋯, not drawn in the header', async () => {
+  const { SideFileStrip } = await import('./side-surface-strip.tsx');
+  const { dom, restore } = installTestDom(null, {
+    html: '<!doctype html><html><body><main id="root"></main></body></html>',
+    expose: ['navigator', 'Element', 'HTMLElement', 'Node'],
+  });
+  const picked = [];
   const deep = sideFileTab('src/deep/a.ts');
   const markdownChrome = {
-    ...chrome,
-    viewToggle: { value: 'rich', renderedLabel: 'Preview', modes: ['rendered', 'rich', 'source'], onChange() {} },
-    toc: { open: true, onToggle() {} },
+    ...sideFileChrome(),
+    viewToggle: {
+      value: 'rich',
+      renderedLabel: 'Preview',
+      modes: ['rendered', 'rich', 'source'],
+      onChange: (mode) => picked.push(mode),
+    },
+    toc: { open: true, onToggle: () => picked.push('toc') },
   };
-  const markdownHeader = renderToStaticMarkup(
-    React.createElement(SideFileStrip, sideFileStripProps(markdownChrome, [deep], sideFileKey(deep)))
-  );
-  assert.deepEqual(
-    [...markdownHeader.matchAll(/role="radio" aria-checked="(true|false)"[^>]*>([^<]*)</g)].map((m) => [m[2], m[1]]),
-    [
-      ['Preview', 'false'],
-      ['Rich', 'true'],
-      ['Source', 'false'],
-    ]
-  );
-  assert.ok(markdownHeader.indexOf('editor-view-switch') < markdownHeader.indexOf('aria-label="Table of contents"'));
-  assert.deepEqual(
-    sideFileActions(markdownChrome, () => {})
-      .filter((a) => a.inline)
-      .map((a) => a.id),
-    ['toc', 'save']
-  );
+  const root = createRoot(dom.window.document.getElementById('root'));
+  try {
+    await act(async () =>
+      root.render(React.createElement(SideFileStrip, sideFileStripProps(markdownChrome, [deep], sideFileKey(deep))))
+    );
+    const header = document.querySelector('.side-file-header');
+    assert.equal(header.querySelector('[role="radio"], .editor-view-switch'), null, 'no switch in the row');
+    assert.equal(header.querySelector('[aria-label="Table of contents"]'), null);
+    assert.deepEqual(
+      [...header.querySelectorAll('.dock-header-controls > button, .dock-header-menu-host > button')].map((b) =>
+        b.getAttribute('aria-label')
+      ),
+      ['Open in default app', 'More actions', 'Close panel']
+    );
+    const openMenu = () => act(async () => header.querySelector('.dock-header-more').click());
+    await openMenu();
+    const items = () => [...document.querySelectorAll('.dock-header-menu button')];
+    assert.deepEqual(
+      items()
+        .slice(0, 4)
+        .map((item) => [item.textContent, item.getAttribute('role'), item.getAttribute('aria-checked')]),
+      [
+        ['Preview', 'menuitemradio', 'false'],
+        ['Rich', 'menuitemradio', 'true'],
+        ['Source', 'menuitemradio', 'false'],
+        ['Table of contents', 'menuitemcheckbox', 'true'],
+      ]
+    );
+    await act(async () => items()[2].click());
+    await openMenu();
+    await act(async () => items()[3].click());
+    assert.deepEqual(picked, ['source', 'toc']);
+  } finally {
+    await act(async () => root.unmount());
+    restore();
+  }
 });
 
 test('side file: a preview file has no footer and its chip tooltip carries the path', async () => {
@@ -1884,6 +1941,51 @@ test('phone Changes panel: shared header with ⋯ switching and a × that closes
     assert.equal(document.querySelector('[data-pane-id="A"]').getAttribute('data-open'), 'false');
   } finally {
     await act(async () => root.unmount());
+    restore();
+  }
+});
+
+test('a paired device downloads a Git diff’s file as the pane’s conversation', async () => {
+  const { dom, root, restore } = mountPhoneDock();
+  const requests = [];
+  dom.window.mixdogRemoteServer = 'https://relay.test';
+  dom.window.mixdogDesktop = {
+    fileDownloads: {
+      available: () => true,
+      authorize: async (request) => {
+        requests.push(request);
+        throw new FileDownloadError('not-linked', 'No reply links that file.');
+      },
+      begin: async () => assert.fail('never begins'),
+      readRange: async () => assert.fail('never reads'),
+      finish: async () => assert.fail('never finishes'),
+      abort: async () => true,
+    },
+  };
+  try {
+    await act(async () =>
+      root.render(
+        React.createElement(
+          DownloadSessionContext.Provider,
+          { value: 'sess-1' },
+          React.createElement(PaneSideDock, {
+            ...phoneDockProps('A', { focused: true, sessionBound: true }),
+            entry: { ...closed(), open: true, surface: 'diff', diff: diffA },
+          })
+        )
+      )
+    );
+    const external = headerOf('A').querySelector('.dock-header-external');
+    assert.equal(external.getAttribute('aria-label'), 'Download / Share');
+    await act(async () => external.click());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    assert.deepEqual(
+      requests.map((request) => request.source),
+      [{ kind: 'project', sessionId: 'sess-1', relPath: 'src/a.ts' }]
+    );
+  } finally {
+    await act(async () => root.unmount());
+    delete dom.window.mixdogRemoteServer;
     restore();
   }
 });

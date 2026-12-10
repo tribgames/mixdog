@@ -33,7 +33,7 @@ export type RemoteTouch = Pick<
   'down' | 'move' | 'up' | 'cancel' | 'contacts' | 'dispose'
 >;
 
-/** Phone row 1 is the PC browser dock's header row: tab strip, ⋯, close. */
+/** Phone row 1 is the PC browser dock's header row: tab strip, system-browser open, ⋯, close. */
 export function RemotePhoneHeader({
   streamId,
   frame,
@@ -70,6 +70,10 @@ export function RemotePhoneHeader({
     <DockHeaderRow
       onClose={closeDock}
       actions={moreActions}
+      external={{
+        label: t('Open in system browser'),
+        onOpen: externalUrl ? () => void window.mixdogDesktop?.openExternal(externalUrl) : undefined,
+      }}
       left={
         <BrowserTabStrip
           tabs={stripTabs.length ? stripTabs : currentTab}

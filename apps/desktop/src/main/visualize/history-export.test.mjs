@@ -396,6 +396,17 @@ test('pane text: inline source, an HTML file as read now, a kept version from it
   await assert.rejects(service.paneText('s1', 'v9', 0), /no visualize tab/);
 });
 
+test('pane file: the source file a pane shows; inline content has none', async () => {
+  const cwd = project();
+  writeFileSync(join(cwd, 'page.html'), '<h1>live</h1>\n');
+  const { service, open } = setup(cwd);
+  await open({ content: { kind: 'chart', source: '{"a":1}', title: 'C' } });
+  await open({ targets: ['page.html'] });
+  assert.equal(await service.paneFile('s1', 'v2', 0), join(cwd, 'page.html'));
+  await assert.rejects(service.paneFile('s1', 'v1', 0), /no file in pane 0/);
+  await assert.rejects(service.paneFile('s1', 'v2', 3), /no file in pane 3/);
+});
+
 test('export page requests stay on the page lease unless the tab allowed network', () => {
   const lease = 'http://127.0.0.1:5555/token/';
   assert.equal(exportRequestAllowed(lease, 'http://127.0.0.1:5555/token/app.js', false), true);

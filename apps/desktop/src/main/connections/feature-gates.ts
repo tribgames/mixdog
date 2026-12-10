@@ -86,6 +86,7 @@ const FEATURE_CHANNELS: ReadonlyArray<readonly [string, readonly string[]]> = [
       DESKTOP_IPC.localPageUrl,
       DESKTOP_IPC.revealFile,
       DESKTOP_IPC.openFilePath,
+      DESKTOP_IPC.visualizeOpenFile,
     ],
   ],
 ];

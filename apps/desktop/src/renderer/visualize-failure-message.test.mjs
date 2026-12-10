@@ -155,17 +155,24 @@ test('the line ends once another tab comes forward: that tab closing again does 
 test('while the line stands in for a tab, the panel offers none of that tab’s actions or chrome', async (t) => {
   setZoomBarVisible(true);
   const view = await mountClosedTile(t, 'fail-chrome', MISSING);
-  const header = () =>
-    [...view.document.querySelectorAll('.visualize-pane .session-diff-header button')].map((button) =>
-      button.getAttribute('aria-label')
+  /** Whether the header's ⋯ offers Versions (the menu opened and closed again). */
+  const versionsOffered = async () => {
+    const more = view.document.querySelector('.visualize-pane .session-diff-header .dock-header-more');
+    if (!more) return false;
+    await act(async () => more.click());
+    const offered = [...view.document.querySelectorAll('.dock-header-menu button')].some((item) =>
+      item.textContent.startsWith('Versions')
     );
+    await act(async () => more.click());
+    return offered;
+  };
   const zoomIn = () => view.document.querySelector('.visualize-pane [aria-label="Zoom in"]');
-  assert.ok(header().includes('Versions'), 'the tab’s versions are offered while it shows');
+  assert.ok(await versionsOffered(), 'the tab’s versions are offered while it shows');
   assert.ok(zoomIn(), 'its zoom pill too');
   await clickRefused(view, view.card.querySelector('.transcript-visualize-tile'));
   assert.equal(view.panelLine()?.textContent, 'File not found.');
-  assert.equal(header().includes('Versions'), false, 'no versions of a tab the user cannot see');
+  assert.equal(await versionsOffered(), false, 'no versions of a tab the user cannot see');
   assert.equal(zoomIn(), null, 'no zoom pill over the line');
   await act(async () => view.document.querySelector(`.visualize-pane [title^="${OTHER.label}"]`).click());
-  assert.ok(header().includes('Versions'), 'picking the tab brings its actions back');
+  assert.ok(await versionsOffered(), 'picking the tab brings its actions back');
 });

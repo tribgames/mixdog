@@ -6,6 +6,9 @@ import type { PaneSideDockFolder } from './pane-side-dock';
 import { t } from './i18n';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { displayProjectFolder } from './project-folder-label';
+import { isRemoteHostRenderer } from './remote-ui-projection';
+import { revealFileFromWindow } from './server-transfers';
+import { isSshConnectionWindow } from './desktop-connection';
 
 const NO_CHANGED_FILES = new Set<string>();
 const ignoreReadyChange = () => {};
@@ -44,35 +47,45 @@ export const PaneDockFilesSurface = memo(function PaneDockFilesSurface({
   const label = folder.rel ? displayProjectFolder(folder.rel) : displayProjectFolder(folder.project);
   const actions: DockAction[] = [
     {
-      id: 'refresh',
-      label: t('Refresh Explorer'),
-      icon: RefreshCw,
-      onSelect: () => controls?.refresh(),
-      disabled: !controls || controls.refreshing,
-    },
-    {
       id: 'new-file',
       label: t('New File…'),
       icon: FilePlus,
-      menuOnly: true,
       onSelect: () => controls?.newFile(),
     },
     {
       id: 'new-folder',
       label: t('New Folder…'),
       icon: FolderPlus,
-      menuOnly: true,
       onSelect: () => controls?.newFolder(),
     },
     {
       id: 'collapse-all',
       label: t('Collapse All'),
       icon: ListCollapse,
-      menuOnly: true,
+      separatorBefore: true,
       onSelect: () => controls?.collapseAll(),
       disabled: !controls?.canCollapseAll,
     },
+    {
+      id: 'refresh',
+      label: t('Refresh Explorer'),
+      icon: RefreshCw,
+      onSelect: () => controls?.refresh(),
+      disabled: !controls || controls.refreshing,
+    },
   ];
+  // The folder in this PC's file manager; a paired device has none to show,
+  // and a server window's project root is on the server, not this PC.
+  const external =
+    isRemoteHostRenderer() || (isSshConnectionWindow() && !folder.rel)
+      ? undefined
+      : {
+          label: t('Reveal in Explorer'),
+          onOpen: () =>
+            void (folder.rel
+              ? revealFileFromWindow(folder.project, folder.rel)
+              : window.mixdogDesktop?.openProjectInExplorer(folder.project)),
+        };
   return (
     <div className="pane-dock-files">
       <DockHeaderRow
@@ -88,6 +101,7 @@ export const PaneDockFilesSurface = memo(function PaneDockFilesSurface({
           </div>
         }
         actions={actions}
+        external={external}
         onClose={onClose}
       />
       <div className="workbench-explorer pane-dock-files-body">

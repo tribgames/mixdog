@@ -121,6 +121,7 @@ const SessionDiffSection = memo(function SessionDiffSection({
   canRevert,
   onRevert: revert,
   onOpenFile,
+  onShowDiff,
   whole = false,
 }: {
   /** Position among every listed file (most are not mounted). */
@@ -134,6 +135,8 @@ const SessionDiffSection = memo(function SessionDiffSection({
   canRevert: boolean;
   onRevert(path: string): void;
   onOpenFile?(path: string): void;
+  /** Chooses the file: the pane moves to its file-diff panel. */
+  onShowDiff?(path: string): void;
   /** Draw every recorded line of the diff (the single-file view). */
   whole?: boolean;
 }) {
@@ -159,25 +162,31 @@ const SessionDiffSection = memo(function SessionDiffSection({
       data-status={row.status}
       data-collapsed={collapsed ? 'true' : undefined}
     >
-      {/* A file's own tab names the file in its toolbar row instead. */}
+      {/* A file's own diff panel names the file in the body's first line instead. */}
       {!whole && (
         <header className="session-diff-section-head">
-          {/* The whole row (icon, folder, name, chevron, counts) opens and
-            closes the file's diff; only open and undo act on their own. */}
+          {/* The name chooses the file (its diff panel); only the chevron
+            folds it. A list without a diff panel folds from the name too. */}
           <button
             type="button"
-            className="session-diff-collapse session-diff-section-title"
+            className="session-diff-section-title"
             title={row.path}
-            aria-label={toggleLabel}
-            aria-expanded={!collapsed}
-            onClick={onToggle}
+            onClick={onShowDiff ? () => onShowDiff(row.path) : onToggle}
           >
             <SetiFileIcon name={fileBaseName(row.path)} className="session-diff-row-icon" />
             {directory && <span className="session-diff-row-dir">{directory}/</span>}
             <span className="session-diff-row-name">{fileBaseName(row.path)}</span>
-            <ChevronDown size={14} className="session-diff-collapse-chevron" aria-hidden="true" />
-            <DiffStats additions={row.additions} deletions={row.deletions} />
           </button>
+          <button
+            type="button"
+            className="session-diff-collapse"
+            aria-label={toggleLabel}
+            aria-expanded={!collapsed}
+            onClick={onToggle}
+          >
+            <ChevronDown size={14} className="session-diff-collapse-chevron" aria-hidden="true" />
+          </button>
+          <DiffStats additions={row.additions} deletions={row.deletions} />
           <span className="session-diff-section-actions">
             {onOpenFile && (
               <button
@@ -221,18 +230,21 @@ function useStableHandlers({
   onToggle,
   onRevert,
   onOpenFile,
+  onShowDiff,
 }: {
   onToggle(id: string): void;
   onRevert(path: string): void;
   onOpenFile?(path: string): void;
+  onShowDiff?(path: string): void;
 }) {
-  const latest = useRef({ onToggle, onRevert, onOpenFile });
-  latest.current = { onToggle, onRevert, onOpenFile };
+  const latest = useRef({ onToggle, onRevert, onOpenFile, onShowDiff });
+  latest.current = { onToggle, onRevert, onOpenFile, onShowDiff };
   return useMemo(
     () => ({
       toggle: (id: string) => latest.current.onToggle(id),
       revert: (path: string) => latest.current.onRevert(path),
       openFile: (path: string) => latest.current.onOpenFile?.(path),
+      showDiff: (path: string) => latest.current.onShowDiff?.(path),
     }),
     []
   );
@@ -278,6 +290,7 @@ export function SessionDiffStack({
   canRevertPath,
   onRevert,
   onOpenFile,
+  onShowDiff,
 }: {
   stackRef: RefObject<HTMLDivElement | null>;
   rows: readonly SessionDiffRow[];
@@ -295,6 +308,8 @@ export function SessionDiffStack({
   canRevertPath(path: string): boolean;
   onRevert(path: string): void;
   onOpenFile?(path: string): void;
+  /** A listed file's name, chosen: the pane moves to that file's diff. */
+  onShowDiff?(path: string): void;
 }) {
   const [, setLayoutVersion] = useState(0);
   const index = rowListIndex(rows);
@@ -328,7 +343,7 @@ export function SessionDiffStack({
       .sort((left, right) => left.index - right.index);
   const extents = extentsOf();
   const rowWindow = useRowWindow(stackRef, headHeight, rows.length, true, '', extents);
-  const handlers = useStableHandlers({ onToggle, onRevert, onOpenFile });
+  const handlers = useStableHandlers({ onToggle, onRevert, onOpenFile, onShowDiff });
   type Snapshot = { layout: ReturnType<typeof rowWindowLayout>; rows: readonly SessionDiffRow[] };
   const committed = useRef<Snapshot | null>(null);
   const anchor = useRef<{ id: string; within: number } | null>(null);
@@ -462,6 +477,7 @@ export function SessionDiffStack({
         canRevert={canRevertPath(row.path)}
         onRevert={handlers.revert}
         onOpenFile={onOpenFile ? handlers.openFile : undefined}
+        onShowDiff={onShowDiff ? handlers.showDiff : undefined}
       />
     );
   });

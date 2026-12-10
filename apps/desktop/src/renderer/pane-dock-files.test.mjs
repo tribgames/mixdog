@@ -128,8 +128,14 @@ test('the dock Files view reveals the folder under the single DockHeaderRow', as
     const labels = [...header.querySelectorAll('.dock-header-controls .browser-pane-nav-button')].map((b) =>
       b.getAttribute('aria-label')
     );
-    // Claude header rule: only ⋯, Expand and Close are inline; Refresh lives in ⋯.
-    assert.deepEqual(labels, ['More actions', 'Expand', 'Close panel']);
+    // One row: the folder in Explorer, Expand, ⋯ and Close; Refresh lives in ⋯.
+    assert.deepEqual(labels, ['Reveal in Explorer', 'Expand', 'More actions', 'Close panel']);
+    await act(async () => header.querySelector('.dock-header-more').click());
+    assert.deepEqual(
+      [...document.querySelectorAll('.dock-header-menu button')].map((item) => item.textContent),
+      ['New File…', 'New Folder…', 'Collapse All', 'Refresh Explorer']
+    );
+    await act(async () => header.querySelector('.dock-header-more').click());
     const rows = [...document.querySelectorAll('[aria-level]')];
     const assets = rows.find((row) => row.textContent.includes('assets'));
     assert.equal(assets.getAttribute('aria-expanded'), 'true', 'the target folder is expanded');
@@ -143,4 +149,43 @@ test('the dock Files view reveals the folder under the single DockHeaderRow', as
     await act(async () => root.unmount());
     restore();
   }
+});
+
+test('a server window offers no Reveal in Explorer for its project root, which lives on the server', async (t) => {
+  const { dom, root } = installTestDom(t, {
+    rootId: 'root',
+    expose: ['navigator', 'Element', 'HTMLElement', 'Node'],
+  });
+  const revealed = [];
+  dom.window.mixdogDesktop = {
+    connection: { id: 'h1', kind: 'ssh', name: 'srv' },
+    listProjectDir: async () => [],
+    openProjectInExplorer: async (project) => void revealed.push(project),
+  };
+  await act(async () =>
+    root.render(
+      React.createElement(PaneDockFilesSurface, {
+        folder: { project: '/srv/app', rel: '', nonce: 1 },
+        active: true,
+        onOpenFile() {},
+        onClose() {},
+      })
+    )
+  );
+  const header = dom.window.document.querySelector('.dock-header-row');
+  assert.equal(header.querySelector('.dock-header-external'), null, 'no ↗');
+  assert.equal(
+    [...header.querySelectorAll('button')].some((button) => button.getAttribute('aria-label') === 'Reveal in Explorer'),
+    false
+  );
+  await act(async () => header.querySelector('.dock-header-more').click());
+  assert.equal(
+    [...dom.window.document.querySelectorAll('.dock-header-menu button')].some((item) =>
+      item.textContent.includes('Reveal in Explorer')
+    ),
+    false,
+    'nor a menu item'
+  );
+  assert.deepEqual(revealed, []);
+  await act(async () => root.unmount());
 });

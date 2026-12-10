@@ -447,6 +447,9 @@ export function createVisualizeService(deps: VisualizeServiceDeps) {
     /** The source text of a displayed pane (the source view). */
     paneText: (sessionId: string, tabId: string, pane = 0) =>
       sessionParking.withSessionOp(sessionId, () => reads.paneText(sessionId, tabId, pane)),
+    /** The live file a displayed pane shows (the panel's open in the default app). */
+    paneFile: (sessionId: string, tabId: string, pane: number) =>
+      sessionParking.withSessionOp(sessionId, async () => reads.paneFile(sessionId, tabId, pane)),
     /** The side panel's content size the renderer last measured (CSS px). */
     setPanelSize(size: { width: number; height: number }): void {
       ctx.panelSize.current = { width: size.width, height: size.height };

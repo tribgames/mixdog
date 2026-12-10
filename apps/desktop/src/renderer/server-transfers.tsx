@@ -174,7 +174,9 @@ export async function uploadFilesToServer(
 export async function downloadAndOpenServerFile(
   projectPath: string,
   relPath: string,
-  accessToken?: string
+  accessToken?: string,
+  /** Launching asks first whatever the file's type. */
+  alwaysConfirm = false
 ): Promise<void> {
   const api = window.mixdogDesktop;
   const name = relPath.replace(/\\/g, '/').split('/').at(-1) || relPath;
@@ -195,11 +197,16 @@ export async function downloadAndOpenServerFile(
     showDesktopToast(t('Saved to this PC: {{path}}', { path }), 'success');
     const open = api?.openServerDownload;
     if (!open) return;
-    await openConfirmedFile((confirmedPath) => (confirmedPath ? open(path, confirmedPath) : open(path)));
+    await openConfirmedFile((confirmedPath) =>
+      alwaysConfirm ? open(path, confirmedPath, true) : confirmedPath ? open(path, confirmedPath) : open(path)
+    );
   } catch (error) {
     if (error instanceof ServerTransferCancelledError) return;
     showErrorToast(t('Unable to download the file'), error, {
-      action: { label: t('Try again'), run: () => void downloadAndOpenServerFile(projectPath, relPath, accessToken) },
+      action: {
+        label: t('Try again'),
+        run: () => void downloadAndOpenServerFile(projectPath, relPath, accessToken, alwaysConfirm),
+      },
     });
   } finally {
     transfer.done();

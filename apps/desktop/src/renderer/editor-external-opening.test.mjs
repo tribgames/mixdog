@@ -242,3 +242,61 @@ test('the external-open escape stays visible even for a successfully loaded PDF 
   await act(async () => button.click());
   assert.deepEqual(opened, [['C:/Project/demo', 'report.pdf', 'grant']]);
 });
+
+test('the side file ↗ leaves the question of asking to the host for every file, a script too large to load included', async (t) => {
+  const opened = [];
+  window.mixdogDesktop = { openFilePath: async (...args) => opened.push(args) };
+  const { useEditorSideChrome } = await import('./use-editor-side-chrome.ts');
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  const chrome = { current: null };
+  const text = { content: 'print(1)', binary: false, tooLarge: false, mtimeMs: 1, encoding: 'utf8' };
+  const image = { kind: 'image', mime: 'image/png', url: 'mixdog-media://preview/t/a.png', mtimeMs: 1, size: 1 };
+  function Harness({ relPath, load, preview }) {
+    chrome.current = useEditorSideChrome({
+      zoomable: false,
+      api: window.mixdogDesktop,
+      projectPath: 'C:/Project/demo',
+      relPath,
+      load,
+      preview,
+      documentPreview: null,
+      viewKind: null,
+      viewMode: 'source',
+      viewSnapshot: null,
+      changeViewMode() {},
+      tocOpen: false,
+      toggleToc() {},
+      dirty: false,
+      saving: false,
+      save: async () => true,
+      problemStatus: { errors: 0, warnings: 0 },
+      showProblems() {},
+      selectionLabel: '',
+      cursorPosition: { line: 1, column: 1 },
+      languageId: 'python',
+      formattingAvailable: false,
+      formatDocument() {},
+      gotoLine() {},
+    });
+    return null;
+  }
+  await act(async () => root.render(React.createElement(Harness, { relPath: 'tool.py', load: text, preview: null })));
+  await act(async () => chrome.current.openDefault());
+  await act(async () =>
+    root.render(React.createElement(Harness, { relPath: 'big.py', load: { ...text, tooLarge: true }, preview: null }))
+  );
+  await act(async () => chrome.current.openDefault());
+  await act(async () => root.render(React.createElement(Harness, { relPath: 'a.png', load: text, preview: image })));
+  await act(async () => chrome.current.openDefault());
+  assert.deepEqual(opened, [
+    ['C:/Project/demo', 'tool.py', undefined, undefined, true],
+    ['C:/Project/demo', 'big.py', undefined, undefined, true],
+    ['C:/Project/demo', 'a.png', undefined, undefined, true],
+  ]);
+});

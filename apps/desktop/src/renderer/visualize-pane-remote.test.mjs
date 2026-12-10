@@ -402,12 +402,15 @@ test('a remote PDF pane still loads its pages after a StrictMode effect replay',
   }
 });
 
-test('the remote ⋯ menu offers PNG / PDF export next to Download', async () => {
+test('the remote header’s external open downloads the view; ⋯ offers PNG / PDF export', async () => {
   putTab({ id: 'r4', label: 'a.html', revision: 0, panes: [page] });
   const root = await mount();
   try {
+    const external = document.querySelector('.visualize-pane .dock-header-external');
+    assert.equal(external.getAttribute('aria-label'), 'Download / Share');
+    assert.equal(external.disabled, false);
     const labels = (await openMenu()).map((button) => button.textContent);
-    for (const label of ['Download', 'Save as PNG', 'Save as PDF']) {
+    for (const label of ['Save as PNG', 'Save as PDF']) {
       assert.ok(
         labels.some((text) => text.includes(label)),
         label

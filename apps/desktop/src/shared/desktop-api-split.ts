@@ -317,6 +317,7 @@ export const HOST_KEYS = {
     'visualizeState',
     'visualizeCommand',
     'visualizePaneText',
+    'visualizeOpenFile',
     'visualizeFeedbackAttach',
     'visualizeCaptureRect',
     'visualizeConsumeGesture',

@@ -34,8 +34,15 @@ async function mount(tab, { confirm = () => true, setNotice = () => {}, answer =
   );
   return { sent, action, root, restore };
 }
-const button = () => document.querySelector('button[aria-label="Versions"]');
+const more = () => document.querySelector('.dock-header-more');
 const items = () => [...document.querySelectorAll('.dock-header-menu button')];
+/** The Versions ⋯ item (the menu open on its top level). */
+const versionsItem = () => items().find((item) => item.textContent.startsWith('Versions'));
+/** ⋯ → Versions: the version list shows in the menu's place. */
+async function openVersions() {
+  await act(async () => more().click());
+  await act(async () => versionsItem().click());
+}
 
 async function close({ root, restore }) {
   await act(async () => root.unmount());
@@ -46,7 +53,7 @@ test('no version button with fewer than two versions', async () => {
   const m = await mount({ ...baseTab, versions: [{ n: 1, at: 1 }] });
   try {
     assert.equal(m.action, null);
-    assert.equal(button(), null);
+    assert.equal(more(), null);
   } finally {
     await close(m);
   }
@@ -55,9 +62,10 @@ test('no version button with fewer than two versions', async () => {
 test('the menu lists versions newest first, with Compare and no Restore while live', async () => {
   const m = await mount({ ...baseTab, version: null });
   try {
-    assert.ok(button());
-    assert.equal(button().dataset.attention, undefined);
-    await act(async () => button().click());
+    await act(async () => more().click());
+    assert.equal(versionsItem().dataset.attention, undefined);
+    assert.match(versionsItem().textContent, /v3 · current$/, 'the shown version reads as its detail');
+    await act(async () => versionsItem().click());
     const list = items();
     assert.deepEqual(
       list.map((item) => item.querySelector('span:nth-child(2)').textContent),
@@ -90,7 +98,7 @@ test('a version step, Back to current and Compare the host refuses each show its
   );
   try {
     for (const label of ['v1', 'Back to current version', 'Compare']) {
-      await act(async () => button().click());
+      await openVersions();
       const control = items().find((item) => item.textContent.startsWith(label));
       await act(async () => control.click());
       assert.equal(m.sent.at(-1).action, 'version', label);
@@ -106,7 +114,7 @@ test('a version step, Back to current and Compare the host refuses each show its
   }
 });
 
-test('a tab of the running turn the user asked to see carries a mark in the panel’s header; any other tab none', async () => {
+test('a tab of the running turn the user asked to see carries a mark in the panel’s ⋯; any other tab none', async () => {
   const { restore } = installTestDom(null, {
     html: '<!doctype html><html><body><main id="root"></main></body></html>',
     expose: ['navigator', 'Element', 'HTMLElement', 'Node', 'window'],
@@ -120,7 +128,11 @@ test('a tab of the running turn the user asked to see carries a mark in the pane
     );
     const action = visualizeTurnWorkAction({ ...baseTab, turnWork: true }, (notice) => notices.push(notice));
     await act(async () => root.render(React.createElement(DockHeaderRow, { left: 'x', actions: [action] })));
-    const mark = document.querySelector('button[aria-label="In progress"]');
+    assert.ok(document.querySelector('.dock-header-more-dot'));
+    await act(async () => document.querySelector('.dock-header-more').click());
+    const mark = [...document.querySelectorAll('.dock-header-menu button')].find(
+      (item) => item.textContent === 'In progress'
+    );
     assert.equal(mark?.dataset.attention, 'true');
     await act(async () => mark.click());
     assert.deepEqual(notices, [{ error: false, text: 'In progress' }]);
@@ -141,9 +153,11 @@ test('a past version: attention icon, read-only tooltip, Back to current first, 
     }
   );
   try {
-    assert.equal(button().dataset.attention, 'true');
-    assert.equal(button().dataset.tooltip, 'Viewing v2 · read-only');
-    await act(async () => button().click());
+    assert.ok(document.querySelector('.dock-header-more-dot'), 'the ⋯ button carries the attention dot');
+    await act(async () => more().click());
+    assert.equal(versionsItem().dataset.attention, 'true');
+    assert.match(versionsItem().textContent, /Viewing v2 · read-only$/);
+    await act(async () => versionsItem().click());
     const list = items();
     assert.equal(list[0].textContent, 'Back to current version');
     assert.equal(list.at(-1).textContent, 'Restore');
@@ -163,10 +177,10 @@ test('declining the restore confirm sends nothing; Back to current shows live', 
     { confirm: () => false }
   );
   try {
-    await act(async () => button().click());
+    await openVersions();
     await act(async () => items().at(-1).click());
     assert.deepEqual(m.sent, []);
-    await act(async () => button().click());
+    await openVersions();
     await act(async () => items()[0].click());
     assert.deepEqual(
       m.sent.map((c) => [c.action, c.version]),
@@ -180,8 +194,8 @@ test('declining the restore confirm sends nothing; Back to current shows live', 
 test('1-version tab with liveUnkept exposes version menu and selects v1 instead of live', async () => {
   const m = await mount({ ...baseTab, versions: [{ n: 1, at: 1000 }], version: null, liveUnkept: true });
   try {
-    assert.ok(button(), 'version menu is shown when live is unkept even with 1 kept version');
-    await act(async () => button().click());
+    assert.ok(m.action, 'version menu is shown when live is unkept even with 1 kept version');
+    await openVersions();
     const list = items();
     assert.deepEqual(
       list.map((item) => item.querySelector('span:nth-child(2)').textContent),
@@ -190,9 +204,9 @@ test('1-version tab with liveUnkept exposes version menu and selects v1 instead 
     assert.equal(list[0].getAttribute('aria-checked'), 'true');
     assert.equal(list[1].getAttribute('aria-checked'), 'false');
     await act(async () => list[1].click());
-    await act(async () => button().click());
+    await openVersions();
     await act(async () => items()[2].click());
-    await act(async () => button().click());
+    await openVersions();
     await act(async () => items()[0].click());
     assert.deepEqual(
       m.sent.map((c) => [c.action, c.version, c.compare ?? false]),
@@ -210,7 +224,7 @@ test('1-version tab with liveUnkept exposes version menu and selects v1 instead 
 test('multi-version tab with liveUnkept sends newest kept version number instead of null', async () => {
   const m = await mount({ ...baseTab, version: null, liveUnkept: true });
   try {
-    await act(async () => button().click());
+    await openVersions();
     const list = items();
     assert.deepEqual(
       list.map((item) => item.querySelector('span:nth-child(2)').textContent),
@@ -236,12 +250,12 @@ test('multi-version tab viewing v1 with liveUnkept lets user select v3 or return
     panes: [{ target: 'a.html', version: 1 }],
   });
   try {
-    await act(async () => button().click());
+    await openVersions();
     const list = items();
     assert.equal(list[0].textContent, 'Back to current version');
     assert.equal(list[1].querySelector('span:nth-child(2)').textContent, 'v3');
     await act(async () => list[1].click());
-    await act(async () => button().click());
+    await openVersions();
     await act(async () => items()[0].click());
     assert.deepEqual(
       m.sent.map((c) => [c.action, c.version]),

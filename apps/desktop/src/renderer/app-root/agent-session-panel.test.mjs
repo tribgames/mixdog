@@ -98,6 +98,46 @@ test('"Open in tab" moves the panel session to a tab', async (t) => {
   assert.equal(shell.surfaces.agentSessionPanels.has('lead'), false);
 });
 
+test('the agent session header is one row: its chip, then ⋯ holding Open in tab, and close; no external open', async (t) => {
+  const { dom } = installTestDom(null, {
+    jsdom: { url: 'https://mixdog.test/' },
+    expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'MutationObserver'],
+  });
+  window.mixdogDesktop = {};
+  const { AgentSessionPanel } = await import('../AgentSessionPanel.tsx');
+  const opened = [];
+  const root = createRoot(dom.window.document.getElementById('root'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+  });
+  await act(async () =>
+    root.render(
+      React.createElement(AgentSessionPanel, {
+        target: { sessionId: 'sub-row', title: 'Worker' },
+        active: true,
+        renderConversation: () => null,
+        onOpenAsTab: () => opened.push('tab'),
+        onClose() {},
+      })
+    )
+  );
+  const doc = dom.window.document;
+  assert.equal(doc.querySelectorAll('.dock-header-row').length, 1);
+  assert.equal(doc.querySelector('.dock-header-chip').textContent, 'Worker');
+  assert.deepEqual(
+    [...doc.querySelectorAll('.dock-header-controls > button, .dock-header-menu-host > button')].map((button) =>
+      button.getAttribute('aria-label')
+    ),
+    ['More actions', 'Close panel']
+  );
+  await act(async () => doc.querySelector('.dock-header-more').click());
+  const item = [...doc.querySelectorAll('.dock-header-menu button')].find(
+    (entry) => entry.textContent === 'Open in tab'
+  );
+  await act(async () => item.click());
+  assert.deepEqual(opened, ['tab']);
+});
+
 test('a session already open in a pane is revealed there, never mounted in the panel', async (t) => {
   const { shell } = await mountShell(t, [
     { id: 'leaf-1', tabs: ['lead'], active: 'lead' },

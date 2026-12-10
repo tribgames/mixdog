@@ -1924,6 +1924,7 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
             ...commentAction,
             zoomBarAction(),
           ])}
+          external={extras.external}
           onClose={onClose}
         />
         {chromeTab?.problems?.length && problemsOpen === chromeTab.id ? <VisualizeProblemList tab={chromeTab} /> : null}

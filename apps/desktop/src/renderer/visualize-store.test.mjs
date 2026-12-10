@@ -163,11 +163,11 @@ test('a renderer reload reopens panels that were open, never ones the user close
   }
 });
 
-test('the header keeps only Comment and Versions inline; every toggle leads ⋯ as a checkbox', () => {
+test('the header keeps only Comment inline; ⋯ groups the toggles, Versions, the exports and the zoom bar last', () => {
   const actions = [
     { id: 'history', checked: false, checkbox: true },
     { id: 'source', checked: true, checkbox: true },
-    { id: 'versions', inline: true },
+    { id: 'versions', submenu: [] },
     { id: 'export-png' },
     { id: 'elements', checked: false, checkbox: true, badge: 3 },
     { id: 'tweaks', checked: false, checkbox: true },
@@ -177,15 +177,17 @@ test('the header keeps only Comment and Versions inline; every toggle leads ⋯ 
   const ordered = visualizeHeaderActions(actions);
   assert.deepEqual(
     ordered.filter((action) => action.inline).map((action) => action.id),
-    ['versions', 'comment']
+    ['comment']
   );
   const menu = ordered.filter((action) => !action.inline);
   assert.deepEqual(
     menu.map((action) => action.id),
-    ['history', 'source', 'elements', 'tweaks', 'zoom-bar', 'export-png']
+    ['history', 'source', 'elements', 'tweaks', 'versions', 'export-png', 'zoom-bar']
   );
   assert.equal(menu.find((action) => action.id === 'elements').badge, 3, 'the findings count rides into ⋯');
-  assert.equal(menu.find((action) => action.id === 'export-png').separatorBefore, true);
+  for (const id of ['versions', 'export-png', 'zoom-bar']) {
+    assert.equal(menu.find((action) => action.id === id).separatorBefore, true, id);
+  }
   assert.equal(menu.find((action) => action.id === 'history').separatorBefore, undefined);
   assert.deepEqual(
     visualizeHeaderActions([{ id: 'export-png' }]).map((action) => action.separatorBefore),

@@ -1,5 +1,6 @@
 import {
   startTransition,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -66,7 +67,10 @@ import {
 
 import { DIFF_STARTUP_DELAY_MS, ReadyGitDiffPane } from './app-shell-components';
 import { FileText as FileIcon } from 'lucide-react';
-import { DiffHeaderControls, diffScopeLabel, useDiffViewState } from './diff-header-controls';
+import { diffModeActions, diffScopeLabel, useDiffViewState } from './diff-header-controls';
+import { openEditorFileExternally } from './editor-external-file';
+import { DownloadSessionContext } from './project-file-download';
+import { isRemoteHostRenderer } from './remote-ui-projection';
 import { DesktopLoadingSurface } from './RendererRecovery';
 import { useMobileRemoteSurface } from './mobile-surface';
 import {
@@ -82,7 +86,6 @@ import { syncComposerCardLayouts } from './composer-card-layout';
 import { syncTranscriptWidths } from './transcript-list-resize-patch';
 import { sideFileKey, type PaneSideDockFile } from './side-file-tabs';
 import { SessionRailCard } from './SessionRailCard';
-import { useSessionDiffStripHasTabs } from './use-session-diff-tabs';
 import { paneDockRailLayout } from './pane-side-dock-layout';
 import { sessionRailFit, useSessionRailWidth } from './session-rail-layout';
 
@@ -184,48 +187,73 @@ function PaneDockChromeRow({
   diff,
   diffView,
   panelTitle,
+  panelIcon,
   titleHidden,
   leafId,
-  renderDiffHeaderControls,
   onClose,
 }: {
   diffShowing: boolean;
   diff: PaneSideDockDiff | null;
   diffView: ReturnType<typeof useDiffViewState>;
   panelTitle: string;
+  panelIcon?: WorkbenchSideViewDescriptor['icon'];
   /** The panel body names itself (the agent panel's own tabs): the row keeps
    *  its controls (⋯ switch, ×) and drops the repeated title. */
   titleHidden: boolean;
   leafId: string;
-  renderDiffHeaderControls?: () => ReactNode;
   onClose(): void;
 }) {
   const panelActions = useDockPanelActions(leafId);
+  const downloadSessionId = useContext(DownloadSessionContext);
   let ariaLabel: string | undefined;
   if (diffShowing) ariaLabel = t('Changes');
   else if (titleHidden) ariaLabel = panelTitle;
-  let left: ReactNode = null;
   if (diffShowing && diff) {
-    left = (
-      <>
-        <div className="browser-tab is-active dock-header-chip">
-          <span className="browser-tab-select" title={`${diff.rel}\n${diffScopeLabel(diff.source)}`}>
-            <FileIcon size={14} aria-hidden="true" />
-            <span>{diff.rel.split('/').at(-1) ?? diff.rel}</span>
-          </span>
-        </div>
-        {renderDiffHeaderControls?.() ?? <DiffHeaderControls {...diffView} />}
-      </>
+    const remote = isRemoteHostRenderer();
+    return (
+      <DockHeaderRow
+        className="pane-side-dock-chrome"
+        actions={diffModeActions(diffView.viewMode, diffView.onViewModeChange, diffView.splitAvailable)}
+        external={{
+          label: remote ? t('Download / Share') : t('Open in default app'),
+          onOpen: () =>
+            void openEditorFileExternally(
+              diff.project,
+              diff.rel,
+              undefined,
+              downloadSessionId,
+              true
+            ),
+        }}
+        ariaLabel={ariaLabel}
+        left={
+          <div className="browser-tab is-active dock-header-chip">
+            <span className="browser-tab-select" title={`${diff.rel}\n${diffScopeLabel(diff.source)}`}>
+              <FileIcon size={14} aria-hidden="true" />
+              <span>{diff.rel.split('/').at(-1) ?? diff.rel}</span>
+            </span>
+          </div>
+        }
+        onClose={onClose}
+      />
     );
-  } else if (!titleHidden) {
-    left = <span className="dock-header-title">{panelTitle}</span>;
   }
+  const PanelGlyph = panelIcon;
   return (
     <DockHeaderRow
       className="pane-side-dock-chrome"
-      actions={diffShowing ? undefined : panelActions}
+      actions={panelActions}
       ariaLabel={ariaLabel}
-      left={left}
+      left={
+        titleHidden ? null : (
+          <div className="browser-tab is-active dock-header-chip">
+            <span className="browser-tab-select" title={panelTitle}>
+              {PanelGlyph && <PanelGlyph size={14} aria-hidden="true" />}
+              <span>{panelTitle}</span>
+            </span>
+          </div>
+        )
+      }
       onClose={onClose}
     />
   );
@@ -285,9 +313,6 @@ type PaneSideDockProps = {
   entry: PaneSideDockEntry;
   /** A session stands behind the pane (its session-owned toggles are live). */
   sessionBound?: boolean;
-  /** This tab's session has its Changes view open (its user opened it and has
-   *  not folded the panel since): Changes leads the file tabs. */
-  changesTab?: boolean;
   /** The session whose terminal this dock shows when it is not the dock's own
    *  (a child's terminal revealed in its owner's dock): that terminal's X
    *  names the child, so the dock answers to it too. */
@@ -295,9 +320,6 @@ type PaneSideDockProps = {
   /** Phone sheet header: shows the pane project's Files tree. Absent without
    *  a project, so no Files toggle is drawn. */
   onOpenFiles?(): void;
-  /** Optional controls rendered in the diff header's left slot after the
-   *  file chip (the unified/split menu by default). */
-  renderDiffHeaderControls?: () => ReactNode;
   groups: readonly WorkbenchSideViewGroup[];
   /** The phone ⋯ pane switch's children when they differ from `groups` (an
    *  agent-mode chat leaves Changes out; its changes card opens the diff). */
@@ -460,7 +482,6 @@ function renderPaneDockSurfaces(
     | 'focused'
     | 'onFocusPane'
     | 'isFileDirty'
-    | 'onSelect'
     | 'onClose'
     | 'onCloseFile'
     | 'onCloseFileTab'
@@ -481,7 +502,6 @@ function renderPaneDockSurfaces(
     twoDepth,
     fileProblems,
     diffContext,
-    changesTab,
   }: {
     showing: ReturnType<typeof paneDockShowing>;
     exiting: boolean;
@@ -489,8 +509,6 @@ function renderPaneDockSurfaces(
     twoDepth: boolean;
     fileProblems: ReturnType<typeof useSideFileProblems>;
     diffContext: DockDiffSurfaceContext;
-    /** The session's Changes leads the file tabs. */
-    changesTab: boolean;
   }
 ) {
   const {
@@ -499,7 +517,6 @@ function renderPaneDockSurfaces(
     focused,
     onFocusPane,
     isFileDirty,
-    onSelect,
     onClose,
     onCloseFile,
     onCloseFileTab,
@@ -525,7 +542,6 @@ function renderPaneDockSurfaces(
   );
   const browserSurface = dockBodyMounted ? (renderBrowserSurface?.(browserShowing, exiting) ?? null) : null;
   const terminalSurface = dockBodyMounted ? (renderTerminalSurface?.(terminalShowing, exiting) ?? null) : null;
-  const leadingTab = changesTab ? { label: t('Changes'), onSelect: () => onSelect('session-diff') } : undefined;
   // Other tabs' file tabs held behind the front keep their editors only while
   // they hold unsaved edits; a clean one opens again when it is in front.
   const heldFiles = Object.values(entry.held ?? {}).flatMap((part) =>
@@ -550,7 +566,6 @@ function renderPaneDockSurfaces(
         onCloseFile={onCloseFile}
         onClose={onClose}
         openFileTab={openFileTab}
-        leadingTab={leadingTab}
       />
     ) : null;
   const filesSurface =
@@ -658,7 +673,6 @@ function renderPaneDockHeader(
     | 'onOpenFiles'
     | 'onSelect'
     | 'onClose'
-    | 'renderDiffHeaderControls'
   >,
   {
     openNow,
@@ -683,7 +697,6 @@ function renderPaneDockHeader(
     onOpenFiles,
     onSelect,
     onClose,
-    renderDiffHeaderControls,
   } = props;
   const { sessionSurfaceShowing, sessionDiffPanelShowing, diffShowing, filesShowing } = showing;
   const activeRoot = paneDockActiveRoot(entry);
@@ -699,9 +712,9 @@ function renderPaneDockHeader(
       diff={entry.diff}
       diffView={diffView}
       panelTitle={activeDescriptor?.title ?? activeDescriptor?.label ?? ''}
+      panelIcon={activeDescriptor?.icon}
       titleHidden={mobileSheet && titleRoot === 'routines' && !diffShowing}
       leafId={leafId}
-      renderDiffHeaderControls={renderDiffHeaderControls}
       onClose={onClose}
     />
   );
@@ -777,7 +790,6 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   const { panelMounted, dockBodyMounted } = useDockMounting(openNow, prewarm);
   const mobileSheet = useMobileRemoteSurface();
   const fileProblems = useSideFileProblems((entry.files?.length ?? 0) > 0);
-  const changesStripHasTabs = useSessionDiffStripHasTabs(sessionId);
   // Geometry and semantics follow `openNow`.
   const showing = paneDockShowing(entry, openNow);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -987,7 +999,6 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
     twoDepth,
     fileProblems,
     diffContext,
-    changesTab: Boolean(bodyProps.changesTab) && changesStripHasTabs,
   });
   // File Diff: PAIRED to the LEFT of the panel view under the same header
   // selection; a project-tool click replaces the file in place. The narrow

@@ -137,22 +137,28 @@ async function mountTurnPane(
       return tab ? tab.classList.contains('is-active') : q('[data-session-diff-tab]') === null;
     },
     back: () => click('.session-diff-turn-scope button'),
+    /** Picks a ⋯ item of the panel's header row by its label. */
+    menu: async (label) => {
+      await click('.session-diff-header .dock-header-more');
+      const item = [...view.document.querySelectorAll('.dock-header-menu button')].find(
+        (button) => button.textContent === label
+      );
+      await act(async () => item.click());
+      await settle();
+    },
   };
 }
 
 test('a card file shows that file of the turn, read alone; View changes then shows every file of the turn', async (t) => {
   const view = await mountTurnPane(t);
-  assert.equal(
-    view.q('[data-session-diff-changes-tab]'),
-    null,
-    'redundant Changes tab header is omitted when no file tabs are open'
-  );
-  assert.ok(view.q('.session-diff-header.session-diff-toolbar .session-diff-source-select'));
+  assert.equal(view.changesActive(), true, 'the list shows its one Changes tab');
+  assert.ok(view.q('.session-diff-summary-line .session-diff-source-select'), 'the base opens the body');
   assert.deepEqual(view.paths(), ['other.ts']);
   await view.open(PLAN);
   assert.deepEqual(view.reads, [{ checkpointId: 'cp' }, { checkpointId: 'cp', patch: true, file: PLAN }]);
   assert.equal(view.patchReads().length, 1, 'only that file’s patch');
   assert.ok(view.q(`[data-session-diff-tab="${PLAN}"]`).classList.contains('is-active'));
+  assert.equal(view.q('[data-session-diff-changes-tab]'), null, 'a file’s diff never shares the Changes strip');
   assert.deepEqual(view.paths(), [PLAN]);
   assert.match(view.q('.session-diff-section').textContent, /c[\s\S]*d[\s\S]*e/);
   assert.equal(view.q('.session-diff-source-select'), null);
@@ -217,7 +223,7 @@ test('a read of an earlier history epoch changes nothing: an older success or fa
   });
   await view.open(PLAN);
   await view.open(NOTES);
-  await view.click('[data-session-diff-changes-tab] .browser-tab-select');
+  await view.menu('Changes list');
   deleted = true;
   await act(async () => bumpTurnChangesEpoch('turn-pane'));
   await view.settle();
@@ -317,20 +323,22 @@ test('Back lands on the source’s list also when a file of the source was still
   assert.deepEqual(view.paths(), ['other.ts', 'more.ts']);
 });
 
-test('closing Changes while the first file is still being read leaves the turn on that file', async (t) => {
+test('a turn file still being read stands alone in its strip; ⋯ Changes list returns to the turn’s list', async (t) => {
   const list = Promise.withResolvers();
   const view = await mountTurnPane(t, {
     answer: (reply, _count, options) => (options.patch ? reply : list.promise.then(() => reply)),
   });
   await view.open(PLAN);
   assert.ok(view.tab(PLAN).classList.contains('is-active'), 'the file has its tab before the record answers');
-  assert.equal(view.changesActive(), false);
-  await view.click('[data-session-diff-changes-tab] .browser-tab-close');
+  assert.equal(view.q('[data-session-diff-changes-tab]'), null, 'no Changes tab beside a file’s diff');
   assert.ok(view.q('.session-diff-turn-label'), 'the turn is not left');
-  assert.equal(view.q('[data-session-diff-changes-tab]'), null);
   await act(async () => list.resolve());
   await view.settle();
   assert.deepEqual(view.paths(), [PLAN]);
+  await view.menu('Changes list');
+  assert.equal(view.changesActive(), true);
+  assert.equal(view.tab(PLAN), null, 'the list’s strip holds only Changes');
+  assert.deepEqual(view.paths(), [PLAN, NOTES]);
 });
 
 test('a tool call that names no folder waits for the session’s: its file is not taken under the record’s root', async (t) => {
@@ -392,7 +400,7 @@ test('a file the card left out still opens from its tool call; the list stays th
   await view.open(NOTES, { cwd: ROOT, visualized: [`${ROOT}/${NOTES}`] });
   assert.ok(view.tab(NOTES).classList.contains('is-active'));
   assert.deepEqual(view.paths(), [NOTES]);
-  await view.click('[data-session-diff-changes-tab] .browser-tab-select');
+  await view.menu('Changes list');
   assert.deepEqual(view.paths(), [PLAN]);
 });
 
@@ -417,7 +425,7 @@ test('each file tab of a turn shows its own patch, and Refresh reads the selecte
   assert.deepEqual(view.paths(), [PLAN]);
   assert.ok(view.section(PLAN).querySelector('.inline-diff'));
   assert.doesNotMatch(view.section(PLAN).textContent, /Loading diff/);
-  await view.click('.session-diff-refresh');
+  await view.menu('Refresh');
   assert.equal(view.patchReads().at(-1).file, PLAN);
   assert.ok(view.section(PLAN).querySelector('.inline-diff'));
 });
@@ -429,14 +437,14 @@ test('Refresh reads the list again first: the patch is asked once it answers, an
   });
   await view.open(PLAN);
   gate = Promise.withResolvers();
-  await view.click('.session-diff-refresh');
+  await view.menu('Refresh');
   assert.equal(view.patchReads().length, 1, 'no patch is asked of a list still being read again');
   await act(async () => gate.resolve());
   await view.settle();
   assert.equal(view.patchReads().length, 2);
   assert.ok(view.section(PLAN).querySelector('.inline-diff'));
   gate = Promise.withResolvers();
-  await view.click('.session-diff-refresh');
+  await view.menu('Refresh');
   await act(async () => gate.reject(new Error('The record could not be read.')));
   await view.settle();
   await view.click('.error-notice [aria-expanded]');
@@ -517,16 +525,20 @@ test('the source’s file tabs open before a turn are there after it; the turn�
   await view.open(PLAN);
   assert.equal(view.tab('other.ts'), null, 'the turn’s strip is its own');
   await view.back();
-  assert.ok(view.tab('other.ts'));
-  assert.equal(view.tab(PLAN), null);
   assert.equal(view.changesActive(), true);
+  assert.equal(view.tab(PLAN), null);
+  // Closing Changes shows the source's remaining diff tabs as they are: the
+  // file's tab outlived the turn (nothing reopens it), the turn's file did not.
+  await view.click('[data-session-diff-changes-tab] .browser-tab-close');
+  assert.ok(view.tab('other.ts').classList.contains('is-active'));
+  assert.equal(view.tab(PLAN), null);
+  await view.menu('Changes list');
   // Entered again, the turn starts over: no tab of its earlier showing.
   await view.open('');
   assert.equal(view.tab(PLAN), null);
   assert.deepEqual(view.paths(), [PLAN, NOTES]);
   await act(async () => setSessionChangesSource('branch'));
   await view.settle();
-  assert.ok(view.tab('other.ts'));
   assert.equal(view.changesActive(), true);
   assert.deepEqual(view.paths(), ['other.ts']);
 });
@@ -564,8 +576,8 @@ test('after Undo a turn file opens where it is: an undone addition is gone, an u
   assert.deepEqual(opened, ['removed.ts']);
   // The file's own tab decides the same.
   await view.open('added.ts');
-  assert.equal(view.q('.session-diff-toolbar .session-diff-open').disabled, true);
+  assert.equal(view.q('.session-diff-file-band .session-diff-open').disabled, true);
   await view.open('removed.ts');
-  await view.click('.session-diff-toolbar .session-diff-open');
+  await view.click('.session-diff-file-band .session-diff-open');
   assert.deepEqual(opened, ['removed.ts', 'removed.ts']);
 });

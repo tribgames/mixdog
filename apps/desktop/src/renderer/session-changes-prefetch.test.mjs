@@ -223,7 +223,7 @@ function cappedSetup(t, cwd) {
   const pickIn = async (index, path) => {
     reveal(index, path);
     await act(async () =>
-      paneNode(index).querySelector(`[data-session-diff-path="${path}"] .session-diff-section-title`).click()
+      paneNode(index).querySelector(`[data-session-diff-path="${path}"] .session-diff-collapse`).click()
     );
     await settle();
   };

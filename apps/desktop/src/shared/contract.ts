@@ -369,7 +369,12 @@ export interface DesktopApi {
   serverDownloadFinish?(downloadId: string): Promise<{ path: string }>;
   serverDownloadAbort?(downloadId: string): Promise<boolean>;
   /** Opens a file this window downloaded from its server with this PC's app. */
-  openServerDownload?(path: string, confirmedPath?: string): Promise<void | FileLaunchConfirmation>;
+  openServerDownload?(
+    path: string,
+    confirmedPath?: string,
+    /** Ask before launching whatever its type (see `openFilePath`). */
+    alwaysConfirm?: boolean
+  ): Promise<void | FileLaunchConfirmation>;
   /** Server window: whether deleting in this project can use the server's trash. */
   serverTrashInfo?(projectPath: string): Promise<{ available: boolean; path: string }>;
   /** Editor tab: project file IO (traversal-guarded in main). */
@@ -988,7 +993,10 @@ export interface DesktopApi {
     cwd: string,
     path: string,
     accessToken?: string,
-    confirmedPath?: string
+    confirmedPath?: string,
+    /** Ask before launching whatever its type: the default-app open offered
+     *  for any file, where a type list cannot know what the OS runs. */
+    alwaysConfirm?: boolean
   ): Promise<void | FileLaunchConfirmation>;
   /** Transcript attachment chip: hand a submitted image to the OS viewer. The
    *  renderer holds those bytes only as a session-lifetime preview data URL, so
@@ -1126,6 +1134,14 @@ export interface DesktopApi {
   /** The source text of a displayed visualize pane (an HTML file; the host
    *  caps it), for the panel's source view. */
   visualizePaneText?(sessionId: string, tabId: string, index: number): Promise<VisualizePaneText>;
+  /** The live file a displayed visualize pane shows, in this PC's default
+   *  app, with the editor's launch confirmation. */
+  visualizeOpenFile?(
+    sessionId: string,
+    tabId: string,
+    index: number,
+    confirmedPath?: string
+  ): Promise<void | FileLaunchConfirmation>;
   /** Paired web app only: one visualize pane's content, fetched over the
    *  encrypted RPC lane (pane URLs name the host's loopback servers). */
   visualizePaneSource?(sessionId: string, tabId: string, index: number): Promise<VisualizePaneSource>;

@@ -469,5 +469,25 @@ export function createReadActions(ctx: ReadContext) {
       if (!target.path) throw new Error(`tab ${tab.id}'s file is missing`);
       return readPaneSource(target);
     },
+
+    /** The live file behind displayed pane `index`, for the OS to open: a
+     *  kept version's pane names the file it was kept from. */
+    paneFile(sessionId: string, tabId: string, index: number): string {
+      const shown = ctx.holds.get(sessionId)?.shown.host.tabs.find((candidate) => candidate.id === tabId);
+      const shownPane = shown?.panes[index];
+      if (shown && (!shownPane?.path || shownPane.inline)) throw new Error(`tab ${tabId} has no file in pane ${index}`);
+      if (shownPane && shownPane.version === undefined) return shownPane.path;
+      const tab = ctx.tabs.findTab(sessionId, tabId);
+      if (tab.verify) throw new Error(`tab ${tab.id} is not shown`);
+      const live = shownPane
+        ? tab.targets.find((target) => target.target === shownPane.target)
+        : shownLayout(
+            tab,
+            (tab.shown?.targets ?? []).map((_, pane) => tab.targets[pane]),
+            tab.targets
+          )[index];
+      if (tab.url || tab.inline || !live?.path) throw new Error(`tab ${tab.id} has no file in pane ${index}`);
+      return live.path;
+    },
   };
 }

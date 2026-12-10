@@ -8,16 +8,16 @@ import { DockHeaderRow, splitDockActions } from './pane-dock-chrome.tsx';
 const action = (id, extra = {}) => ({ id, label: id, onSelect() {}, ...extra });
 const ids = (list) => list.map((item) => item.id);
 
-test('only inline actions (Save while dirty) are header buttons; everything else is a ⋯ item', () => {
+test('only inline actions (the comment toggle) are header buttons; everything else is a ⋯ item', () => {
   const actions = [
-    action('save', { inline: true }),
+    action('comment', { inline: true }),
     action('view'),
     action('problems'),
     action('reveal'),
     action('open-main'),
   ];
   const { inline, menu } = splitDockActions(actions);
-  assert.deepEqual(ids(inline), ['save']);
+  assert.deepEqual(ids(inline), ['comment']);
   assert.deepEqual(ids(menu), ['view', 'problems', 'reveal', 'open-main']);
   assert.deepEqual(splitDockActions([action('reveal')]).inline, []);
 });
@@ -39,7 +39,7 @@ function mount(width) {
 }
 
 const FORMER_ACTIONS = [
-  'save',
+  'comment',
   'view',
   'problems',
   'open-main',
@@ -53,7 +53,7 @@ const FORMER_ACTIONS = [
   'diff-style',
 ];
 
-test('at 280px and 500px the right side is exactly ⋯, Expand, Close (+ Save) and every former action is reachable in ⋯', async () => {
+test('at 280px and 500px the right side is exactly (Comment), external open, Expand, ⋯, Close and every former action is reachable in ⋯', async () => {
   for (const width of [280, 500]) {
     const { restore, root } = mount(width);
     const picked = [];
@@ -69,11 +69,12 @@ test('at 280px and 500px the right side is exactly ⋯, Expand, Close (+ Save) a
             actions: FORMER_ACTIONS.map((id) =>
               action(id, {
                 label: id,
-                inline: id === 'save',
+                inline: id === 'comment',
                 onSelect: () => picked.push(id),
                 ...(id === 'problems' ? { detail: '2 Errors, 5 Warnings' } : {}),
               })
             ),
+            external: { label: 'Open in default app', onOpen() {} },
             onToggleExpanded() {},
             onClose() {},
           })
@@ -86,7 +87,7 @@ test('at 280px and 500px the right side is exactly ⋯, Expand, Close (+ Save) a
       ];
       assert.deepEqual(
         buttons.map((b) => b.getAttribute('aria-label')),
-        ['save', 'More actions', 'Expand', 'Close panel'],
+        ['comment', 'Open in default app', 'Expand', 'More actions', 'Close panel'],
         `${width}px`
       );
       // The left identity is not reserved: it ellipsizes inside whatever is left.
@@ -335,7 +336,7 @@ test('the ⋯ button, Expand and Close sit inside the sheet at 280px and never o
       root.render(
         React.createElement(DockHeaderRow, {
           left: React.createElement('span', null, 'x'.repeat(200)),
-          actions: [action('save', { inline: true }), action('reveal')],
+          actions: [action('comment', { inline: true }), action('reveal')],
           onToggleExpanded() {},
           onClose() {},
         })
@@ -351,8 +352,98 @@ test('the ⋯ button, Expand and Close sit inside the sheet at 280px and never o
     assert.match(leftRule, /overflow: hidden;/);
     assert.match(leftRule, /flex: 1 1 auto;/);
     assert.ok(controls && left);
-    // Slots: Save 28 + ⋯ 28 + Expand 28 + Close 28 + 3 gaps of 2 = 122 plus 14 padding: fits 280 with room to spare.
-    assert.ok(4 * 28 + 3 * 2 + 14 < 280);
+    // Slots: Comment, external, Expand, ⋯, Close 28 each + 4 gaps of 2 plus 15 padding: fits 280 with room to spare.
+    assert.ok(5 * 28 + 4 * 2 + 15 < 280);
+  } finally {
+    await act(async () => root.unmount());
+    restore();
+  }
+});
+
+test('the external open is a button only where the surface offers one, dimmed while it has no target', async () => {
+  const { restore, root } = mount(500);
+  try {
+    const opened = [];
+    const render = (external) =>
+      act(async () => root.render(React.createElement(DockHeaderRow, { left: 'x', external, onClose() {} })));
+    await render(undefined);
+    assert.equal(document.querySelector('.dock-header-external'), null, 'no target kind: no button');
+    await render({ label: 'Open externally — choose a file first' });
+    const dimmed = document.querySelector('.dock-header-external');
+    assert.equal(dimmed.disabled, true);
+    assert.equal(dimmed.getAttribute('aria-label'), 'Open externally — choose a file first');
+    await render({ label: 'Open in default app', onOpen: () => opened.push('open') });
+    const live = document.querySelector('.dock-header-external');
+    assert.equal(live.disabled, false);
+    await act(async () => live.click());
+    assert.deepEqual(opened, ['open']);
+  } finally {
+    await act(async () => root.unmount());
+    restore();
+  }
+});
+
+test('a ⋯ item with a submenu shows its own items in the menu; picking one runs it and closes', async () => {
+  const picked = [];
+  const actions = [
+    action('device', {
+      label: 'Device view',
+      detail: 'Desktop',
+      submenu: [
+        action('device-desktop', { label: 'Desktop', checked: true, onSelect: () => picked.push('desktop') }),
+        action('device-iphone', { label: 'iPhone', checked: false, onSelect: () => picked.push('iphone') }),
+      ],
+      onSelect: () => picked.push('device'),
+    }),
+    action('open-main', { label: 'Open in main tab' }),
+  ];
+  const { root, restore } = await openMenu(actions, { top: 10, bottom: 38, left: 0, right: 28, width: 28, height: 28 });
+  try {
+    const parent = document.querySelector('.dock-header-menu [aria-haspopup="menu"]');
+    assert.match(parent.textContent, /Device view/);
+    assert.match(parent.textContent, /Desktop/, 'the current choice reads as its detail');
+    await act(async () => parent.click());
+    const items = [...document.querySelectorAll('.dock-header-menu button')];
+    assert.deepEqual(
+      items.map((item) => item.textContent),
+      ['Desktop', 'iPhone']
+    );
+    assert.equal(document.activeElement, items[0]);
+    await act(async () => items[1].click());
+    assert.deepEqual(picked, ['iphone']);
+    assert.equal(document.querySelector('.dock-header-menu'), null);
+    await act(async () => document.querySelector('.dock-header-more').click());
+    assert.ok(document.querySelector('.dock-header-menu [aria-haspopup="menu"]'), 'the menu reopens on its top level');
+  } finally {
+    await act(async () => root.unmount());
+    restore();
+  }
+});
+
+test('a submenu is named by its item; Escape and Left step back to that item, Escape on top closes', async () => {
+  const actions = [
+    action('open-main', { label: 'Open in main tab' }),
+    action('device', {
+      label: 'Device view',
+      submenu: [action('device-desktop', { label: 'Desktop', checked: true })],
+    }),
+  ];
+  const { root, restore } = await openMenu(actions, { top: 10, bottom: 38, left: 0, right: 28, width: 28, height: 28 });
+  const menu = () => document.querySelector('.dock-header-menu');
+  const parent = () => menu().querySelector('[aria-haspopup="menu"]');
+  try {
+    assert.equal(menu().getAttribute('aria-label'), 'More actions');
+    for (const back of ['Escape', 'ArrowLeft']) {
+      await act(async () => parent().click());
+      assert.equal(menu().getAttribute('aria-label'), 'Device view');
+      await act(async () => key(document.activeElement, back));
+      assert.ok(menu(), `${back} keeps the menu open`);
+      assert.equal(menu().getAttribute('aria-label'), 'More actions');
+      assert.equal(document.activeElement, parent(), `${back} lands on the parent item`);
+    }
+    await act(async () => key(document.activeElement, 'Escape'));
+    assert.equal(menu(), null);
+    assert.equal(document.activeElement, document.querySelector('.dock-header-more'));
   } finally {
     await act(async () => root.unmount());
     restore();

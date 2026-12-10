@@ -308,7 +308,7 @@ export function registerDesktopIpc(
   registerSessionIpc({ handle, remoteHosts, core: protocol });
   registerBrowserIpc({ handle, browserHost, browserLogin, decideApproval: decideBrowserApproval });
   registerComputerIpc({ handle, shell, computer, invokeDesktopOperation });
-  registerVisualizeIpc({ handle, visualize });
+  registerVisualizeIpc({ handle, shell, visualize });
   const confirmAllowAllActions = createAllowAllActionsConfirm({ window, nativeT });
   const disposeWindowSettingsIpc = registerWindowSettingsIpc({
     window,

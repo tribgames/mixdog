@@ -437,8 +437,9 @@ function remoteBrowserMoreActions({
     });
   }
   if (phone) {
-    // The PC pane has no zoom or external-open button; on the phone they live
-    // in ⋯ (the typing bar is always docked under the page).
+    // The PC pane has no zoom buttons; on the phone they live in ⋯ (the
+    // typing bar is always docked under the page) and the external open is
+    // the header's own button.
     moreActions.push(
       {
         id: 'zoom-in',
@@ -461,8 +462,7 @@ function remoteBrowserMoreActions({
         detail: `${Math.round(zoom.level * 100)}%`,
         disabled: zoom.initial,
         onSelect: () => zoom.reset(),
-      },
-      openExternalAction(true)
+      }
     );
     return moreActions;
   }

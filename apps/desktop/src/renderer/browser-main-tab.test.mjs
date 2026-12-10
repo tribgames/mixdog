@@ -116,7 +116,7 @@ test('updating a browser tab keeps its position and the active tab', () => {
   assert.deepEqual(next.tabs[1], { ...selection, url: 'https://example.test/b', title: 'B' });
 });
 
-test('side browser menu offers Open in main tab next to Open in system browser', () => {
+test('side browser menu offers Open in main tab after Device view; the system browser is the header’s own button', () => {
   const base = {
     viewportPresetId: 'responsive',
     selectViewportPreset() {},
@@ -128,7 +128,11 @@ test('side browser menu offers Open in main tab next to Open in system browser',
   let opened = 0;
   const withUrl = browserHeaderActions({ ...base, currentUrl: 'https://example.test/', onOpenInMain: () => opened++ });
   const ids = withUrl.map((action) => action.id);
-  assert.equal(ids.indexOf('open-main'), ids.indexOf('open-external') + 1);
+  assert.deepEqual(ids.slice(0, 2), ['device', 'open-main']);
+  assert.equal(ids.includes('open-external'), false);
+  // The main tab has no dock header: there it stays in ⋯.
+  const main = browserHeaderActions({ ...base, currentUrl: 'https://example.test/', externalInMenu: true });
+  assert.ok(main.some((action) => action.id === 'open-external'));
   const action = withUrl.find((entry) => entry.id === 'open-main');
   assert.equal(action.label, 'Open in main tab');
   assert.equal(action.disabled, false);
@@ -313,7 +317,10 @@ test('main browser tab renders the nav row with a ⋯ menu and no dock header or
     const labels = [...toolbar.ownerDocument.querySelectorAll('.dock-header-menu [role="menuitem"]')].map(
       (item) => item.textContent
     );
-    assert.ok(labels.includes('Device view'));
+    assert.ok(
+      labels.some((label) => label.startsWith('Device view')),
+      'a submenu naming the current device'
+    );
     assert.ok(labels.includes('Open in system browser'));
     assert.equal(labels.includes('Open in main tab'), false);
     assert.ok(view.host.querySelector('.browser-zoom-pill'));

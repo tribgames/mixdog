@@ -49,9 +49,9 @@ export function registerSourceControlIpc({
     const absolute = await targetFile(cwd, path, accessToken);
     shell.showItemInFolder(absolute);
   });
-  handle(DESKTOP_IPC.openFilePath, async (_event, cwd, path, accessToken, confirmedPath) => {
+  handle(DESKTOP_IPC.openFilePath, async (_event, cwd, path, accessToken, confirmedPath, alwaysConfirm) => {
     const absolute = await targetFile(cwd, path, accessToken);
-    return launchFile(absolute, (file) => shell.openPath(file), confirmedPath);
+    return launchFile(absolute, (file) => shell.openPath(file), confirmedPath, alwaysConfirm);
   });
   handle(DESKTOP_IPC.openAttachmentImage, async (_event, dataUrl, name) => {
     const image = requiredAttachmentImage(dataUrl);

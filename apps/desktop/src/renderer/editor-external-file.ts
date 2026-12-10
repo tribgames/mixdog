@@ -11,7 +11,9 @@ export async function openEditorFileExternally(
   relPath: string,
   accessToken?: string,
   /** The conversation owning the surface; a paired device downloads as it. */
-  sessionId = ''
+  sessionId = '',
+  /** Offered for a file whatever its type: launching it always asks first. */
+  alwaysConfirm = false
 ): Promise<void> {
   // The host's OS cannot open anything for a paired device: it downloads instead.
   if (isRemoteHostRenderer()) {
@@ -20,14 +22,18 @@ export async function openEditorFileExternally(
   }
   // A server file reaches this PC's app only as an explicit download.
   if (isSshConnectionWindow()) {
-    await downloadAndOpenServerFile(projectPath, relPath, accessToken);
+    await downloadAndOpenServerFile(projectPath, relPath, accessToken, alwaysConfirm);
     return;
   }
   try {
     const open = window.mixdogDesktop?.openFilePath;
     if (!open) throw new Error(t('Desktop file access is unavailable.'));
     await openConfirmedFile((confirmedPath) =>
-      confirmedPath ? open(projectPath, relPath, accessToken, confirmedPath) : open(projectPath, relPath, accessToken)
+      alwaysConfirm
+        ? open(projectPath, relPath, accessToken, confirmedPath, true)
+        : confirmedPath
+          ? open(projectPath, relPath, accessToken, confirmedPath)
+          : open(projectPath, relPath, accessToken)
     );
   } catch (error) {
     showErrorToast(t('Unable to open file'), error);

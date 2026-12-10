@@ -78,6 +78,7 @@ const THIS_PC_FEATURES = [
       'localPageUrl',
       'revealFile',
       'openFilePath',
+      'visualizeOpenFile',
     ],
   },
 ] as const satisfies ReadonlyArray<{ feature: string; keys: readonly (keyof DesktopApi)[] }>;

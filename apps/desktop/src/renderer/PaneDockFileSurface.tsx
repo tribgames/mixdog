@@ -24,9 +24,7 @@ export function PaneDockFileSurface({
   onCloseFile,
   onClose,
   openFileTab,
-  leadingTab,
 }: {
-  leadingTab?: { label: string; onSelect(): void };
   leafId: string;
   /** The open file tabs, in order. */
   files: readonly PaneSideDockFile[];
@@ -91,8 +89,8 @@ export function PaneDockFileSurface({
       <SideFileStrip
         files={files}
         activeKey={activeFileId}
-        leadingTab={leadingTab}
         chrome={fileChrome}
+        isDirty={(fileKey) => fileChromes[fileKey]?.dirty === true}
         onSelect={(fileKey) => onActivateFile?.(fileKey)}
         onCloseTab={(fileKey) => (onCloseFileTab ? onCloseFileTab(fileKey) : (onCloseFile ?? onClose)())}
         onKeep={(fileKey) => onKeepFile?.(fileKey)}

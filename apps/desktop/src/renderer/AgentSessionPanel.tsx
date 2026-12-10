@@ -76,7 +76,6 @@ export function AgentSessionPanel({
             label: t('Open in tab'),
             // The browser panel's "Open in main tab" glyph.
             icon: PanelTop,
-            inline: true,
             onSelect: onOpenAsTab,
           },
         ]}

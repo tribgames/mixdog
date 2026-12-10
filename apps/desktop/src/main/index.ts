@@ -934,6 +934,7 @@ function createVisualizeIpcProxy(): VisualizeIpcHost {
     },
     command: async (command) => (await ensureVisualize()).command(command),
     paneText: async (sessionId, tabId, index) => (await ensureVisualize()).paneText(sessionId, tabId, index),
+    paneFile: async (sessionId, tabId, index) => (await ensureVisualize()).paneFile(sessionId, tabId, index),
     setPanelSize: async (size) => (await ensureVisualize()).setPanelSize(size),
     attachFeedback: async (sessionId, tabId) => (await ensureVisualize()).attachFeedback(sessionId, tabId),
     captureRect: async (rect) => (await ensureVisualize()).captureRect(rect),

@@ -645,56 +645,59 @@ html[data-mixdog-mobile-tabs] .turn-review-files-panel .composer-island-phead .r
   flex-direction: column;
   overflow: hidden;
 }
-/* The Changes header is the shared one-line DockHeaderRow: title, count and
-   scope on the left (clipped, never wrapped), search/refresh/⋯/close right. */
+/* The Changes and file-diff panels share the one-line DockHeaderRow: their
+   own tabs on the left, external open/expand/⋯/close at the right. */
 .session-diff-header {
   flex: 0 0 auto;
   white-space: nowrap;
 }
-/* Row 2 when extra file/diff tabs are open; otherwise merged into DockHeaderRow. */
-.session-diff-toolbar {
-  container-type: inline-size;
-}
-.session-diff-toolbar:not(.session-diff-header) {
+/* The Changes panel's first body line: the base picker, a dot, the totals —
+   text, not a toolbar. */
+.session-diff-summary-line {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
   flex: none;
-  /* Browser navigation-row geometry. */
   height: 34px;
-  padding: 0 6px;
-  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
+  padding: 0 14px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  white-space: nowrap;
 }
-.session-diff-header.session-diff-toolbar > .dock-header-left {
+.session-diff-summary-line .session-diff-source-select {
+  margin-left: -6px;
+}
+.session-diff-summary-line .session-diff-summary {
+  flex: 0 1 auto;
+}
+/* The file-diff panel's first body line: the file's band (the list's
+   .session-diff-section-head) — icon, folder, name, counts, open, revert. */
+.session-diff-file-band {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-.session-diff-header.session-diff-toolbar .session-diff-refresh {
-  margin-left: 0;
-}
-.session-diff-summary.session-diff-scope {
-  flex: 0 1 auto;
-  min-width: 0;
-  height: 24px;
-  padding: 0 10px;
-  border-radius: var(--mx-radius-pill);
+  flex: none;
+  height: 34px;
+  padding: 0 6px 0 10px;
   background: var(--mx-card-header-surface);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
 }
-.session-diff-refresh {
-  margin-left: auto;
+html[data-mixdog-mobile-tabs] .session-diff-file-band,
+html[data-mixdog-mobile-tabs] .session-diff-summary-line {
+  height: var(--mx-touch-main);
 }
-/* Beside the source picker a narrow pane keeps the totals and drops the
-   file count (the composer chip still shows it) instead of clipping it. */
-@container (max-width: 340px) {
-  .session-diff-source-select ~ .session-diff-scope .session-diff-count {
-    display: none;
-  }
+html[data-mixdog-mobile-tabs] .session-diff-file-band {
+  padding-right: 2px;
 }
-/* The Changes source picker leads the toolbar row, in the PR list's
-   compact scope-select grammar. The source name never shrinks; the scope
-   pill beside it gives up its width first in a narrow pane. */
+html[data-mixdog-mobile-tabs] .session-diff-file-band .browser-pane-nav-button {
+  flex: 0 0 var(--mx-touch-main);
+  width: var(--mx-touch-main);
+  height: var(--mx-touch-main);
+}
+/* The Changes base picker leads its line, in the PR list's compact
+   scope-select grammar. The base name never shrinks. */
 .session-diff-source-select {
   flex: none;
 }
@@ -731,20 +734,21 @@ html[data-mixdog-mobile-tabs] .turn-review-files-panel .composer-island-phead .r
   font-weight: var(--mx-weight-semibold);
   white-space: nowrap;
 }
-/* A file's tab: the file pill at the left, its open/undo grouped with the
-   refresh at the right. */
+/* A file's band: the file at the left, its open/undo at the right. */
 .session-diff-file-scope {
-  gap: 5px;
+  gap: 6px;
 }
 /* The folder runs straight into the file name ("design/x/" + "index.html"). */
 .session-diff-file-scope .session-diff-row-dir {
-  margin-right: -5px;
+  margin-right: -6px;
+  color: var(--mx-text-muted);
+  font-size: 12px;
+}
+.session-diff-file-scope .session-diff-count {
+  flex: none;
 }
 .session-diff-file-scope + .browser-pane-nav-button {
   margin-left: auto;
-}
-.session-diff-file-scope ~ .session-diff-refresh {
-  margin-left: 0;
 }
 .session-diff-summary {
   min-width: 0;
@@ -825,11 +829,11 @@ html[data-mixdog-mobile-tabs] .session-diff-summary .session-diff-count {
   background: linear-gradient(var(--mx-card-header-surface), var(--mx-card-header-surface)), var(--session-diff-sheet);
   font-size: 13px;
 }
-/* The row's toggle: one button spanning icon to counts, so a click anywhere
-   on the file's row opens or closes its diff. */
+/* The file's name (icon, folder, name) chooses it; the chevron beside it
+   folds the diff. */
 .session-diff-section-title {
   appearance: none;
-  flex: 1 1 0;
+  flex: 0 1 auto;
   min-width: 0;
   align-self: stretch;
   display: flex;
@@ -846,10 +850,24 @@ html[data-mixdog-mobile-tabs] .session-diff-summary .session-diff-count {
   text-align: left;
   cursor: pointer;
 }
-.session-diff-section-title:focus-visible {
+.session-diff-section-title:focus-visible,
+.session-diff-collapse:focus-visible {
   outline: 2px solid var(--mx-focus);
   outline-offset: -2px;
   border-radius: var(--mx-radius-sm);
+}
+.session-diff-collapse {
+  appearance: none;
+  flex: none;
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
 }
 /* The folder keeps the base rule's flex (it gives up its width long before
    the name), so a narrow pane clips the folder, never the file name. */
@@ -884,14 +902,14 @@ html[data-mixdog-mobile-tabs] .session-diff-summary .session-diff-count {
   color: var(--mx-text-faint);
   transition: transform var(--mx-motion-fast, 120ms) ease;
 }
-.session-diff-section-title:hover .session-diff-collapse-chevron {
+.session-diff-collapse:hover .session-diff-collapse-chevron {
   color: var(--mx-text-soft);
 }
 .session-diff-section[data-collapsed="true"] .session-diff-collapse-chevron {
   transform: rotate(-90deg);
 }
-/* The counts end the toggle at its right edge, next to open and undo. */
-.session-diff-section-title .diff-stats {
+/* The counts sit at the row's right edge, next to open and undo. */
+.session-diff-section-head > .diff-stats {
   flex: none;
   margin-left: auto;
   display: inline-flex;

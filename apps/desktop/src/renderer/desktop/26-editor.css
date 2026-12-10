@@ -122,40 +122,6 @@
 .editor-view-switch + .editor-breadcrumb-actions {
   margin-left: 4px;
 }
-/* Phone file sheet: the header row keeps the file tab and its buttons, and the
-   view switch takes its own line under them as a 44px segmented control. */
-html[data-mixdog-mobile-tabs] .side-file-header:has(.editor-view-switch) {
-  height: auto;
-  flex-wrap: wrap;
-}
-html[data-mixdog-mobile-tabs] .side-file-header:has(.editor-view-switch) > .dock-header-left {
-  height: var(--mx-dock-header-height);
-}
-html[data-mixdog-mobile-tabs] .side-file-header:has(.editor-view-switch) > .dock-header-controls {
-  display: contents;
-}
-html[data-mixdog-mobile-tabs] .side-file-header .editor-view-switch {
-  order: 1;
-  /* On the sheet's 14px column: the strip row pads 3px left and 2px right. */
-  flex: 1 0 calc(100% - 23px);
-  height: var(--mx-touch);
-  gap: 4px;
-  margin: 4px 12px 8px 11px;
-  padding: 4px;
-  border-radius: var(--mx-radius-lg);
-}
-/* Each 36px segment's hit frame takes the control's full 44px, gaps included. */
-html[data-mixdog-mobile-tabs] .side-file-header .editor-view-switch button {
-  position: relative;
-  flex: 1 1 0;
-  height: 36px;
-  border-radius: var(--mx-radius-md);
-}
-html[data-mixdog-mobile-tabs] .side-file-header .editor-view-switch button::after {
-  content: "";
-  position: absolute;
-  inset: -4px -2px;
-}
 .editor-breadcrumb-actions button[aria-pressed="true"] {
   color: var(--mx-text);
   background: var(--mx-hover);

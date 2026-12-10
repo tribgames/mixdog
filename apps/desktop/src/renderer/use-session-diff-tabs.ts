@@ -4,7 +4,8 @@ import type { SessionDiffRow } from './session-diff-model';
 import { rowListIndex } from './session-diff-row-index';
 import { normalizeChangePath } from './turn-changes-model';
 
-/** The panel's open file tabs, drawn next to the Changes tab. */
+/** The panel's open side file tabs (their own panel's strip): closing the
+ *  last Changes or file-diff tab falls back to them. */
 export type SessionDiffFileTabs = {
   tabs: readonly { key: string; name: string; title: string }[];
   onSelect(key: string): void;
@@ -37,8 +38,8 @@ export function useSessionDiffStripHasTabs(sessionId: string): boolean {
   return useSyncExternalStore(subscribeEmptyStrips, () => sessionDiffStripHasTabs(sessionId));
 }
 
-/** The pane's tab strip state. A file opened from the transcript gets its own
- *  tab beside "Changes", showing that one file's whole diff; "Changes"
+/** The pane's tab state. A file opened from the transcript or the list gets
+ *  its own file-diff tab, showing that one file's whole diff; "Changes"
  *  (island, View changes, reopen) shows every file. `focusPath` is the
  *  selected file tab ('' = Changes). */
 export function useSessionDiffTabs({
@@ -78,14 +79,16 @@ export function useSessionDiffTabs({
     onClose?.();
   };
   const otherSurfaceTabs = fileTabs?.tabs.length ?? 0;
-  const closeDiffTab = (path: string) => {
-    const remaining = diffTabs.filter((entry) => entry !== path);
+  // `drawn` and `shown` are the tabs and the file on screen: a tab whose file
+  // left the comparison is not drawn, and the file shown may stand in for it.
+  const closeDiffTab = (path: string, drawn: readonly string[] = diffTabs, shown = focusPath) => {
+    const remaining = drawn.filter((entry) => entry !== path);
     setDiffTabs(remaining);
     if (!changesOpen && remaining.length === 0 && otherSurfaceTabs === 0) {
       closePanel();
       return;
     }
-    if (focusPath !== path) return;
+    if (shown !== path) return;
     if (changesOpen) showAllFiles();
     else if (remaining.length > 0) openDiffTab(remaining.at(-1) as string);
     else if (fileTabs?.tabs.length) fileTabs.onSelect(fileTabs.tabs[0].key);
@@ -158,11 +161,15 @@ export function sessionDiffTabView({
   // The list's shared index (built when the list was adopted).
   const { byPath } = rowListIndex(rows);
   const rowAt = (path: string) => rows[byPath.get(path) ?? -1];
-  const focusRow = focusPath ? (rowAt(focusPath) ?? null) : null;
   // A file tab whose file left the diff is not drawn.
   const tabRows = diffTabs.flatMap((path) => rowAt(path) ?? []);
+  const focusLeft = Boolean(focusPath) && !rowAt(focusPath);
+  // The focused file left the comparison (reverted, a new base): another
+  // diff tab takes its place, else the list.
+  const focusRow = focusPath ? (rowAt(focusPath) ?? (changesOpen ? null : (tabRows.at(-1) ?? null))) : null;
   const awaitingFile = !changesOpen && tabRows.length === 0 && Boolean(fileRequest);
-  const showChanges = changesOpen || (tabRows.length === 0 && !fileRequest && otherSurfaceTabs === 0);
+  const showChanges =
+    changesOpen || (tabRows.length === 0 && ((!fileRequest && otherSurfaceTabs === 0) || (focusLeft && !awaitingFile)));
   // The file being read already has its tab and its name in row 2; only the
   // body shows loading until its diff arrives.
   const pendingPath = awaitingFile && fileRequest ? normalizeChangePath(fileRequest.path) : '';

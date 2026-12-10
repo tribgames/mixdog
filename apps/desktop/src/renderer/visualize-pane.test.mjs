@@ -53,7 +53,7 @@ const key = (k) =>
     )
   );
 
-test('the header keeps Comment and Versions inline; toggles live in ⋯ as checkboxes', async () => {
+test('the header keeps only Comment and the external open outside; Versions and toggles live in ⋯', async () => {
   setZoomBarVisible(true);
   putTab(
     {
@@ -68,18 +68,25 @@ test('the header keeps Comment and Versions inline; toggles live in ⋯ as check
     },
     { history: [] }
   );
+  const launched = [];
+  const browsed = [];
+  window.mixdogDesktop.visualizeOpenFile = async (...args) => void launched.push(args);
+  window.mixdogDesktop.openExternal = async (url) => void browsed.push(url);
   const root = await mount();
   try {
     const header = document.querySelector('.session-diff-header');
-    const inline = [...header.querySelectorAll('button')]
+    const inline = [...header.querySelectorAll('.dock-header-controls button')]
       .map((button) => button.getAttribute('aria-label'))
-      .filter((label) => label && !['Close tab', 'More actions'].includes(label));
-    assert.ok(inline.includes('Comment') && inline.includes('Versions'), inline.join(','));
-    for (const gone of ['All visuals', 'Source', 'Elements', 'Tweaks', 'Network allowed', 'Allow outside network']) {
-      assert.equal(inline.includes(gone), false, `${gone} is not a header button`);
-    }
+      .filter((label) => label && !['Close panel', 'More actions'].includes(label));
+    assert.deepEqual(inline, ['Comment', 'Open in default app']);
+    const external = header.querySelector('.dock-header-external');
+    assert.equal(external.disabled, false, 'a file’s page has an outside');
+    await click(external);
+    assert.deepEqual(launched, [['s1', 't1', 0]], 'the source file goes through the file launch');
+    assert.deepEqual(browsed, [], 'the internal page address never reaches the system browser');
     const menu = await openMenu();
     const byLabel = (label) => menu.find((item) => item.textContent.includes(label));
+    assert.equal(byLabel('Versions')?.getAttribute('aria-haspopup'), 'menu', 'Versions is a ⋯ submenu');
     for (const label of ['Source', 'Zoom bar']) {
       assert.equal(byLabel(label)?.getAttribute('role'), 'menuitemcheckbox', label);
     }
@@ -91,6 +98,28 @@ test('the header keeps Comment and Versions inline; toggles live in ⋯ as check
       false,
       'no network toggle'
     );
+  } finally {
+    await act(async () => root.unmount());
+    delete window.mixdogDesktop.visualizeOpenFile;
+    delete window.mixdogDesktop.openExternal;
+  }
+});
+
+test('a pasted (inline) visualization has no file outside: its external open is dimmed', async (t) => {
+  // The inline renderer reads the page theme.
+  globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+  t.after(() => delete globalThis.getComputedStyle);
+  putTab({
+    id: 't-inline',
+    label: 'flow',
+    revision: 0,
+    panes: [{ kind: 'inline', label: 'flow', target: 'flow', url: '', inline: { kind: 'svg', source: '<svg/>' } }],
+  });
+  const root = await mount();
+  try {
+    const external = document.querySelector('.visualize-pane .dock-header-external');
+    assert.equal(external.disabled, true);
+    assert.equal(external.getAttribute('aria-label'), 'Open externally — no file');
   } finally {
     await act(async () => root.unmount());
   }

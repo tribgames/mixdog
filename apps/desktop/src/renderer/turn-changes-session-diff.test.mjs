@@ -12,6 +12,15 @@ const patchFor = (path) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b
 const sectionPaths = (view) =>
   [...view.document.querySelectorAll('.session-diff-section')].map((section) => section.dataset.sessionDiffPath);
 
+/** Picks a ⋯ item of the panel's header row by its label. */
+async function pickMenu(document, label) {
+  await act(async () => document.querySelector('.session-diff-header .dock-header-more').click());
+  const item = [...document.querySelectorAll('.dock-header-menu button')].find(
+    (button) => button.textContent === label
+  );
+  await act(async () => item.click());
+}
+
 async function mountPane(t, sessionId, paths) {
   const { dom, document, root } = installTestDom(t, {
     expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'MouseEvent'],
@@ -47,7 +56,7 @@ function controlVisibility(view) {
     });
 }
 
-test('a file request opens that one file in its own tab beside Changes; Changes shows every file', async (t) => {
+test('a file request opens that one file in its own file-diff tab; ⋯ Changes list shows every file', async (t) => {
   const view = await mountPane(t, 'sd-focus', ['src/a.ts', 'src/b.ts', 'src/c.ts']);
   assert.deepEqual(sectionPaths(view), ['src/a.ts', 'src/b.ts', 'src/c.ts']);
   assert.equal(view.q('[data-session-diff-tab]'), null);
@@ -70,12 +79,20 @@ test('a file request opens that one file in its own tab beside Changes; Changes 
     ['src/b.ts', 'src/c.ts']
   );
   assert.deepEqual(sectionPaths(view), ['src/c.ts']);
-  // The Changes tab shows every file again; closing a file tab drops it.
-  const changes = [...view.document.querySelectorAll('.browser-tab-select')].find(
-    (entry) => entry.textContent === 'Changes'
-  );
-  await act(async () => changes.click());
+  assert.equal(view.q('[data-session-diff-changes-tab]'), null, 'file diffs never share the Changes strip');
+  // ⋯ Changes list shows every file again, under its one Changes tab.
+  await pickMenu(view.document, 'Changes list');
   assert.deepEqual(sectionPaths(view), ['src/a.ts', 'src/b.ts', 'src/c.ts']);
+  assert.ok(view.q('[data-session-diff-changes-tab]').classList.contains('is-active'));
+  assert.equal(view.q('[data-session-diff-tab]'), null);
+  // Choosing a file (its name) in the list moves to the file-diff panel; its strip keeps the open files.
+  await act(async () =>
+    view.q('.session-diff-section[data-session-diff-path="src/b.ts"] .session-diff-section-title').click()
+  );
+  assert.deepEqual(sectionPaths(view), ['src/b.ts']);
+  assert.ok(view.q('[data-session-diff-tab="src/b.ts"]').classList.contains('is-active'));
+  assert.ok(view.q('[data-session-diff-tab="src/c.ts"]'));
+  // Closing a file tab drops it.
   await act(async () => view.q('[data-session-diff-tab="src/b.ts"] .browser-tab-close').click());
   assert.equal(view.q('[data-session-diff-tab="src/b.ts"]'), null);
 });
@@ -118,7 +135,7 @@ test('opening the pane by a file request joins the one initial read instead of q
   assert.ok(document.querySelector('[data-session-diff-tab="src/b.ts"]'));
 });
 
-test('a pane opened by one file shows only that file tab; View changes adds the Changes tab', async (t) => {
+test('a pane opened by one file shows only that file tab; View changes moves to the Changes panel', async (t) => {
   const { dom, document, root } = installTestDom(t, {
     expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'MouseEvent'],
     rootId: 'root',
@@ -153,11 +170,11 @@ test('a pane opened by one file shows only that file tab; View changes adds the 
     [...document.querySelectorAll('.session-diff-section')].map((section) => section.dataset.sessionDiffPath),
     ['src/b.ts']
   );
-  // View changes / the island asks for every file: the Changes tab appears.
+  // View changes / the island asks for every file: the Changes panel shows, alone in its strip.
   await act(async () => requestSessionDiffList('sd-file-open'));
   await settle();
   assert.ok(q('[data-session-diff-changes-tab]').classList.contains('is-active'));
-  assert.ok(q('[data-session-diff-tab="src/b.ts"]'));
+  assert.equal(q('[data-session-diff-tab="src/b.ts"]'), null);
 });
 test('Changes closes like any tab; closing the last tab closes the side panel', async (t) => {
   const { dom, document, root } = installTestDom(t, {
@@ -191,7 +208,8 @@ test('Changes closes like any tab; closing the last tab closes the side panel', 
   const q = (selector) => document.querySelector(selector);
   await act(async () => requestSessionDiffFile('sd-close', 'src/b.ts'));
   await settle();
-  // Closing Changes while a file tab is open keeps the panel on that file.
+  // Closing Changes while a file tab is open moves the panel to that file.
+  await pickMenu(document, 'Changes list');
   await act(async () => q('[data-session-diff-changes-tab] .browser-tab-close').click());
   assert.equal(q('[data-session-diff-changes-tab]'), null);
   assert.ok(q('[data-session-diff-tab="src/b.ts"]').classList.contains('is-active'));
@@ -380,7 +398,7 @@ test('a complete runtime set is final: transcript edits never resurrect an undon
   const rows = [...document.querySelectorAll('.session-diff-section')];
   assert.equal(rows.length, 1);
   assert.match(rows[0].querySelector('.diff-stats').textContent, /\+1/);
-  assert.equal(document.querySelector('.session-diff-toolbar .session-diff-scope').title, '1 file changed');
+  assert.equal(document.querySelector('.session-diff-summary-line .session-diff-scope').title, '1 file changed');
 });
 test('a request with its root opens the matching file when two roots both hold x.txt', async (t) => {
   const view = await mountPane(t, 'sd-roots', ['C:/r1/x.txt', 'C:/r2/x.txt']);

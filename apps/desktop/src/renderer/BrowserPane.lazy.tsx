@@ -179,9 +179,12 @@ export function browserHeaderActions({
   fillStoredCredential,
   onOpenInMain,
   onSignedInSites,
+  externalInMenu = false,
 }: {
   /** "로그인 유지 중인 사이트"; absent where the host has no managed profile. */
   onSignedInSites?(): void;
+  /** The main tab has no dock header: its system-browser open stays in ⋯. */
+  externalInMenu?: boolean;
   currentUrl: string;
   viewportPresetId: BrowserViewportPresetId;
   selectViewportPreset(preset: BrowserViewportPreset): void;
@@ -193,29 +196,36 @@ export function browserHeaderActions({
   fillStoredCredential(credentialId: string): void;
 }): DockAction[] {
   const actions: DockAction[] = [
-    { id: 'device-heading', label: t('Device view'), icon: Smartphone, disabled: true, onSelect() {} },
-    ...BROWSER_VIEWPORT_PRESETS.map((preset) => ({
-      id: `device-${preset.id}`,
-      label: preset.label,
-      checked: preset.id === viewportPresetId,
-      onSelect: () => selectViewportPreset(preset),
-    })),
     {
+      id: 'device',
+      label: t('Device view'),
+      icon: Smartphone,
+      detail: BROWSER_VIEWPORT_PRESETS.find((preset) => preset.id === viewportPresetId)?.label,
+      submenu: BROWSER_VIEWPORT_PRESETS.map((preset) => ({
+        id: `device-${preset.id}`,
+        label: preset.label,
+        checked: preset.id === viewportPresetId,
+        onSelect: () => selectViewportPreset(preset),
+      })),
+      onSelect() {},
+    },
+  ];
+  if (externalInMenu) {
+    actions.push({
       id: 'open-external',
       label: t('Open in system browser'),
       icon: ExternalLink,
       separatorBefore: true,
-      // A visible header button just left of ⋯; folds into the menu only when
-      // the row is too narrow (priority 'open-external').
       disabled: !currentUrl,
       onSelect: () => void window.mixdogDesktop?.openExternal(currentUrl),
-    },
-  ];
+    });
+  }
   if (onOpenInMain) {
     actions.push({
       id: 'open-main',
       label: t('Open in main tab'),
       icon: PanelTop,
+      separatorBefore: !externalInMenu,
       disabled: !currentUrl,
       onSelect: onOpenInMain,
     });
@@ -241,7 +251,7 @@ export function browserHeaderActions({
       id: 'signed-in-sites',
       label: t('Signed-in sites'),
       icon: UserCheck,
-      separatorBefore: true,
+      separatorBefore: credentialSuggestions.length === 0,
       onSelect: onSignedInSites,
     });
   }
@@ -403,6 +413,7 @@ function DesktopBrowserPane({
         ? undefined
         : () => requestBrowserInMain({ sessionId, url: currentUrl, title: activeTabTitle }),
     onSignedInSites: desktopApi?.browserSignedInSites ? () => openAuthSettings() : undefined,
+    externalInMenu: mainTab,
   });
   const frameTransform = frameScale < 1 ? `scale(${frameScale})` : undefined;
   const viewportFrameStyle = fixedViewport
@@ -423,6 +434,10 @@ function DesktopBrowserPane({
           restoreLabel={t('Restore browser')}
           onClose={() => closeBorrowedPaneDock(paneSessionId)}
           actions={headerActions}
+          external={{
+            label: t('Open in system browser'),
+            onOpen: currentUrl ? () => void window.mixdogDesktop?.openExternal(currentUrl) : undefined,
+          }}
           left={
             <BrowserTabStrip
               tabs={stripTabs}
