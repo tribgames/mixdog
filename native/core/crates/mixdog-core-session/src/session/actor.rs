@@ -3079,7 +3079,8 @@ impl SessionActor {
     fn publish_live_header(&self) {
         // With no book waiting the live header is the stored one: the cell holds the state's allocation, not a copy of it.
         let Some(unsaved) = &self.usage_unsaved else {
-            return self.cell.header.store(self.acked.header.clone());
+            self.cell.header.store(self.acked.header.clone());
+            return self.cell.note_route();
         };
         let mut header = Header::clone(&self.acked.header);
         for key in &unsaved.unset {
@@ -3089,6 +3090,7 @@ impl SessionActor {
             header.insert(key.clone(), value.clone());
         }
         self.cell.header.store(Arc::new(header));
+        self.cell.note_route();
     }
 
     /// A view-only change, released in order with the records around it.
@@ -6966,7 +6968,15 @@ impl SessionActor {
         }
     }
 
-    fn announce_turn_start(&mut self, turn: &TurnId, input_body: &Value, prompt: Option<String>) {
+    /// The route a turn admitted with `pick` runs on: the pick, as the turn's start switches the session to it
+    /// (`apply_admitted`), else the session's own.
+    fn admitted_route(&self, pick: Option<&Value>) -> serde_json::Map<String, Value> {
+        use mixdog_agent::agent_tool::flow::seams::pick_route;
+        use mixdog_agent::agent_tool::flow::seams::shown_route;
+        pick.and_then(pick_route).unwrap_or_else(|| shown_route(&self.acked.header, Some(None)))
+    }
+
+    fn announce_turn_start(&mut self, turn: &TurnId, input_body: &Value, prompt: Option<String>, admitted_pick: Option<&Value>) {
         if let Some(run) = self.run.as_mut() {
             let body = run.journal.open();
             let rid = run.turn.as_str().to_owned();
@@ -6977,7 +6987,8 @@ impl SessionActor {
             .and_then(Value::as_array)
             .map(|ids| ids.iter().filter_map(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned).collect())
             .unwrap_or_default();
-        let start = TurnStart { turn_id: turn.as_str().to_owned(), started_at_ms: self.deps.clock.now_ms(), submission_ids };
+        let route = self.admitted_route(admitted_pick);
+        let start = TurnStart { turn_id: turn.as_str().to_owned(), started_at_ms: self.deps.clock.now_ms(), submission_ids, route };
         for listener in self.cell.turn_listeners() {
             listener.turn_started(start.clone());
         }
@@ -7238,7 +7249,10 @@ impl SessionActor {
             prompt: prompt_state,
             unsaved_messages: Default::default(),
             signals: Arc::default(),
+            admitted_pick: admitted_pick.clone(),
+            pick_taken: Default::default(),
         })));
+        self.cell.note_route();
         // Told once the run reads as running: whoever finds the turn counted on its row finds it running, so no
         // listing takes the row for the settled outcome of a turn that has only begun.
         self.deps.turn_starts.turn_started(&self.id, &turn);
@@ -7247,7 +7261,7 @@ impl SessionActor {
         let _started = self.accept_record_entry(started, Class::Control, Display::None, Vec::new(), effects);
         self.starting_end = None;
         self.outbox.end_unit();
-        self.announce_turn_start(&turn, &input_body, prompt);
+        self.announce_turn_start(&turn, &input_body, prompt, admitted_pick.as_ref());
         self.spawn_turn_run(TurnLaunch {
             turn,
             admitted_pick,

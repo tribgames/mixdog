@@ -135,16 +135,28 @@ fn bounded(text: &str, limit: usize) -> String {
 /// Keeps `text` whole through `max_units` UTF-16 units; above that keeps up to
 /// `head_units` from the start and `tail_units` from the end without splitting
 /// a surrogate pair, separated by an omission marker reporting the exact
-/// omitted UTF-16 unit count. A text cut before keeps its count: a marker in what is left out now is counted as the
-/// units it stood for, not as its own.
+/// omitted UTF-16 unit count. A cut inside a row's `<n>\t` prefix shows no part of the number: a head ending there
+/// ends before that row, a tail starting there starts after its tab. Any other cut stays where it falls, so a
+/// redacted span ending a cut line is kept. A text cut before keeps its count: a marker in what is left out now is
+/// counted as the units it stood for, not as its own.
 pub(super) fn head_tail_bounded(text: &str, max_units: usize, head_units: usize, tail_units: usize) -> String {
+    const NEWLINE: u16 = b'\n' as u16;
+    const TAB: u16 = b'\t' as u16;
+    let digit = |unit: &u16| (u16::from(b'0')..=u16::from(b'9')).contains(unit);
     let units: Vec<u16> = text.encode_utf16().collect();
     if units.len() <= max_units {
         return text.to_owned();
     }
+    // The start of the row whose `<n>\t` prefix a cut at `at` falls inside, and the end of that prefix.
+    let inside_prefix = |at: usize| {
+        let row = units[..at].iter().rposition(|unit| *unit == NEWLINE).map_or(0, |line_break| line_break + 1);
+        let digits = units[row..].iter().take_while(|unit| digit(unit)).count();
+        (row < at && at <= row + digits && units.get(row + digits) == Some(&TAB)).then_some((row, row + digits + 1))
+    };
     let head_end = code_point_end(&units, head_units.min(units.len()));
-    let raw_tail_start = units.len().saturating_sub(tail_units).max(head_end);
-    let tail_start = code_point_start(&units, raw_tail_start);
+    let head_end = inside_prefix(head_end).map_or(head_end, |(row, _)| row.saturating_sub(1));
+    let tail_start = code_point_start(&units, units.len().saturating_sub(tail_units).max(head_end));
+    let tail_start = inside_prefix(tail_start).map_or(tail_start, |(_, after_tab)| after_tab);
     let dropped = String::from_utf16_lossy(&units[head_end..tail_start]);
     let omitted = tail_start.saturating_sub(head_end) + omitted_before(&dropped);
     format!("{}\n… [{omitted} chars omitted]\n{}", String::from_utf16_lossy(&units[..head_end]), String::from_utf16_lossy(&units[tail_start..]))
@@ -903,6 +915,28 @@ mod tests {
         assert_eq!(twice, format!("{}\n… [199950 chars omitted]\n{}", "a".repeat(30), "a".repeat(20)));
     }
 
+    /// Defect caught: a cut inside a kept `<n>\t` row showed a false line number (`123\ttext` kept as `23\ttext`).
+    #[test]
+    fn a_cut_numbered_text_shows_no_partial_row_number() {
+        let text = (100..200).map(|n| format!("{n}\trow text")).collect::<Vec<_>>().join("\n");
+        let tail = "row text\n199\trow text";
+        let cut = head_tail_bounded(&text, 100, 14, 24);
+        assert_eq!(cut, format!("100\trow text\n… [{} chars omitted]\n{tail}", text.len() - "100\trow text".len() - tail.len()));
+        let first_row_cut = head_tail_bounded(&text, 100, 2, 24);
+        assert_eq!(first_row_cut, format!("\n… [{} chars omitted]\n{tail}", text.len() - tail.len()));
+    }
+
+    /// Defect caught: a tail cut inside the prefix of a row with no line break in the tail's budget kept a partial
+    /// number (`23\t`).
+    #[test]
+    fn a_tail_cut_inside_a_long_final_row_prefix_starts_after_its_tab() {
+        let row_text = "b".repeat(1315);
+        let text = format!("{}\n123\t{row_text}", "a".repeat(2000));
+        let cut = head_tail_bounded(&text, 2000, 100, 1318);
+        assert_eq!(cut, format!("{}\n… [{} chars omitted]\n{row_text}", "a".repeat(100), text.len() - 100 - row_text.len()));
+        assert!(!cut.contains("23\t"), "{cut}");
+    }
+
     /// Defect caught: trimming must run oldest-first on successful `read`/`grep` only, stop once the target is met,
     /// and leave `shell`, `edit`, failed reads, tool arguments, prose, and protected recent tool calls untouched.
     #[test]
@@ -1048,10 +1082,13 @@ mod tests {
             "src/first.rs [ok]\n[lines 1-400]\nFIRST_START\n{}\nFIRST_END\n[lines 1-400 of 800; offset:401 for more]",
             "first_row_payload_value\n".repeat(600)
         );
-        let entry2 = format!(
-            "src/middle.rs [ok]\n[lines 10-300]\nMIDDLE_START\n{}\nMIDDLE_END\n[lines 10-300 of 600; offset:301 for more]",
-            "middle_row_payload_value\n".repeat(600)
-        );
+        let middle_rows: Vec<String> = std::iter::once("MIDDLE_START")
+            .chain(std::iter::repeat_n("middle_row_payload_value", 289))
+            .chain(std::iter::once("MIDDLE_END"))
+            .enumerate()
+            .map(|(i, row)| format!("{}\t{row}", i + 10))
+            .collect();
+        let entry2 = format!("src/middle.rs [ok]\n{}\n[lines 10-300 of 600; offset:301 for more]", middle_rows.join("\n"));
         let entry3 = "src/missing.rs [error]\nError: cannot read src/missing.rs (ENOENT: no such file)";
         let entry4 = format!("src/last.rs [ok]\n[lines 1-250]\nLAST_START\n{}\nLAST_END", "last_row_payload_value\n".repeat(600));
         let batch = format!("read 4 (1 failed)\n\n{entry1}\n\n{entry2}\n\n{entry3}\n\n{entry4}");
@@ -1065,9 +1102,8 @@ mod tests {
             "FIRST_END",
             "[lines 1-400 of 800; offset:401 for more]",
             "src/middle.rs [ok]",
-            "[lines 10-300]",
-            "MIDDLE_START",
-            "MIDDLE_END",
+            "10\tMIDDLE_START",
+            "300\tMIDDLE_END",
             "[lines 10-300 of 600; offset:301 for more]",
             entry3,
             "src/last.rs [ok]",

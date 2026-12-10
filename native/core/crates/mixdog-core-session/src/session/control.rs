@@ -298,6 +298,10 @@ pub(crate) struct ActiveRun {
     pub prompt: Arc<super::stop::PromptState>,
     pub unsaved_messages: std::sync::atomic::AtomicU64,
     pub signals: Arc<RunSignals>,
+    /// The held pick the run was admitted with (`pendingRoute` when it started), which its start switches the session to.
+    pub admitted_pick: Option<Value>,
+    /// The session's route became [`Self::admitted_pick`]: from then on the turn runs on the session's own route.
+    pub pick_taken: std::sync::atomic::AtomicBool,
 }
 
 /// Whether a thread, or the control start that becomes it, has not ended. Every end (a close of the thread's cell, an abandoned
@@ -924,6 +928,25 @@ impl ControlCell {
     /// The observers at this moment; called outside the lock.
     pub fn turn_listeners(&self) -> Vec<Arc<dyn TurnListener>> {
         lock(&self.turn_listeners).iter().map(|(_, listener)| listener.clone()).collect()
+    }
+
+    /// `Some(admitted pick)` while a turn runs: the `turn` [`mixdog_agent::agent_tool::flow::seams::shown_route`] reads.
+    pub fn running_pick(&self) -> Option<Option<Value>> {
+        self.run.load().as_ref().map(|run| run.admitted_pick.clone().filter(|_| !run.pick_taken.load(std::sync::atomic::Ordering::Acquire)))
+    }
+
+    /// Marks the running turn's admitted pick taken once the live header runs on all of it: provider, model, effort, fast.
+    pub fn note_route(&self) {
+        let Some(run) = self.run.load_full() else { return };
+        let Some(route) = run.admitted_pick.as_ref().and_then(mixdog_agent::agent_tool::flow::seams::pick_route) else { return };
+        let header = self.header.load();
+        let carried = |key: &str| match key {
+            "fast" => Value::Bool(header.get("fast") == Some(&Value::Bool(true))),
+            _ => header.get(key).cloned().unwrap_or(Value::Null),
+        };
+        if route.iter().all(|(key, value)| carried(key) == *value) {
+            run.pick_taken.store(true, std::sync::atomic::Ordering::Release);
+        }
     }
 }
 

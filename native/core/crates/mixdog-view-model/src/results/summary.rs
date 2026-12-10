@@ -124,7 +124,7 @@ regex!(ZERO_EMPTY, r"^\(?\s*(?:empty|none)\s*\)?$", "i");
 regex!(ZERO_NO_FOUND, r"^no\s+\S+\s+(?:found|matched)\b", "i");
 regex!(DELTA_FIELD, r"^\s*[+-]\s*\d+(?:\s*lines?)?(?:(?:\s*/\s*|\s+)[+-]\s*\d+(?:\s*lines?)?)*\s*$", "i");
 regex!(DELTA_PART, r"([+-])\s*(\d+)", "");
-regex!(UPDATE_SUMMARY, r"^(Updated|Created|Deleted|Checked)\s+(.+?)(?:\s+·\s+|$)", "i");
+regex!(UPDATE_SUMMARY, r"^(Updated|Created|Deleted|Moved|Checked)\s+(.+?)(?:\s+·\s+|$)", "i");
 regex!(FILE_COUNT, r"^(\d+)\s+Files?$", "i");
 regex!(OK_LINE, r"^\s*OK\s+(modify|add|delete|create)\s+(.+?)\s*$", "i");
 regex!(EDITED_LINE, r"^\s*(Edited|Created|Updated|Wrote):\s+(.+?)(?:\s+\(([^)]+)\))?\s*$", "i");
@@ -629,6 +629,17 @@ fn summarize_read_result(input: &ResultInput<'_>) -> Option<String> {
     Some(count_label_s(input.translate, input.text.split('\n').count() as f64, "line"))
 }
 
+/// `summarizeEditResult`: an `edit` update shows its diff instead; only a delete or move reads its outcome line (`Deleted a`,
+/// `Moved a → b`).
+fn summarize_edit_result(input: &ResultInput<'_>) -> Option<String> {
+    let op = js_to_lowercase(&text_of(field(&parse_tool_args(input.args), "op")));
+    if op != "delete" && op != "move" {
+        return None;
+    }
+    let line = js_trim(input.text).split('\n').next().unwrap_or_default();
+    parse_update_summary(line).map(|_| line.to_owned())
+}
+
 fn summarize_patch_result(input: &ResultInput<'_>) -> Option<String> {
     if let Some(update) = summarize_update_result(input.text, input.args) {
         return Some(update);
@@ -896,6 +907,7 @@ fn summarizer_for(normalized: &str) -> Option<fn(&ResultInput<'_>) -> Option<Str
         "ask_user" | "handoff_user" => summarize_ask_user_result,
         "read" | "view_image" | "read_mcp_resource" => summarize_read_result,
         "apply_patch" => summarize_patch_result,
+        "edit" => summarize_edit_result,
         "grep" => summarize_grep_result,
         "media" => summarize_media_result,
         "glob" => summarize_glob_result,
@@ -1056,6 +1068,18 @@ mod tests {
         assert_eq!(summary("grep", json!({ "mode": "files" }), "a.rs\nb.rs\n# skip"), Some("2 files".into()));
         assert_eq!(summary("grep", json!({}), "# a.rs\n3:x\n4-ctx\n5:y\n--"), Some("2 matches".into()));
         assert_eq!(summary("grep", json!({}), "(no matches)"), Some("0 matches".into()));
+    }
+
+    /// An `edit` delete or move reads as its outcome line, which folds into the files-changed detail; its update stays unsummarised.
+    #[test]
+    fn edit_delete_and_move_read_as_their_outcome_line() {
+        let moved = summary("edit", json!({ "file_path": "b.txt", "op": "move", "to": "c/b.txt" }), "Moved b.txt → c/b.txt");
+        assert_eq!(moved.as_deref(), Some("Moved b.txt → c/b.txt"));
+        assert_eq!(summary("edit", json!({ "file_path": "a.txt", "op": "delete" }), "Deleted a.txt").as_deref(), Some("Deleted a.txt"));
+        assert_eq!(summary("edit", json!({ "file_path": "a.txt", "old_string": "x", "new_string": "y" }), "Updated a.txt (1 replacement)"), None);
+        let parsed = parse_update_summary(&moved.unwrap()).expect("a move is an update summary");
+        assert_eq!((parsed.action.as_str(), parsed.file.as_str()), ("Moved", "b.txt → c/b.txt"));
+        assert_eq!(crate::results::aggregate_detail::format_aggregate_detail(&["Moved b.txt → c/b.txt".into(), "Deleted a.txt".into()]), "Updated 2 files");
     }
 
     #[test]

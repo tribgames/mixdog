@@ -555,13 +555,32 @@ fn looks_truncated_tail_read(text: &str) -> bool {
         || text.contains("output capped")
 }
 
-/// Extracts `[lines start-end]` when a single-file read header is present on line 1.
+/// The line number of a `<n>\t<text>` read row.
+fn numbered_row(line: &str) -> Option<u64> {
+    let (number, _) = line.split_once('\t')?;
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok()
+}
+
+/// The delivered lines of a single-file read: its leading `<n>\t<text>` rows, or in a result stored before numbered rows
+/// the `[lines start-end]` header on line 1.
 fn parse_delivered_lines_header(text: &str) -> Option<LineWindow> {
-    let first = text.lines().next()?.trim();
-    let inner = first.strip_prefix("[lines ")?.split([']', ' ', ';']).next()?;
-    let (a, b) = inner.split_once('-')?;
-    let start = a.parse::<u64>().ok().filter(|&n| n > 0)?;
-    let end = b.parse::<u64>().ok().filter(|&n| n >= start)?;
+    let (start, end) = match text.lines().next()?.trim().strip_prefix("[lines ") {
+        Some(rest) => {
+            let (a, b) = rest.split([']', ' ', ';']).next()?.split_once('-')?;
+            (a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)
+        }
+        None => {
+            let mut rows = text.lines().map_while(numbered_row);
+            let start = rows.next()?;
+            (start, rows.last().unwrap_or(start))
+        }
+    };
+    if start == 0 || end < start {
+        return None;
+    }
     Some(LineWindow { offset: Some(start), limit: Some(end.saturating_sub(start).saturating_add(1)), tail: None })
 }
 

@@ -499,19 +499,32 @@ fn temp_name(target: &Path) -> PathBuf {
     target.with_file_name(format!("{name}.mixdog-tmp-{}", &id[..8]))
 }
 
-/// Mode of the temp file: the existing target's, else 0o644 (Node).
-fn create_temp(tmp: &Path, existing: Option<&fs::Metadata>) -> io::Result<File> {
+/// Mode of the temp file: `mode` when given, else the existing target's, else 0o644 (Node). A given mode is the file's
+/// from its creation: the umask can only take bits away, and the open handle gets the exact mode before any byte.
+fn create_temp(tmp: &Path, existing: Option<&fs::Metadata>, mode: Option<u32>) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(existing.map_or(0o644, |m| m.mode() & 0o777));
+        options.mode(mode.map_or_else(|| existing.map_or(0o644, |m| m.mode() & 0o777), |mode| mode & 0o7777));
     }
     #[cfg(not(unix))]
     let _ = existing;
-    options.open(tmp)
+    let file = options.open(tmp)?;
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = file.set_permissions(fs::Permissions::from_mode(mode & 0o7777)) {
+            drop(file);
+            let _ = fs::remove_file(tmp);
+            return Err(e);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    Ok(file)
 }
 
 /// Removes an empty `wx` placeholder; another writer's content is never deleted (Node). An error means an empty
@@ -730,6 +743,105 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 
 fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
+}
+
+/// The service's rename. Without `overwrite` it never replaces `to`, and a move it cannot make that way (another volume,
+/// a filesystem or system without an exclusive rename) fails before anything moves.
+#[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
+fn rename_path(f: &Path, t: &Path, overwrite: bool) -> Result<(), FsError> {
+    if !exists(f) {
+        return Err(plain(FsErrorKind::NotFound, f));
+    }
+    if !overwrite {
+        if exists(t) {
+            return Err(plain(FsErrorKind::AlreadyExists, t));
+        }
+        return rename_no_replace(f, t).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => io_error(&e, t),
+            _ if crosses_devices(&e) => plain(FsErrorKind::NoExclusiveMove { other_volume: true }, f),
+            _ if no_exclusive_rename(&e) => plain(FsErrorKind::NoExclusiveMove { other_volume: false }, f),
+            _ => io_error(&e, f),
+        });
+    }
+    match fs::rename(f, t) {
+        Ok(()) => Ok(()),
+        Err(e) if crosses_devices(&e) => copy_tree(f, t).and_then(|()| remove_any(f)).map_err(|e| io_error(&e, f)),
+        Err(e) => Err(io_error(&e, f)),
+    }
+}
+
+/// A test's stand-in for the system's exclusive rename: the next one on the test's thread answers as it says.
+#[cfg(test)]
+mod rename_seam {
+    use std::cell::RefCell;
+    use std::io;
+    use std::path::Path;
+
+    type Answer = Box<dyn FnOnce(&Path, &Path) -> io::Result<()>>;
+
+    thread_local! {
+        static ANSWER: RefCell<Option<Answer>> = RefCell::new(None);
+    }
+
+    pub(super) fn set(answer: impl FnOnce(&Path, &Path) -> io::Result<()> + 'static) {
+        ANSWER.with(|slot| *slot.borrow_mut() = Some(Box::new(answer)));
+    }
+
+    pub(super) fn take() -> Option<Answer> {
+        ANSWER.with(|slot| slot.borrow_mut().take())
+    }
+}
+
+/// A rename that fails with `AlreadyExists` when `to` exists, the check and the rename being one step. Where the system
+/// or the filesystem has no such rename it fails, and nothing moves.
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(answer) = rename_seam::take() {
+        return answer(from, to);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (from, to) = (wide(from), wide(to));
+        // Without MOVEFILE_REPLACE_EXISTING an existing `to` fails the move.
+        // SAFETY: both buffers are NUL-terminated wide strings that outlive the call.
+        if unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput));
+        let (f, t) = (c_path(from)?, c_path(to)?);
+        // A filesystem without an exclusive rename answers EINVAL (Linux) or ENOTSUP (macOS).
+        // SAFETY (both calls): `f` and `t` are NUL-terminated C strings that outlive the call.
+        #[cfg(target_os = "linux")]
+        let renamed = unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
+        #[cfg(target_os = "macos")]
+        let renamed = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+        if renamed == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+    #[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"), target_os = "macos")))]
+    {
+        let _ = (from, to);
+        Err(io::Error::new(io::ErrorKind::Unsupported, "this system has no rename that never replaces"))
+    }
+}
+
+/// How [`rename_no_replace`] answers where the system or the filesystem has no rename that refuses to replace.
+fn no_exclusive_rename(error: &io::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    if error.raw_os_error() == Some(libc::ENOTSUP) {
+        return true;
+    }
+    error.kind() == io::ErrorKind::Unsupported
 }
 
 /// `EXDEV` / `ERROR_NOT_SAME_DEVICE`.
@@ -2294,6 +2406,38 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
+    /// A move without `overwrite` whose exclusive rename answers `answer`, after another writer created the destination
+    /// in that same moment: the move fails, the source keeps its bytes and the other writer's destination stays.
+    fn assert_refused_move_keeps_both(answer: io::Error, other_volume: bool) {
+        let (_dir, root) = root();
+        let (from, to) = (root.as_path().join("a.txt"), root.as_path().join("b.txt"));
+        fs::write(&from, b"mine").unwrap();
+        let racer = to.clone();
+        rename_seam::set(move |_, _| {
+            fs::write(&racer, b"theirs").unwrap();
+            Err(answer)
+        });
+        assert_eq!(rename_path(&from, &to, false).unwrap_err().kind, FsErrorKind::NoExclusiveMove { other_volume });
+        assert_eq!(fs::read(&from).unwrap(), b"mine");
+        assert_eq!(fs::read(&to).unwrap(), b"theirs");
+        assert_eq!(fs::read_dir(root.as_path()).unwrap().count(), 2);
+    }
+
+    /// Defect caught: a move that must not replace its destination fell back to copy-then-unlink across volumes, which
+    /// overwrote a destination created meanwhile and removed the source.
+    #[test]
+    fn a_no_replace_move_across_volumes_moves_nothing_and_keeps_a_destination_created_meanwhile() {
+        assert_refused_move_keeps_both(io::Error::from_raw_os_error(if cfg!(windows) { 17 } else { 18 }), true);
+    }
+
+    /// Defect caught: on a filesystem without an exclusive rename the move fell back to a rename that replaces, which
+    /// destroyed a destination created meanwhile.
+    #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+    #[test]
+    fn a_no_replace_move_on_a_filesystem_without_an_exclusive_rename_moves_nothing() {
+        assert_refused_move_keeps_both(io::Error::from_raw_os_error(if cfg!(target_os = "linux") { libc::EINVAL } else { libc::ENOTSUP }), false);
+    }
+
     fn tmp_suffix_is_eight_hex(tmp_name: &str, target_name: &str) -> bool {
         tmp_name
             .strip_prefix(target_name)
@@ -2783,7 +2927,7 @@ mod tests {
         assert_ne!(unsafe { SetFileAttributesW(wide.as_ptr(), marks) }, 0);
         let locks = Arc::new(PathLocks::default());
         let request = WriteRequest { path: AbsPath::new(&target).unwrap(), content: b"new".to_vec(), precondition: WritePrecondition::Unconditional };
-        write_resolved(&locks, &resolve_write(&target).unwrap(), &request, None).unwrap();
+        write_resolved(&locks, &resolve_write(&target).unwrap(), &request, None, None).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert_eq!(fs::metadata(&target).unwrap().file_attributes() & marks, marks);
     }
@@ -2968,7 +3112,7 @@ mod tests {
                 content: b"must not be written".to_vec(),
                 precondition: WritePrecondition::FileEquals { stat, bytes: bytes.to_vec() },
             };
-            let error = write_resolved(&Arc::new(PathLocks::default()), &resolve_write(&path).unwrap(), &request, None).unwrap_err();
+            let error = write_resolved(&Arc::new(PathLocks::default()), &resolve_write(&path).unwrap(), &request, None, None).unwrap_err();
             assert!(matches!(error.kind, FsErrorKind::PreconditionFailed { .. }), "{error:?}");
             assert_eq!(fs::read(&path).unwrap().as_slice(), bytes);
         }
@@ -3039,7 +3183,7 @@ mod tests {
         remove_dir_link(link.as_path());
         make_dir_link(link.as_path(), b.as_path());
         let locks = Arc::new(PathLocks::default());
-        write_resolved(&locks, &resolved, &request, None).unwrap();
+        write_resolved(&locks, &resolved, &request, None, None).unwrap();
         assert_eq!(fs::read(a.join("f.txt").as_path()).unwrap(), b"payload", "the write must land where the path resolved");
         assert!(!b.join("f.txt").as_path().exists(), "the retargeted link redirected the write");
         assert!(fs::read_dir(b.as_path()).unwrap().next().is_none());
@@ -5384,11 +5528,17 @@ fn fsync_wanted() -> bool {
 }
 /// One single-file write at its resolved path.
 #[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
-fn write_resolved(locks: &Arc<PathLocks>, resolved: &Resolved, request: &WriteRequest, cancel: Option<&CancellationToken>) -> Result<FileStat, FsError> {
+fn write_resolved(
+    locks: &Arc<PathLocks>,
+    resolved: &Resolved,
+    request: &WriteRequest,
+    cancel: Option<&CancellationToken>,
+    mode: Option<u32>,
+) -> Result<FileStat, FsError> {
     let _held = locks.acquire([resolved.key.clone()]);
     let target = resolved.path.as_path();
     let expect = evaluate(target, &request.precondition)?;
-    atomic_write(target, &request.content, &expect, cancel)?;
+    atomic_write_with_mode(target, &request.content, &expect, cancel, mode)?;
     stat_path(target)
 }
 /// The multi-file write: every precondition first, then the files one by one; a failure, or a cancel seen before a
@@ -5444,6 +5594,11 @@ fn write_batch_resolved(locks: &Arc<PathLocks>, requests: &[WriteRequest], cance
 /// Node: `atomicWrite`. The caller holds the write lock of `target`.
 #[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
 fn atomic_write(target: &Path, content: &[u8], expect: &Expect, cancel: Option<&CancellationToken>) -> Result<(), FsError> {
+    atomic_write_with_mode(target, content, expect, cancel, None)
+}
+/// [`atomic_write`] of a file that has `mode` from its creation.
+#[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
+fn atomic_write_with_mode(target: &Path, content: &[u8], expect: &Expect, cancel: Option<&CancellationToken>, mode: Option<u32>) -> Result<(), FsError> {
     let existing = match expect {
         Expect::EditVersion { version, original } => {
             if !checked_handle(target, original, *version) {
@@ -5455,13 +5610,22 @@ fn atomic_write(target: &Path, content: &[u8], expect: &Expect, cancel: Option<&
     };
     let tmp = temp_name(target);
     let fsync = fsync_wanted();
-    write_temp(target, &tmp, content, existing.as_ref(), fsync)?;
+    write_temp(target, &tmp, content, existing.as_ref(), mode, fsync)?;
     #[cfg(windows)]
     if let Some(meta) = &existing {
         // The target's attributes (hidden, system, read-only) go to the temp file, as the patch
         // engine's `atomic_write_replace` keeps them; a read-only target then fails the rename
         // below exactly as it does for Node.
         let _ = fs::set_permissions(&tmp, meta.permissions());
+    }
+    // Windows keeps only the read-only attribute of a mode.
+    #[cfg(windows)]
+    if let Some(mode) = mode
+        && let Ok(meta) = fs::metadata(&tmp)
+    {
+        let mut perms = meta.permissions();
+        perms.set_readonly(mode & 0o222 == 0);
+        let _ = fs::set_permissions(&tmp, perms);
     }
     if matches!(expect, Expect::Absent) {
         // assertExclusiveCreate: the placeholder claims the name.
@@ -5473,10 +5637,10 @@ fn atomic_write(target: &Path, content: &[u8], expect: &Expect, cancel: Option<&
     publish_temp(target, &tmp, expect, cancel, fsync)
 }
 #[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
-fn write_temp(target: &Path, tmp: &Path, content: &[u8], existing: Option<&fs::Metadata>, fsync: bool) -> Result<(), FsError> {
+fn write_temp(target: &Path, tmp: &Path, content: &[u8], existing: Option<&fs::Metadata>, mode: Option<u32>, fsync: bool) -> Result<(), FsError> {
     let written = (|| -> Result<(), (FsStep, io::Error)> {
         let open_step = || FsStep::Open { path: AbsPath::new(tmp).expect("a resolved target is absolute") };
-        let mut file = create_temp(tmp, existing).map_err(|e| (open_step(), e))?;
+        let mut file = create_temp(tmp, existing, mode).map_err(|e| (open_step(), e))?;
         let result =
             file.write_all(content).map_err(|e| (FsStep::Write, e)).and_then(|()| if fsync { sync(&file).map_err(|e| (FsStep::Fsync, e)) } else { Ok(()) });
         drop(file);
@@ -5647,13 +5811,19 @@ impl FileService for LocalFileService {
     #[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
     async fn write(&self, lane: DurabilityIo, request: WriteRequest) -> Result<FileStat, FsError> {
         let locks = self.locks.clone();
-        on(lane, move || write_resolved(&locks, &resolve_write(request.path.as_path())?, &request, None)).await?
+        on(lane, move || write_resolved(&locks, &resolve_write(request.path.as_path())?, &request, None, None)).await?
     }
 
     #[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
     async fn write_cancellable(&self, lane: DurabilityIo, request: WriteRequest, cancel: CancellationToken) -> Result<FileStat, FsError> {
         let locks = self.locks.clone();
-        on(lane, move || write_resolved(&locks, &resolve_write(request.path.as_path())?, &request, Some(&cancel))).await?
+        on(lane, move || write_resolved(&locks, &resolve_write(request.path.as_path())?, &request, Some(&cancel), None)).await?
+    }
+
+    #[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
+    async fn write_with_mode(&self, lane: DurabilityIo, request: WriteRequest, mode: Option<u32>) -> Result<FileStat, FsError> {
+        let locks = self.locks.clone();
+        on(lane, move || write_resolved(&locks, &resolve_write(request.path.as_path())?, &request, None, mode)).await?
     }
 
     #[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
@@ -5680,21 +5850,7 @@ impl FileService for LocalFileService {
 
     #[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
     async fn rename(&self, lane: DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), FsError> {
-        on(lane, move || {
-            let (f, t) = (from.as_path(), to.as_path());
-            if !exists(f) {
-                return Err(plain(FsErrorKind::NotFound, f));
-            }
-            if !overwrite && exists(t) {
-                return Err(plain(FsErrorKind::AlreadyExists, t));
-            }
-            match fs::rename(f, t) {
-                Ok(()) => Ok(()),
-                Err(e) if crosses_devices(&e) => copy_tree(f, t).and_then(|()| remove_any(f)).map_err(|e| io_error(&e, f)),
-                Err(e) => Err(io_error(&e, f)),
-            }
-        })
-        .await?
+        on(lane, move || rename_path(from.as_path(), to.as_path(), overwrite)).await?
     }
 
     #[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
@@ -5721,6 +5877,11 @@ impl FileService for LocalFileService {
             removed.map_err(|e| io_error(&e, p))
         })
         .await?
+    }
+
+    #[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
+    async fn remove_empty_dir(&self, lane: DurabilityIo, path: AbsPath) -> Result<(), FsError> {
+        on(lane, move || fs::remove_dir(path.as_path()).map_err(|e| io_error(&e, path.as_path()))).await?
     }
 
     /// Run by the service's [`Searches`] ([`walk_stream`]).

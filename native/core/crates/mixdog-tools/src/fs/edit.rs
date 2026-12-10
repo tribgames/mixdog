@@ -3,6 +3,7 @@
 
 use async_trait::async_trait;
 use mixdog_core_api::domain::common::AbsPath;
+use mixdog_core_api::domain::fs::EntryKind;
 use mixdog_core_api::domain::fs::FileStat;
 use mixdog_core_api::domain::fs::FsErrorKind;
 use mixdog_core_api::domain::fs::ReadRange;
@@ -21,8 +22,7 @@ use mixdog_js::js_object_keys;
 use mixdog_protocol::JsonValue;
 
 use super::common::*;
-use super::edit_plan::apply;
-use super::edit_plan::dialect;
+use super::edit_plan::replace;
 use super::edit_plan::same_strings_error;
 use super::os_error::read_message;
 use super::os_error::write_message;
@@ -30,6 +30,7 @@ use super::patch_review::append_syntax_warning;
 use super::patch_review::check_edit_syntax;
 use super::patch_review::committed_edit;
 use super::patch_review::note_edit;
+use super::patch_review::with_card_diff;
 use super::read_state::FileVersion;
 use super::read_state::ReadState;
 use crate::orch::util::spec_from_def;
@@ -109,6 +110,133 @@ fn preserves_trailing_blanks(path: &AbsPath) -> bool {
     name.ends_with(".md") || name.ends_with(".mdx") || name.ends_with(".diff") || name.ends_with(".patch")
 }
 
+#[derive(Clone, Copy)]
+enum Op {
+    Delete,
+    Move,
+    Overwrite,
+}
+
+/// The `op` a call names, refused unless the other arguments take that op's shape; `to` is only `move`'s.
+#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+fn op_arg(args: &JsonValue) -> Result<Option<Op>, ToolError> {
+    let present = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
+    let op = match args.get("op") {
+        None | Some(JsonValue::Null) if present("to") => return Err(invalid("to", "shape", "Error: edit takes `to` only with op \"move\"")),
+        None | Some(JsonValue::Null) => return Ok(None),
+        Some(JsonValue::String(op)) if op == "delete" => Op::Delete,
+        Some(JsonValue::String(op)) if op == "move" => Op::Move,
+        Some(JsonValue::String(op)) if op == "overwrite" => Op::Overwrite,
+        Some(_) => return Err(invalid("op", "enum", "Error: edit op must be \"delete\", \"move\" or \"overwrite\"")),
+    };
+    let (takes, complete, shape) = match op {
+        Op::Delete => ("", true, "op \"delete\" takes file_path only"),
+        Op::Move => ("to", arg_str(args, "to").is_some_and(|to| !mixdog_js::js_trim(to).is_empty()), "op \"move\" takes file_path and to"),
+        Op::Overwrite => ("new_string", arg_str(args, "new_string").is_some(), "op \"overwrite\" takes file_path and new_string (the whole new content)"),
+    };
+    let stray = ["old_string", "old_str", "new_string", "new_str", "replace_all", "to"].into_iter().any(|key| key != takes && present(key));
+    if stray || !complete {
+        let keys = args.as_object().map(|m| js_object_keys(m).into_iter().map(String::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+        return Err(invalid("op", "shape", format!("Error: edit {shape} (got keys: {keys})")));
+    }
+    Ok(Some(op))
+}
+
+/// The whole of an existing file and its text, refused as `edit` refuses it.
+#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+async fn read_text(ctx: &ToolContext, abs: &AbsPath, full: &str) -> Result<(Vec<u8>, String, Codec), ToolError> {
+    let bytes = match guarded(ctx, "edit", ctx.files.read(ctx.io.interactive, abs.clone(), ReadRange::default())).await? {
+        Ok(b) => b.bytes,
+        Err(e) if e.kind == FsErrorKind::NotFound => {
+            return Err(missing_file(full));
+        }
+        Err(e) if e.kind == FsErrorKind::IsADirectory => {
+            return Err(unreadable(full, "EISDIR: illegal operation on a directory, read"));
+        }
+        // Node `readEditTarget`: the failed read's own message (a file held open without sharing is EBUSY;
+        // a denied read is EPERM on Windows, as libuv names ERROR_ACCESS_DENIED, and EACCES elsewhere).
+        Err(e) => return Err(unreadable(full, &read_message(&e, abs.as_path()))),
+    };
+    let (content, codec) = decode_text(&bytes).map_err(|reason| {
+        fail(
+            ToolErrorCode::NotText { reason },
+            format!(
+                "Error: cannot edit {}: its bytes are not decidable text (invalid UTF-8, malformed UTF-16 with an odd trailing byte, or NUL bytes without a consistent UTF-16 pattern), so any edit would alter bytes outside the replacement. Convert the encoding first.",
+                fwd(abs.as_path())
+            ),
+        )
+    })?;
+    Ok((bytes, content, codec))
+}
+
+/// The stat of `abs`, which an op needs to be an existing regular file.
+#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+async fn existing_file(ctx: &ToolContext, abs: &AbsPath, full: &str) -> Result<FileStat, ToolError> {
+    match guarded(ctx, "edit", ctx.files.stat(ctx.io.interactive, abs.clone())).await? {
+        Ok(stat) if stat.kind == EntryKind::File => Ok(stat),
+        Ok(_) => Err(unreadable(full, "not a regular file")),
+        Err(e) if e.kind == FsErrorKind::NotFound => Err(missing_file(full)),
+        Err(e) => Err(unreadable(full, &read_message(&e, abs.as_path()))),
+    }
+}
+
+impl EditTool {
+    /// The call's `file_path`; an empty one is no target (Node tests the argument's truthiness).
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    fn target<'a>(&self, ctx: &ToolContext, args: &'a JsonValue) -> Result<&'a str, ToolError> {
+        arg_str(args, "file_path")
+            .filter(|p| !p.is_empty())
+            .or_else(|| arg_str(args, "path").filter(|p| !p.is_empty()))
+            .ok_or_else(|| invalid("file_path", "required", crate::foreign::refusal(ctx.options.called_as.as_deref().unwrap_or(&self.spec.name))))
+    }
+
+    /// The file deleted, moved to `to`, or overwritten with `new_string`. A delete or a move runs as `apply_patch` runs one.
+    async fn call_op(&self, ctx: &ToolContext, args: &JsonValue, op: Op) -> ToolOutcome {
+        let abs = resolve_write_target(ctx, self.target(ctx, args)?).await?;
+        let shown = display_path(abs.as_path(), &ctx.cwd);
+        let full = abs.as_path().display().to_string();
+        let (text, warnings, locked) = match op {
+            Op::Overwrite => return self.overwrite(ctx, abs, shown, &full, arg_str(args, "new_string").unwrap_or_default()).await,
+            Op::Delete => {
+                let locked = lock_edit_target(ctx, &abs).await?;
+                existing_file(ctx, &abs, &full).await?;
+                let warnings = super::patch::delete_or_move(ctx, self.state.clone(), &abs, None).await?;
+                (format!("Deleted {shown}"), warnings, locked)
+            }
+            Op::Move => {
+                let dest = resolve_write_target(ctx, arg_str(args, "to").unwrap_or_default()).await?;
+                // Both paths are held before either changes, as `apply_patch` holds a rename's.
+                let locked = lock_patch_targets(ctx, &[abs.clone(), dest.clone()]).await?;
+                existing_file(ctx, &abs, &full).await?;
+                let warnings = super::patch::delete_or_move(ctx, self.state.clone(), &abs, Some(&dest)).await?;
+                (format!("Moved {shown} → {}", display_path(dest.as_path(), &ctx.cwd)), warnings, locked)
+            }
+        };
+        drop(locked);
+        Ok(with_card_diff(ctx, text_output(format!("{text}{warnings}"))))
+    }
+
+    /// `new_string` as the whole content of an existing file, committed as an `edit` that matched all of it.
+    async fn overwrite(&self, ctx: &ToolContext, abs: AbsPath, shown: String, full: &str, new: &str) -> ToolOutcome {
+        let locked = lock_edit_target(ctx, &abs).await?;
+        let stat = match guarded(ctx, "edit", ctx.files.stat(ctx.io.interactive, abs.clone())).await? {
+            Ok(stat) => stat,
+            Err(e) if e.kind == FsErrorKind::NotFound => return Err(missing_file(full)),
+            Err(e) => return Err(unreadable(full, &read_message(&e, abs.as_path()))),
+        };
+        let pre = self.state.as_ref().and_then(|_| FileVersion::of(&stat));
+        let (bytes, content, codec) = read_text(ctx, &abs, full).await?;
+        let next = super::edit_plan::whole_file_eol(&content, new);
+        let after = encode_text(&next, codec);
+        let before = std::sync::Arc::new(content);
+        let mut output = text_output(format!("Updated {shown} (whole file)"));
+        output.edit_before = Some(std::sync::Arc::clone(&before));
+        let out = commit_replacement(ctx, self.state.as_deref(), &abs, full, Observed { stat, bytes, pre }, after, output).await?;
+        drop(locked);
+        Ok(finish_edit_syntax(ctx, abs, shown, Some(before), next, out).await)
+    }
+}
+
 #[async_trait]
 impl Tool for EditTool {
     fn spec(&self) -> &ToolSpec {
@@ -116,14 +244,12 @@ impl Tool for EditTool {
     }
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
+        if let Some(op) = op_arg(&args)? {
+            return self.call_op(ctx, &args, op).await;
+        }
         let (old, new) = string_args(&args)?;
         let replace_all = replace_all_arg(&args);
-        // An empty target is no target (Node tests the argument's truthiness).
-        let raw = arg_str(&args, "file_path")
-            .filter(|p| !p.is_empty())
-            .or_else(|| arg_str(&args, "path").filter(|p| !p.is_empty()))
-            .ok_or_else(|| invalid("file_path", "required", crate::foreign::refusal(ctx.options.called_as.as_deref().unwrap_or(&self.spec.name))))?;
-        let abs = resolve_write_target(ctx, raw).await?;
+        let abs = resolve_write_target(ctx, self.target(ctx, &args)?).await?;
         let shown = display_path(abs.as_path(), &ctx.cwd);
         let full = abs.as_path().display().to_string();
 
@@ -139,28 +265,7 @@ impl Tool for EditTool {
             Err(e) => return Err(unreadable(&full, &read_message(&e, abs.as_path()))),
         };
         let pre = self.state.as_ref().and_then(|_| FileVersion::of(&stat));
-        let existing = guarded(ctx, "edit", ctx.files.read(ctx.io.interactive, abs.clone(), ReadRange::default())).await?;
-        let bytes = match existing {
-            Ok(b) => b.bytes,
-            Err(e) if e.kind == FsErrorKind::NotFound => {
-                return Err(missing_file(&full));
-            }
-            Err(e) if e.kind == FsErrorKind::IsADirectory => {
-                return Err(unreadable(&full, "EISDIR: illegal operation on a directory, read"));
-            }
-            // Node `readEditTarget`: the failed read's own message (a file held open without sharing is EBUSY;
-            // a denied read is EPERM on Windows, as libuv names ERROR_ACCESS_DENIED, and EACCES elsewhere).
-            Err(e) => return Err(unreadable(&full, &read_message(&e, abs.as_path()))),
-        };
-        let (content, codec) = decode_text(&bytes).map_err(|reason| {
-            fail(
-                ToolErrorCode::NotText { reason },
-                format!(
-                    "Error: cannot edit {}: its bytes are not decidable text (invalid UTF-8, malformed UTF-16 with an odd trailing byte, or NUL bytes without a consistent UTF-16 pattern), so any edit would alter bytes outside the replacement. Convert the encoding first.",
-                    fwd(abs.as_path())
-                ),
-            )
-        })?;
+        let (bytes, content, codec) = read_text(ctx, &abs, &full).await?;
         if old.is_empty() {
             if !content.is_empty() {
                 return Err(fail(
@@ -183,20 +288,12 @@ impl Tool for EditTool {
         if old == new {
             return Err(same_strings_error(Some(&shown), &content, old));
         }
-        // Dialect normalization is skipped for a same-anchor batch member: its occurrence count is bound to the original
-        // old_string (`adaptStrReplace`).
-        let occupation = ctx.options.edit_occurrence;
-        let (old, new, dialect_typographic) = match occupation {
-            Some(_) => (old.to_owned(), new.to_owned(), false),
-            None => dialect(&content, preserves_trailing_blanks(&abs), old.to_owned(), new.to_owned(), replace_all)?,
-        };
-        if old == new {
-            return Err(same_strings_error(Some(&shown), &content, &old));
-        }
-        let (next, applied, applied_typographic) = apply(&content, &old, &new, replace_all, codec.encoding == Encoding::Utf8, occupation, Some(&shown))?;
+        let utf8 = codec.encoding == Encoding::Utf8;
+        let (next, applied, typographic) =
+            replace(&content, preserves_trailing_blanks(&abs), old, new, replace_all, utf8, ctx.options.edit_occurrence, Some(&shown))?;
         let after = encode_text(&next, codec);
         let observed = Observed { stat, bytes, pre };
-        let note = if dialect_typographic || applied_typographic { " (matched after typographic normalization)" } else { "" };
+        let note = if typographic { " (matched after typographic normalization)" } else { "" };
         let text = format!("Updated {shown} ({applied} replacement{}){note}", if applied == 1 { "" } else { "s" });
         let before_arc = std::sync::Arc::new(content);
         let mut output = text_output(text);

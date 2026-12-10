@@ -13,8 +13,13 @@ async fn run(tool: &ReadTool, ctx: &ToolContext, input: JsonValue) -> String {
     text_of(tool.call(ctx, input).await).1
 }
 
+/// A delivered row's text without its `n\t` line number.
+fn row_text(line: &str) -> &str {
+    line.split_once('\t').filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map_or(line, |(_, text)| text)
+}
+
 fn has_row(out: &str, row: &str) -> bool {
-    out.lines().any(|l| l == row)
+    out.lines().any(|l| row_text(l) == row)
 }
 
 fn lines(count: u64, row: impl Fn(u64) -> String) -> Vec<u8> {
@@ -58,7 +63,7 @@ async fn follow_to_completion(ctx: &ToolContext, requests: Vec<JsonValue>, row: 
                 file = c[1].to_owned();
                 continue;
             }
-            if let Some(c) = row.captures(line) {
+            if let Some(c) = row.captures(row_text(line)) {
                 delivered.entry(file.clone()).or_default().insert(c[1].parse().unwrap());
             }
             if let Some(c) = note.captures(line) {
@@ -97,7 +102,7 @@ async fn batch_windows_that_overlap_repeat_or_arrive_unsorted_are_all_delivered(
         assert!(has_row(&out, &format!("s{n}")), "row {n} missing:\n{out}");
     }
     assert!(!out.contains("NOT returned"), "{out}");
-    let at = |row: &str| out.lines().position(|l| l == row).unwrap();
+    let at = |row: &str| out.lines().position(|l| row_text(l) == row).unwrap();
     assert!(at("s20") < at("s3"), "the entries keep the order they were requested in:\n{out}");
 }
 
@@ -269,8 +274,8 @@ async fn a_byte_capped_text_window_marks_only_the_partial_answers_incomplete() {
 async fn a_glob_tail_selects_the_end_of_each_file() {
     let (_dir, ctx) = workspace(vec![("a.log", b"a1\na2\na3\n".to_vec()), ("b.log", b"b1\nb2\nb3\nb4".to_vec())]).await;
     let out = run(&ReadTool::new(None, None), &ctx, serde_json::json!({ "file_path": "*.log", "tail": 2, "limit": 1 })).await;
-    assert!(out.contains("a.log [ok]\n[lines 2-3]\na2\na3"), "{out}");
-    assert!(out.contains("b.log [ok]\n[lines 3-4]\nb3\nb4"), "{out}");
+    assert!(out.contains("a.log [ok]\n2\ta2\n3\ta3"), "{out}");
+    assert!(out.contains("b.log [ok]\n3\tb3\n4\tb4"), "{out}");
     assert!(!has_row(&out, "a1") && !has_row(&out, "b2") && !out.contains("for more"), "{out}");
 }
 
@@ -301,14 +306,14 @@ async fn public_large_tails_mark_omitted_rows_without_marking_a_complete_suffix(
 async fn a_tail_on_a_coordinate_path_uses_the_end_of_the_resolved_file() {
     let (_dir, ctx) = workspace(vec![("a.log", b"first\nsecond\nthird\nlast\n".to_vec())]).await;
     let out = run(&ReadTool::new(None, None), &ctx, serde_json::json!({ "file_path": "a.log:2", "tail": 2 })).await;
-    assert_eq!(out, "[lines 3-4]\nthird\nlast");
+    assert_eq!(out, "3\tthird\n4\tlast");
 }
 
 #[tokio::test]
 async fn a_utf16_tail_counts_decoded_lines_not_lf_bytes_or_bom() {
     let (_dir, ctx) = workspace(vec![("notes.txt", utf16("first\u{010a}\nsecond\nthird\n".as_bytes()))]).await;
     let text = run(&ReadTool::new(None, None), &ctx, serde_json::json!({ "file_path": "notes.txt", "tail": 2 })).await;
-    assert_eq!(text, "[lines 2-3]\nsecond\nthird");
+    assert_eq!(text, "2\tsecond\n3\tthird");
 }
 
 #[tokio::test]
@@ -324,7 +329,7 @@ async fn a_read_glob_keeps_the_ten_newest_matches_and_reports_the_omission() {
     let out = ReadTool::new(None, None).call(&ctx, serde_json::json!({ "file_path": "*.txt" })).await.unwrap();
     assert_eq!(out.meta.as_ref().unwrap()["complete"], false);
     let text = text_of(Ok(out)).1;
-    let delivered: Vec<_> = text.lines().filter_map(|line| line.strip_prefix("row for ")).collect();
+    let delivered: Vec<_> = text.lines().filter_map(|line| row_text(line).strip_prefix("row for ")).collect();
     assert_eq!(delivered, ["z.txt", "j.txt", "i.txt", "h.txt", "g.txt", "f.txt", "e.txt", "d.txt", "c.txt", "a.txt"]);
     assert!(text.contains("glob expansion capped at 10 files"), "{text}");
 }
@@ -336,7 +341,7 @@ async fn a_batch_with_a_missing_target_keeps_the_successful_window_and_is_incomp
     let out = ReadTool::new(None, None).call(&ctx, input).await.unwrap();
     assert_eq!(out.meta.as_ref().unwrap()["complete"], false);
     let text = text_of(Ok(out)).1;
-    assert!(text.contains("good.txt [ok]\n[lines 1-1]\ndelivered row"), "{text}");
+    assert!(text.contains("good.txt [ok]\n1\tdelivered row"), "{text}");
     assert!(text.lines().any(|line| line.starts_with("missing.txt [absent]") || line.starts_with("missing.txt [error]")), "{text}");
 }
 
@@ -564,7 +569,7 @@ async fn output_shape_drops_redundant_closing_marker_includes_batch_totals_and_u
     let (_dir, ctx) = workspace(vec![("short.txt", lines(4, |i| format!("s{i}"))), ("ten.txt", lines(10, |i| format!("t{i}")))]).await;
     let tool = ReadTool::new(None, None);
     let whole = run(&tool, &ctx, serde_json::json!({ "file_path": "short.txt" })).await;
-    assert_eq!(whole, "[lines 1-4]\ns1\ns2\ns3\ns4");
+    assert_eq!(whole, "1\ts1\n2\ts2\n3\ts3\n4\ts4");
     let singleton = run(&tool, &ctx, serde_json::json!({ "file_path": ["short.txt"] })).await;
     assert_eq!(singleton, whole, "a 1-element array must not add a `read 1` batch wrapper");
     let batch = run(&tool, &ctx, serde_json::json!({ "file_path": [win("short.txt", 1, 2), win("ten.txt", 1, 2)] })).await;
@@ -717,12 +722,17 @@ async fn read_one_windowed_output_matches_exact_lines_and_metadata() {
     let tool = ReadTool::new(None, None);
 
     let window = run(&tool, &ctx, serde_json::json!({ "file_path": "small.txt", "offset": 5, "limit": 3 })).await;
-    assert!(window.starts_with("[lines 5-7]\nr5\nr6\nr7\n"), "{window}");
+    assert!(window.starts_with("5\tr5\n6\tr6\n7\tr7\n"), "{window}");
     assert!(window.contains("of 20; offset:8 for more"), "{window}");
     assert!(!has_row(&window, "r4") && !has_row(&window, "r8"), "{window}");
 
     let tail = run(&tool, &ctx, serde_json::json!({ "file_path": "small.txt", "tail": 3 })).await;
-    assert_eq!(tail, "[lines 18-20]\nr18\nr19\nr20");
+    assert_eq!(tail, "18\tr18\n19\tr19\n20\tr20");
+
+    let batch = run(&tool, &ctx, serde_json::json!({ "file_path": [win("small.txt", 5, 2), win("small.txt", 12, 2)] })).await;
+    assert!(batch.contains("5\tr5\n6\tr6\n") && batch.contains("12\tr12\n13\tr13"), "{batch}");
+    assert!(!batch.lines().any(|l| l.starts_with("[lines ") && l.ends_with(']') && !l.contains(';')), "{batch}");
+    assert!(!has_row(&batch, "r7") && !has_row(&batch, "r11"), "{batch}");
 
     let streamed = run(&tool, &ctx, serde_json::json!({ "file_path": "large.txt", "offset": 1000, "limit": 3 })).await;
     assert!(streamed.contains(&format!("big1000-{}", "a".repeat(70))), "{streamed}");

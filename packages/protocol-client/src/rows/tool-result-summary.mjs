@@ -192,7 +192,7 @@ export function formatLineDelta(totals) {
 }
 
 export function parseUpdateSummary(text) {
-  const match = /^(Updated|Created|Deleted|Checked)\s+(.+?)(?:\s+·\s+|$)/i.exec(String(text || '').trim());
+  const match = /^(Updated|Created|Deleted|Moved|Checked)\s+(.+?)(?:\s+·\s+|$)/i.exec(String(text || '').trim());
   if (!match) return null;
   const action = titleWord(match[1]);
   const target = match[2].trim();
@@ -506,6 +506,14 @@ function summarizePatchResult({ text, args }) {
   return null;
 }
 
+// An `edit` update shows its diff instead; only a delete or move reads its outcome line (`Deleted a`, `Moved a → b`).
+function summarizeEditResult({ text, args }) {
+  const op = String(parseToolArgs(args).op ?? '').toLowerCase();
+  if (op !== 'delete' && op !== 'move') return null;
+  const line = String(text ?? '').trim().split('\n')[0];
+  return parseUpdateSummary(line) ? line : null;
+}
+
 function summarizeShellResult({ text, trimmed, translate }) {
   if (!trimmed) return noOutput(translate);
   const job = /^\[(?:task_id|job):\s*([^\]]+)\]/im.exec(text);
@@ -688,6 +696,7 @@ const TOOL_RESULT_SUMMARIZERS = new Map(
     [['ask_user', 'handoff_user'], summarizeAskUserResult],
     [['read', 'view_image', 'read_mcp_resource'], summarizeReadResult],
     [['apply_patch'], summarizePatchResult],
+    [['edit'], summarizeEditResult],
     [['grep'], summarizeGrepResult],
     [['media'], ({ args, text }) => mediaResultSummary(parseToolArgs(args), text)],
     [['glob'], (result) => summarizeLineCount(result, { singular: 'file', plural: 'files' })],

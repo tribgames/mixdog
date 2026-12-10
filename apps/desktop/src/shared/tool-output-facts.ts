@@ -419,13 +419,20 @@ function isProtocolLine(line: string): boolean {
   return TOOL_ACTIVITY_PROTOCOL_HINT.test(text);
 }
 
+/** Trailing whitespace off, except the TAB that makes a final empty `<n>\t` row a row. */
+function trimOutputEnd(text: string): string {
+  const trimmed = text.trimEnd();
+  return text[trimmed.length] === '\t' && /(?:^|\n)\d+$/.test(trimmed) ? `${trimmed}\t` : trimmed;
+}
+
 export function toolActivityCleanOutput(text: string): string {
   if (!text.includes('[')) return text;
-  return text
-    .split('\n')
-    .filter((line) => !isProtocolLine(line))
-    .join('\n')
-    .trim();
+  return trimOutputEnd(
+    text
+      .split('\n')
+      .filter((line) => !isProtocolLine(line))
+      .join('\n')
+  ).trimStart();
 }
 
 function formatNonStringOutput(value: unknown): string {
@@ -449,7 +456,7 @@ export function toolActivityOutputText(
 ): string {
   if (value == null) return '';
   if (typeof value !== 'string') return formatNonString(value).trimEnd();
-  const text = value.trimEnd();
+  const text = trimOutputEnd(value);
   const trimmed = text.trim();
   if (/^[{[]/.test(trimmed) && trimmed.length <= 256_000) {
     try {
@@ -458,7 +465,7 @@ export function toolActivityOutputText(
       // JSON-looking tool output may still be plain text; preserve it below.
     }
   }
-  return boundedTextOf(text, 100_000).trimEnd();
+  return trimOutputEnd(boundedTextOf(text, 100_000));
 }
 
 function decodePowerShellText(text: string): string {

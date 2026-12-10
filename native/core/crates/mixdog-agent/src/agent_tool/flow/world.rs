@@ -156,6 +156,7 @@ pub trait SendWorld: Send + Sync {
     async fn route_candidates(&self, config: &Obj, agent: &str) -> Result<Vec<Value>, String>;
     /// The surface can change a reused session's model (`setRoute`).
     fn can_set_route(&self) -> bool;
+    /// The session takes `route` from its next turn; a `presetName` in it is the session's preset from now on.
     async fn set_route(&self, session: &Value, route: &Value) -> Result<(), String>;
     /// `mgr.updateSessionRoute`: an in-process session takes the route in place, between turns.
     fn update_session_route(&self, session_id: &str, route: &Value, session: &Value, cross_provider: bool);

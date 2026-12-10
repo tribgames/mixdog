@@ -37,6 +37,18 @@ fn primary_arg(tool_name: &str, input: &Value) -> String {
     text("file_path").or_else(|| text("path")).or_else(|| text("command")).or_else(|| text("file")).unwrap_or_default()
 }
 
+/// The paths a call's condition is matched against: its primary argument, and an `edit` move's destination too.
+fn matched_args(tool_name: &str, input: &Value) -> Vec<String> {
+    let mut args = vec![primary_arg(tool_name, input)];
+    if tool_name == "edit"
+        && input.get("op").and_then(Value::as_str) == Some("move")
+        && let Some(to) = input.get("to").filter(|v| !v.is_null())
+    {
+        args.push(js_string(to));
+    }
+    args
+}
+
 fn js_string(value: &Value) -> String {
     value_to_string(value)
 }
@@ -58,7 +70,7 @@ pub fn if_condition_passes(condition: Option<&Value>, event: &str, tool_name: &s
     if tool != "*" && tool != tool_name {
         return false;
     }
-    glob_regex(glob).is_none_or(|re| re.is_match(&primary_arg(tool_name, tool_input)))
+    glob_regex(glob).is_none_or(|re| matched_args(tool_name, tool_input).iter().any(|arg| re.is_match(arg)))
 }
 
 /// The key two handlers share when they would run the same thing.
@@ -244,6 +256,18 @@ mod tests {
         assert!(if_condition_passes(Some(&json!("not a pattern")), "PreToolUse", "Bash", &input));
         assert!(!if_condition_passes(Some(&json!("Bash(*)")), "Stop", "Bash", &input), "not a tool event");
         assert!(if_condition_passes(None, "Stop", "x", &input));
+    }
+
+    /// A path-conditioned hook runs for an `edit` move into its folder as well as out of it.
+    #[test]
+    fn an_edit_move_is_matched_on_its_destination_too() {
+        let into = json!({"file_path": "src/a.rs", "op": "move", "to": "protected/a.rs"});
+        let out_of = json!({"file_path": "protected/a.rs", "op": "move", "to": "src/a.rs"});
+        let condition = json!("edit(protected/*)");
+        assert!(if_condition_passes(Some(&condition), "PreToolUse", "edit", &into));
+        assert!(if_condition_passes(Some(&condition), "PreToolUse", "edit", &out_of));
+        let elsewhere = json!({"file_path": "src/a.rs", "op": "move", "to": "src/b.rs"});
+        assert!(!if_condition_passes(Some(&condition), "PreToolUse", "edit", &elsewhere));
     }
 
     #[test]

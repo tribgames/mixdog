@@ -32,7 +32,7 @@ impl ChatRouteSetter for ChatRoutes {
     /// are the plan's, as the route API derives them from the pick (the same two flags).
     async fn set_route(&self, thread: &ThreadId, pick: Route, _options: FollowOptions) -> Result<(), PortError> {
         let legacy_switch_on = mixdog_ai::service::admin_route::config_default_auto_effort(&self.routes.config.agent());
-        match plan_with(&pick, &self.routes.writer.route(thread), legacy_switch_on) {
+        match plan_with(&pick, &self.routes.selected_route(thread).await?, legacy_switch_on) {
             Plan::Unchanged => Ok(()),
             Plan::Write(requested, options) => self
                 .routes

@@ -322,6 +322,11 @@ impl FileService for IsolatedFileService {
         self.inner.write_batch_cancellable(lane, requests, cancel).await
     }
 
+    async fn write_with_mode(&self, lane: DurabilityIo, request: WriteRequest, mode: Option<u32>) -> Result<FileStat, FsError> {
+        self.check_write_paths(lane, vec![(request.path.clone(), true)], &CancellationToken::new()).await?;
+        self.inner.write_with_mode(lane, request, mode).await
+    }
+
     async fn create_dir(&self, lane: DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), FsError> {
         self.check_write_paths(lane, vec![(path.clone(), true)], &CancellationToken::new()).await?;
         self.inner.create_dir(lane, path, recursive).await
@@ -340,6 +345,11 @@ impl FileService for IsolatedFileService {
     async fn remove(&self, lane: DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), FsError> {
         self.check_write_paths(lane, vec![(path.clone(), false)], &CancellationToken::new()).await?;
         self.inner.remove(lane, path, recursive).await
+    }
+
+    async fn remove_empty_dir(&self, lane: DurabilityIo, path: AbsPath) -> Result<(), FsError> {
+        self.check_write_paths(lane, vec![(path.clone(), false)], &CancellationToken::new()).await?;
+        self.inner.remove_empty_dir(lane, path).await
     }
 
     fn walk(&self, lane: MaintenanceIo, request: WalkRequest) -> Box<dyn EventSource<Result<DirEntry, FsError>>> {

@@ -90,6 +90,9 @@ pub fn preset_key(preset: Option<&Value>) -> String {
 }
 
 /// `agentPresetName`: `AGENT ${agent.toUpperCase()}`.
+/// The preset of a worker on a model named for it: the send flow never moves it to its agent's configured route.
+pub const DIRECT_PRESET: &str = "__direct__";
+
 pub fn agent_preset_name(agent: &str) -> String {
     format!("AGENT {}", agent.to_uppercase())
 }
@@ -237,8 +240,8 @@ pub fn resolve_agent_spawn_preset(config: &Obj, args: &Value, candidates: &[Valu
             // route only for a worker on the agent's own preset identity, and a named model is kept for
             // the worker's life, whether or not it is the agent's own.
             let (id, name, preset_name): (String, String, Value) = if strict {
-                let named = if truthy(arg("preset")) { arg("preset").cloned().unwrap_or(Value::Null) } else { "__direct__".into() };
-                ("__direct__".into(), "__DIRECT__".into(), named)
+                let named = if truthy(arg("preset")) { arg("preset").cloned().unwrap_or(Value::Null) } else { DIRECT_PRESET.into() };
+                (DIRECT_PRESET.into(), "__DIRECT__".into(), named)
             } else {
                 let name = agent_preset_name(&agent);
                 (format!("agent-{agent}"), name.clone(), name.into())

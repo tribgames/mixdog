@@ -18,8 +18,7 @@ use super::line_diff::LineDiffer;
 use super::nodepath;
 use super::review_diff::Obj;
 
-/// Largest single-file patch a record keeps replayable.
-pub const TURN_CHANGE_FILE_PATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
+pub use mixdog_core_api::turn_review::TURN_CHANGE_FILE_PATCH_MAX_BYTES;
 
 pub fn clean(value: &str) -> &str {
     js_trim(value)

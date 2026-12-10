@@ -1073,7 +1073,7 @@ impl ToolResultReuse {
             paths = touched_paths(args.get("patch").and_then(|p| p.as_str()).unwrap_or_default());
             Self::patch_base(args, &cwd.to_string_lossy()).into()
         } else if matches!(name, "edit" | "write") {
-            for key in ["file_path", "path", "file"] {
+            for key in ["file_path", "path", "file", "to"] {
                 collect_paths(args.get(key), &mut paths);
             }
             cwd.to_path_buf()

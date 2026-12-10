@@ -62,6 +62,60 @@ test('read cards show numbered rows while the model-facing text has none', async
   assert.doesNotMatch(card.displayedResultBodyText, /\[lines 1-3\]/);
 });
 
+test('display numbers tab-prefixed rows the same as marker runs, keeping every other line', () => {
+  const tabbed = [
+    'read 2',
+    '',
+    'a.js [ok]',
+    '5\t  line 5',
+    '6\t\tx',
+    '7\t12→not a row',
+    '[lines 5-7 of 90; offset:8 for more]',
+    '',
+    'b.go [ok]',
+    '1\t',
+  ].join('\n');
+  const marked = [
+    'read 2',
+    '',
+    'a.js [ok]',
+    '[lines 5-7]',
+    '  line 5',
+    '\tx',
+    '12→not a row',
+    '[lines 5-7 of 90; offset:8 for more]',
+    '',
+    'b.go [ok]',
+    '[lines 1-1]',
+    '',
+  ].join('\n');
+  const shown = [
+    'read 2',
+    '',
+    'a.js [ok]',
+    '5→  line 5',
+    '6→\tx',
+    '7→12→not a row',
+    '[lines 5-7 of 90; offset:8 for more]',
+    '',
+    'b.go [ok]',
+    '1→',
+  ].join('\n');
+  assert.equal(readRowsForDisplay(tabbed), shown);
+  assert.equal(readRowsForDisplay(marked), shown);
+});
+
+test('read cards and summaries show the same rows and count for tab-prefixed and marker rows', async () => {
+  const { deriveToolCardModel } = await import('../../src/rows/tool-card-model.mjs');
+  const card = (result) => deriveToolCardModel({ name: 'read', args: { file_path: 'a.js' }, result });
+  const tabbed = card('1\t  line 1\n2\t  line 2\n3\t  line 3\n[lines 1-3 of 3]');
+  const marked = card('[lines 1-3]\n  line 1\n  line 2\n  line 3\n[lines 1-3 of 3]');
+  for (const shown of [tabbed, marked]) {
+    assert.equal(shown.displayedResultBodyText, '1→  line 1\n2→  line 2\n3→  line 3\n[lines 1-3 of 3]');
+    assert.equal(shown.resultSummary, '4 lines');
+  }
+});
+
 test('text without numbered rows or markers is returned unchanged', () => {
   for (const text of ['[file unchanged: a.js]', 'Error: not found', '', '[lines 1-5]']) {
     assert.equal(readRowsForModel(text), text);

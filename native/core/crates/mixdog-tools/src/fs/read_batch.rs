@@ -518,8 +518,8 @@ pub(super) fn intersect_ranges(a: &[LineRange], b: &[LineRange]) -> Vec<LineRang
     merge_ranges(&out)
 }
 
-/// `readRowsForModel`: numbered rows become one `[lines a-b]` marker per consecutive run, followed
-/// by the bare rows. A footer naming exactly the same run adds nothing and is dropped.
+/// `readRowsForModel`: each numbered row `n→text` becomes `n\ttext`. A footer naming exactly the
+/// consecutive run just shown adds nothing and is dropped.
 pub(super) fn rows_for_model(text: &str) -> String {
     if !text.contains(SEP) {
         return text.to_owned();
@@ -538,22 +538,21 @@ pub(super) fn rows_for_model(text: &str) -> String {
             i += 1;
             continue;
         };
-        let mut bodies = vec![lines[i][skip..].to_owned()];
+        let mut rows = vec![format!("{start}\t{}", &lines[i][skip..])];
         i += 1;
         while i < lines.len() {
             match row(lines[i]) {
-                Some((n, skip)) if n == start + bodies.len() as u64 => {
-                    bodies.push(lines[i][skip..].to_owned());
+                Some((n, skip)) if n == start + rows.len() as u64 => {
+                    rows.push(format!("{n}\t{}", &lines[i][skip..]));
                     i += 1;
                 }
                 _ => break,
             }
         }
-        let end = start + bodies.len() as u64 - 1;
+        let end = start + rows.len() as u64 - 1;
         let mark = format!("[lines {start}-{end}]");
         let mark_of_end = format!("[lines {start}-{end} of {end}]");
-        out.push(mark.clone());
-        out.extend(bodies);
+        out.extend(rows);
         if i < lines.len() && (lines[i] == mark || lines[i] == mark_of_end) {
             i += 1;
         }
@@ -774,11 +773,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rows_for_model_drops_a_footer_that_repeats_its_marker() {
-        assert_eq!(rows_for_model("1→a\n2→b\n[lines 1-2]"), "[lines 1-2]\na\nb");
-        assert_eq!(rows_for_model("1→a\n2→b\n[lines 1-2 of 2]"), "[lines 1-2]\na\nb");
-        assert_eq!(rows_for_model("1→a\n2→b\n[lines 1-2 of 5; offset:3 for more]"), "[lines 1-2]\na\nb\n[lines 1-2 of 5; offset:3 for more]");
-        assert_eq!(rows_for_model("1→a\n3→c\n[lines 1-1; offset:2 for more]"), "[lines 1-1]\na\n[lines 3-3]\nc\n[lines 1-1; offset:2 for more]");
+    fn rows_for_model_numbers_rows_and_drops_a_footer_that_repeats_them() {
+        assert_eq!(rows_for_model("1→a\n2→b\n[lines 1-2]"), "1\ta\n2\tb");
+        assert_eq!(rows_for_model("1→a\n2→b\n[lines 1-2 of 2]"), "1\ta\n2\tb");
+        assert_eq!(rows_for_model("1→a\n2→b\n[lines 1-2 of 5; offset:3 for more]"), "1\ta\n2\tb\n[lines 1-2 of 5; offset:3 for more]");
+        assert_eq!(rows_for_model("1→a\n3→c\n[lines 1-1; offset:2 for more]"), "1\ta\n3\tc\n[lines 1-1; offset:2 for more]");
+        assert_eq!(rows_for_model("41→\tx→y\n42→"), "41\t\tx→y\n42\t", "the text after the first separator is kept as it is");
     }
 
     #[test]

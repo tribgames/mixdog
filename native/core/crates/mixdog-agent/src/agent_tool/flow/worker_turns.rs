@@ -203,6 +203,23 @@ fn settled_turn_status(outcome: &TurnOutcome, agent: &str, job: Option<&JobHandl
     }
 }
 
+/// A job reports the route its turn was admitted with, whatever its session ran when the job was made.
+fn take_turn_route(meta: &mut JobMeta, identity: Option<&mut Map<String, Value>>, route: &Map<String, Value>) {
+    if route.is_empty() {
+        return;
+    }
+    let text = |key: &str| route.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
+    meta.provider = text("provider");
+    meta.model = text("model");
+    meta.effort = text("effort");
+    meta.fast = Some(route.get("fast") == Some(&Value::Bool(true)));
+    if let Some(identity) = identity {
+        for key in ["provider", "model"] {
+            identity.insert(key.to_owned(), route.get(key).cloned().unwrap_or(Value::Null));
+        }
+    }
+}
+
 fn register_queued_job(followup: &QueuedFollowup, started_at_ms: i64) -> Option<String> {
     let label = followup
         .meta
@@ -344,11 +361,17 @@ impl WorkerTurns {
                 state.queued.clear();
                 None
             } else {
-                state.queued.pop_front().map(|(_, followup)| followup)
+                state.queued.pop_front().map(|(_, mut followup)| {
+                    take_turn_route(&mut followup.meta, Some(&mut followup.identity), &start.route);
+                    followup
+                })
             };
             state.current = Some(Current { turn_id: start.turn_id.clone(), job: job.clone(), queued: None });
             (job, queued_followup, owner.session_id.clone())
         };
+        if let Some(job) = &job {
+            job.board().update_meta(job.task_id(), |meta| take_turn_route(meta, None, &start.route));
+        }
         let queued_task_id = queued_followup.as_ref().and_then(|f| register_queued_job(f, start.started_at_ms));
         if let (Some(followup), Some(task_id)) = (queued_followup, queued_task_id.clone()) {
             if let Some(prov) = followup.board.provenance() {

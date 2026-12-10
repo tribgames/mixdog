@@ -1,6 +1,6 @@
 //! The ordering barriers of calls that start together. Every call of a batch runs at once except that
 //!
-//! - an `edit` waits for the earlier edits of its file (an edit whose file cannot be told waits for every earlier edit,
+//! - an `edit` waits for the earlier edits of its file and of a move's destination (an edit whose file cannot be told waits for every earlier edit,
 //!   and later edits of any file wait for it);
 //! - a mutation waits for the earlier git/github mutations (repository-wide effects);
 //! - a shell command or a git/github mutation waits for every earlier mutation, and is skipped, not run, when one of
@@ -58,8 +58,8 @@ pub(crate) fn uses_result_cache(name: &str) -> bool {
 
 struct Started {
     id: String,
-    /// `Some(key)` for an edit: its file, or `None` when it names none.
-    edit: Option<Option<String>>,
+    /// `Some(keys)` for an edit: its files (see [`edit_path_keys`]), or `None` when it names none.
+    edit: Option<Option<Vec<String>>>,
     mutation: bool,
     /// `Some(None)` for a reuse invalidator with unknown write targets (`shell`, `git` mutation, malformed edit);
     /// `Some(Some(paths))` when its writes are provably contained within `paths`.
@@ -264,6 +264,31 @@ mod tests {
         assert!(third.ready().now_or_never().is_none(), "the third place waits behind the second");
     }
 
+    /// An `edit` op takes its file's place in the per-file order, so it never commits over an earlier edit of that file still
+    /// waiting (for an approval, say); a move holds its destination's place too, behind earlier calls and ahead of later ones.
+    #[test]
+    fn edit_ops_wait_for_their_files_and_a_move_for_its_destination() {
+        use serde_json::json;
+        let cwd = Path::new("/ws");
+        let mut barriers = Barriers::default();
+        let started = |barriers: &mut Barriers, id: &str, args: JsonValue| {
+            let (_, done) = watch::channel(false);
+            barriers.register(id, "edit", &args, cwd, done, Arc::new(AtomicBool::new(false)));
+        };
+        started(&mut barriers, "e1", json!({ "file_path": "a.txt", "old_string": "x", "new_string": "y" }));
+        for op in [
+            json!({ "file_path": "a.txt", "op": "delete" }),
+            json!({ "file_path": "a.txt", "op": "overwrite", "new_string": "z" }),
+            json!({ "file_path": "a.txt", "op": "move", "to": "b.txt" }),
+            json!({ "file_path": "c.txt", "op": "move", "to": "a.txt" }),
+        ] {
+            assert_eq!(barriers.preceding_for("edit", &op, cwd).ids(), ["e1"], "{op}");
+        }
+        started(&mut barriers, "m1", json!({ "file_path": "c.txt", "op": "move", "to": "d.txt" }));
+        assert_eq!(barriers.preceding_for("edit", &json!({ "file_path": "d.txt", "old_string": "", "new_string": "x" }), cwd).ids(), ["m1"]);
+        assert!(barriers.preceding_for("edit", &json!({ "file_path": "e.txt", "op": "delete" }), cwd).ids().is_empty());
+    }
+
     #[test]
     fn may_affect_read_distinguishes_disjoint_and_overlapping_targets() {
         let cwd = Path::new("/ws");
@@ -308,6 +333,16 @@ pub(crate) fn edit_path_key(args: &JsonValue, cwd: &Path) -> Option<String> {
     let raw = args.get("file_path").or_else(|| args.get("path")).or_else(|| args.get("file"))?.as_str()?;
     let text = mixdog_js::js_trim(raw);
     (!text.is_empty()).then(|| norm_path(text, cwd))?
+}
+
+/// The files an edit takes its place in the order of: its own and, for a move, its destination; `None` when one of them
+/// cannot be told.
+fn edit_path_keys(args: &JsonValue, cwd: &Path) -> Option<Vec<String>> {
+    let mut keys = vec![edit_path_key(args, cwd)?];
+    if let Some(to) = args.get("to").filter(|v| !v.is_null()) {
+        keys.push(norm_path(to.as_str()?, cwd)?);
+    }
+    Some(keys)
 }
 
 fn norm_path(raw: &str, cwd: &Path) -> Option<String> {
@@ -415,7 +450,7 @@ pub(crate) fn write_targets(name: &str, args: &JsonValue, cwd: &Path) -> Option<
     match bare(name).to_lowercase().as_str() {
         "edit" | "write" => {
             let mut out = Vec::new();
-            for key in ["file_path", "path", "file"] {
+            for key in ["file_path", "path", "file", "to"] {
                 match args.get(key) {
                     None | Some(JsonValue::Null) => {}
                     Some(JsonValue::String(raw)) => {
@@ -703,11 +738,11 @@ impl Barriers {
         let git_mutation = is_git_mutation(name, args);
         let mutation = is_mutation(name, args);
         let shell = is_shell(name);
-        let key = is_edit(name).then(|| edit_path_key(args, cwd));
+        let key = is_edit(name).then(|| edit_path_keys(args, cwd));
         let same_file = |s: &&Started| match (&s.edit, &key) {
             (None, _) | (_, None) => false,
             (Some(_), Some(None)) | (Some(None), _) => true,
-            (Some(theirs), Some(Some(ours))) => theirs.as_ref() == Some(ours),
+            (Some(Some(theirs)), Some(Some(ours))) => theirs.iter().any(|k| ours.contains(k)),
         };
         let edits = self.started.iter().filter(same_file).map(|s| s.done.clone()).collect();
         let git = if shell || mutation { self.started.iter().filter(|s| s.git_mutation).map(|s| s.done.clone()).collect() } else { Vec::new() };
@@ -734,7 +769,7 @@ impl Barriers {
     pub(crate) fn register(&mut self, id: &str, name: &str, args: &JsonValue, cwd: &Path, done: watch::Receiver<bool>, failed: Arc<AtomicBool>) {
         self.started.push(Started {
             id: id.to_owned(),
-            edit: is_edit(name).then(|| edit_path_key(args, cwd)),
+            edit: is_edit(name).then(|| edit_path_keys(args, cwd)),
             mutation: is_mutation(name, args),
             reuse_writes: invalidates_reuse(name, args).then(|| write_targets(name, args, cwd)),
             git_mutation: is_git_mutation(name, args),

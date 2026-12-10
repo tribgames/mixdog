@@ -18,12 +18,14 @@ use serde_json::Value;
 
 use super::job_starter::JobStarter;
 use super::job_starter::StartContext;
+use super::preset::DIRECT_PRESET;
 use super::preset::agent_preset_name;
 use super::preset::preset_key;
 use super::preset::resolve_agent_spawn_preset;
 use super::reconcile::JobHandle;
 use super::result::WorkerResult;
 use super::seams::TurnKind;
+use super::seams::shown_route;
 use super::turn::TurnPlan;
 use super::turn::TurnRunner;
 use super::worker_turns::COMPACT_FAILED_FAILURE;
@@ -33,6 +35,7 @@ use super::world::SendWorld;
 use super::world::SpawnContext;
 use crate::agent_tool::board::JobMeta;
 use crate::agent_tool::board::JobOwner;
+use crate::agent_tool::dispatch::requested_route;
 use crate::agent_tool::dispatch::wants_session_scan;
 use crate::agent_tool::host::DispatchOptions;
 use crate::agent_tool::host::Environment;
@@ -237,16 +240,22 @@ fn route_to_set(keys: &[&str], preset: &Value, clear_context_tokens: bool) -> Va
     Value::Object(route)
 }
 
+/// The route the job's turn, the session's next one, runs on.
+fn next_turn_route(session: &Value) -> Value {
+    Value::Object(session.as_object().map(|session| shown_route(session, None)).unwrap_or_default())
+}
+
 fn send_job_meta(session: &Value, id: &str, tag: Option<String>, reused: bool, resumed: bool, continues_task_id: Option<String>) -> JobMeta {
+    let route = next_turn_route(session);
     JobMeta {
         tag: tag.filter(|t| !t.is_empty()),
         session_id: Some(id.to_owned()),
         agent: text(session, "agent"),
-        provider: text(session, "provider"),
-        model: text(session, "model"),
+        provider: text(&route, "provider"),
+        model: text(&route, "model"),
         preset: text(session, "presetName"),
-        effort: text(session, "effort"),
-        fast: Some(session.get("fast") == Some(&Value::Bool(true))),
+        effort: text(&route, "effort"),
+        fast: Some(route.get("fast") == Some(&Value::Bool(true))),
         reused,
         respawned: false,
         resumed,
@@ -260,8 +269,9 @@ fn send_identity(session: &Value, id: &str, tag: &str) -> Map<String, Value> {
     identity.insert("tag".into(), tag.into());
     identity.insert("sessionId".into(), id.into());
     identity.insert("agent".into(), if truthy(session.get("agent")) { session["agent"].clone() } else { Value::Null });
-    identity.insert("provider".into(), session.get("provider").cloned().unwrap_or(Value::Null));
-    identity.insert("model".into(), session.get("model").cloned().unwrap_or(Value::Null));
+    let route = next_turn_route(session);
+    identity.insert("provider".into(), route.get("provider").cloned().unwrap_or(Value::Null));
+    identity.insert("model".into(), route.get("model").cloned().unwrap_or(Value::Null));
     identity
 }
 
@@ -364,7 +374,7 @@ impl SendFlowImpl {
         };
         let cwd = text(&session, "cwd").unwrap_or_else(|| self.default_cwd.clone());
         let prompt = resolve_prompt(args, &cwd, &*self.env).await?;
-        Ok(Prepared { args: args.clone(), session: facts_of(&session), session_id, prompt: Some(prompt), route: None })
+        Ok(Prepared { args: args.clone(), session: facts_of(&session), session_id, prompt: Some(prompt), route: requested_route(args) })
     }
 
     /// The calling session hands this worker new work: from now on the worker acts as that caller
@@ -478,7 +488,15 @@ impl SendFlowImpl {
             }
             followed = None;
         }
-        if let Some(route) = prepared.route.clone().or(followed) {
+        // A named model is the worker's from now on: it pins the worker as a spawn on a named model does, so a later send
+        // naming none keeps it instead of following the agent's configured route back. Effort or Fast alone pins nothing.
+        let requested = prepared.route.clone().map(|mut route| {
+            if text(&route, "model").is_some() {
+                route["presetName"] = DIRECT_PRESET.into();
+            }
+            route
+        });
+        if let Some(route) = requested.or(followed) {
             session = self.apply_requested_route(session, &route).await?;
         }
         Ok(session)
@@ -573,6 +591,13 @@ impl SendFlowImpl {
         };
         let attachments = prepared.args.get("attachmentParts").and_then(Value::as_array).cloned().unwrap_or_default();
         let context = prepared.args.get("context").filter(|c| truthy(Some(c)));
+        // A running turn keeps the route it started on: the asked one is held for the worker's next turn.
+        let deferred_route = prepared.route.as_ref().map(|route| {
+            let label = |of: &Value| [text(of, "provider"), text(of, "model")].into_iter().flatten().collect::<Vec<_>>().join("/");
+            let asked = Some(label(route)).filter(|l| !l.is_empty()).unwrap_or_else(|| "the requested effort/fast".to_owned());
+            let running = label(&session);
+            format!("agent is running on {running}; {asked} applies from its next turn, so this brief may still run on {running}")
+        });
         let queued_view = |queue_depth: Option<u64>| {
             AgentReply::Queued(QueuedView {
                 reused: options.reused,
@@ -581,6 +606,7 @@ impl SendFlowImpl {
                 session_id: Some(id.clone()),
                 agent: text(&session, "agent"),
                 queue_depth,
+                note: deferred_route.clone(),
             })
         };
         let runs = self.world.surface_runs(&session).await;

@@ -66,7 +66,7 @@ pub fn resolve_displayed_result(base: &CardBase, surface: &CardSurface, translat
     } else {
         strip_leading_status_marker_from_text(&displayed_result_text)
     };
-    if surface.normalized_name == "read" {
+    if matches!(surface.normalized_name.as_str(), "read" | "grep" | "code_graph") {
         displayed_result_body_text = read_rows_for_display(&displayed_result_body_text);
     }
     let has_display_body = !js_trim(&displayed_result_body_text).is_empty();
@@ -147,6 +147,19 @@ mod tests {
         assert_eq!(shown.displayed_result_text, "line one");
         let running = resolve("task", json!({}), json!({ "result": "background task\nstatus: running\ntask_id: T1" }));
         assert!(running.is_background_metadata_result && !running.is_background_response);
+    }
+
+    #[test]
+    fn numbered_source_rows_show_one_line_number_gutter() {
+        let read = resolve("read", json!({ "path": "a.rs" }), json!({ "result": "3\tlet a\t= 1;\n4\tb();\n[lines 3-4 of 9; offset:5 for more]" }));
+        assert_eq!(read.displayed_result_body_text, "3\u{2192}let a\t= 1;\n4\u{2192}b();\n[lines 3-4 of 9; offset:5 for more]");
+        assert_eq!(read.total_lines, 3);
+        let stored = resolve("read", json!({ "path": "a.rs" }), json!({ "result": "[lines 3-4]\n7\tx\nb();" }));
+        assert_eq!(stored.displayed_result_body_text, "3\u{2192}7\tx\n4\u{2192}b();", "a result stored before numbered rows");
+        let grep = resolve("grep", json!({ "path": "a.rs" }), json!({ "result": "# a.rs:4 [lines 3-4]\n3\tlet a = 1;\n4\tb();" }));
+        assert_eq!(grep.displayed_result_body_text, "# a.rs:4 [lines 3-4]\n3\u{2192}let a = 1;\n4\u{2192}b();");
+        let git = resolve("git", json!({}), json!({ "result": "12\t3\tsrc/a.rs" }));
+        assert_eq!(git.displayed_result_body_text, "12\t3\tsrc/a.rs");
     }
 
     #[test]

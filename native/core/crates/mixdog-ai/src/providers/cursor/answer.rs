@@ -274,6 +274,7 @@ struct Window {
 }
 
 static RUN_MARKER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^\[lines (\d+)-(\d+)\]$").expect("constant pattern"));
+static NUMBERED_ROW: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^(\d+)\t").expect("constant pattern"));
 static FOOTER: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"^\[lines (\d+)-(\d+) of (\d+)(?:; offset:\d+ for more)?\]$").expect("constant pattern"));
 static EMPTY_FILE: LazyLock<regex::Regex> =
@@ -297,8 +298,9 @@ fn number(caps: &regex::Captures<'_>, group: usize) -> u64 {
     caps.get(group).and_then(|m| m.as_str().parse().ok()).unwrap_or(0)
 }
 
-/// The one contiguous source window a read result shows (`[lines a-b]` runs and an optional `[lines a-b of n]` footer);
-/// `None` for anything that is not a faithful copy of the file's text.
+/// The one contiguous source window a read result shows (`<n>\t<text>` rows, or in results stored before them `[lines a-b]`
+/// runs of bare rows, and an optional `[lines a-b of n]` footer); `None` for anything that is not a faithful copy of the
+/// file's text.
 fn read_window(text: &str) -> Option<Window> {
     if EMPTY_FILE.is_match(text) {
         return Some(Window { content: String::new(), total_lines: Some(0), start_line: Some(1), truncated: false });
@@ -307,13 +309,25 @@ fn read_window(text: &str) -> Option<Window> {
         return Some(Window { content: String::new(), total_lines: Some(number(&caps, 1)), start_line: None, truncated: false });
     }
     let lines: Vec<&str> = text.split('\n').collect();
-    if !RUN_MARKER.is_match(lines[0]) {
+    let numbered = !RUN_MARKER.is_match(lines[0]);
+    if numbered && !NUMBERED_ROW.is_match(lines[0]) {
         return None;
     }
     let (mut rows, mut start, mut next, mut footer) = (Vec::new(), None, 0, None);
     let mut i = 0;
     while i < lines.len() {
-        let run = RUN_MARKER.captures(lines[i]).map(|caps| (number(&caps, 1), number(&caps, 2)));
+        if numbered && let Some(caps) = NUMBERED_ROW.captures(lines[i]) {
+            let at = number(&caps, 1);
+            if footer.is_some() || start.is_some_and(|_| at != next) {
+                return None;
+            }
+            start.get_or_insert(at);
+            rows.push(&lines[i][caps[0].len()..]);
+            next = at + 1;
+            i += 1;
+            continue;
+        }
+        let run = (!numbered).then(|| RUN_MARKER.captures(lines[i])).flatten().map(|caps| (number(&caps, 1), number(&caps, 2)));
         if let Some((from, to)) = run
             && to >= from
             && i + ((to - from) as usize + 1) < lines.len()
@@ -448,6 +462,8 @@ fn grep_success(text: &str, args: &GrepArgs) -> Writer {
             for line in &lines {
                 let (file, row) = if let Some(caps) = GROUPED_ROW.captures(line) {
                     (current.clone(), (number(&caps, 1), caps.get(2).map_or("", |m| m.as_str()).to_owned()))
+                } else if let Some(caps) = NUMBERED_ROW.captures(line) {
+                    (current.clone(), (number(&caps, 1), line[caps.get(0).map_or(0, |m| m.end())..].to_owned()))
                 } else if let Some(caps) = PATH_ROW.captures(line) {
                     (caps[1].to_owned(), (number(&caps, 2), line[caps.get(0).map_or(0, |m| m.end())..].to_owned()))
                 } else if let Some(caps) = NUMBER_ROW.captures(line) {
@@ -507,6 +523,43 @@ mod tests {
         assert_eq!(read_window("[lines 1-3]\nonly"), None, "a marker without its rows");
     }
 
+    #[test]
+    fn a_numbered_read_window_is_its_rows_without_the_numbers() {
+        let window = read_window("3\tx\n4\t\ty: 1\n[lines 3-4 of 9; offset:5 for more]").expect("window");
+        assert_eq!(window, Window { content: "x\n\ty: 1".into(), total_lines: Some(9), start_line: Some(3), truncated: true });
+        assert_eq!(read_window("1\ta\n2\tb").map(|w| w.content), Some("a\nb".into()));
+        assert_eq!(read_window("1\ta\n5\tb"), None, "disjoint rows");
+        assert_eq!(read_window("1\ta\n2\tb\n[lines 1-3 of 3]"), None, "a footer naming other rows");
+        assert_eq!(read_window("1\ta\n[output capped at 40 KB; lines 2-9 of 9 omitted]"), None);
+    }
+
+    #[test]
+    fn a_numbered_search_row_is_its_line_and_text() {
+        assert_eq!(first_search_row("3\tthe fox: 1"), ("src/a.rs".to_owned(), 3, "the fox: 1".to_owned()));
+    }
+
+    /// Defect caught: a numbered row whose text holds `x:3:y` was read as a `path:n:` row of a file named `12\tsee a`.
+    #[test]
+    fn a_numbered_row_holding_a_path_row_shape_stays_on_its_file() {
+        assert_eq!(first_search_row("12\tsee a:3:b"), ("src/a.rs".to_owned(), 12, "see a:3:b".to_owned()));
+    }
+
+    /// The file, line and text of the first row a content search of `src/a.rs` answering `text` hands Cursor.
+    fn first_search_row(text: &str) -> (String, u64, String) {
+        let args = GrepArgs { pattern: "fox".into(), path: "src/a.rs".into(), ..Default::default() };
+        let exec = ExecServer { id: 1, grep: Some(args), ..Default::default() };
+        let mut found = answered(&exec, text, 5);
+        for field in [1, 4, 2, 3, 1] {
+            found = fields(&found).into_iter().find(|(n, _)| *n == field).expect("the file's matches").1.bytes().to_vec();
+        }
+        let file = fields(&found).into_iter().find(|(n, _)| *n == 1).map(|(_, v)| v.text()).expect("the file");
+        let row = fields(&found).into_iter().find(|(n, _)| *n == 2).expect("the row").1.bytes().to_vec();
+        let row = fields(&row);
+        let line = row.iter().find(|(n, _)| *n == 1).map(|(_, v)| v.as_u64()).expect("the line");
+        let content = row.iter().find(|(n, _)| *n == 2).map(|(_, v)| v.text()).expect("the text");
+        (file, line, content)
+    }
+
     fn fields(bytes: &[u8]) -> Vec<(u32, crate::providers::connect::pb::Value<'_>)> {
         let mut reader = crate::providers::connect::pb::Reader::new(bytes);
         std::iter::from_fn(|| reader.next_field().ok().flatten()).collect()
@@ -528,7 +581,7 @@ mod tests {
         let exec = ExecServer { id: 1, read: Some(super::super::schema::ReadArgs { path: "a.txt".into(), ..Default::default() }), ..Default::default() };
         let line = "x".repeat(2_500);
         let clipped = format!("{} ... [line truncated: 2500 chars total] ... {}", &line[..1_500], &line[2_200..]);
-        let window = |row: &str| format!("[lines 1-2]\nshort\n{row}\n[lines 1-2 of 2]");
+        let window = |row: &str| format!("1\tshort\n2\t{row}\n[lines 1-2 of 2]");
         let refused = answered(&exec, &window(&clipped), 7);
         assert_eq!(fields(&refused).iter().map(|(n, _)| *n).collect::<Vec<_>>(), [3], "the rejected case");
         assert!(String::from_utf8_lossy(&refused).contains("not a complete contiguous source window"));
@@ -661,7 +714,7 @@ mod tests {
         let content = |offset: i64, limit: u64| {
             let args = super::super::schema::ReadArgs { path: "a.txt".into(), offset, limit, ..Default::default() };
             let exec = ExecServer { id: 1, read: Some(args), ..Default::default() };
-            let tail = "[lines 8-10]\none\ntwo\nthree\n[lines 8-10 of 10]";
+            let tail = "8\tone\n9\ttwo\n10\tthree\n[lines 8-10 of 10]";
             let success = fields(&answered(&exec, tail, 7)).into_iter().find(|(n, _)| *n == 1).expect("success").1.bytes().to_vec();
             let cut = fields(&success).into_iter().find(|(n, _)| *n == 6).is_some_and(|(_, v)| v.as_u64() == 1);
             (fields(&success).into_iter().find(|(n, _)| *n == 2).map(|(_, v)| v.text().trim_end().to_owned()), cut)

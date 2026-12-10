@@ -45,7 +45,7 @@ const CANCELLED_RESULT_STATUS_LINE: &str = "[status: cancelled]";
 
 static OFFLOADED_SHELL: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\[tool output offloaded:\s*shell\b", "i"));
 static NOT_A_PLAIN_EXIT: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\[timeout:|\[signal:|timed out|aborted|interrupted", "i"));
-static RUN_MARKER_LINE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\[lines \d+-\d+\]$", "m"));
+static READ_ROWS_LINE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^(?:\[lines \d+-\d+\]$|\d+\t)", "m"));
 static MEMBER_HEADER: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\d+\. (.+)$", ""));
 static EXIT_HEADER: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new_static(r"^\s*(?:\[session:[^\n]*\]\s*\n)?(?:Error:\s*)?(?:\[shell-run-failed\]\s*)?\[exit code:\s*(\d+)\]", "i"));
@@ -196,7 +196,7 @@ pub fn aggregate_raw_result_steps(calls: &[Value], mut yield_point: impl FnMut()
             continue;
         }
         let text = text_of(coalesce(rec, &["rawResultText", "resultText"]));
-        let text = js_trim_end(&text);
+        let text = with_empty_numbered_row(&text, js_trim_end(&text));
         if js_trim(text).is_empty() {
             continue;
         }
@@ -211,6 +211,13 @@ pub fn aggregate_raw_result_steps(calls: &[Value], mut yield_point: impl FnMut()
         joined.push_str(text);
     }
     joined
+}
+
+/// `trimmed` (a trimmed-end prefix of `text`) with the tab back on a final empty numbered row (`9\t`), which would
+/// otherwise read as a bare number.
+fn with_empty_numbered_row<'a>(text: &'a str, trimmed: &'a str) -> &'a str {
+    let last = trimmed.rsplit('\n').next().unwrap_or_default();
+    if !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()) && text[trimmed.len()..].starts_with('\t') { &text[..trimmed.len() + 1] } else { trimmed }
 }
 
 /// `stringUiDiffPatch`: stored and member records only copy a string `uiDiff`; other types stay omitted.
@@ -244,10 +251,11 @@ pub fn assign_ui_diff_from_message(target: &mut Value, source: &Value) {
     }
 }
 
-/// `aggregateRawResultForDisplay`: the expanded aggregate text with the numbered rows of its read members rebuilt (the
-/// model-facing rows carry no numbers and would otherwise lose their gutter). A member opens with its `N. name` header line
-/// (the first line, or one after a blank line); only a member whose tool is `read` is renumbered. It runs at display time, so
-/// an aggregate that is never expanded is never rebuilt.
+/// `aggregateRawResultForDisplay`: the expanded aggregate text with the numbered rows of its source members shown as
+/// `<n>→` rows (model-facing `<n>\t` rows, or the bare rows under `[lines a-b]` of a result stored before them, would
+/// otherwise lose their gutter). A member opens with its `N. name` header line (the first line, or one after a blank
+/// line); only a member whose tool is `read`, `grep` or `code_graph` is renumbered. It runs at display time, so an
+/// aggregate that is never expanded is never rebuilt.
 pub fn aggregate_raw_result_for_display(text: &str) -> String {
     fn flush(member: &mut Vec<&str>, in_read: bool, out: &mut Vec<String>) {
         if member.is_empty() {
@@ -257,7 +265,7 @@ pub fn aggregate_raw_result_for_display(text: &str) -> String {
         out.push(if in_read { read_rows_for_display(&joined) } else { joined });
         member.clear();
     }
-    if !RUN_MARKER_LINE.is_match(text) {
+    if !READ_ROWS_LINE.is_match(text) {
         return text.to_owned();
     }
     let lines: Vec<&str> = text.split('\n').collect();
@@ -272,7 +280,7 @@ pub fn aggregate_raw_result_for_display(text: &str) -> String {
         };
         flush(&mut member, in_read, &mut out);
         out.push((*line).to_owned());
-        in_read = normalize_tool_name(name) == "read";
+        in_read = matches!(normalize_tool_name(name).as_str(), "read" | "grep" | "code_graph");
     }
     flush(&mut member, in_read, &mut out);
     out.join("\n")
@@ -568,13 +576,29 @@ mod tests {
     }
 
     #[test]
-    fn an_expanded_aggregate_renumbers_its_read_members_only() {
+    fn an_expanded_aggregate_renumbers_its_source_members_only() {
         let joined = aggregate_raw_result(&[
             json!({ "resolved": true, "name": "read", "rawResultText": "a.js [ok]\n[lines 1-2]\nconst a = 1;\n  b();" }),
             json!({ "resolved": true, "name": "git", "rawResultText": "[lines 1-1]\n12\t3\tsrc/a.js" }),
         ]);
         assert_eq!(aggregate_raw_result_for_display(&joined), "1. read\na.js [ok]\n1→const a = 1;\n2→  b();\n\n2. git\n[lines 1-1]\n12\t3\tsrc/a.js");
         assert_eq!(aggregate_raw_result_for_display("1. read\nno markers"), "1. read\nno markers");
+        let numbered = aggregate_raw_result(&[
+            json!({ "resolved": true, "name": "read", "rawResultText": "a.js [ok]\n1\tconst a = 1;\n2\t  b();" }),
+            json!({ "resolved": true, "name": "grep", "rawResultText": "# a.js:2 [lines 1-2]\n1\tconst a = 1;\n2\t  b();" }),
+            json!({ "resolved": true, "name": "git", "rawResultText": "12\t3\tsrc/a.js" }),
+        ]);
+        assert_eq!(
+            aggregate_raw_result_for_display(&numbered),
+            "1. read\na.js [ok]\n1→const a = 1;\n2→  b();\n\n2. grep\n# a.js:2 [lines 1-2]\n1→const a = 1;\n2→  b();\n\n3. git\n12\t3\tsrc/a.js"
+        );
+    }
+
+    /// Defect caught: trimming the member's end left a final empty row `9\t` as a bare `9`.
+    #[test]
+    fn a_final_empty_numbered_row_stays_a_row() {
+        let joined = aggregate_raw_result(&[json!({ "resolved": true, "name": "read", "rawResultText": "8\tx\n9\t\n" })]);
+        assert_eq!(aggregate_raw_result_for_display(&joined), "1. read\n8→x\n9→");
     }
 
     #[test]

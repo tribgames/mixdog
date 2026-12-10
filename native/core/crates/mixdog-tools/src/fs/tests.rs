@@ -507,7 +507,7 @@ fn local_ctx_files() -> Arc<dyn FileService> {
     Arc::new(mixdog_workspace::localfs::LocalFileService::new())
 }
 
-/// The local file service, except that removing `a.txt` fails as a busy file does.
+/// The local file service, except that moving or removing `a.txt` fails as a busy file does.
 struct BusyRemove(Arc<dyn FileService>);
 
 #[cfg(windows)]
@@ -553,6 +553,9 @@ impl FileService for BusyRemove {
         self.0.create_dir(lane, path, recursive).await
     }
     async fn rename(&self, lane: mixdog_rt::DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), mixdog_core_api::domain::fs::FsError> {
+        if from.as_path().ends_with("a.txt") {
+            return Err(mixdog_core_api::domain::fs::FsError::new(mixdog_core_api::domain::fs::FsErrorKind::Io { os_code: Some(BUSY) }, Some(from)));
+        }
         self.0.rename(lane, from, to, overwrite).await
     }
     async fn copy(&self, lane: mixdog_rt::DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), mixdog_core_api::domain::fs::FsError> {
@@ -578,6 +581,168 @@ impl FileService for BusyRemove {
     ) -> Box<dyn mixdog_core_api::domain::common::EventSource<Result<mixdog_core_api::domain::fs::SearchMatch, mixdog_core_api::domain::fs::FsError>>> {
         self.0.search_text(lane, request)
     }
+}
+
+/// The local file service where another party acts mid-call: `before_mkdir` runs before each directory creation, and
+/// with `refuse_renames` every rename is refused, as an isolated worker's service refuses a path outside its checkout.
+struct Interfered {
+    inner: Arc<dyn FileService>,
+    before_mkdir: Box<dyn Fn() + Send + Sync>,
+    refuse_renames: bool,
+    hooks: Hooks,
+}
+
+type PathHook = Box<dyn Fn(&Path) + Send + Sync>;
+
+/// More of what another party does mid-call through `Interfered`.
+#[derive(Default)]
+struct Hooks {
+    /// Runs after each rename that landed, with its destination.
+    after_rename: Option<PathHook>,
+    /// Runs after each single-file write that landed, with its path.
+    after_write: Option<PathHook>,
+    /// Each batch write runs this with the folder of its first file, then fails as a refused write does.
+    fail_batch: Option<PathHook>,
+    /// Run before and after each stat, with its path.
+    before_stat: Option<PathHook>,
+    after_stat: Option<PathHook>,
+    /// Every rename fails with this, moving nothing.
+    rename_error: Option<mixdog_core_api::domain::fs::FsErrorKind>,
+}
+
+impl Interfered {
+    fn wrote(&self, path: &AbsPath) {
+        if let Some(hook) = &self.hooks.after_write {
+            hook(path.as_path());
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl FileService for Interfered {
+    async fn stat(&self, lane: mixdog_rt::InteractiveIo, path: AbsPath) -> Result<mixdog_core_api::domain::fs::FileStat, mixdog_core_api::domain::fs::FsError> {
+        if let Some(hook) = &self.hooks.before_stat {
+            hook(path.as_path());
+        }
+        let stat = self.inner.stat(lane, path.clone()).await;
+        if let Some(hook) = &self.hooks.after_stat {
+            hook(path.as_path());
+        }
+        stat
+    }
+    async fn read(
+        &self,
+        lane: mixdog_rt::InteractiveIo,
+        path: AbsPath,
+        range: mixdog_core_api::domain::fs::ReadRange,
+    ) -> Result<mixdog_core_api::domain::fs::FileBytes, mixdog_core_api::domain::fs::FsError> {
+        self.inner.read(lane, path, range).await
+    }
+    async fn list_dir(
+        &self,
+        lane: mixdog_rt::InteractiveIo,
+        path: AbsPath,
+    ) -> Result<Vec<mixdog_core_api::domain::fs::DirEntry>, mixdog_core_api::domain::fs::FsError> {
+        self.inner.list_dir(lane, path).await
+    }
+    async fn write(
+        &self,
+        lane: mixdog_rt::DurabilityIo,
+        request: WriteRequest,
+    ) -> Result<mixdog_core_api::domain::fs::FileStat, mixdog_core_api::domain::fs::FsError> {
+        let path = request.path.clone();
+        let written = self.inner.write(lane, request).await?;
+        self.wrote(&path);
+        Ok(written)
+    }
+    async fn write_with_mode(
+        &self,
+        lane: mixdog_rt::DurabilityIo,
+        request: WriteRequest,
+        mode: Option<u32>,
+    ) -> Result<mixdog_core_api::domain::fs::FileStat, mixdog_core_api::domain::fs::FsError> {
+        let path = request.path.clone();
+        let written = self.inner.write_with_mode(lane, request, mode).await?;
+        self.wrote(&path);
+        Ok(written)
+    }
+    async fn write_batch(
+        &self,
+        lane: mixdog_rt::DurabilityIo,
+        requests: Vec<WriteRequest>,
+    ) -> Result<Vec<mixdog_core_api::domain::fs::FileStat>, mixdog_core_api::domain::fs::FsError> {
+        if let Some(hook) = &self.hooks.fail_batch {
+            let at = requests.first().map(|r| r.path.clone());
+            hook(at.as_ref().and_then(|p| p.as_path().parent()).unwrap_or(Path::new("")));
+            return Err(mixdog_core_api::domain::fs::FsError::new(mixdog_core_api::domain::fs::FsErrorKind::PermissionDenied, at));
+        }
+        self.inner.write_batch(lane, requests).await
+    }
+    async fn create_dir(&self, lane: mixdog_rt::DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), mixdog_core_api::domain::fs::FsError> {
+        (self.before_mkdir)();
+        self.inner.create_dir(lane, path, recursive).await
+    }
+    async fn rename(&self, lane: mixdog_rt::DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), mixdog_core_api::domain::fs::FsError> {
+        if self.refuse_renames {
+            return Err(mixdog_core_api::domain::fs::FsError::new(mixdog_core_api::domain::fs::FsErrorKind::PermissionDenied, Some(to)));
+        }
+        if let Some(kind) = &self.hooks.rename_error {
+            return Err(mixdog_core_api::domain::fs::FsError::new(kind.clone(), Some(from)));
+        }
+        self.inner.rename(lane, from, to.clone(), overwrite).await?;
+        if let Some(hook) = &self.hooks.after_rename {
+            hook(to.as_path());
+        }
+        Ok(())
+    }
+    async fn copy(&self, lane: mixdog_rt::DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), mixdog_core_api::domain::fs::FsError> {
+        self.inner.copy(lane, from, to, overwrite).await
+    }
+    async fn remove(&self, lane: mixdog_rt::DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), mixdog_core_api::domain::fs::FsError> {
+        self.inner.remove(lane, path, recursive).await
+    }
+    async fn remove_empty_dir(&self, lane: mixdog_rt::DurabilityIo, path: AbsPath) -> Result<(), mixdog_core_api::domain::fs::FsError> {
+        self.inner.remove_empty_dir(lane, path).await
+    }
+    fn walk(
+        &self,
+        lane: mixdog_rt::MaintenanceIo,
+        request: mixdog_core_api::domain::fs::WalkRequest,
+    ) -> Box<dyn mixdog_core_api::domain::common::EventSource<Result<mixdog_core_api::domain::fs::DirEntry, mixdog_core_api::domain::fs::FsError>>> {
+        self.inner.walk(lane, request)
+    }
+    fn search_text(
+        &self,
+        lane: mixdog_rt::MaintenanceIo,
+        request: mixdog_core_api::domain::fs::SearchRequest,
+    ) -> Box<dyn mixdog_core_api::domain::common::EventSource<Result<mixdog_core_api::domain::fs::SearchMatch, mixdog_core_api::domain::fs::FsError>>> {
+        self.inner.search_text(lane, request)
+    }
+}
+
+/// A workspace holding `a.txt` and `bin.dat` behind `Interfered`, whose `before_mkdir` runs once.
+async fn interfered_workspace(before_mkdir: impl Fn(&Path) + Send + Sync + 'static, refuse_renames: bool) -> (tempfile::TempDir, AbsPath, ToolContext) {
+    hooked_workspace(before_mkdir, refuse_renames, Hooks::default()).await
+}
+
+/// [`interfered_workspace`] with `hooks` as well.
+async fn hooked_workspace(
+    before_mkdir: impl Fn(&Path) + Send + Sync + 'static,
+    refuse_renames: bool,
+    hooks: Hooks,
+) -> (tempfile::TempDir, AbsPath, ToolContext) {
+    let (dir, root) = small_dir();
+    std::fs::write(root.as_path().join("a.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(root.as_path().join("bin.dat"), [0x61u8, 0, 0x62, 0x80, 0, 1]).unwrap();
+    let (at, fired) = (root.as_path().to_path_buf(), std::sync::atomic::AtomicBool::new(false));
+    let hook = move || {
+        if !fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            before_mkdir(&at);
+        }
+    };
+    let files = Arc::new(Interfered { inner: local_ctx_files(), before_mkdir: Box::new(hook), refuse_renames, hooks });
+    let ctx = context_seeded(&root, files, Vec::new()).await;
+    (dir, root, ctx)
 }
 /// A flat-colour 8-bit RGB PNG in stored zlib blocks: the recipe `record_image.mjs` builds, so the
 /// bytes can be rebuilt from `image_cases.json` and checked against its recorded hash.
@@ -651,11 +816,12 @@ struct EntryRows {
     complete_end: Option<u64>,
 }
 
-/// The entries of a summary's text parts: a `path [status]` header opens an entry and each `[lines a-b]` marker is followed
-/// by its rows.
+/// The entries of a summary's text parts: a `path [status]` header opens an entry, whose rows are `n\ttext` lines or, in a
+/// recording, the rows after each `[lines a-b]` marker.
 fn entry_rows(parts: &[(String, String)]) -> Vec<EntryRows> {
     let header = regex::Regex::new(r"^(.+?) \[(ok|error|absent)\](?: \(truncated \d+L/\d+KB\))?(?: (\[= entry #\d+, identical result omitted\]))?$").unwrap();
     let marker = regex::Regex::new(r"^\[lines (\d+)-(\d+)\]$").unwrap();
+    let numbered = regex::Regex::new(r"^(\d+)\t(.*)$").unwrap();
     let ranged_cap = regex::Regex::new(r"^\[lines \d+-(\d+) of \d+;[^\]]*output capped").unwrap();
     let shown_cap = regex::Regex::new(r"^\[output capped[^\]]*; (\d+) of \d+ lines shown").unwrap();
     let footer = regex::Regex::new(concat!(
@@ -689,6 +855,11 @@ fn entry_rows(parts: &[(String, String)]) -> Vec<EntryRows> {
                     entry.rows.insert(start + k as u64, (*row).to_owned());
                 }
                 i += count;
+            } else if let Some(c) = numbered.captures(lines[i]) {
+                if out.is_empty() {
+                    out.push(empty());
+                }
+                out.last_mut().unwrap().rows.insert(c[1].parse().unwrap(), c[2].to_owned());
             } else if !lines[i].is_empty() {
                 if let Some(c) = ranged_cap.captures(lines[i]).or_else(|| shown_cap.captures(lines[i])) {
                     if let Some(entry) = out.last_mut() {
@@ -799,6 +970,8 @@ pub(super) struct StatControl {
     reject_probes: bool,
     unprobeable_suffixes: &'static [&'static str],
     fail_first_read: std::sync::atomic::AtomicBool,
+    /// Written over the file just read, once: another writer that lands between a tool's read and its write.
+    change_after_read: std::sync::Mutex<Option<Vec<u8>>>,
 }
 
 impl StatControl {
@@ -1189,7 +1362,7 @@ async fn read_keeps_media_rows_and_the_skipped_path_in_a_partial_batch() {
         .collect::<Vec<_>>()
         .join("\n");
     for name in names {
-        assert!(text.contains(&format!("{name} [ok]\n[lines 1-1]\nrow-{name}")), "{text}");
+        assert!(text.contains(&format!("{name} [ok]\n1\trow-{name}")), "{text}");
     }
     assert!(text.contains("[skipped 1 more file(s) over the per-call limit: skipped.txt — read them in another call]"), "{text}");
     assert!(!text.contains("undelivered"), "{text}");
@@ -1754,10 +1927,10 @@ async fn an_edit_create_under_a_file_parent_names_the_failed_open() {
     assert!(is_error && text.starts_with(open) && text.contains("\\e\\child.txt.mixdog-tmp-") && text.ends_with("')"), "{text}");
     assert_eq!(std::fs::read_to_string(root.as_path().join("e")).unwrap(), "a file\n");
 }
-/// An ordered rename whose source cannot be removed puts both paths back and fails as its own
+/// An ordered rename whose source cannot be moved leaves both paths as they were and fails as its own
 /// unit; the unit before it, already on disk, still reaches the review.
 #[tokio::test]
-async fn a_failed_source_removal_restores_both_paths_and_earlier_units_are_still_reviewed() {
+async fn a_failed_source_move_leaves_both_paths_and_earlier_units_are_still_reviewed() {
     use mixdog_core_api::turn_review::ReviewContent;
     let (_dir, root) = small_dir();
     std::fs::write(root.as_path().join("c.txt"), "keep\n").unwrap();
@@ -1770,7 +1943,8 @@ async fn a_failed_source_removal_restores_both_paths_and_earlier_units_are_still
     assert!(is_error);
     let a = root.as_path().join("a.txt");
     let (code, description) = if cfg!(windows) { ("EBUSY", "resource busy or locked") } else { ("EBUSY", "resource busy or locked") };
-    let why = format!("apply_patch: V4A rename failed for a.txt → b.txt ({code}: {description}, unlink '{}')", a.display());
+    let b = root.as_path().join("b.txt");
+    let why = format!("apply_patch: V4A rename failed for a.txt → b.txt ({code}: {description}, rename '{}' -> '{}')", a.display(), b.display());
     assert!(text.contains(&why), "{text}");
     assert!(text.contains("sequence stopped at section 2/2 (a.txt)"), "{text}");
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "one\ntwo\n");
@@ -1916,7 +2090,11 @@ impl FileService for StatFails {
         if let Some(reads) = &self.3.reads {
             reads.lock().unwrap().push(path.clone());
         }
-        self.0.read(lane, path, range).await
+        let read = self.0.read(lane, path.clone(), range).await;
+        if let Some(bytes) = self.3.change_after_read.lock().unwrap().take() {
+            std::fs::write(path.as_path(), bytes).unwrap();
+        }
+        read
     }
     async fn list_dir(
         &self,
@@ -2010,7 +2188,7 @@ async fn read_reports_an_incomplete_glob_without_losing_the_readable_match() {
         .unwrap();
     assert_eq!(out.meta.as_ref().unwrap()["complete"], false);
     let text = text_of(Ok(out)).1;
-    assert!(text.contains("found.txt [ok]\n[lines 1-1]\nkeep this row"), "{text}");
+    assert!(text.contains("found.txt [ok]\n1\tkeep this row"), "{text}");
     assert!(text.contains("glob search incomplete"), "{text}");
     assert!(text.contains("(no lines in range"), "{text}");
 }
@@ -2056,7 +2234,7 @@ async fn windows_colon_coordinates_read_only_the_guarded_base_file() {
     let ctx = context_seeded_local(&root, files, vec![("rows.txt".to_owned(), b"one\ntwo\nthree\nfour\n".to_vec())]);
     let read = ReadTool::new(None, None);
     let rows = text_of(read.call(&ctx, serde_json::json!({ "file_path": "rows.txt:2-3" })).await).1;
-    assert!(rows.contains("[lines 2-3]\ntwo\nthree") && !rows.contains("four"), "{rows}");
+    assert!(rows.contains("2\ttwo\n3\tthree") && !rows.contains("four"), "{rows}");
     let refused = text_of(read.call(&ctx, serde_json::json!({ "file_path": "rows.txt:2:$DATA" })).await).1;
     assert!(refused.contains("NTFS ADS") && !refused.contains("three"), "{refused}");
 }
@@ -2069,7 +2247,7 @@ async fn a_failed_tail_read_reports_the_error_without_reading_the_head() {
     let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
     let ctx = context_seeded_local(&root, files, vec![("tail.txt".to_owned(), b"first\nmiddle\nlast\n".to_vec())]);
     let (error, text) = text_of(ReadTool::new(None, None).call(&ctx, serde_json::json!({ "file_path": "tail.txt", "tail": 1 })).await);
-    assert!(error && !text.lines().any(|line| line == "first" || line == "last"), "{text}");
+    assert!(error && !text.lines().any(|line| line.ends_with("\tfirst") || line.ends_with("\tlast")), "{text}");
     assert!(!control.reads.as_ref().unwrap().lock().unwrap().iter().any(|p| p.as_path().ends_with("tail.txt")));
 }
 
@@ -2112,6 +2290,373 @@ async fn a_write_over_a_file_it_could_not_read_is_never_recorded_as_an_addition(
     assert!(matches!(calls[0].3[0].before, mixdog_core_api::turn_review::ReviewContent::Omitted { .. }), "{:?}", calls[0].3[0].before);
 }
 
+/// `edit`'s `op: "delete"` removes a text file and the review keeps its exact bytes; `op: "move"` moves the bytes
+/// unchanged and is reviewed as one change carrying both ends.
+#[tokio::test]
+async fn edit_delete_and_move_keep_the_bytes_for_review_and_a_move_is_a_rename_pair() {
+    use mixdog_core_api::turn_review::CallChange;
+    use mixdog_core_api::turn_review::ReviewContent;
+
+    let (_dir, root, review, ctx) = reviewed_workspace().await;
+    let path = |name: &str| root.as_path().join(name).to_string_lossy().into_owned();
+    let dest = root.as_path().join("sub").join("b.txt");
+    let edit = EditTool::new().with_state(Arc::new(ReadState::default()));
+    let (is_error, text) = text_of(edit.call(&ctx, serde_json::json!({ "file_path": "old.txt", "op": "delete" })).await);
+    assert!(!is_error && text.starts_with("Deleted ") && text.ends_with("old.txt"), "{text}");
+    let output = edit.call(&ctx, serde_json::json!({ "file_path": "a.txt", "op": "move", "to": dest })).await.unwrap();
+    assert_eq!(card_of(&output), Some("card:c"));
+    assert!(text_of(Ok(output)).1.starts_with("Moved "));
+    assert!(!root.as_path().join("old.txt").exists() && !root.as_path().join("a.txt").exists());
+    assert_eq!(std::fs::read(&dest).unwrap().as_slice(), b"one\ntwo\n");
+    let calls = review.calls.lock().unwrap();
+    assert_eq!((&calls[0].3[0].before, &calls[0].3[0].after), (&ReviewContent::bytes(&b"keep\nme\n"[..]), &ReviewContent::Absent));
+    let moved = CallChange {
+        path: path("a.txt"),
+        new_path: Some(dest.to_string_lossy().into_owned()),
+        before: ReviewContent::bytes(&b"one\ntwo\n"[..]),
+        after: ReviewContent::bytes(&b"one\ntwo\n"[..]),
+    };
+    assert_eq!(calls[1].3, vec![moved]);
+}
+
+/// `op: "delete"` of a file whose bytes the review could not keep (binary, or past the 8 MiB snapshot limit) is refused,
+/// as `op: "move"` refuses a binary source: the file stays, so there is nothing to undo.
+#[tokio::test]
+async fn edit_refuses_a_delete_the_review_could_not_undo() {
+    let (_dir, root, review, ctx) = reviewed_workspace().await;
+    std::fs::write(root.as_path().join("big.txt"), "x\n".repeat(5 * 1024 * 1024)).unwrap();
+    let binary = std::fs::read(root.as_path().join("bin.dat")).unwrap();
+    for name in ["bin.dat", "big.txt"] {
+        let refused = EditTool::new().call(&ctx, serde_json::json!({ "file_path": name, "op": "delete" })).await.unwrap_err();
+        assert!(refused.message_for_model.contains("refusing to delete it"), "{name}: {}", refused.message_for_model);
+    }
+    assert_eq!(std::fs::read(root.as_path().join("bin.dat")).unwrap(), binary);
+    assert_eq!(std::fs::metadata(root.as_path().join("big.txt")).unwrap().len(), 10 * 1024 * 1024);
+    assert!(review.calls.lock().unwrap().is_empty());
+}
+
+/// A delete moved aside goes through the call's file service: when the service refuses (an isolated worker's path outside
+/// its checkout), the file stays.
+#[tokio::test]
+async fn a_delete_moved_aside_goes_through_the_file_service() {
+    let (_dir, root, ctx) = interfered_workspace(|_| {}, true).await;
+    let binary = std::fs::read(root.as_path().join("bin.dat")).unwrap();
+    let patch = "*** Begin Patch\n*** Delete File: bin.dat\n*** End Patch\n";
+    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": patch })).await);
+    assert!(is_error && text.contains("could not be moved aside"), "{text}");
+    assert_eq!(std::fs::read(root.as_path().join("bin.dat")).unwrap(), binary);
+}
+
+/// A move takes the file as it is when moved: a save to the source after the call read it is kept there and the move
+/// fails, and a destination another writer creates meanwhile is neither overwritten nor removed.
+#[tokio::test]
+async fn a_move_keeps_a_save_made_meanwhile_and_another_writers_destination() {
+    let (_dir, root, ctx) = interfered_workspace(|root| std::fs::write(root.join("a.txt"), "saved\n").unwrap(), false).await;
+    let refused = EditTool::new().call(&ctx, serde_json::json!({ "file_path": "a.txt", "op": "move", "to": "b.txt" })).await.unwrap_err();
+    assert!(refused.message_for_model.contains("changed on disk"), "{}", refused.message_for_model);
+    assert_eq!(std::fs::read_to_string(root.as_path().join("a.txt")).unwrap(), "saved\n");
+    assert!(!root.as_path().join("b.txt").exists());
+
+    let (_dir, root, ctx) = interfered_workspace(|root| std::fs::write(root.join("b.txt"), "theirs\n").unwrap(), false).await;
+    let refused = EditTool::new().call(&ctx, serde_json::json!({ "file_path": "a.txt", "op": "move", "to": "b.txt" })).await.unwrap_err();
+    assert!(refused.message_for_model.contains("destination appeared"), "{}", refused.message_for_model);
+    assert_eq!(std::fs::read_to_string(root.as_path().join("b.txt")).unwrap(), "theirs\n");
+    assert_eq!(std::fs::read_to_string(root.as_path().join("a.txt")).unwrap(), "one\ntwo\n");
+}
+
+/// Defect caught: a rollback wrote a deleted file back with the default permissions and then changed its mode by path,
+/// outside the file service, so a private file was briefly open to others and a link put at the path meanwhile turned
+/// the mode change onto a file outside the workspace.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_restored_delete_has_its_mode_from_creation_and_nothing_outside_the_service_is_touched() {
+    use std::os::unix::fs::PermissionsExt;
+    let outside_dir = tempfile::tempdir().unwrap();
+    let outside = outside_dir.path().join("outside.txt");
+    std::fs::write(&outside, "outside\n").unwrap();
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let (record, target) = (seen.clone(), outside.clone());
+    let after_write: PathHook = Box::new(move |path: &Path| {
+        if path.ends_with("private.txt") {
+            *record.lock().unwrap() = Some(std::fs::metadata(path).unwrap().permissions().mode() & 0o7777);
+            // Another party puts a link to a file outside the workspace where the restored file is.
+            std::fs::remove_file(path).unwrap();
+            std::os::unix::fs::symlink(&target, path).unwrap();
+        }
+    });
+    let hooks = Hooks { after_write: Some(after_write), ..Hooks::default() };
+    let (_dir, root, ctx) = hooked_workspace(|root| std::fs::write(root.join("b.txt"), "theirs\n").unwrap(), false, hooks).await;
+    let private = root.as_path().join("private.txt");
+    std::fs::write(&private, "secret\n").unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let patch = "*** Begin Patch\n*** Delete File: private.txt\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-one\n+ONE\n*** End Patch\n";
+    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": patch })).await);
+    assert!(is_error && text.contains("destination appeared"), "{text}");
+    assert_eq!(*seen.lock().unwrap(), Some(0o600), "the restored file's mode when the service wrote it");
+    assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o7777, 0o644);
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside\n");
+}
+
+/// Defect caught: a rollback whose move-back failed because another writer had put a file at the source overwrote that
+/// file from the snapshot and removed the moved file.
+#[tokio::test]
+async fn a_rollback_keeps_a_file_another_writer_put_at_a_moved_source_and_the_moved_file() {
+    let fail_batch: PathHook = Box::new(|dir: &Path| std::fs::write(dir.join("a.txt"), "theirs\n").unwrap());
+    let (_dir, root, ctx) = hooked_workspace(|_| {}, false, Hooks { fail_batch: Some(fail_batch), ..Hooks::default() }).await;
+    let patch = "*** Begin Patch\n*** Add File: n.txt\n+new\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-one\n+ONE\n*** End Patch\n";
+    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": patch })).await);
+    assert!(is_error && text.contains("rollback incomplete") && text.contains("the moved file stays at b.txt"), "{text}");
+    assert_eq!(std::fs::read_to_string(root.as_path().join("a.txt")).unwrap(), "theirs\n");
+    assert_eq!(std::fs::read_to_string(root.as_path().join("b.txt")).unwrap(), "ONE\ntwo\n");
+    assert!(!root.as_path().join("n.txt").exists());
+}
+
+/// Defect caught: a patch cancelled between moving aside two deletes it keeps no bytes of (binary files) left the first
+/// under its quarantine name, because the rollback learned of the moves only once all of them were made.
+#[tokio::test]
+async fn a_patch_cancelled_between_two_quarantined_deletes_puts_both_back() {
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    let after_rename: PathHook = Box::new(move |to: &Path| {
+        if to.file_name().is_some_and(|name| name.to_string_lossy().contains(".mixdog-delete-")) {
+            token.cancel();
+        }
+    });
+    let (_dir, root, mut ctx) = hooked_workspace(|_| {}, false, Hooks { after_rename: Some(after_rename), ..Hooks::default() }).await;
+    ctx.cancel = cancel;
+    let binary = std::fs::read(root.as_path().join("bin.dat")).unwrap();
+    std::fs::write(root.as_path().join("bin2.dat"), &binary).unwrap();
+    let patch =
+        "*** Begin Patch\n*** Delete File: bin.dat\n*** Delete File: bin2.dat\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-one\n+ONE\n*** End Patch\n";
+    let refused = ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": patch })).await.unwrap_err();
+    assert!(matches!(refused.code, ToolErrorCode::Cancelled), "{refused:?}");
+    assert!(!refused.message_for_model.contains("rollback incomplete"), "{}", refused.message_for_model);
+    for name in ["bin.dat", "bin2.dat"] {
+        assert_eq!(std::fs::read(root.as_path().join(name)).unwrap(), binary, "{name}");
+    }
+    assert_eq!(std::fs::read_to_string(root.as_path().join("a.txt")).unwrap(), "one\ntwo\n");
+    let mut names: Vec<String> = std::fs::read_dir(root.as_path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["a.txt", "bin.dat", "bin2.dat"]);
+}
+
+/// Defect caught: a move that never happened (its destination appeared after the call's checks, before its snapshot)
+/// was rolled back all the same: both paths were written back from the snapshot, erasing what another writer saved
+/// there afterwards.
+#[tokio::test]
+async fn a_move_that_never_happened_rolls_back_nothing_over_later_saves() {
+    const SEEN_AT_SNAPSHOT: &str = "theirs v1\n";
+    // Every stat of b.txt finds nothing, while the file is there between stats, as when it appears just after a check.
+    let hide: PathHook = Box::new(|path: &Path| {
+        if path.ends_with("b.txt") && std::fs::read_to_string(path).is_ok_and(|text| text == SEEN_AT_SNAPSHOT) {
+            std::fs::remove_file(path).unwrap();
+        }
+    });
+    let show: PathHook = Box::new(|path: &Path| {
+        if path.ends_with("b.txt") && !path.exists() {
+            std::fs::write(path, SEEN_AT_SNAPSHOT).unwrap();
+        }
+    });
+    let hooks = Hooks { before_stat: Some(hide), after_stat: Some(show), ..Hooks::default() };
+    let saves = |root: &Path| {
+        std::fs::write(root.join("b.txt"), "theirs v2\n").unwrap();
+        std::fs::write(root.join("a.txt"), "saved\n").unwrap();
+    };
+    let (_dir, root, ctx) = hooked_workspace(saves, false, hooks).await;
+    let refused = EditTool::new().call(&ctx, serde_json::json!({ "file_path": "a.txt", "op": "move", "to": "b.txt" })).await.unwrap_err();
+    assert!(refused.message_for_model.contains("destination appeared during the rename"), "{}", refused.message_for_model);
+    assert!(!refused.message_for_model.contains("rollback incomplete"), "{}", refused.message_for_model);
+    assert_eq!(std::fs::read_to_string(root.as_path().join("a.txt")).unwrap(), "saved\n");
+    assert_eq!(std::fs::read_to_string(root.as_path().join("b.txt")).unwrap(), "theirs v2\n");
+}
+
+/// Defect caught: when a rollback could not move a file back because another writer had removed it from its
+/// destination, the report said the moved file was still there.
+#[tokio::test]
+async fn a_rollback_whose_moved_file_was_removed_says_it_is_gone() {
+    let fail_batch: PathHook = Box::new(|dir: &Path| std::fs::remove_file(dir.join("b.txt")).unwrap());
+    let (_dir, root, ctx) = hooked_workspace(|_| {}, false, Hooks { fail_batch: Some(fail_batch), ..Hooks::default() }).await;
+    let patch = "*** Begin Patch\n*** Add File: n.txt\n+new\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-one\n+ONE\n*** End Patch\n";
+    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": patch })).await);
+    assert!(is_error, "{text}");
+    assert!(
+        text.contains("a.txt — not moved back: the moved file is no longer at b.txt (another writer moved or removed it), and nothing was put at a.txt"),
+        "{text}"
+    );
+    assert!(!text.contains("stays at b.txt"), "{text}");
+    for name in ["a.txt", "b.txt", "n.txt"] {
+        assert!(!root.as_path().join(name).exists(), "{name}");
+    }
+}
+
+/// Defect caught: a move the file service refuses because it cannot be made without risking a replace (another volume)
+/// left the destination folders it had created, and its answer read `UNKNOWN: unknown error`.
+#[tokio::test]
+async fn a_move_refused_across_volumes_says_so_and_leaves_no_folder() {
+    let refuse = Hooks { rename_error: Some(FsErrorKind::NoExclusiveMove { other_volume: true }), ..Hooks::default() };
+    let (_dir, root, ctx) = hooked_workspace(|_| {}, false, refuse).await;
+    let refused = EditTool::new().call(&ctx, serde_json::json!({ "file_path": "a.txt", "op": "move", "to": "new/dir/b.txt" })).await.unwrap_err();
+    let text = &refused.message_for_model;
+    assert!(
+        text.contains(
+            "(move refused: the source and the destination are on different volumes, so the move could replace a file created at the destination meanwhile; nothing was changed. Move the file with a shell command (`mv` or `Move-Item`) if that is intended)"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("UNKNOWN"), "{text}");
+    assert_eq!(std::fs::read_to_string(root.as_path().join("a.txt")).unwrap(), "one\ntwo\n");
+    assert!(!root.as_path().join("new").exists());
+}
+
+/// Defect caught: when another writer put a file where a missing destination folder was to go, the move's `mkdir`
+/// failed and its cleanup then deleted that file as if it were a folder the move had made.
+#[tokio::test]
+async fn a_refused_move_leaves_a_file_another_writer_put_where_its_folder_was_to_go() {
+    let theirs = |root: &Path| std::fs::write(root.join("new"), "theirs\n").unwrap();
+    let (_dir, root, ctx) = interfered_workspace(theirs, false).await;
+    let refused = EditTool::new().call(&ctx, serde_json::json!({ "file_path": "a.txt", "op": "move", "to": "new/dir/b.txt" })).await.unwrap_err();
+    let text = &refused.message_for_model;
+    assert!(text.starts_with("Error: ") && text.contains("mkdir"), "{text}");
+    assert_eq!(std::fs::read_to_string(root.as_path().join("new")).unwrap(), "theirs\n");
+    assert_eq!(std::fs::read_to_string(root.as_path().join("a.txt")).unwrap(), "one\ntwo\n");
+}
+
+/// A moved file keeps its mode: a private file stays private, an executable stays executable.
+#[cfg(unix)]
+#[tokio::test]
+async fn edit_move_keeps_the_file_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, root, _review, ctx) = reviewed_workspace().await;
+    for (mode, name) in [(0o600, "private.txt"), (0o755, "run.sh")] {
+        let from = root.as_path().join(name);
+        std::fs::write(&from, "x\n").unwrap();
+        std::fs::set_permissions(&from, std::fs::Permissions::from_mode(mode)).unwrap();
+        let to = format!("moved-{name}");
+        EditTool::new().call(&ctx, serde_json::json!({ "file_path": name, "op": "move", "to": to })).await.unwrap();
+        assert_eq!(std::fs::metadata(root.as_path().join(&to)).unwrap().permissions().mode() & 0o7777, mode, "{name}");
+    }
+}
+
+/// A destination that is the source itself through a linked folder is refused: the source stays where it is.
+#[tokio::test]
+async fn edit_refuses_a_move_onto_its_own_source_through_a_linked_folder() {
+    let (_dir, root, _review, ctx) = reviewed_workspace().await;
+    std::fs::create_dir_all(root.as_path().join("real")).unwrap();
+    assert!(link_dir(&root.as_path().join("alias"), &root.as_path().join("real")), "a directory link (a junction on Windows) needs no privilege");
+    std::fs::write(root.as_path().join("real").join("a.txt"), "one\n").unwrap();
+    let refused = EditTool::new().call(&ctx, serde_json::json!({ "file_path": "real/a.txt", "op": "move", "to": "alias/a.txt" })).await.unwrap_err();
+    assert!(refused.message_for_model.contains("itself"), "{}", refused.message_for_model);
+    assert_eq!(std::fs::read_to_string(root.as_path().join("real").join("a.txt")).unwrap(), "one\n");
+}
+
+/// A move onto an occupied destination or onto its own source is refused before anything changes.
+#[tokio::test]
+async fn edit_move_onto_an_occupied_destination_or_itself_changes_nothing() {
+    let (_dir, root, review, ctx) = reviewed_workspace().await;
+    for (to, why) in [("old.txt", "already exists"), ("a.txt", "same path")] {
+        let refused = EditTool::new().call(&ctx, serde_json::json!({ "file_path": "a.txt", "op": "move", "to": to })).await.unwrap_err();
+        assert!(refused.message_for_model.contains(why), "{to}: {}", refused.message_for_model);
+    }
+    assert_eq!(std::fs::read(root.as_path().join("a.txt")).unwrap().as_slice(), b"one\ntwo\n");
+    assert_eq!(std::fs::read(root.as_path().join("old.txt")).unwrap().as_slice(), b"keep\nme\n");
+    assert!(review.calls.lock().unwrap().is_empty());
+}
+
+/// `op: "overwrite"` replaces an existing file's content in its own BOM and line endings and is reviewed as an edit; it
+/// refuses what `edit` refuses (bytes that are not text) and a missing file, which it never creates.
+#[tokio::test]
+async fn edit_overwrite_keeps_bom_and_crlf_and_refuses_binary_and_missing_files() {
+    use mixdog_core_api::turn_review::ReviewContent;
+
+    let (_dir, root, review, ctx) = reviewed_workspace().await;
+    let before = b"\xEF\xBB\xBFkeep\r\nme\r\n";
+    std::fs::write(root.as_path().join("crlf.txt"), before).unwrap();
+    let output = EditTool::new().call(&ctx, serde_json::json!({ "file_path": "crlf.txt", "op": "overwrite", "new_string": "new\nbody\n" })).await.unwrap();
+    assert_eq!(card_of(&output), Some("card:c"));
+    assert!(text_of(Ok(output)).1.starts_with("Updated "));
+    let after = b"\xEF\xBB\xBFnew\r\nbody\r\n";
+    assert_eq!(std::fs::read(root.as_path().join("crlf.txt")).unwrap().as_slice(), after);
+    {
+        let calls = review.calls.lock().unwrap();
+        assert_eq!((&calls[0].3[0].before, &calls[0].3[0].after), (&ReviewContent::bytes(&before[..]), &ReviewContent::bytes(&after[..])));
+    }
+
+    let binary = std::fs::read(root.as_path().join("bin.dat")).unwrap();
+    let refused = EditTool::new().call(&ctx, serde_json::json!({ "file_path": "bin.dat", "op": "overwrite", "new_string": "text\n" })).await.unwrap_err();
+    assert!(matches!(refused.code, ToolErrorCode::NotText { .. }), "{refused:?}");
+    assert_eq!(std::fs::read(root.as_path().join("bin.dat")).unwrap(), binary);
+    let refused = EditTool::new().call(&ctx, serde_json::json!({ "file_path": "missing.txt", "op": "overwrite", "new_string": "x\n" })).await.unwrap_err();
+    assert!(matches!(refused.code, ToolErrorCode::NotFound { .. }), "{refused:?}");
+    assert!(!root.as_path().join("missing.txt").exists());
+}
+
+/// `op: "overwrite"` keeps `edit`'s check: a file another writer changed between the call's read and its write is left as
+/// that writer left it, and the call answers stale.
+#[tokio::test]
+async fn edit_overwrite_refuses_a_file_changed_during_the_call() {
+    let (_dir, root) = small_dir();
+    let control = Arc::new(StatControl::default());
+    let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
+    let ctx = context_seeded_local(&root, files, vec![("a.txt".to_owned(), b"old\n".to_vec())]);
+    *control.change_after_read.lock().unwrap() = Some(b"theirs, longer\n".to_vec());
+    let refused = EditTool::new().call(&ctx, serde_json::json!({ "file_path": "a.txt", "op": "overwrite", "new_string": "mine\n" })).await.unwrap_err();
+    assert!(matches!(refused.code, ToolErrorCode::Stale { .. }), "{refused:?}");
+    assert_eq!(std::fs::read(root.as_path().join("a.txt")).unwrap().as_slice(), b"theirs, longer\n");
+}
+
+/// A call mixing an op with arguments it does not take, or naming `to` without `op: "move"`, is refused with the valid shape
+/// and changes nothing; a call without `op` keeps every empty-string rule: it creates a missing file, fills an empty one, and
+/// never overwrites one that has content.
+#[tokio::test]
+async fn edit_rejects_mixed_op_shapes_and_keeps_its_empty_string_rules_without_op() {
+    let (_dir, root, _review, ctx) = reviewed_workspace().await;
+    let edit = EditTool::new();
+    for (args, shape) in [
+        (serde_json::json!({ "file_path": "a.txt", "op": "delete", "old_string": "one", "new_string": "uno" }), "op \"delete\" takes file_path only"),
+        (serde_json::json!({ "file_path": "a.txt", "op": "move" }), "op \"move\" takes file_path and to"),
+        (serde_json::json!({ "file_path": "a.txt", "op": "move", "to": "b.txt", "new_string": "x" }), "op \"move\" takes file_path and to"),
+        (
+            serde_json::json!({ "file_path": "a.txt", "op": "overwrite", "old_string": "one", "new_string": "uno" }),
+            "op \"overwrite\" takes file_path and new_string",
+        ),
+        (serde_json::json!({ "file_path": "a.txt", "old_string": "one", "new_string": "uno", "to": "b.txt" }), "`to` only with op \"move\""),
+        (serde_json::json!({ "file_path": "a.txt", "op": "rename" }), "\"delete\", \"move\" or \"overwrite\""),
+    ] {
+        let refused = edit.call(&ctx, args.clone()).await.unwrap_err();
+        assert!(refused.message_for_model.contains(shape), "{args}: {}", refused.message_for_model);
+    }
+    assert_eq!(std::fs::read(root.as_path().join("a.txt")).unwrap().as_slice(), b"one\ntwo\n");
+    assert!(!root.as_path().join("b.txt").exists());
+
+    let (is_error, created) = text_of(edit.call(&ctx, serde_json::json!({ "file_path": "new.txt", "old_string": "", "new_string": "hi\n" })).await);
+    assert!(!is_error && created.starts_with("Created "), "{created}");
+    std::fs::write(root.as_path().join("empty.txt"), "").unwrap();
+    let (is_error, filled) = text_of(edit.call(&ctx, serde_json::json!({ "file_path": "empty.txt", "old_string": "", "new_string": "x\n" })).await);
+    assert!(!is_error && filled.contains("(filled empty file)"), "{filled}");
+    let (is_error, text) = text_of(edit.call(&ctx, serde_json::json!({ "file_path": "a.txt", "old_string": "", "new_string": "x\n" })).await);
+    assert!(is_error && text.contains("file exists"), "{text}");
+    assert_eq!(std::fs::read(root.as_path().join("a.txt")).unwrap().as_slice(), b"one\ntwo\n");
+}
+
+/// The write path guard judges every path an op names, a move's destination included: nothing changes.
+#[tokio::test]
+async fn the_write_path_guard_refuses_each_edit_op() {
+    let (_dir, root, review, ctx) = reviewed_workspace().await;
+    let share = "//host/share/x.txt";
+    for args in [
+        serde_json::json!({ "file_path": share, "op": "delete" }),
+        serde_json::json!({ "file_path": share, "op": "overwrite", "new_string": "x" }),
+        serde_json::json!({ "file_path": share, "op": "move", "to": "b.txt" }),
+        serde_json::json!({ "file_path": "a.txt", "op": "move", "to": share }),
+    ] {
+        let refused = EditTool::new().call(&ctx, args.clone()).await.unwrap_err();
+        assert!(refused.message_for_model.contains("UNC / SMB"), "{args}: {}", refused.message_for_model);
+    }
+    assert_eq!(std::fs::read(root.as_path().join("a.txt")).unwrap().as_slice(), b"one\ntwo\n");
+    assert!(review.calls.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn list_find_grep_and_apply_patch_refuse_a_share_before_touching_it() {
     let ctx = list_modes_context().await;
@@ -2142,6 +2687,45 @@ async fn repeated_patch_excerpts_name_the_resolved_target_and_show_its_current_t
     let text = text_of(Ok(second)).1;
     let (_, excerpt) = text.split_once("post-patch state (verbatim — use for follow-up patches):\n").unwrap();
     assert_eq!(excerpt, "src/a.txt lines 1-1:\n    1| three\nb.txt lines 1-1:\n    1| done");
+}
+/// Defect caught: a file refused for a line-number prefix the model must resend was treated unlike a file whose
+/// lines do not match: it ended the call, or claimed the call wrote nothing while another file was written.
+#[tokio::test]
+async fn a_file_refused_for_line_number_prefixes_fails_like_a_file_whose_lines_do_not_match() {
+    let patch = |b_hunk: &str| format!("*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** Update File: b.txt\n@@\n{b_hunk}\n*** End Patch\n");
+    let run = |args: serde_json::Value| async move {
+        let (_dir, root) = small_dir();
+        let seeds = vec![("a.txt".to_owned(), b"one\n".to_vec()), ("b.txt".to_owned(), b"a\nb\n".to_vec())];
+        let ctx = context_seeded_local(&root, local_ctx_files(), seeds);
+        let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, args).await);
+        let files = ["a.txt", "b.txt"].map(|f| std::fs::read_to_string(root.as_path().join(f)).unwrap());
+        (is_error, text, files)
+    };
+    for settings in [serde_json::json!({}), serde_json::json!({ "reject_partial": false })] {
+        let with = |b_hunk: &str| {
+            let mut args = settings.clone();
+            args["patch"] = patch(b_hunk).into();
+            args
+        };
+        let (resend_error, resend, resend_files) = run(with("-2\tb\n+10\tAlice")).await;
+        let (mismatch_error, mismatch, mismatch_files) = run(with("-nope\n+x")).await;
+        assert_eq!((resend_error, &resend_files), (mismatch_error, &mismatch_files), "{settings}: {resend}\n---\n{mismatch}");
+        let statuses = |text: &str| text.split_once("V4A hunk b.txt").map(|(before, _)| before.to_owned());
+        assert_eq!(statuses(&resend), statuses(&mismatch), "{settings}: {resend}\n---\n{mismatch}");
+        assert!(statuses(&resend).is_some_and(|s| s.contains("a.txt")), "{settings}: {resend}");
+        assert!(resend.contains("resend the file's hunks without line-number prefixes"), "{settings}: {resend}");
+        assert!(!resend.contains("nothing was written"), "{settings}: {resend}");
+    }
+}
+/// An ordered patch whose later unit replaces a literal `<n>\t` row an earlier unit wrote finds that row as written.
+#[tokio::test]
+async fn an_ordered_patch_replaces_a_numbered_row_an_earlier_unit_wrote() {
+    let (_dir, root) = small_dir();
+    let ctx = context_seeded_local(&root, local_ctx_files(), vec![("a.txt".to_owned(), b"old\n".to_vec())]);
+    let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+1\told\n*** Update File: a.txt\n@@\n-1\told\n+1\tnew\n*** End Patch\n";
+    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": patch, "sequence": true })).await);
+    assert!(!is_error, "{text}");
+    assert_eq!(std::fs::read_to_string(root.as_path().join("a.txt")).unwrap(), "1\tnew\n");
 }
 /// A glob-shaped `list` path bounds each candidate's stat by 1 000 ms, 64 at a time (Node `collectFindMatches`,
 /// `statPathsForMtime(…, 64, { deadlineMs: FIND_STAT_DEADLINE_MS })`), not the whole pass: a stat that never answers

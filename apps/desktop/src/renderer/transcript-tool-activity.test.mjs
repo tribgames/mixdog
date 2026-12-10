@@ -983,6 +983,18 @@ test('desktop activity cuts a read result into a numbered section', () => {
     },
   ]);
   assert.equal(read.sectionCopyText, 'const a = 1;\n');
+
+  const tabbed = desktopToolActivityItemPresentation({
+    kind: 'tool',
+    id: 'read-gutter-tab',
+    name: 'read',
+    args: { file_path: 'src/app/a.ts', offset: 7, limit: 2 },
+    result: '7\tconst a = 1;\n8\t\n[lines 7-8 of 20]',
+    completedAt: 1,
+  });
+  assert.equal(tabbed.subject, read.subject);
+  assert.equal(tabbed.outputText, read.outputText);
+  assert.deepEqual(tabbed.sections, read.sections);
 });
 
 test('desktop activity cuts a batch read result into one section per file', () => {
@@ -1020,6 +1032,71 @@ test('desktop activity cuts a grep result into per-file sections', () => {
       { path: 'src/b.ts', meta: '2 matches', rows: [3, 9, null, null] },
     ]
   );
+
+  const tabbed = desktopToolActivityItemPresentation({
+    kind: 'tool',
+    id: 'grep-sections-tab',
+    name: 'grep',
+    args: { pattern: 'x', path: 'src' },
+    result: '# grep src/a.ts\n74\t  x: true,\n\nsrc/b.ts (2 hits)\n3\tx()\n9\tx()\n\n(no matches) paths=["c.ts"]',
+    completedAt: 1,
+  });
+  assert.deepEqual(
+    tabbed.sections.map(({ path, meta, rows }) => ({ path, meta, rows })),
+    [
+      { path: 'src/a.ts', meta: '1 match', rows: [{ line: 74, text: '  x: true,' }] },
+      {
+        path: 'src/b.ts',
+        meta: '2 matches',
+        rows: [
+          { line: 3, text: 'x()' },
+          { line: 9, text: 'x()' },
+          { line: null, text: '' },
+          { line: null, text: '(no matches) paths=["c.ts"]' },
+        ],
+      },
+    ]
+  );
+});
+
+test('desktop activity keeps a final empty tab row of a grep result as a numbered row', () => {
+  const grep = desktopToolActivityItemPresentation({
+    kind: 'tool',
+    id: 'grep-empty-last-row',
+    name: 'grep',
+    args: { pattern: 'x', path: 'src' },
+    result: '# grep src/a.ts\n8\tx\n9\t\n',
+    completedAt: 1,
+  });
+  assert.deepEqual(grep.sections.map(({ rows }) => rows), [
+    [
+      { line: 8, text: 'x' },
+      { line: 9, text: '' },
+    ],
+  ]);
+});
+
+test('desktop activity numbers code_graph body rows in the tab and colon forms alike', () => {
+  const graph = (result) =>
+    desktopToolActivityItemPresentation({
+      kind: 'tool',
+      id: 'graph-body',
+      name: 'code_graph',
+      args: { mode: 'find_symbol', symbols: 'f' },
+      result,
+      completedAt: 1,
+    }).sections.map(({ path, rows }) => ({ path, rows }));
+  const expected = [
+    {
+      path: 'src/a.js',
+      rows: [
+        { line: 8, text: 'function f() {' },
+        { line: 9, text: '  return 1;' },
+      ],
+    },
+  ];
+  assert.deepEqual(graph('src/a.js:8-9:1 (javascript)\n8: function f() {\n9:   return 1;'), expected);
+  assert.deepEqual(graph('src/a.js:8-9:1 (javascript)\n8\tfunction f() {\n9\t  return 1;'), expected);
 });
 
 test('desktop activity does not section a result with no numbered rows', () => {

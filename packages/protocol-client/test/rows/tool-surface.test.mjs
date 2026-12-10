@@ -22,6 +22,13 @@ test('git has a first-class completed action label', () => {
   assert.equal(formatToolActionHeader('git', args), 'Ran 1 Git command');
 });
 
+test("an edit that deletes a file is counted as a deleted file, as apply_patch's delete is", () => {
+  const patchDelete = { patch: '*** Begin Patch\n*** Delete File: a.txt\n*** End Patch' };
+  assert.equal(formatToolActionHeader('edit', { file_path: 'a.txt', op: 'delete' }), formatToolActionHeader('apply_patch', patchDelete));
+  assert.equal(formatToolActionHeader('edit', { file_path: 'a.txt', op: 'delete' }), 'Deleted 1 file');
+  assert.equal(formatToolActionHeader('edit', { file_path: 'a.txt', op: 'move', to: 'b.txt' }), 'Edited 1 file');
+});
+
 test('git batches aggregate without falling through to unknown tools', () => {
   const header = formatAggregateHeader(
     aggregateDoneCategories([

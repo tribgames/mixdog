@@ -818,6 +818,9 @@ function mcpUnit(name, a) {
 export function toolWorkUnit(name, args = {}, category = '') {
   const a = parseToolArgs(args);
   if (isExternalMcpToolName(name)) return mcpUnit(name, a);
+  if (normalizeToolName(name) === 'edit' && String(a.op ?? '').toLowerCase() === 'delete') {
+    return unitDescriptor('Patch', { active: 'Deleting', done: 'Deleted', noun: 'file', effect: true });
+  }
   const build = TOOL_UNITS.get(normalizeToolName(name));
   if (build) return build(a);
   return unitDescriptor(category || classifyToolCategory(name, a), {

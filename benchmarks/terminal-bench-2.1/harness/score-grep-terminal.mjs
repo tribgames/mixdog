@@ -110,6 +110,7 @@ function grepCoverage(call) {
     return candidates.size === 1 ? [...candidates][0] : normalized;
   };
   let sectionPath = null;
+  let groupPath = null;
   let rawSourceLinesRemaining = 0;
   const add = (path, start, end = start) => {
     const normalized = alignPath(path);
@@ -117,7 +118,8 @@ function grepCoverage(call) {
     if (!coverage.has(normalized)) coverage.set(normalized, []);
     coverage.get(normalized).push({ start, end });
   };
-  for (const line of call.result.split(/\r?\n/)) {
+  const lines = call.result.split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
     if (rawSourceLinesRemaining > 0) {
       rawSourceLinesRemaining -= 1;
       continue;
@@ -126,19 +128,26 @@ function grepCoverage(call) {
     if (header) {
       add(header.path, header.start, header.end);
       rawSourceLinesRemaining = header.sourceLineCount;
+      groupPath = null;
       continue;
     }
     const section = /^# grep (.+)$/.exec(line);
     if (section) {
       if (!section[1].startsWith('pattern:')) sectionPath = normalizePath(section[1]);
+      groupPath = null;
       continue;
     }
-    const anchored = /^(.+?)(?::(\d+):|-(\d+)-)/.exec(line);
+    const tabRow = /^(\d+)\t/.exec(line);
+    if (!tabRow && /^\S/.test(line) && /^\d+\t/.test(lines[index + 1] ?? '')) {
+      groupPath = line.replace(/ \(\d+ hits\)$/, '');
+      continue;
+    }
+    const anchored = tabRow ? null : /^(.+?)(?::(\d+):|-(\d+)-)/.exec(line);
     if (anchored) add(anchored[1], Number(anchored[2] || anchored[3]));
     else {
-      const omitted = /^(\d+)(?::|-)/.exec(line);
+      const omitted = tabRow || /^(\d+)(?::|-)/.exec(line);
       if (omitted) {
-        const paths = sectionPath ? [sectionPath] : argumentPaths;
+        const paths = groupPath ? [groupPath] : sectionPath ? [sectionPath] : argumentPaths;
         for (const path of paths) add(path, Number(omitted[1]));
       }
     }
@@ -158,7 +167,7 @@ function readRanges(call) {
     const rawLimit = typeof value === 'object' && value ? value.limit : call.args?.limit;
     const offset = Number.isFinite(Number(rawOffset)) && Number(rawOffset) >= 0 ? Math.floor(Number(rawOffset)) : 0;
     const limit = Number.isFinite(Number(rawLimit)) && Number(rawLimit) > 0 ? Math.floor(Number(rawLimit)) : Infinity;
-    const start = offset + 1;
+    const start = Math.max(1, offset);
     return { path: normalizePath(path), start, end: limit === Infinity ? Infinity : start + limit - 1 };
   }).filter(Boolean);
 }

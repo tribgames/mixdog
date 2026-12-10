@@ -154,6 +154,16 @@ test('aggregate detail merges counted summaries by kind in first-seen order and 
   );
 });
 
+test("an edit's delete and move read as their outcome line and fold into the files-changed detail", () => {
+  const deleted = summarizeToolResult('edit', { file_path: 'a.txt', op: 'delete' }, 'Deleted a.txt');
+  const moved = summarizeToolResult('edit', { file_path: 'b.txt', op: 'move', to: 'c/b.txt' }, 'Moved b.txt → c/b.txt');
+  assert.equal(deleted, 'Deleted a.txt');
+  assert.equal(moved, 'Moved b.txt → c/b.txt');
+  assert.equal(formatAggregateDetail([moved]), 'Moved b.txt → c/b.txt');
+  assert.equal(formatAggregateDetail([deleted, moved]), 'Updated 2 files');
+  assert.equal(summarizeToolResult('edit', { file_path: 'a.txt', old_string: 'x', new_string: 'y' }, 'Updated a.txt (1 replacement)'), null);
+});
+
 test('aggregate detail keeps a dry-run check delta out of the real edit delta', () => {
   assert.equal(
     formatAggregateDetail(['Checked a.js · +7 -5', 'Checked b.js · +1 -1']),

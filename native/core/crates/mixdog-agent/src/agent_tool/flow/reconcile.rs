@@ -155,6 +155,25 @@ impl JobHandle {
         self.board.get(&self.task_id, &Scope::default())
     }
 
+    /// `base` naming the route the job's meta holds, which its turn's start sets to the route the turn was admitted
+    /// with: the report names the model its notification header does.
+    pub fn reported_identity(&self, base: &Map<String, Value>) -> Map<String, Value> {
+        let mut identity = base.clone();
+        let Some(meta) = self.snapshot().map(|s| s.meta) else { return identity };
+        for (key, value) in [("provider", meta.provider), ("model", meta.model)] {
+            if let Some(value) = value {
+                identity.insert(key.to_owned(), Value::String(value));
+            }
+        }
+        if identity.contains_key("effort") {
+            identity.insert("effort".to_owned(), meta.effort.map_or(Value::Null, Value::String));
+        }
+        if let Some(fast) = meta.fast.filter(|_| identity.contains_key("fast")) {
+            identity.insert("fast".to_owned(), Value::Bool(fast));
+        }
+        identity
+    }
+
     pub fn status(&self) -> Option<String> {
         self.snapshot().map(|s| s.status)
     }
@@ -203,7 +222,7 @@ pub fn reconcile_terminal_result(job: &JobHandle, value: &WorkerResult) {
 /// notification goes out carrying what the turn produced (header-only when nothing).
 pub fn reconcile_cancelled(job: &JobHandle, identity: &Map<String, Value>, content: &str) {
     let result = (!content.is_empty()).then(|| {
-        let mut value = identity.clone();
+        let mut value = job.reported_identity(identity);
         value.insert("content".into(), Value::String(content.to_owned()));
         TaskResult::Json(Value::Object(value))
     });
@@ -232,7 +251,7 @@ pub fn reconcile_failed(job: &JobHandle, error: &TurnError, identity: &Map<Strin
     }
     let report = error.carried_report.as_deref().filter(|r| !r.is_empty());
     let result = report.map(|report| {
-        let mut value = identity.clone();
+        let mut value = job.reported_identity(identity);
         value.insert("content".into(), Value::String(report.to_owned()));
         TaskResult::Json(Value::Object(value))
     });
@@ -284,7 +303,7 @@ impl TerminalHook {
         if let Some(review) = &self.review {
             review.complete();
         }
-        let value = completion_value(&self.identity, terminal, self.canonical, &self.agent);
+        let value = completion_value(&self.job.reported_identity(&self.identity), terminal, self.canonical, &self.agent);
         let value = naming_still_running(value, &self.sessions.running_tasks(&self.session_id));
         self.job.set_terminal_value(value.clone());
         // A cancelled job reports once, as `cancelled`, when its turn settles.

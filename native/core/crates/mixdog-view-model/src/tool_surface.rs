@@ -101,6 +101,7 @@ fn display_tool_name(name: &str, args: &Value) -> String {
             };
             return label.to_owned();
         }
+        "edit" if js_to_lowercase(&text_of(field(&parse_tool_args(args), "op"))) == "delete" => "Delete",
         "shell" | "bash" | "bash_session" | "shell_command" | "job_wait" => "Run",
         "task" => "Task",
         "grep" | "find" | "glob" | "list" | "ls" => "Search",
@@ -811,6 +812,8 @@ mod tests {
         assert_eq!(surface("list", json!({ "dir": "d", "limit": 5 })).1, "d · 5 entries");
         assert_eq!(surface("apply_patch", json!({ "patch": "*** Add File: a.txt" })).0, "Create");
         assert_eq!(surface("apply_patch", json!({ "dry_run": true })).0, "Check");
+        assert_eq!(surface("edit", json!({ "file_path": "a.txt", "op": "delete" })).0, surface("apply_patch", json!({ "patch": "*** Delete File: a.txt" })).0);
+        assert_eq!(tool_work_unit("edit", &json!({ "file_path": "a.txt", "op": "delete" }), "").done, "Deleted");
         assert_eq!(surface("bash", json!({ "description": "list files", "command": "ls" })).1, "list files");
     }
 

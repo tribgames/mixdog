@@ -250,6 +250,11 @@ pub trait LiveSessions: Send + Sync {
     fn has_live_work(&self, session: &str) -> bool;
     /// `runtime.stage`.
     fn runtime_stage(&self, session: &str) -> Option<String>;
+    /// `Some(admitted pick)` while a turn of `session` runs (the `turn` of
+    /// [`mixdog_agent::agent_tool::flow::seams::shown_route`]).
+    fn running_pick(&self, _session: &str) -> Option<Option<Value>> {
+        None
+    }
     /// Runs `at` while no run of `session` is registered at its start gate, under the lock every start takes; `false`
     /// when a run is, and `at` did not run.
     fn while_idle(&self, session: &str, at: &mut dyn FnMut() -> bool) -> bool;
@@ -1412,7 +1417,8 @@ impl AgentRegistry {
     fn upsert_session(&self, st: &mut State, session: &Row, tag: &str, extra: &Row) {
         let id = clean(session.get("id"));
         let stage = self.live.runtime_stage(&id);
-        if let Some(row) = row_from_session(session, tag, extra, stage.as_deref(), &iso(self.now())) {
+        let turn = self.live.running_pick(&id);
+        if let Some(row) = row_from_session(session, tag, extra, stage.as_deref(), turn.as_ref().map(Option::as_ref), &iso(self.now())) {
             self.upsert_row(st, &row);
         }
     }
@@ -2798,6 +2804,10 @@ impl LiveSessions for super::SessionDirectory {
 
     fn runtime_stage(&self, session: &str) -> Option<String> {
         self.handle(&ThreadId::from(session))?.cell.progress.borrow().stage()
+    }
+
+    fn running_pick(&self, session: &str) -> Option<Option<Value>> {
+        self.handle(&ThreadId::from(session))?.cell.running_pick()
     }
 
     /// The registry reads a loaded session through `header`, `running` and `runtime_stage` alone; the header is published

@@ -1,14 +1,13 @@
 //! The safety net around a patch write, as Node's `content-guard` / `rollback-state` /
 //! `delete-quarantine` build it: bounded reads that refuse binary or oversized text, the pre-patch
 //! snapshot of every touched path, the restore that undoes a failed batch, and the quarantine
-//! rename that makes deleting an unsnapshotted file atomic. Every `std::fs` call here is the body
-//! of a durability-lane job.
+//! rename that makes deleting an unsnapshotted file atomic. Every change to the disk goes through
+//! the call's file service; every `std::fs` call here is the body of a durability-lane job.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "every std::fs call in this module is the body of a durability-lane job (on_lane)")]
 
 use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
-use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
@@ -17,12 +16,17 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use mixdog_core_api::domain::common::AbsPath;
+use mixdog_core_api::domain::fs::FsError;
+use mixdog_core_api::domain::fs::FsErrorKind;
+use mixdog_core_api::domain::fs::WritePrecondition;
+use mixdog_core_api::domain::fs::WriteRequest;
 use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_core_api::domain::tool::ToolError;
 use mixdog_rt::LaneToken;
 
 use super::common::*;
-use super::os_error::io_message;
+use super::os_error::fs_message;
+use super::os_error::write_message;
 
 const MIB: u64 = 1024 * 1024;
 /// A text file `apply_patch` may edit, rename and snapshot (`PATCH_EDIT_MAX_BYTES`).
@@ -240,6 +244,14 @@ pub(super) fn refusal_message(display: &str, o: &Omitted) -> String {
     )
 }
 
+/// `edit`'s refusal to delete a file whose bytes the turn review could not put back.
+pub(super) fn delete_refusal_message(display: &str, o: &Omitted) -> String {
+    format!(
+        "edit: {display} is {} — refusing to delete it, because its bytes cannot be kept to restore it. Delete it with a shell command instead.",
+        describe_omitted(o)
+    )
+}
+
 /// The bytes of a file a V4A section updates, read as Node's conversion reads them: bounded to the
 /// edit limit, binary refused. `Ok(None)` is an absent file; the `Err` text is the parenthesised
 /// reason of "V4A update target unreadable".
@@ -284,6 +296,8 @@ pub(super) async fn content_edit_refusal(ctx: &ToolContext, abs: &AbsPath, displ
 pub(super) struct Snapshot {
     pub path: AbsPath,
     existed: bool,
+    /// The batch only deletes the path: its restore expects nothing there.
+    deleted: bool,
     content: Option<Vec<u8>>,
     omitted: Option<Omitted>,
     perms: Option<fs::Permissions>,
@@ -336,12 +350,12 @@ impl Snapshot {
 /// `delete_only` are the targets the patch only deletes: they keep the smaller snapshot limit.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 pub(super) async fn capture(ctx: &ToolContext, paths: &[AbsPath], delete_only: &HashSet<String>) -> Result<Result<Vec<Snapshot>, String>, ToolError> {
-    let jobs: Vec<(AbsPath, u64)> =
-        paths.iter().map(|p| (p.clone(), if delete_only.contains(&key(p.as_path())) { SNAPSHOT_MAX_BYTES } else { EDIT_MAX_BYTES })).collect();
+    let jobs: Vec<(AbsPath, bool)> = paths.iter().map(|p| (p.clone(), delete_only.contains(&key(p.as_path())))).collect();
     let captured = on_lane(ctx, move || {
         let mut budget = Budget { remaining: EDIT_BUDGET_BYTES, total: EDIT_BUDGET_BYTES };
         let mut out = Vec::new();
-        for (abs, max) in jobs {
+        for (abs, deleted) in jobs {
+            let max = if deleted { SNAPSHOT_MAX_BYTES } else { EDIT_MAX_BYTES };
             let shown = normalize_output_path(&abs.as_path().to_string_lossy());
             match bounded_read(abs.as_path(), max, Some(&mut budget), false, true) {
                 Err(ReadFail::NotRegular) => return Err(format!("apply_patch: rollback snapshot target is not a regular file: {shown}")),
@@ -356,15 +370,25 @@ pub(super) async fn capture(ctx: &ToolContext, paths: &[AbsPath], delete_only: &
                         missing_parents.push(dir.to_string_lossy().into_owned());
                         cur = dir.parent();
                     }
-                    out.push(Snapshot { path: abs, existed: false, content: None, omitted: None, perms: None, missing_parents, version: None });
+                    out.push(Snapshot { path: abs, existed: false, deleted, content: None, omitted: None, perms: None, missing_parents, version: None });
                 }
                 Ok(Bounded::Omitted(o)) => {
-                    out.push(Snapshot { path: abs, existed: true, content: None, omitted: Some(o), perms: None, missing_parents: Vec::new(), version: None });
+                    out.push(Snapshot {
+                        path: abs,
+                        existed: true,
+                        deleted,
+                        content: None,
+                        omitted: Some(o),
+                        perms: None,
+                        missing_parents: Vec::new(),
+                        version: None,
+                    });
                 }
                 Ok(Bounded::Present { content, perms }) => {
                     out.push(Snapshot {
                         path: abs,
                         existed: true,
+                        deleted,
                         content: Some(content),
                         omitted: None,
                         perms: Some(perms),
@@ -391,122 +415,62 @@ pub(super) async fn capture(ctx: &ToolContext, paths: &[AbsPath], delete_only: &
 }
 
 /// An omitted snapshot holds no bytes, so it can only be confirmed untouched.
-fn omitted_issue(snapshot: &Snapshot, o: &Omitted) -> Option<String> {
-    let what = format!("pre-patch content was not captured ({})", describe_omitted(o));
-    match fs::metadata(snapshot.path.as_path()) {
+fn omitted_issue(path: &Path, described: &str, stat_size: u64, modified: Option<SystemTime>) -> Option<String> {
+    let what = format!("pre-patch content was not captured ({described})");
+    match fs::metadata(path) {
         Err(e) => Some(format!(
             "{what}; the file is {} and cannot be restored",
             if e.kind() == std::io::ErrorKind::NotFound { "missing".to_owned() } else { format!("unreadable ({})", io_code(&e)) }
         )),
-        Ok(stat) if stat.is_file() && stat.len() == o.stat_size && stat.modified().ok() == o.modified => None,
+        Ok(stat) if stat.is_file() && stat.len() == stat_size && stat.modified().ok() == modified => None,
         Ok(_) => Some(format!("{what}; the file changed and cannot be restored")),
     }
 }
 
-/// OS codes of `EPERM`, `ENOTSUP` and `EINVAL` as libuv reports them: a filesystem that refuses
-/// fsync answers one of these and the restore stays best-effort there (`FSYNC_TOLERATED`).
-#[cfg(windows)]
-const FSYNC_TOLERATED: [i32; 3] = [5, 50, 87];
-#[cfg(target_os = "linux")]
-const FSYNC_TOLERATED: [i32; 3] = [1, 95, 22];
-#[cfg(all(unix, not(target_os = "linux")))]
-const FSYNC_TOLERATED: [i32; 3] = [1, 45, 22];
-
-/// Any other fsync failure fails the restore.
-fn fsync_outcome(result: std::io::Result<()>) -> std::io::Result<()> {
-    match result {
-        Err(e) if !e.raw_os_error().is_some_and(|code| FSYNC_TOLERATED.contains(&code)) => Err(e),
-        _ => Ok(()),
+/// Writes a snapshotted file back through the call's file service, with its mode from its creation; the `Err` text is the
+/// reason it stayed as it is. A deleted file comes back only where nothing is: what another writer put there stays.
+async fn write_back(ctx: &ToolContext, s: &Snapshot) -> Result<(), String> {
+    let lane = ctx.io.durability;
+    let path = s.path.as_path();
+    if let Some(parent) = path.parent().and_then(|p| AbsPath::new(p.to_path_buf()))
+        && let Err(e) = ctx.files.create_dir(lane, parent.clone(), true).await
+    {
+        return Err(fs_message(&e, "mkdir", parent.as_path()));
+    }
+    let precondition = if s.deleted { WritePrecondition::Absent } else { WritePrecondition::Unconditional };
+    let request = WriteRequest { path: s.path.clone(), content: s.content.clone().unwrap_or_default(), precondition };
+    match ctx.files.write_with_mode(lane, request, s.mode()).await {
+        Ok(_) => Ok(()),
+        Err(e) if matches!(e.kind, FsErrorKind::PreconditionFailed { .. }) => {
+            Err("another writer created a file here after the delete; it was left as it is and the deleted bytes were not restored".to_owned())
+        }
+        Err(e) => Err(write_message(&e, path)),
     }
 }
 
-type Step<'a> = (&'static str, Option<&'a Path>, std::io::Error);
-
-/// The staging file of a restore, created with the file's own permissions from its first byte (a private file's content is
-/// never readable by others). A name that already exists is not ours: it is left alone and another is taken.
-fn create_restore_temp(path: &Path, perms: Option<&fs::Permissions>) -> std::io::Result<(PathBuf, fs::File)> {
-    for _ in 0..8 {
-        let tmp = restore_temp_for(path);
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            use std::os::unix::fs::PermissionsExt;
-            options.mode(perms.map_or(0o600, |p| p.mode() & 0o7777));
-        }
-        #[cfg(not(unix))]
-        let _ = perms;
-        match options.open(&tmp) {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            opened => return opened.map(|file| (tmp, file)),
-        }
-    }
-    Err(std::io::Error::other("no free restore name"))
-}
-
-fn write_restored<'a>(path: &'a Path, content: &[u8], perms: Option<&fs::Permissions>) -> Result<(), Step<'a>> {
-    // Published by rename, as the patch replaced the file: a read-only file cannot be opened for writing, and a
-    // truncating open leaves a torn file when the write fails.
-    let (tmp, mut file) = create_restore_temp(path, perms).map_err(|e| ("open", Some(path), e))?;
-    let staged = (|| -> Result<(), Step<'a>> {
-        file.write_all(content).map_err(|e| ("write", None, e))?;
-        fsync_outcome(file.sync_all()).map_err(|e| ("fsync", None, e))?;
-        // Unix gives the sibling its exact mode before the rename. Windows has only the read-only attribute: it is set on
-        // the published file by the caller, so a refused rename leaves a sibling that can still be removed.
-        #[cfg(unix)]
-        if let Some(perms) = perms {
-            fs::set_permissions(&tmp, perms.clone()).map_err(|e| ("chmod", Some(path), e))?;
-        }
-        Ok(())
-    })()
-    .and_then(|()| {
-        drop(file);
-        fs::rename(&tmp, path).map_err(|e| ("rename", Some(path), e))
-    });
-    if staged.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    staged
-}
-
-fn restore_temp_for(path: &Path) -> PathBuf {
-    let name: String = path.file_name().map(|n| n.to_string_lossy().chars().take(80).collect()).unwrap_or_default();
-    path.with_file_name(format!("{name}.mixdog-restore-{}-{}", std::process::id(), QUARANTINE_SEQ.fetch_add(1, Ordering::Relaxed)))
-}
-
-/// Undoes the batch: every snapshotted path is written back (or removed when it did not exist).
-/// Returns the `path — reason` rows of what could not be restored.
+/// Undoes the batch through the call's file service: every snapshotted path is written back (or removed when it did not
+/// exist). Returns the `path — reason` rows of what could not be restored.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 pub(super) async fn restore(ctx: &ToolContext, snapshots: Vec<Snapshot>) -> Result<(Vec<String>, Vec<Snapshot>), ToolError> {
-    on_lane(ctx, move || {
-        let mut errors = Vec::new();
-        for s in &snapshots {
-            let shown = normalize_output_path(&s.path.as_path().to_string_lossy());
-            if let Some(o) = &s.omitted {
-                if let Some(issue) = omitted_issue(s, o) {
-                    errors.push(format!("{shown} — {issue}"));
-                }
-                continue;
+    let mut errors = Vec::new();
+    for s in &snapshots {
+        let shown = normalize_output_path(&s.path.as_path().to_string_lossy());
+        let result = if let Some(o) = &s.omitted {
+            let (path, described, size, modified) = (s.path.as_path().to_path_buf(), describe_omitted(o), o.stat_size, o.modified);
+            on_lane(ctx, move || omitted_issue(&path, &described, size, modified)).await?.map_or(Ok(()), Err)
+        } else if s.existed {
+            write_back(ctx, s).await
+        } else {
+            match ctx.files.remove(ctx.io.durability, s.path.clone(), false).await {
+                Err(e) if e.kind != FsErrorKind::NotFound => Err(fs_message(&e, "unlink", s.path.as_path())),
+                _ => Ok(()),
             }
-            let path = s.path.as_path();
-            let result = if s.existed {
-                let parent_ok = path.parent().map_or(Ok(()), |p| fs::create_dir_all(p).map_err(|e| ("mkdir", Some(p), e)));
-                parent_ok
-                    .and_then(|()| write_restored(path, s.content.as_deref().unwrap_or_default(), s.perms.as_ref()))
-                    .and_then(|()| s.perms.clone().map_or(Ok(()), |p| fs::set_permissions(path, p).map_err(|e| ("chmod", Some(path), e))))
-            } else if path.exists() {
-                fs::remove_file(path).map_err(|e| ("unlink", Some(path), e))
-            } else {
-                continue;
-            };
-            if let Err((syscall, at, e)) = result {
-                errors.push(format!("{shown} — {}", io_message(&e, syscall, at)));
-            }
+        };
+        if let Err(reason) = result {
+            errors.push(format!("{shown} — {reason}"));
         }
-        (errors, snapshots)
-    })
-    .await
+    }
+    Ok((errors, snapshots))
 }
 
 // ---- delete quarantine (Node `delete-quarantine`) ----
@@ -514,7 +478,7 @@ pub(super) async fn restore(ctx: &ToolContext, snapshots: Vec<Snapshot>) -> Resu
 struct Moved {
     path: AbsPath,
     shown: String,
-    quarantine: PathBuf,
+    quarantine: AbsPath,
 }
 
 /// Deletes of files whose bytes are never snapshotted are renamed aside, not unlinked, so a failed
@@ -543,18 +507,22 @@ fn quarantine_path_for(path: &Path) -> std::io::Result<PathBuf> {
     Err(std::io::Error::other("no free quarantine name"))
 }
 
-/// Renames back, newest first; returns the `path — reason` rows of what stayed.
-fn restore_moved(items: &[Moved]) -> Vec<String> {
+/// The `CODE: description` of a file-service failure, as the quarantine rows name it.
+fn fs_code(error: &FsError) -> String {
+    super::os_error::cause(&error.kind).unwrap_or_else(|| error.kind.to_string())
+}
+
+/// Renames back through the call's file service, newest first, never over a path re-created meanwhile; returns the
+/// `path — reason` rows of what stayed.
+async fn restore_moved(ctx: &ToolContext, items: &[Moved]) -> Vec<String> {
     let mut errors = Vec::new();
     for item in items.iter().rev() {
-        let outcome = match fs::symlink_metadata(item.path.as_path()) {
-            Ok(_) => Err("the path was re-created meanwhile".to_owned()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::rename(&item.quarantine, item.path.as_path()).map_err(|e| io_code(&e)),
-            Err(e) => Err(io_code(&e)),
+        let reason = match ctx.files.rename(ctx.io.durability, item.quarantine.clone(), item.path.clone(), false).await {
+            Ok(()) => continue,
+            Err(e) if e.kind == FsErrorKind::AlreadyExists => "the path was re-created meanwhile".to_owned(),
+            Err(e) => fs_code(&e),
         };
-        if let Err(reason) = outcome {
-            errors.push(format!("{} — could not restore from quarantine ({reason}); original bytes kept at {}", item.shown, item.quarantine.display()));
-        }
+        errors.push(format!("{} — could not restore from quarantine ({reason}); original bytes kept at {}", item.shown, item.quarantine.as_path().display()));
     }
     errors
 }
@@ -578,134 +546,65 @@ impl Quarantine {
         Ok(matches!(read, Ok(Bounded::Omitted(_))))
     }
 
-    /// Moves every target aside, all or nothing. The `Err` text is the model-facing failure.
+    /// Moves every target aside, all or nothing. Each move is recorded for the batch's rollback as it lands, so a call that
+    /// stops between two moves (cancelled) leaves only moves the rollback knows. The `Err` text is the model-facing failure.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     pub(super) async fn move_aside(&mut self, ctx: &ToolContext, targets: Vec<(AbsPath, String)>) -> Result<Result<(), String>, ToolError> {
-        let moved = on_lane(ctx, move || {
-            let mut done: Vec<Moved> = Vec::new();
-            for (abs, shown) in targets {
-                let attempt = (|| -> Result<Moved, String> {
-                    let stat = fs::symlink_metadata(abs.as_path()).map_err(|e| io_code(&e))?;
-                    let kind = stat.file_type();
-                    if !(kind.is_file() || kind.is_dir() || kind.is_symlink()) {
-                        return Err(format!(
-                            "apply_patch: cannot patch special file (FIFO / character / block device / socket): {}",
-                            normalize_output_path(&shown)
-                        ));
-                    }
-                    let quarantine = quarantine_path_for(abs.as_path()).map_err(|e| io_code(&e))?;
-                    fs::rename(abs.as_path(), &quarantine).map_err(|e| io_code(&e))?;
-                    Ok(Moved { path: abs.clone(), shown: normalize_output_path(&shown), quarantine })
-                })();
-                match attempt {
-                    Ok(item) => done.push(item),
-                    Err(reason) => {
-                        let restore_errors = restore_moved(&done);
-                        let rollback = if restore_errors.is_empty() { String::new() } else { format!("; rollback incomplete: {}", restore_errors.join("; ")) };
-                        return Err(format!(
-                            "apply_patch: Delete File {} failed — it could not be moved aside for an atomic delete ({reason}); the file was left in place{rollback}",
-                            normalize_output_path(&shown)
-                        ));
-                    }
+        let first = self.moved.len();
+        for (abs, shown) in targets {
+            let shown = normalize_output_path(&shown);
+            let (path, special) = (abs.as_path().to_path_buf(), shown.clone());
+            let named = on_lane(ctx, move || -> Result<PathBuf, String> {
+                let kind = fs::symlink_metadata(&path).map_err(|e| io_code(&e))?.file_type();
+                if !(kind.is_file() || kind.is_dir() || kind.is_symlink()) {
+                    return Err(format!("apply_patch: cannot patch special file (FIFO / character / block device / socket): {special}"));
+                }
+                quarantine_path_for(&path).map_err(|e| io_code(&e))
+            })
+            .await?;
+            let attempt = match named.map(|q| AbsPath::new(q).expect("a sibling of an absolute path is absolute")) {
+                Ok(quarantine) => match ctx.files.rename(ctx.io.durability, abs.clone(), quarantine.clone(), false).await {
+                    Ok(()) => Ok(quarantine),
+                    Err(e) => Err(fs_code(&e)),
+                },
+                Err(reason) => Err(reason),
+            };
+            match attempt {
+                Ok(quarantine) => self.moved.push(Moved { path: abs, shown, quarantine }),
+                Err(reason) => {
+                    let done: Vec<Moved> = self.moved.drain(first..).collect();
+                    let restore_errors = restore_moved(ctx, &done).await;
+                    let rollback = if restore_errors.is_empty() { String::new() } else { format!("; rollback incomplete: {}", restore_errors.join("; ")) };
+                    return Ok(Err(format!(
+                        "apply_patch: Delete File {shown} failed — it could not be moved aside for an atomic delete ({reason}); the file was left in place{rollback}"
+                    )));
                 }
             }
-            Ok(done)
-        })
-        .await?;
-        Ok(moved.map(|items| self.moved.extend(items)))
+        }
+        Ok(Ok(()))
     }
 
     /// Undoes every move (batch failure); returns the rows of what could not be restored.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     pub(super) async fn rollback(&mut self, ctx: &ToolContext) -> Result<Vec<String>, ToolError> {
         let items = std::mem::take(&mut self.moved);
-        if items.is_empty() {
-            return Ok(Vec::new());
-        }
-        on_lane(ctx, move || restore_moved(&items)).await
+        Ok(restore_moved(ctx, &items).await)
     }
 
-    /// Commit: unlinks the quarantine copies. Returns the `WARN` rows of those that stayed.
+    /// Commit: unlinks the quarantine copies through the call's file service. Returns the `WARN` rows of those that stayed.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     pub(super) async fn commit(&mut self, ctx: &ToolContext) -> Result<Vec<String>, ToolError> {
-        let items = std::mem::take(&mut self.moved);
-        on_lane(ctx, move || {
-            items
-                .iter()
-                .filter_map(|item| {
-                    fs::remove_file(&item.quarantine).err().map(|e| {
-                        format!(
-                            "  WARN {} was deleted, but its quarantine copy could not be removed: {} ({})",
-                            item.shown,
-                            item.quarantine.display(),
-                            io_code(&e)
-                        )
-                    })
-                })
-                .collect()
-        })
-        .await
-    }
-}
-#[cfg(test)]
-mod fsync_tests {
-    use super::*;
-
-    /// Only the codes a filesystem that refuses fsync answers are tolerated.
-    #[test]
-    fn only_the_unsupported_fsync_codes_are_tolerated() {
-        for code in FSYNC_TOLERATED {
-            assert!(fsync_outcome(Err(std::io::Error::from_raw_os_error(code))).is_ok());
+        let mut leftovers = Vec::new();
+        for item in std::mem::take(&mut self.moved) {
+            if let Err(e) = ctx.files.remove(ctx.io.durability, item.quarantine.clone(), false).await {
+                leftovers.push(format!(
+                    "  WARN {} was deleted, but its quarantine copy could not be removed: {} ({})",
+                    item.shown,
+                    item.quarantine.as_path().display(),
+                    fs_code(&e)
+                ));
+            }
         }
-        #[cfg(windows)]
-        let other = 1117;
-        #[cfg(unix)]
-        let other = libc::EIO;
-        assert!(fsync_outcome(Err(std::io::Error::from_raw_os_error(other))).is_err());
-        assert!(fsync_outcome(Ok(())).is_ok());
-    }
-
-    /// A rollback puts a read-only file back, and leaves no staging file behind.
-    #[cfg(unix)]
-    #[test]
-    fn a_read_only_file_is_restored() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("mixdog-restore-readonly-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("ro.txt");
-        fs::write(&path, "patched").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
-        let private = fs::Permissions::from_mode(0o600);
-        // The staging file is private from its first byte.
-        let (staged, file) = create_restore_temp(&path, Some(&private)).unwrap();
-        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o7777, 0o600);
-        drop(file);
-        fs::remove_file(staged).unwrap();
-        write_restored(&path, b"original", Some(&private)).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"original");
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o7777, 0o600);
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// Where the rename is refused (a read-only target on Windows) the staging file is removed, and the snapshot's read-only
-    /// state is not put on it before the rename.
-    #[cfg(windows)]
-    #[test]
-    fn a_refused_restore_leaves_no_staging_file() {
-        let dir = std::env::temp_dir().join(format!("mixdog-restore-refused-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("ro.txt");
-        fs::write(&path, "patched").unwrap();
-        let mut read_only = fs::metadata(&path).unwrap().permissions();
-        read_only.set_readonly(true);
-        fs::set_permissions(&path, read_only.clone()).unwrap();
-        assert!(write_restored(&path, b"original", Some(&read_only)).is_err());
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        assert_eq!(fs::read(&path).unwrap(), b"patched");
-        #[allow(clippy::permissions_set_readonly_false, reason = "Windows: clears only the read-only attribute")]
-        read_only.set_readonly(false);
-        fs::set_permissions(&path, read_only).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
+        Ok(leftovers)
     }
 }

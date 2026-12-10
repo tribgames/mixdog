@@ -422,6 +422,7 @@ pub enum FailureKind {
     TimedOut,
     Saturated,
     CancelStalled { search: String, grace_ms: u64 },
+    NoExclusiveMove { other_volume: bool },
 }
 
 /// [`FsStep`].
@@ -452,6 +453,7 @@ impl Failure {
             FsErrorKind::TimedOut => FailureKind::TimedOut,
             FsErrorKind::Saturated => FailureKind::Saturated,
             FsErrorKind::CancelStalled { search, grace_ms } => FailureKind::CancelStalled { search: search.clone(), grace_ms: *grace_ms },
+            FsErrorKind::NoExclusiveMove { other_volume } => FailureKind::NoExclusiveMove { other_volume: *other_volume },
         };
         let step = error.step.as_deref().map(|step| match step {
             FsStep::Open { path } => Step::Open { path: WirePath::of(path) },
@@ -479,6 +481,7 @@ impl Failure {
             FailureKind::TimedOut => FsErrorKind::TimedOut,
             FailureKind::Saturated => FsErrorKind::Saturated,
             FailureKind::CancelStalled { search, grace_ms } => FsErrorKind::CancelStalled { search, grace_ms },
+            FailureKind::NoExclusiveMove { other_volume } => FsErrorKind::NoExclusiveMove { other_volume },
         };
         let step = match self.step {
             None => None,
@@ -586,6 +589,7 @@ mod tests {
             FsErrorKind::TimedOut,
             FsErrorKind::Saturated,
             FsErrorKind::CancelStalled { search: "content".into(), grace_ms: 1000 },
+            FsErrorKind::NoExclusiveMove { other_volume: true },
         ];
         let read = |item: Item| crossed(&FromWorker::Item { id: 1, item });
         let FromWorker::Item { item, .. } = read(Item::found(Ok(found.clone()))) else { panic!() };

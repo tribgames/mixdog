@@ -453,7 +453,7 @@ pub(super) fn format_body(text: &str, start_line: u32, end_line: u32) -> String 
     let all: Vec<&str> = text.split('\n').collect();
     let start = start_line.max(1) as usize;
     let end = (end_line as usize).max(start).min(all.len());
-    (start..=end).filter_map(|n| all.get(n - 1).map(|l| format!("{n}: {l}"))).collect::<Vec<_>>().join("\n")
+    (start..=end).filter_map(|n| all.get(n - 1).map(|l| format!("{n}\t{l}"))).collect::<Vec<_>>().join("\n")
 }
 
 /// End line of a brace-delimited declaration found by indentation, when the record has none.

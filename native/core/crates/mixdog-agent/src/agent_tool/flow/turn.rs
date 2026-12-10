@@ -138,7 +138,7 @@ impl TurnRunner {
     async fn settle_watchdog_stop(&self, plan: &TurnPlan, job: Option<&Arc<JobHandle>>, start: usize, failure: &TurnError) -> Option<WorkerResult> {
         let rows = self.sessions.assistant_texts(&plan.session_id, start).await;
         let partial = turn_partial_handoff(failure.partial_handoff.as_deref(), &rows).filter(|p| !p.is_empty())?;
-        let mut value = plan.identity.clone();
+        let mut value = job.map_or_else(|| plan.identity.clone(), |job| job.reported_identity(&plan.identity));
         let jobs = self.sessions.take_stopped_shell_jobs(&plan.session_id);
         value.insert("content".into(), Value::String(stopped_handoff(&failure.message, &partial, &jobs.stopped, &jobs.stopping)));
         value.insert("stallAbort".into(), Value::Bool(true));
@@ -252,7 +252,8 @@ impl TurnRunner {
             Ok(result) => {
                 // The early preview does not promise body suppression, so the board's
                 // notification fires exactly once with output via the reconcile/finally path.
-                let value = completion_value(&plan.identity, &result, plan.canonical, &plan.agent);
+                let identity = job.map_or_else(|| plan.identity.clone(), |job| job.reported_identity(&plan.identity));
+                let value = completion_value(&identity, &result, plan.canonical, &plan.agent);
                 if job.is_some_and(|j| j.is_cancelled()) {
                     self.settle_cancelled(plan, job.map(|j| &**j), start, None, Some(&result.content)).await;
                     *status = FinalStatus::Cancelled;

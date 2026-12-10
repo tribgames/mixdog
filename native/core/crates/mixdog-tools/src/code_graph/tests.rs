@@ -2718,6 +2718,16 @@ fn absolute_files_outside_session_project_reroot_to_their_project() {
 }
 
 #[test]
+fn find_symbol_bodies_carry_their_file_line_numbers() {
+    let (_tmp, root) = project_with_sentinel();
+    let source = "// m\n\nexport function first() {\n  return 1;\n}\n\n// gap\n\nexport function second() {\n  return 2;\n}\n";
+    fs::write(root.join("src/m.mjs"), source).unwrap();
+    let found = run_with(serde_json::json!({ "mode": "find_symbol", "symbols": ["first", "second"], "files": "src/m.mjs" }), &root);
+    assert!(found.text.contains("3\texport function first() {\n4\t  return 1;\n5\t}"), "{}", found.text);
+    assert!(found.text.contains("9\texport function second() {\n10\t  return 2;\n11\t}"), "{}", found.text);
+}
+
+#[test]
 fn callees_prefer_imported_declaration_over_shallower_global_match() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();

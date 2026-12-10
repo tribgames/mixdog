@@ -273,6 +273,11 @@ pub enum FsErrorKind {
         search: String,
         grace_ms: u64,
     },
+    /// A rename that must not replace its destination cannot be made in one step that refuses to: the paths are on
+    /// different volumes (`other_volume`), or the filesystem or system has no such rename. Nothing moved.
+    NoExclusiveMove {
+        other_volume: bool,
+    },
 }
 
 /// The step of an atomic write that failed (Node's `atomicWrite` names it in its error text).
@@ -331,6 +336,8 @@ impl std::fmt::Display for FsErrorKind {
             Self::TimedOut => f.write_str("search timed out"),
             Self::Saturated => f.write_str("search queue is busy; try again shortly"),
             Self::CancelStalled { search, .. } => write!(f, "{search} search did not stop in time"),
+            Self::NoExclusiveMove { other_volume: true } => f.write_str("cannot move across volumes without risking a replace"),
+            Self::NoExclusiveMove { other_volume: false } => f.write_str("this filesystem cannot move without risking a replace"),
         }
     }
 }
@@ -424,10 +431,25 @@ pub trait FileService: Send + Sync {
         let _ = cancel;
         self.write_batch(lane, requests).await
     }
+    /// [`write`](Self::write) whose file carries `mode` (as [`crate::turn_review::file_mode_from_permissions`] gives it)
+    /// from its creation, never the default permissions first: how a restore puts a file back. A service without
+    /// permission bits writes as `write` does.
+    async fn write_with_mode(&self, lane: DurabilityIo, request: WriteRequest, mode: Option<u32>) -> Result<FileStat, FsError> {
+        let _ = mode;
+        self.write(lane, request).await
+    }
     async fn create_dir(&self, lane: DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), FsError>;
+    /// Without `overwrite` the move never replaces `to`: the check and the move are one step, and where they cannot be
+    /// (another volume, a filesystem without such a rename) the move fails and nothing moves.
     async fn rename(&self, lane: DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), FsError>;
     async fn copy(&self, lane: DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), FsError>;
     async fn remove(&self, lane: DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), FsError>;
+    /// Removes `path` only if it is an empty folder, in one step: a file or a folder with anything in it fails and
+    /// stays. A service without such a removal removes nothing.
+    async fn remove_empty_dir(&self, lane: DurabilityIo, path: AbsPath) -> Result<(), FsError> {
+        let _ = lane;
+        Err(FsError::new(FsErrorKind::Io { os_code: None }, Some(path)))
+    }
 
     fn walk(&self, lane: MaintenanceIo, request: WalkRequest) -> Box<dyn EventSource<Result<DirEntry, FsError>>>;
 

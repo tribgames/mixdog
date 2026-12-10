@@ -1609,6 +1609,41 @@ fn drain(stage: DrainStage) -> DrainRequest {
     DrainRequest { stage, max_priority: Priority::Next }
 }
 
+/// A turn is announced with the route it is admitted with: of two picks held before it starts, the later one, with its
+/// applied effort and Fast, whatever the session ran before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_is_announced_with_the_pick_it_is_admitted_with() {
+    use crate::session::thread_state::SessionThreads;
+    use mixdog_agent::agent_tool::flow::seams::TurnListener;
+    use mixdog_agent::agent_tool::flow::seams::TurnOutcome;
+    use mixdog_agent::agent_tool::flow::seams::TurnSource;
+    use mixdog_agent::agent_tool::flow::seams::TurnStart;
+    use mixdog_core_ports::ports::threads::ThreadState;
+
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<serde_json::Map<String, Value>>>);
+    impl TurnListener for Heard {
+        fn turn_started(&self, start: TurnStart) {
+            self.0.lock().unwrap().push(start.route);
+        }
+        fn turn_settled(&self, _: TurnOutcome) {}
+    }
+    let rig = Rig::new();
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let handle = start_thread(&directory).await;
+    let threads = SessionThreads::new(directory.clone());
+    for model in ["held-b", "held-c"] {
+        let pick = json!({ "provider": "p", "model": model, "effort": "high", "effectiveEffort": "medium", "fast": true });
+        threads.patch_header(&handle.id, serde_json::Map::from_iter([("pendingRoute".to_owned(), pick)]), Vec::new()).await.expect("held");
+    }
+    let heard = Arc::new(Heard::default());
+    let _watching = TurnSource::observe_session_turns(&*directory, handle.id.as_str(), heard.clone()).expect("a hosted session");
+    turn(&handle, "go", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (!heard.0.lock().unwrap().is_empty()).then_some(())).await;
+    let route = heard.0.lock().unwrap()[0].clone();
+    assert_eq!(Value::Object(route), json!({ "provider": "p", "model": "held-c", "effort": "medium", "fast": true }));
+}
+
 /// The ports' header seam: `thread/header/patch` is one durable `meta` record and
 /// `thread/header/read` answers the acked header; a connection may do neither.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

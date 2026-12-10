@@ -81,7 +81,7 @@
       },
       "model": {
         "type": "string",
-        "description": "spawn only, when user names a model: overrides route (id/name; unknown fails with candidates); keeps role/permissions."
+        "description": "spawn/send, only when user names a model: the agent's model from its next turn until another is named (id/name; unknown fails with candidates); keeps role/permissions."
       },
       "provider": {
         "type": "string",

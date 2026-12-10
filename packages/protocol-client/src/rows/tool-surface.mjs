@@ -100,6 +100,8 @@ function displayToolName(name, args = {}) {
       if (operations.has('delete')) return 'Delete';
       return 'Update';
     }
+    case 'edit':
+      return String(parseToolArgs(args)?.op ?? '').toLowerCase() === 'delete' ? 'Delete' : titleizeToolName(name);
     case 'shell':
     case 'bash':
     case 'bash_session':

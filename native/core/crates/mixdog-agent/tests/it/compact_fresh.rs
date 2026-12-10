@@ -1362,6 +1362,33 @@ async fn fresh_compaction_file_restore_unifies_abs_rel_paths_keeps_globs_coords_
     assert!(range_text.contains("### src/ranged.rs [lines 30-35 of 50]"), "tail L1-5 must not suppress omitted L30-35: {range_text}");
     assert!(range_text.contains("ranged_file_line_30") && !range_text.contains("ranged_file_line_01"), "{range_text}");
 
+    // 7b. A truncated read in the tail covers the rows it delivered, as numbered rows or, in a result stored before them,
+    // under a `[lines a-b]` header: an older read of lines 3-4 is not restored again.
+    let rows_1_to_5: Vec<String> = (1..=5).map(|i| format!("ranged_file_line_{i:02}")).collect();
+    let numbered: Vec<String> = rows_1_to_5.iter().enumerate().map(|(i, row)| format!("{}\t{row}", i + 1)).collect();
+    for delivered in [
+        format!("{}\n[lines 1-5 of 50; offset:6 for more]", numbered.join("\n")),
+        format!("[lines 1-5]\n{}\n[lines 1-5 of 50; offset:6 for more]", rows_1_to_5.join("\n")),
+    ] {
+        let covered_msgs: Vec<_> = [
+            json!({ "role": "user", "content": "Check a delivered window" }),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "toolCalls": [{ "id": "r_rng_mid", "name": "read", "arguments": { "file_path": "src/ranged.rs", "offset": 3, "limit": 2 } }]
+            }),
+            json!({ "role": "tool", "toolCallId": "r_rng_mid", "content": format!("ranged_file_line_03\n{filler}") }),
+            json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "r_rng_head", "name": "read", "arguments": { "file_path": "src/ranged.rs" } }] }),
+            json!({ "role": "tool", "toolCallId": "r_rng_head", "content": delivered }),
+        ]
+        .iter()
+        .map(node_message)
+        .collect();
+        let covered_out = fresh_context_compact_messages_with_file_restore(&ctx, &covered_msgs, 80_000, &opts, Some(&restorer)).await.expect("covered compact");
+        let covered_text = covered_out.messages.iter().find(|m| m.source == Some(Source::CompactFileRestore)).map(|m| m.text()).unwrap_or_default();
+        assert!(!covered_text.contains("### src/ranged.rs"), "a delivered L1-5 covers L3-4: {covered_text}");
+    }
+
     // 8. Stored-row round-trip: `message_of(stored_row) -> compact (supersedes earlier read) -> row_of -> message_of -> render_body(false)`
     // must preserve `meta.compactStub` so archive pointers never leak into archive-inaccessible ACP handoffs!
     let big_read_body = "stored_row_read_content_0123456789abcdef\n".repeat(25);

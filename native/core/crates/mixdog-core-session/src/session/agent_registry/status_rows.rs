@@ -13,6 +13,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_agent::agent_tool::board::JobBoard;
 use mixdog_agent::agent_tool::board::JobSnapshot;
+use mixdog_agent::agent_tool::flow::seams::shown_route;
 use mixdog_agent::agent_tool::progress::Progress;
 use mixdog_agent::agent_tool::progress::ProgressInput;
 use mixdog_agent::agent_tool::progress::WatchdogPolicy;
@@ -151,6 +152,8 @@ fn put_progress(row: &mut Map<String, Value>, progress: &Progress) {
 pub struct WorkerStatus<'a> {
     pub tag: &'a str,
     pub session: &'a Row,
+    /// The running turn's admitted pick, as [`shown_route`] reads it.
+    pub turn: Option<Option<&'a Value>>,
     pub live: &'a WorkerLive,
     /// `runtime.awaitingUser`, as the runtime holds it.
     pub awaiting_user: Option<Value>,
@@ -173,15 +176,16 @@ pub fn worker_status_row(input: &WorkerStatus<'_>) -> Map<String, Value> {
     row.insert("tag".into(), json!(input.tag));
     row.insert("sessionId".into(), or_null(session, "id"));
     row.insert("agent".into(), or_null(session, "agent"));
+    let route = shown_route(session, input.turn);
     // `provider: session.provider`: a session without one leaves the key out of the published JSON.
     for key in ["provider", "model"] {
-        if let Some(value) = session.get(key) {
+        if let Some(value) = route.get(key) {
             row.insert(key.into(), value.clone());
         }
     }
     row.insert("preset".into(), or_null(session, "presetName"));
-    row.insert("effort".into(), or_null(session, "effort"));
-    row.insert("fast".into(), json!(session.get("fast") == Some(&Value::Bool(true))));
+    row.insert("effort".into(), or_null(&route, "effort"));
+    row.insert("fast".into(), json!(route.get("fast") == Some(&Value::Bool(true))));
     mixdog_ai::effort::EffortAuto::carry_field_map(session, &mut row);
     if let Some(parameters) = session.get("modelParameters").and_then(Value::as_object).filter(|p| !p.is_empty()) {
         row.insert("modelParameters".into(), Value::Object(parameters.clone()));
@@ -396,9 +400,11 @@ impl AgentToolStatus {
             if !is_active_worker(&status, &stage) {
                 continue;
             }
+            let turn = self.directory.handle(&ThreadId::from(id.as_str())).and_then(|handle| handle.cell.running_pick());
             workers.push(Value::Object(worker_status_row(&WorkerStatus {
                 tag: &tag,
                 session: &session,
+                turn: turn.as_ref().map(Option::as_ref),
                 live: &live,
                 awaiting_user: self.awaiting_user(&id),
                 messages: self.message_count(&id, &session).await,

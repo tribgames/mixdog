@@ -256,6 +256,37 @@ pub struct TurnStart {
     pub turn_id: String,
     pub started_at_ms: i64,
     pub submission_ids: Vec<String>,
+    /// The route the session admitted the turn with (`provider`, `model`, `effort`, `fast`): the turn runs on it and
+    /// its job reports it.
+    pub route: serde_json::Map<String, serde_json::Value>,
+}
+
+const SHOWN_ROUTE_KEYS: [&str; 4] = ["provider", "model", "effort", "fast"];
+
+/// The route a turn admitted with `pick` (a held `pendingRoute`) runs on, or `None` when it names no provider and model.
+pub fn pick_route(pick: &Value) -> Option<serde_json::Map<String, Value>> {
+    let named = |key: &str| pick.get(key).and_then(Value::as_str).is_some_and(|v| !v.is_empty());
+    if !named("provider") || !named("model") {
+        return None;
+    }
+    Some(serde_json::Map::from_iter([
+        ("provider".to_owned(), pick["provider"].clone()),
+        ("model".to_owned(), pick["model"].clone()),
+        ("effort".to_owned(), pick.get("effectiveEffort").cloned().unwrap_or(Value::Null)),
+        ("fast".to_owned(), Value::Bool(pick.get("fast") == Some(&Value::Bool(true)))),
+    ]))
+}
+
+/// The route an agent's session shows (`provider`, `model`, `effort`, `fast`): what its running turn runs on, else what
+/// its next turn will. `turn` is `Some(pick)` while a turn runs: the pick it was admitted with until the session took it
+/// (`ControlCell::running_pick`), then `None`: the session's own route, which a quota hop moves. An idle session's next
+/// turn admits its held pick, else runs on its own route; a closed one runs no next turn and shows its own.
+pub fn shown_route(session: &serde_json::Map<String, Value>, turn: Option<Option<&Value>>) -> serde_json::Map<String, Value> {
+    let pick = match turn {
+        Some(admitted) => admitted,
+        None => session.get("pendingRoute").filter(|_| session.get("closed") != Some(&Value::Bool(true))),
+    };
+    pick.and_then(pick_route).unwrap_or_else(|| SHOWN_ROUTE_KEYS.into_iter().filter_map(|key| Some((key.to_owned(), session.get(key)?.clone()))).collect())
 }
 
 /// A turn's outcome (`onTurnSettled`).

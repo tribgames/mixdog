@@ -14,6 +14,7 @@ use mixdog_tools::orch::agent::AgentRequest;
 use mixdog_tools::orch::agent::ClosedView;
 use mixdog_tools::orch::agent::HideFailed;
 use mixdog_tools::orch::agent::TaskResult;
+use mixdog_tools::orch::agent::TaskView;
 use mixdog_tools::orch::agent::validate_isolation_args;
 use mixdog_tools::orch::util::PortError;
 use serde_json::Value;
@@ -116,6 +117,17 @@ enum SpawnPlan {
     Fresh { args: Value, respawned: bool },
 }
 
+/// `note` after the view's own note.
+fn add_note(view: &mut TaskView, note: String) {
+    if note.is_empty() {
+        return;
+    }
+    view.note = Some(match view.note.take().filter(|n| !n.is_empty()) {
+        Some(existing) => format!("{existing}; {note}"),
+        None => note,
+    });
+}
+
 /// `isDeadTarget`: `/not found|is closed/i`.
 fn is_dead_target(message: &str) -> bool {
     let lowered = message.to_lowercase();
@@ -142,8 +154,8 @@ pub(crate) fn wants_session_scan(args: &Value) -> bool {
     ["recover", "scanSessions", "scan_sessions"].iter().any(|k| args.get(k) == Some(&Value::Bool(true)))
 }
 
-/// What an explicit spawn asks a reused session to change: only what it names, or `None`.
-fn requested_route(args: &Value) -> Option<Value> {
+/// What a spawn or send asks an existing session to change: only what it names, or `None`.
+pub(crate) fn requested_route(args: &Value) -> Option<Value> {
     let mut route = serde_json::Map::new();
     let model = clean(args.get("model"));
     let effort = clean(args.get("effort"));
@@ -1093,16 +1105,22 @@ impl AgentRuntime {
         self.deps.send_flow.dispatch_to_existing_session(prepared, caller, options).await
     }
 
-    async fn send(&self, args: &Value, caller: &Caller, scope: &Scope) -> Result<AgentReply, String> {
+    async fn send(&self, request_args: &Value, caller: &Caller, scope: &Scope) -> Result<AgentReply, String> {
+        // A named model is resolved before anything is sent, as a spawn's is, so a miss answers this call.
+        let (args, route_note) = resolve_requested_model(request_args, self.deps.catalog.as_deref()).await?;
         let attempt = async {
-            let (prepared, _copy_guard) = self.prepare_send_for(args, scope).await?;
+            let (prepared, _copy_guard) = self.prepare_send_for(&args, scope).await?;
             self.dispatch_prepared(&prepared, caller, DispatchOptions::default()).await
         }
         .await;
-        match attempt {
-            Ok(reply) => Ok(reply),
-            Err(error) => self.respawn_dead_tag_send(error, args, caller, scope).await,
+        let mut reply = match attempt {
+            Ok(reply) => reply,
+            Err(error) => self.respawn_dead_tag_send(error, &args, caller, scope).await?,
+        };
+        if let AgentReply::Task { view, .. } = &mut reply {
+            add_note(view, route_note);
         }
+        Ok(reply)
     }
 
     async fn inherited_tag_identity(&self, tag: &str, caller: &Caller, args: &Value, caller_cwd: &str) -> Option<Inherited> {
@@ -1186,7 +1204,15 @@ impl AgentRuntime {
                 .resume_tag(
                     tag,
                     &inherited.resume_session_id,
-                    ResumeRequest { operation: "send", args, caller_cwd, caller, notify: caller, tombstone: inherited.tombstone.as_ref(), route: None },
+                    ResumeRequest {
+                        operation: "send",
+                        args,
+                        caller_cwd,
+                        caller,
+                        notify: caller,
+                        tombstone: inherited.tombstone.as_ref(),
+                        route: requested_route(args),
+                    },
                 )
                 .await?;
             if let Some(reply) = resumed {
@@ -1298,7 +1324,7 @@ impl AgentRuntime {
             let _copy_guard = self.admit_session_copy_use(&live.id, &live.cwd, &CancellationToken::new()).await?;
             let mut named = args.clone();
             named["tag"] = Value::String(tag.to_owned());
-            let mut prepared = self.deps.send_flow.prepare_send(&named, scope).await?;
+            let prepared = self.deps.send_flow.prepare_send(&named, scope).await?;
             let _prepared_copy_guard = if prepared.session_id != live.id || prepared.session.cwd != live.cwd {
                 self.admit_session_copy_use(&prepared.session_id, &prepared.session.cwd, &CancellationToken::new()).await?
             } else {
@@ -1306,7 +1332,6 @@ impl AgentRuntime {
             };
             self.deps.sessions.reveal_session(&prepared.session_id).await;
             self.deps.send_flow.adopt_caller(&prepared, caller).await?;
-            prepared.route = requested_route(args);
             let reply =
                 self.deps.send_flow.dispatch_to_existing_session(&prepared, caller, DispatchOptions { reused: true, ..DispatchOptions::default() }).await?;
             return Ok(SpawnPlan::Reused(Box::new(reply)));
@@ -1379,7 +1404,13 @@ impl AgentRuntime {
             // One decision at a time per owner's tag: a spawn queued behind a send or spawn that
             // resumed this tag reuses it instead of resuming it again.
             match self.resume.serialized(&tag, caller, self.resolve_explicit_tag_spawn(&tag, &args, caller, scope)).await? {
-                SpawnPlan::Reused(reply) => return Ok(*reply),
+                // A running worker's queued reply says the pick waits for its next turn; an idle one runs on it now.
+                SpawnPlan::Reused(mut reply) => {
+                    if let AgentReply::Task { view, .. } = reply.as_mut() {
+                        add_note(view, route_note);
+                    }
+                    return Ok(*reply);
+                }
                 SpawnPlan::Fresh { args, respawned } => (args, respawned),
             }
         };
@@ -1461,12 +1492,7 @@ impl AgentRuntime {
                 return Err(err);
             }
         };
-        if !route_note.is_empty() {
-            job.view.note = Some(match job.view.note.take().filter(|n| !n.is_empty()) {
-                Some(existing) => format!("{existing}; {route_note}"),
-                None => route_note,
-            });
-        }
+        add_note(&mut job.view, route_note);
         Ok(Self::spawn_result(job))
     }
 

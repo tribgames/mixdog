@@ -3,6 +3,7 @@
 //! `terminal-reaper/row-helpers.mjs`). Rows, sessions and tombstones stay JSON objects, the
 //! shape Node reads them in.
 
+use mixdog_agent::agent_tool::flow::seams::shown_route;
 use mixdog_agent::agent_tool::scope::Owner;
 use mixdog_agent::agent_tool::scope::Scope;
 use mixdog_agent::agent_tool::scope::SessionFacts;
@@ -322,8 +323,17 @@ pub fn apply_upsert(prev: Option<&Row>, normalized: Row, now_iso: &str) -> Row {
 }
 
 /// `workerRowFromSession`: the row a session contributes, `None` without a tag and id.
-/// `extra` overrides the session's own fields; `runtime_stage` is the live runtime's.
-pub fn row_from_session(session: &Row, fallback_tag: &str, extra: &Row, runtime_stage: Option<&str>, now_iso: &str) -> Option<Row> {
+/// `extra` overrides the session's own fields; `runtime_stage` is the live runtime's. The route is the one the session
+/// shows ([`shown_route`]), `turn` its running turn's admitted pick.
+pub fn row_from_session(
+    session: &Row,
+    fallback_tag: &str,
+    extra: &Row,
+    runtime_stage: Option<&str>,
+    turn: Option<Option<&Value>>,
+    now_iso: &str,
+) -> Option<Row> {
+    let route = shown_route(session, turn);
     let pick = |own: &str| clean(session.get(own));
     let over = |key: &str| clean(extra.get(key));
     let first = |values: [String; 2]| text_or_null(values.into_iter().find(|v| !v.is_empty()).unwrap_or_default());
@@ -357,13 +367,13 @@ pub fn row_from_session(session: &Row, fallback_tag: &str, extra: &Row, runtime_
         first([clean(either(extra, "ownerSessionId", "parentSessionId")), clean(either(session, "ownerSessionId", "parentSessionId"))]),
     );
     row.insert("agent".into(), first([over("agent"), pick("agent")]));
-    row.insert("provider".into(), first([over("provider"), pick("provider")]));
-    row.insert("model".into(), first([over("model"), pick("model")]));
+    row.insert("provider".into(), first([over("provider"), clean(route.get("provider"))]));
+    row.insert("model".into(), first([over("model"), clean(route.get("model"))]));
     row.insert("preset".into(), first([over("preset"), pick("presetName")]));
-    row.insert("effort".into(), first([over("effort"), pick("effort")]));
+    row.insert("effort".into(), first([over("effort"), clean(route.get("effort"))]));
     row.insert(
         "fast".into(),
-        match (extra.get("fast"), session.get("fast")) {
+        match (extra.get("fast"), route.get("fast")) {
             (Some(Value::Bool(b)), _) => Value::Bool(*b),
             (_, Some(Value::Bool(true))) => Value::Bool(true),
             _ => Value::Null,

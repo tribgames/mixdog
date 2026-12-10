@@ -21,6 +21,7 @@ use mixdog_core_config::config::Config;
 use mixdog_core_session::session::agent_registry::{LiveSessions, LiveStamp, ReapWindow, Row};
 use mixdog_rt::InteractiveIo;
 use mixdog_tools::fs::read_failure_message;
+use serde_json::Value;
 
 use super::compose_parts::LateDirectory;
 
@@ -67,6 +68,10 @@ impl LiveSessions for LateLiveSessions {
 
     fn runtime_stage(&self, session: &str) -> Option<String> {
         LiveSessions::runtime_stage(&*self.0.directory()?, session)
+    }
+
+    fn running_pick(&self, session: &str) -> Option<Option<Value>> {
+        LiveSessions::running_pick(&*self.0.directory()?, session)
     }
 
     fn while_idle(&self, session: &str, at: &mut dyn FnMut() -> bool) -> bool {

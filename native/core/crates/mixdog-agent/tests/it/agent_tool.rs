@@ -230,6 +230,10 @@ impl SendFlow for Fakes {
             { "args": prepared.args, "sessionId": prepared.session_id, "prompt": prepared.prompt, "route": prepared.route },
             { "reused": options.reused, "resumed": options.resumed },
         ]));
+        if self.0.json.get("dispatchTask") == Some(&Value::Bool(true)) {
+            let view = mixdog_tools::orch::agent::TaskView { task_id: format!("task_{}", prepared.session_id), ..Default::default() };
+            return Ok(AgentReply::Task { view, diagnostics: false });
+        }
         Ok(AgentReply::Text(format!("dispatched {}", prepared.session_id)))
     }
 }
@@ -515,6 +519,16 @@ async fn spawn_on(world: &Arc<World>, args: Value) -> (String, Vec<Value>) {
 
 fn names(trace: &[Value], op: &str) -> bool {
     trace.iter().any(|entry| entry[0] == op)
+}
+
+/// An idle worker reused by a spawn that names a model runs on it from this turn: the reply says so, as a fresh spawn's does.
+#[tokio::test]
+async fn a_spawn_naming_a_model_on_an_idle_live_tag_says_what_it_runs_on() {
+    let live = json!({ "dispatchTask": true, "live": { "s1": { "id": "s1", "agent": "worker", "cwd": "/work", "parentSessionId": "lead1" } } });
+    let world = world_with(live, &[("w1", "s1")]);
+    let (answer, trace) = spawn_on(&world, json!({ "prompt": "again", "tag": "w1", "provider": "xai", "model": "grok" })).await;
+    assert!(names(&trace, "dispatch") && !names(&trace, "startSpawn"), "the live worker is reused");
+    assert!(answer.contains("note: runs on xai/grok"), "{answer}");
 }
 
 /// A spawn reuses an existing session only if the request fits it (same agent, same cwd where given): the live path

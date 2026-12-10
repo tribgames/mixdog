@@ -43,7 +43,7 @@ const DEFAULT_MAX_RENDER_LINES: usize = 600;
 /// The width a markdown body is laid out at.
 const MARKDOWN_WIDTH: usize = 80;
 
-/// `<n>→<content>` (read).
+/// `<n>→<content>` (read, grep and code_graph source rows).
 static READ_LINE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^(\s*)(\d+)(\u2192)(.*)$", ""));
 /// `<n>:<content>` or `<path>:<n>:<content>` (grep). A Windows absolute path has `X:\` so its drive colon does not end the
 /// path prefix.

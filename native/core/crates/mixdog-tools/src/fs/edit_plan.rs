@@ -229,6 +229,95 @@ pub(super) fn dialect(
     Ok((old, new, typographic))
 }
 
+/// `n` and the text of a line shown as `<n>\t<text>`.
+fn line_number_split(line: &str) -> Option<(u64, &str)> {
+    let (digits, text) = line.split_once('\t')?;
+    if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((digits.parse().ok()?, text))
+}
+
+/// Whether a line of an edit or hunk is on the old side only, on both (hunk context), or on the new side only.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Side {
+    Old,
+    Both,
+    New,
+}
+
+pub(super) const RESEND_WITHOUT_LINE_NUMBERS: &str =
+    "a new line starts with a `<n>\\t` line-number prefix but copies no old line; resend the old and new text without line-number prefixes";
+
+/// `lines` read without the `<n>\t` prefixes of a model that copied read/grep gutters, or `None` to read them as written.
+/// They are read as written unless every old line carries a prefix with consecutive numbers and `exact` (given the old
+/// lines as written) finds no occurrence of them in the file: text the file holds exactly is its own content. Once the old
+/// lines are read without prefixes, a new line copying one of them loses its prefix too; any other new line carrying a
+/// prefix is an error, as nothing tells a number shown by the tool from the line's own text.
+pub(super) fn unnumbered<'a>(lines: &[(Side, &'a str)], exact: impl FnOnce(&[&str]) -> bool) -> Option<Result<Vec<&'a str>, &'static str>> {
+    let old: Vec<&str> = lines.iter().filter(|(side, _)| *side != Side::New).map(|(_, line)| *line).collect();
+    let mut next = None;
+    for line in &old {
+        let (n, _) = line_number_split(line)?;
+        if next.is_some_and(|expected| expected != n) {
+            return None;
+        }
+        next = Some(n.checked_add(1)?);
+    }
+    if old.is_empty() || exact(&old) {
+        return None;
+    }
+    Some(
+        lines
+            .iter()
+            .map(|&(side, line)| match line_number_split(line) {
+                Some((_, text)) if side != Side::New || old.contains(&line) => Ok(text),
+                Some(_) => Err(RESEND_WITHOUT_LINE_NUMBERS),
+                None => Ok(line),
+            })
+            .collect(),
+    )
+}
+
+/// The edited text, replacement count, and whether typographic normalization matched. `old` is
+/// read without line-number prefixes only as [`unnumbered`] decides, before any tolerant matching.
+#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+#[allow(clippy::too_many_arguments, reason = "the edit call's inputs, passed through to dialect and apply")]
+pub(super) fn replace(
+    content: &str,
+    preserve_trailing_blanks: bool,
+    old: &str,
+    new: &str,
+    replace_all: bool,
+    utf8: bool,
+    occupation: Option<EditOccurrence>,
+    shown: Option<&str>,
+) -> Result<(String, usize, bool), ToolError> {
+    let attempt = |old: &str, new: &str| -> Result<(String, usize, bool), ToolError> {
+        // A same-anchor batch member skips dialect normalization: its occurrence count is bound to the original
+        // old_string (`adaptStrReplace`).
+        let (old, new, dialect_typographic) = match occupation {
+            Some(_) => (old.to_owned(), new.to_owned(), false),
+            None => dialect(content, preserve_trailing_blanks, old.to_owned(), new.to_owned(), replace_all)?,
+        };
+        if old == new {
+            return Err(same_strings_error(shown, content, &old));
+        }
+        let (next, applied, applied_typographic) = apply(content, &old, &new, replace_all, utf8, occupation, shown)?;
+        Ok((next, applied, dialect_typographic || applied_typographic))
+    };
+    let (old_body, new_body) = (old.strip_suffix('\n').unwrap_or(old), new.strip_suffix('\n').unwrap_or(new));
+    let lines: Vec<(Side, &str)> = old_body.split('\n').map(|l| (Side::Old, l)).chain(new_body.split('\n').map(|l| (Side::New, l))).collect();
+    match unnumbered(&lines, |_| !plan_eol(content, old, new).positions.is_empty()) {
+        None => attempt(old, new),
+        Some(Err(why)) => Err(super::common::invalid("new_string", "line_numbers", format!("Error: {why}"))),
+        Some(Ok(texts)) => {
+            let (old_texts, new_texts) = texts.split_at(old_body.split('\n').count());
+            attempt(&(old_texts.join("\n") + &old[old_body.len()..]), &(new_texts.join("\n") + &new[new_body.len()..]))
+        }
+    }
+}
+
 /// Extends a deleted span over its immediately following line break when the match covers whole
 /// line(s) (starts at line start, does not itself start or end with a break, and sits right before
 /// a break).
@@ -700,6 +789,11 @@ fn preserve_eol(new: &str, slice: &[u8], file: &[u8]) -> Vec<u8> {
     preserve_eol_part(new, slice, file, true)
 }
 
+/// `new` as the whole replacement of `content`, in the line endings `content` used.
+pub(super) fn whole_file_eol(content: &str, new: &str) -> String {
+    String::from_utf8(preserve_eol(new, content.as_bytes(), content.as_bytes())).expect("line-ending conversion keeps UTF-8")
+}
+
 fn preserve_eol_part(new: &str, slice: &[u8], file: &[u8], keep_trailing_cr: bool) -> Vec<u8> {
     let slice_str = String::from_utf8_lossy(slice);
     let has_crlf = slice_str.contains("\r\n");
@@ -808,12 +902,7 @@ mod tests {
     use super::*;
 
     fn run_full(content: &str, preserve_blanks: bool, old: &str, new: &str, replace_all: bool) -> Result<(String, usize, bool), ToolError> {
-        let (old, new, dialect_typo) = dialect(content, preserve_blanks, old.to_owned(), new.to_owned(), replace_all)?;
-        if old == new {
-            return Err(same_strings_error(None, content, &old));
-        }
-        let (next, count, apply_typo) = apply(content, &old, &new, replace_all, true, None, None)?;
-        Ok((next, count, dialect_typo || apply_typo))
+        replace(content, preserve_blanks, old, new, replace_all, true, None, None)
     }
 
     fn run(content: &str, preserve_blanks: bool, old: &str, new: &str, replace_all: bool) -> Result<(String, usize), ToolError> {
@@ -914,6 +1003,66 @@ mod tests {
 
         let err = apply("x = 10\ny = 2\n", "x = 1", "x = 20", false, true, Some(EditOccurrence { expected: 1, skip: 1 }), None).unwrap_err();
         assert_eq!(err.code, ToolErrorCode::Conflict { matches: 0 });
+    }
+
+    #[test]
+    fn numbered_multi_line_target_applies_and_writes_unnumbered_replacement() {
+        let (next, count) = run("fn a() {\n    one();\n    two();\n}\n", false, "2\t    one();\n3\t    two();\n", "    uno();\n    dos();\n", false).unwrap();
+        assert_eq!(next, "fn a() {\n    uno();\n    dos();\n}\n");
+        assert_eq!(count, 1);
+
+        let (plain_new, _) = run("a\nb\nc\n", false, "1\ta\n2\tb", "x\ny", false).unwrap();
+        assert_eq!(plain_new, "x\ny\nc\n");
+    }
+
+    #[test]
+    fn numbered_single_line_target_applies() {
+        let (next, count) = run("let a = 1;\nlet b = 2;\n", false, "2\tlet b = 2;", "let b = 3;", false).unwrap();
+        assert_eq!(next, "let a = 1;\nlet b = 3;\n");
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn tab_separated_content_matching_as_written_is_not_stripped() {
+        let tsv = "1\talpha\n2\tbeta\n";
+        let (next, _) = run(tsv, false, "2\tbeta", "2\tgamma", false).unwrap();
+        assert_eq!(next, "1\talpha\n2\tgamma\n");
+
+        // The target matches both as written (rows 1-2) and stripped (rows 3-4): only the written match changes.
+        let both = "1\talpha\n2\tbeta\nalpha\nbeta\n";
+        let (next, count) = run(both, false, "1\talpha\n2\tbeta", "1\tALPHA\n2\tBETA", false).unwrap();
+        assert_eq!(next, "1\tALPHA\n2\tBETA\nalpha\nbeta\n");
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn numbered_target_is_stripped_before_typographic_matching() {
+        let (next, _) = run("2\t\u{201C}old\u{201D}\n\"old\"\n", false, "2\t\"old\"", "\"new\"", false).unwrap();
+        assert_eq!(next, "2\t\u{201C}old\u{201D}\n\"new\"\n");
+    }
+
+    #[test]
+    fn numbered_replacement_never_writes_copied_prefixes() {
+        let (inserted, _) = run("a\nb\nc\n", false, "1\ta\n2\tb", "1\ta\nX\n2\tb", false).unwrap();
+        assert_eq!(inserted, "a\nX\nb\nc\n");
+    }
+
+    /// Defect caught: a prefixed new line that copies no target line had its leading number dropped (or the call took
+    /// the number for a prefix when every new line carried one), so `10\tAlice` was written as `Alice`.
+    #[test]
+    fn prefixed_new_lines_not_copied_from_a_numbered_target_fail_with_resend_message() {
+        for new in ["10\tAlice\n20\tBob", "1\ta\n2\tnew\n2\tb", "X\n5\tY"] {
+            let err = run("a\nb\nc\n", false, "1\ta\n2\tb", new, false).unwrap_err();
+            assert!(err.message_for_model.contains("resend the old and new text without line-number prefixes"), "{new:?}: {}", err.message_for_model);
+        }
+    }
+
+    #[test]
+    fn non_consecutive_or_partial_line_numbers_are_not_stripped() {
+        for old in ["1\ta\n3\tb", "1\ta\nb", "01\ta\n02\tb", "1 a\n2 b"] {
+            let err = run("a\nb\n", false, old, "x", false).unwrap_err();
+            assert_eq!(err.code, ToolErrorCode::Conflict { matches: 0 }, "{old:?}");
+        }
     }
 
     #[test]

@@ -490,6 +490,20 @@ mod grep_audit_tests {
         }
     }
 
+    /// Each line under a block heading and each bare match row carries its own line number in the file.
+    #[tokio::test]
+    async fn grep_rows_carry_their_file_line_numbers() {
+        let body: String = (1..=40).map(|n| format!("line {n:03} {}\n", if matches!(n, 10 | 30) { "needle" } else { "plain" })).collect();
+        let (_dir, ctx) = tree(vec![("f.txt".to_owned(), body.clone().into_bytes()), ("g.txt".to_owned(), body.into_bytes())]).await;
+        let blocks = grep(&ctx, json!({ "pattern": "needle", "path": "f.txt", "context": 2 })).await;
+        let first = ":10 [lines 8-12]\n8\tline 008 plain\n9\tline 009 plain\n10\tline 010 needle\n11\tline 011 plain\n12\tline 012 plain";
+        assert!(blocks.contains(first) && blocks.contains(":30 [lines 28-32]\n28\tline 028 plain\n29\tline 029 plain\n30\tline 030 needle"), "{blocks}");
+        let single = grep(&ctx, json!({ "pattern": "needle", "path": "f.txt", "context": 0 })).await;
+        assert!(single.contains("10\tline 010 needle\n30\tline 030 needle"), "{single}");
+        let grouped = grep(&ctx, json!({ "pattern": "needle", "path": ".", "context": 0 })).await;
+        assert!(grouped.contains(" (2 hits)\n10\tline 010 needle\n30\tline 030 needle"), "{grouped}");
+    }
+
     /// Binary files are reported (named on explicit path, counted in directory search) with `text:true` hint.
     #[tokio::test]
     async fn binary_file_reported_for_directory_and_explicit_path() {

@@ -451,7 +451,7 @@ async fn text_of_the_user_after_the_results_is_the_user_message_of_a_new_run() {
         assert_eq!(adapter.runs.waiting(), 1, "{serves}: the run waits for the result");
 
         let mut transcript = vec![asked()];
-        transcript.extend(exchange(&calls[0], "[lines 1-1]\nthe quick brown fox\n[lines 1-1 of 1]"));
+        transcript.extend(exchange(&calls[0], "1\tthe quick brown fox\n[lines 1-1 of 1]"));
         transcript.push(Message::new(Role::User, Content::Text("Stop there and say hello.".into())));
         let mut second = adapter.attempt(request_of(transcript, tools(), RequestOptions::default())).await.expect("a new run");
         assert_eq!(stop_of(&drain(&mut second).await), Some(StopReason::Other("stop".into())), "{serves}");

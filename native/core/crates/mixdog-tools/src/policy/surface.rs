@@ -373,6 +373,27 @@ mod tests {
         assert_eq!(full.deferred_call_refusal("edit", &ToolAnnotations::default()), None);
     }
 
+    /// An `op` is a call of `edit`: a session or a workflow denying `edit` and a read-only session refuse every op.
+    #[test]
+    fn every_edit_op_is_refused_where_edit_is() {
+        let spec = crate::fs::EditTool::new().spec().clone();
+        let header = |value: Value| SessionSurface::from_header(value.as_object().expect("object"), Vec::new());
+        let sessions = [
+            header(serde_json::json!({ "disallowedTools": ["edit"] })),
+            header(serde_json::json!({ "workflowOverlay": { "deniedTools": ["edit"], "workflow": { "name": "plan" } } })),
+            SessionSurface { readonly: true, active_tools: names(&["read"]), ..SessionSurface::default() },
+        ];
+        for args in [
+            serde_json::json!({ "file_path": "a.txt", "op": "delete" }),
+            serde_json::json!({ "file_path": "a.txt", "op": "move", "to": "b.txt" }),
+            serde_json::json!({ "file_path": "a.txt", "op": "overwrite", "new_string": "x" }),
+        ] {
+            for session in &sessions {
+                assert!(session.refusal_for_tool("edit", None, &args, Some(&spec)).is_some(), "{args}");
+            }
+        }
+    }
+
     fn names(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
     }

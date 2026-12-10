@@ -12,6 +12,8 @@ use mixdog_js::utf16_len;
 use mixdog_protocol::JsonValue;
 use unicode_normalization::UnicodeNormalization;
 
+use super::edit_plan::Side;
+use super::edit_plan::unnumbered;
 use super::hints::compact_preview;
 use super::hints::longest_common_substring;
 use super::hints::nearest_line;
@@ -816,7 +818,60 @@ fn recover(source: &[String], hunk: &Hunk, s: &Stats, anchor_line: usize, w: &mu
     }
 }
 
+/// `hunk` placed in the reading [`unnumbered_body`] decides; only that reading gets the tolerant tiers.
 fn resolve(source: &[String], hunk: &Hunk, next_search: usize, fuzzy: bool) -> Resolved {
+    match unnumbered_body(source, &hunk.lines) {
+        None => resolve_as_written(source, hunk, next_search, fuzzy),
+        Some(Ok(lines)) => resolve_as_written(source, &Hunk { lines, ..hunk.clone() }, next_search, fuzzy),
+        // Not placed, like a hunk whose lines are not in the file: the same row, the same `reject_partial` path.
+        Some(Err(_)) => Resolved::Err(format!("V4A hunk {RESEND_HUNKS}")),
+    }
+}
+
+/// Why a hunk is not placed when an added line carries a line-number prefix that copies no old line.
+pub(super) const RESEND_HUNKS: &str =
+    "an added line starts with a `<n>\\t` line-number prefix but copies no old line — resend the file's hunks without line-number prefixes";
+
+/// A hunk body read without its `<n>\t` line-number prefixes (see [`unnumbered`]), `None` to read it as
+/// written: its old lines (context and removed) occur exactly somewhere in `source`, or are not numbered throughout.
+fn unnumbered_body(source: &[String], lines: &[String]) -> Option<Result<Vec<String>, &'static str>> {
+    let tagged: Vec<(Side, &str)> = lines
+        .iter()
+        .filter_map(|l| match l.as_bytes().first() {
+            Some(b'-') => Some((Side::Old, &l[1..])),
+            Some(b' ') => Some((Side::Both, &l[1..])),
+            Some(b'+') => Some((Side::New, &l[1..])),
+            _ => None,
+        })
+        .collect();
+    let exact = |old: &[&str]| !exact_starts(source, &old.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>(), 1).is_empty();
+    let texts = match unnumbered(&tagged, exact)? {
+        Ok(texts) => texts,
+        Err(why) => return Some(Err(why)),
+    };
+    let mut texts = texts.into_iter();
+    Some(Ok(lines
+        .iter()
+        .map(|l| match l.as_bytes().first() {
+            Some(b' ' | b'-' | b'+') => format!("{}{}", &l[..1], texts.next().unwrap_or_default()),
+            _ => l.clone(),
+        })
+        .collect()))
+}
+
+/// `hunks` of `path` with each body in the reading [`unnumbered_body`] decides for `source`.
+pub(super) fn unnumbered_uhunks(source: &Lines, hunks: Vec<UHunk>) -> Result<Vec<UHunk>, String> {
+    hunks
+        .into_iter()
+        .map(|h| match unnumbered_body(&source.text, &h.lines) {
+            None => Ok(h),
+            Some(Ok(lines)) => Ok(UHunk { lines, ..h }),
+            Some(Err(_)) => Err(RESEND_HUNKS.to_owned()),
+        })
+        .collect()
+}
+
+fn resolve_as_written(source: &[String], hunk: &Hunk, next_search: usize, fuzzy: bool) -> Resolved {
     let s = stats(hunk);
     if s.old_count == 0 && s.new_count == 0 {
         return Resolved::Skip;
@@ -1234,4 +1289,102 @@ pub(super) fn apply_unified_hunks(source: &Lines, hunks: &[UHunk], fuzz: usize, 
         }
     }
     Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|l| (*l).to_owned()).collect()
+    }
+
+    fn v4a(source: &str, lines: &[&str]) -> Result<String, String> {
+        v4a_anchored(source, &[], lines)
+    }
+
+    fn v4a_anchored(source: &str, anchors: &[&str], lines: &[&str]) -> Result<String, String> {
+        let hunk = Hunk { anchors: body(anchors), lines: body(lines), eof: false };
+        apply_hunks(&Lines::split(source), &[hunk], true, (None, "f"), None, "apply_patch", true).map(|applied| applied.lines.join())
+    }
+
+    fn unified(source: &str, lines: &[&str]) -> Result<String, String> {
+        unified_hunks(source, vec![UHunk { header: "@@ -1,3 +1,3 @@".to_owned(), old_start: 1, lines: body(lines) }])
+    }
+
+    fn unified_hunks(source: &str, hunks: Vec<UHunk>) -> Result<String, String> {
+        let source = Lines::split(source);
+        let hunks = unnumbered_uhunks(&source, hunks)?;
+        apply_unified_hunks(&source, &hunks, 2, "f").map(|lines| lines.join())
+    }
+
+    #[test]
+    fn numbered_hunk_applies_without_prefixes() {
+        assert_eq!(v4a("a\nb\nc\n", &[" 1\ta", "-2\tb", "+B", " 3\tc"]).unwrap(), "a\nB\nc\n");
+        assert_eq!(v4a("a\nb\nc\n", &["-2\tb"]).unwrap(), "a\nc\n");
+        assert_eq!(unified("a\nb\nc\n", &[" 1\ta", "-2\tb", "+B", " 3\tc"]).unwrap(), "a\nB\nc\n");
+    }
+
+    #[test]
+    fn numbered_v4a_hunk_is_stripped_before_substring_placement() {
+        let long = "a".repeat(50);
+        let removed = format!("-1\t{long}");
+        assert_eq!(v4a(&format!("x\n{long}\ny\n"), &[&removed, "+changed"]).unwrap(), "x\nchanged\ny\n");
+    }
+
+    #[test]
+    fn added_lines_copying_numbered_old_lines_lose_their_prefixes() {
+        let lines = [" 1\ta", "-2\tb", "+new", "+2\tb"];
+        assert_eq!(v4a("a\nb\n", &lines).unwrap(), "a\nnew\nb\n");
+        assert_eq!(unified("a\nb\n", &lines).unwrap(), "a\nnew\nb\n");
+    }
+
+    /// Defect caught: prefixed added lines copying no old line had their leading numbers dropped as line-number prefixes,
+    /// so the TSV rows `10\tAlice` and `20\tBob` were written as `Alice` and `Bob`.
+    #[test]
+    fn prefixed_added_lines_not_copied_from_numbered_old_lines_fail_with_resend_message() {
+        let cases: [&[&str]; 3] = [&[" 1\ta", "-2\tb", "+10\tAlice", "+20\tBob"], &[" 1\ta", "+2\tnew", " 2\tb"], &[" 1\ta", "+x", "+3\ty", " 2\tb"]];
+        for lines in cases {
+            for err in [v4a("a\nb\n", lines).unwrap_err(), unified("a\nb\n", lines).unwrap_err()] {
+                assert!(err.contains("resend the file's hunks without line-number prefixes"), "{lines:?}: {err}");
+            }
+        }
+    }
+
+    /// Defect caught: with a stale `@@` anchor the as-written placement was given up before its unique exact match was
+    /// tried, and the stripped reading changed the file's second line.
+    #[test]
+    fn a_stale_anchor_still_places_a_target_the_file_holds_exactly() {
+        assert_eq!(v4a_anchored("1\told\nold\n", &["fn gone()"], &["-1\told", "+1\tnew"]).unwrap(), "1\tnew\nold\n");
+    }
+
+    /// Defect caught: the exact check looked only past the previous hunk, so a hunk whose exact target lay before it was
+    /// stripped and landed on a later unnumbered copy.
+    #[test]
+    fn a_unified_hunk_never_lands_on_a_stripped_copy_of_a_target_the_file_holds_exactly() {
+        let hunk = |old_start: usize, lines: &[&str]| UHunk { header: format!("@@ -{old_start},1 +{old_start},1 @@"), old_start, lines: body(lines) };
+        let result = unified_hunks("1\told\nmid\nold\nend\n", vec![hunk(2, &["-mid", "+MID"]), hunk(1, &["-1\told", "+1\tnew"])]);
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    #[test]
+    fn numbered_insertion_with_fuzzable_context_writes_no_prefixes() {
+        assert_eq!(unified("a\nb\n", &[" 1\ta", "+new"]).unwrap(), "a\nnew\nb\n");
+    }
+
+    #[test]
+    fn tab_separated_content_matching_as_written_is_not_stripped() {
+        let both = "1\ta\n2\tb\n3\tc\na\nb\nc\n";
+        let expected = "1\ta\n2\tB\n3\tc\na\nb\nc\n";
+        assert_eq!(v4a(both, &[" 1\ta", "-2\tb", "+2\tB", " 3\tc"]).unwrap(), expected);
+        assert_eq!(unified(both, &[" 1\ta", "-2\tb", "+2\tB", " 3\tc"]).unwrap(), expected);
+    }
+
+    #[test]
+    fn non_consecutive_or_partial_line_numbers_are_not_stripped() {
+        for lines in [&[" 1\ta", "-3\tb", "+B", " 4\tc"][..], &[" 1\ta", "-2\tb", "+B", " c"][..]] {
+            assert!(v4a("a\nb\nc\n", lines).is_err(), "{lines:?}");
+            assert!(unified("a\nb\nc\n", lines).is_err(), "{lines:?}");
+        }
+    }
 }

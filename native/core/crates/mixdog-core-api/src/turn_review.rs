@@ -14,6 +14,8 @@ use serde_json::Value;
 pub const PATCH_EDIT_MAX_BYTES: usize = 64 * 1024 * 1024;
 // Room for one maximum-size edit's before and after content plus small edits.
 pub const MAX_TRACKED_CONTENT_BYTES: usize = 2 * PATCH_EDIT_MAX_BYTES + 32 * 1024 * 1024;
+/// Largest single-file patch a record keeps replayable.
+pub const TURN_CHANGE_FILE_PATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// One side of a changed file as the review keeps it.
 #[derive(Clone, PartialEq, Eq, Debug)]

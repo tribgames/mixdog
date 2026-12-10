@@ -125,6 +125,7 @@ pub struct QueuedView {
     pub session_id: Option<String>,
     pub agent: Option<String>,
     pub queue_depth: Option<u64>,
+    pub note: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -465,6 +466,9 @@ pub fn render_queued(v: &QueuedView) -> String {
         lines.push(format!("agent: {agent}"));
     }
     lines.push(format!("queueDepth: {}", v.queue_depth.unwrap_or(1)));
+    if let Some(note) = v.note.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(format!("note: {note}"));
+    }
     lines.join("\n")
 }
 

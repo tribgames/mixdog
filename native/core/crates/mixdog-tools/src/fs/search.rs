@@ -1625,7 +1625,7 @@ fn count_body(all: &[(String, Hit)], window: &Window, complete: bool) -> String 
 
 fn bare_content(page: &[(String, Hit)], single: bool) -> String {
     if single {
-        return page.iter().map(|(_, h)| format!("{}:{}", h.line, h.text)).collect::<Vec<_>>().join("\n");
+        return page.iter().map(|(_, h)| format!("{}\t{}", h.line, h.text)).collect::<Vec<_>>().join("\n");
     }
     let mut groups: Vec<(&str, Vec<&Hit>)> = Vec::new();
     for (label, h) in page {
@@ -1638,7 +1638,7 @@ fn bare_content(page: &[(String, Hit)], single: bool) -> String {
     for (label, hits) in groups {
         out.push(if hits.len() == 1 { label.to_owned() } else { format!("{label} ({} hits)", hits.len()) });
         for h in hits {
-            out.push(format!("  {}: {}", h.line, h.text));
+            out.push(format!("{}\t{}", h.line, h.text));
         }
     }
     out.join("\n")

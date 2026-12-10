@@ -364,12 +364,19 @@ impl SendWorld for AgentSendWorld {
     }
 
     /// `agentSurface.setRoute` (`agent-tree.mjs:139`): the route goes through the session's own
-    /// route API, session only.
+    /// route API, session only, held for the session's next turn: the session admits it when that turn starts, so a turn
+    /// already running, or one starting meanwhile, keeps the route it started on.
     async fn set_route(&self, session: &Value, route: &Value) -> Result<(), String> {
         let id = self.open_child(session).await.map_err(|e| e.to_string())?;
         let mut pick = route.as_object().cloned().unwrap_or_default();
+        let preset = pick.shift_remove("presetName");
         pick.insert("sessionOnly".into(), Value::Bool(true));
-        self.routes.set_route(&ThreadId::from(id.as_str()), pick, FollowOptions::default()).await.map_err(|e| port_message(e).to_string())
+        let follow = FollowOptions { switch_established: true, defer_until_next_turn: true, ..FollowOptions::default() };
+        self.routes.set_route(&ThreadId::from(id.as_str()), pick, follow).await.map_err(|e| port_message(e).to_string())?;
+        match preset {
+            Some(preset) => self.headers.patch(&id, Map::from_iter([("presetName".to_owned(), preset)]), None).await.map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
     }
 
     /// The daemon's manager has no `updateSessionRoute` (`mgr.updateSessionRoute?.()`).
@@ -538,11 +545,11 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Routes(Mutex<Vec<(String, Route)>>);
+    struct Routes(Mutex<Vec<(String, Route, FollowOptions)>>);
     #[async_trait]
     impl ChatRouteSetter for Routes {
-        async fn set_route(&self, thread: &ThreadId, pick: Route, _: FollowOptions) -> Result<(), PortError> {
-            self.0.lock().unwrap().push((thread.as_str().to_owned(), pick));
+        async fn set_route(&self, thread: &ThreadId, pick: Route, follow: FollowOptions) -> Result<(), PortError> {
+            self.0.lock().unwrap().push((thread.as_str().to_owned(), pick, follow));
             Ok(())
         }
     }
@@ -756,6 +763,21 @@ mod tests {
         let calls = rig.routes.0.lock().unwrap();
         assert_eq!(calls[0].0, "sess_c");
         assert_eq!(Value::Object(calls[0].1.clone()), json!({ "provider": "p", "model": "m", "sessionOnly": true }));
+    }
+
+    /// A route set on an idle agent is held for its next turn, as on a running one: the session admits it when a turn
+    /// starts, so no turn starting between a busy check and the write has its route switched under it. A preset named with
+    /// the route is the session's from now on.
+    #[tokio::test]
+    async fn a_route_is_held_for_the_next_turn_of_an_idle_agent_and_its_preset_is_kept() {
+        let rig = rig(vec![child("sess_c")], Live::default(), true, vec![]);
+        rig.world.set_route(&json!({ "id": "sess_c" }), &json!({ "provider": "p", "model": "m", "presetName": "__direct__" })).await.unwrap();
+        let calls = rig.routes.0.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].2.switch_established && calls[0].2.defer_until_next_turn, "{:?}", calls[0].2);
+        assert_eq!(Value::Object(calls[0].1.clone()), json!({ "provider": "p", "model": "m", "sessionOnly": true }));
+        let written = rig.written.0.lock().unwrap();
+        assert_eq!((written[0].0.as_str(), written[0].1.get("presetName")), ("sess_c", Some(&json!("__direct__"))));
     }
 
     #[tokio::test]

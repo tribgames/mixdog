@@ -189,6 +189,15 @@ mod tests {
     }
 
     #[test]
+    fn an_expanded_source_card_shows_each_line_number_once_in_its_gutter() {
+        for name in ["read", "grep", "code_graph"] {
+            let card = json!({ "name": name, "args": { "path": "a.txt" }, "result": "3\talpha\n4\tbeta", "count": 1, "completedCount": 1, "expanded": true });
+            let rows = show(card, 80).join("\n");
+            assert!(rows.contains("3\u{2192}alpha") && rows.contains("4\u{2192}beta"), "{name}: {rows}");
+        }
+    }
+
+    #[test]
     fn a_recovered_shell_card_renders_outcome_unknown_in_warning_tone() {
         let note = "No result was saved before the restart. Changes may already have taken effect.";
         let result = format!("[status: outcome-unknown]\n{note}");

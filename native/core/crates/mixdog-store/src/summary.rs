@@ -265,6 +265,10 @@ pub fn catalog_row_of<H: HeaderFields + ?Sized>(session: &str, log_id: &str, bas
     s.insert("presetName".into(), if truthy(get(h, "presetName")) { or_null(get(h, "presetName")) } else { or_null(get(h, "profileId")) });
     s.insert("effort".into(), or_null(get(h, "effort")));
     s.insert("fast".into(), json!(get(h, "fast") == Some(&Value::Bool(true))));
+    // The model held for the next turn: what an idle worker shows, read from here once its session is not loaded.
+    if let Some(pick @ Value::Object(_)) = get(h, "pendingRoute") {
+        s.insert("pendingRoute".into(), pick.clone());
+    }
     if let Some(Value::Bool(enabled)) = get(h, "effortAuto") {
         s.insert("effortAuto".into(), json!(*enabled));
     } else if let Some(Value::Bool(enabled)) = get(h, "autoEffort") {

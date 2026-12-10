@@ -109,12 +109,13 @@ impl<'a> Block<'a> {
         lines
     }
 
-    /// `# path:line [lines a-b]` and the lines under it.
+    /// `# path:line [lines a-b]` and the lines under it, each as `n\ttext`.
     fn write(&self, out: &mut impl std::fmt::Write) {
         let _ = write!(out, "# {}:{} [lines {}-{}]", self.path, self.match_line, self.start, self.end);
+        let mut n = self.start;
         self.each(|line| {
-            let _ = out.write_char('\n');
-            let _ = out.write_str(line);
+            let _ = write!(out, "\n{n}\t{line}");
+            n += 1;
         });
     }
 }
@@ -1065,7 +1066,11 @@ fn write_focused<'a>(
     let mut raw_length = 0usize;
     for block in blocks.iter() {
         let mut length = utf16_len(block.path) + 32;
-        block.each(|line| length += utf16_len(line) + 1);
+        let mut n = block.start;
+        block.each(|line| {
+            length += utf16_len(line) + n.checked_ilog10().unwrap_or(0) as usize + 3;
+            n += 1;
+        });
         if raw >= FOCUSED_RAW_BLOCKS && raw_length + length > budget {
             break;
         }

@@ -30,7 +30,7 @@ export interface ToolFileEntry {
 type SectionTool = 'read' | 'grep' | 'code_graph';
 
 const READ_ROW = /^(\d+)→(.*)$/;
-const MATCH_ROW = /^\s*(\d+)[:-] ?(.*)$/;
+const MATCH_ROW = /^\s*(\d+)(?:\t|[:-] ?)(.*)$/;
 const READ_FILE = /^(\S.*?) \[([^\]]+)\]$/;
 const READ_PREFACE = /^read \d+$/;
 const READ_RUN_FOOTER = /^\[lines \d+-\d+(?: of \d+)?\]$/;

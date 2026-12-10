@@ -105,7 +105,8 @@ pub(crate) struct Shared {
     hidden: Mutex<std::collections::HashSet<String>>,
     steps: Vec<Value>,
     session: Mutex<Value>,
-    config: Obj,
+    /// The config the worlds load; a test may change it between calls.
+    pub(crate) config: Mutex<Obj>,
     tags: Mutex<HashMap<String, String>>,
     pub(crate) board: JobBoard,
     /// Sessions whose review the store holds for their owner (a completion with no patch of its own
@@ -500,10 +501,10 @@ impl SpawnAdmission for SpawnHost {
 #[async_trait]
 impl SpawnWorld for SpawnHost {
     async fn load_config(&self) -> Result<Obj, String> {
-        Ok(self.shared.config.clone())
+        Ok(lock(&self.shared.config).clone())
     }
     fn loaded_config(&self) -> Option<Obj> {
-        Some(self.shared.config.clone())
+        Some(lock(&self.shared.config).clone())
     }
     async fn route_candidates(&self, _: &Obj, _: &str) -> Result<Vec<Value>, String> {
         if self.host["agent"]["stallCandidates"] == true {
@@ -613,7 +614,7 @@ impl SendWorld for SendHost {
         self.scenario["busy"] == true || self.shared.in_flight.load(std::sync::atomic::Ordering::SeqCst) > 0
     }
     async fn load_config(&self) -> Result<Option<Obj>, String> {
-        Ok(Some(self.shared.config.clone()))
+        Ok(Some(lock(&self.shared.config).clone()))
     }
     async fn route_candidates(&self, config: &Obj, agent: &str) -> Result<Vec<Value>, String> {
         Ok(config.get("agents").and_then(|a| a.get(agent)).cloned().into_iter().collect())
@@ -623,6 +624,12 @@ impl SendWorld for SendHost {
     }
     async fn set_route(&self, _: &Value, route: &Value) -> Result<(), String> {
         log(&self.shared.log, json!(["setRoute", route]));
+        // The session takes the route it was set to (its next turn's, which is the next one here).
+        if self.scenario["setRouteApplies"] == true
+            && let Some(route) = route.as_object()
+        {
+            lock(&self.shared.session).as_object_mut().unwrap().extend(route.clone());
+        }
         if let Some(patch) = self.scenario["afterSetRoute"].as_object() {
             let mut session = lock(&self.shared.session);
             session.as_object_mut().unwrap().extend(patch.clone());
@@ -709,7 +716,7 @@ pub(crate) fn rig(scenario: &Value, host: Option<&Value>) -> Rig {
         hidden: Mutex::default(),
         steps: scenario["steps"].as_array().cloned().unwrap_or_default(),
         session: Mutex::new(session),
-        config,
+        config: Mutex::new(config),
         tags: Mutex::new(tags),
         board: placeholder,
         parked: Mutex::default(),

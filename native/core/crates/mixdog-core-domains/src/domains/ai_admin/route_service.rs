@@ -19,6 +19,7 @@ use mixdog_core_ports::ports::route::FollowOptions;
 use mixdog_core_ports::ports::route::Followed;
 use mixdog_core_ports::ports::route::Route;
 use mixdog_core_ports::ports::route::SessionRoutes;
+use mixdog_core_ports::ports::route::facade_effort;
 use mixdog_core_ports::ports::route_write::RouteWriter;
 
 /// The session half of a route change.
@@ -110,6 +111,11 @@ pub fn port(e: PortError) -> String {
 
 fn same_model(a: &Obj, b: &Obj) -> bool {
     clean(a.get("provider")) == clean(b.get("provider")) && clean(a.get("model")) == clean(b.get("model"))
+}
+
+fn same_pick(a: &Obj, b: &Obj) -> bool {
+    let fast = |route: &Obj| route.get("fast") == Some(&Value::Bool(true));
+    same_model(a, b) && fast(a) == fast(b) && facade_effort(a) == facade_effort(b)
 }
 
 pub struct RouteService {
@@ -522,6 +528,15 @@ impl RouteService {
             Some(pick) => self.resolve(&self.config.agent(), &pick),
             None => Ok(live),
         }
+    }
+
+    /// What a pick addressed to the thread is compared with: the route its session is on or holds for its next turn when
+    /// the live route is another in any field a pick sets (a quota hop moves the session, not the live route, and an
+    /// unloaded thread reads the config's route as live), else the live one.
+    pub(super) async fn selected_route(&self, thread: &ThreadId) -> Result<Route, PortError> {
+        let pick = self.session.tuning_pick(thread).await?;
+        let live = self.writer.route(thread);
+        Ok(pick.filter(|pick| !same_pick(pick, &live)).unwrap_or(live))
     }
 
     /// `setFast(value)`: whether Fast is on afterwards.

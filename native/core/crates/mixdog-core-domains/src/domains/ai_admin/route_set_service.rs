@@ -194,8 +194,9 @@ impl RouteSetService {
         }
         let thread = params.thread_id.unwrap_or_else(|| ThreadId::from(PRE_SESSION));
         let legacy_switch_on = mixdog_ai::service::admin_route::config_default_auto_effort(&self.routes.config.agent());
-        match plan_with(selection, &self.live(&thread), legacy_switch_on) {
-            Plan::Unchanged => Ok(Value::Object(self.live(&thread))),
+        let selected = self.routes.selected_route(&thread).await.map_err(|e| failed(DOMAIN, super::route_service::port(e)))?;
+        match plan_with(selection, &selected, legacy_switch_on) {
+            Plan::Unchanged => Ok(Value::Object(selected)),
             Plan::Write(requested, options) => self.routes.set_route(&thread, &requested, &options).await.map_err(|m| failed(DOMAIN, m)),
         }
     }

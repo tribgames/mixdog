@@ -27,6 +27,7 @@ use mixdog_core_config::config::AgentRoutes;
 use mixdog_core_config::config::Config;
 use mixdog_core_config::config::ConfigLanes;
 use mixdog_core_config::config::hidden_agents::hidden_agents;
+use mixdog_core_ports::ports::route::ChatRouteSetter;
 use mixdog_core_ports::ports::route::FollowOptions;
 use mixdog_core_ports::ports::route::Followed;
 use mixdog_core_ports::ports::route::Route;
@@ -375,6 +376,59 @@ async fn a_repeated_op_answers_the_first_outcome_without_asking_again() {
 }
 fn gpt_5_row() -> Value {
     json!({ "id": "gpt-5", "provider": "openai", "contextWindow": 400000 })
+}
+
+/// A worker's session still on the model it ran out of quota on is moved onto the model the Lead names, even when the live
+/// route already reads that model (an unloaded thread reads the config's route as live).
+#[tokio::test]
+async fn a_chat_pick_of_the_live_model_moves_a_session_that_runs_another() {
+    let rig = build(gpt_5_row(), false).await;
+    let thread = ThreadId::from("t");
+    *rig.session.selected.lock().unwrap() =
+        Some(obj(json!({ "provider": "openai", "model": "exhausted", "effort": "high", "fast": false, "effortAuto": true })));
+    let chats = super::chat_routes::ChatRoutes::new(rig.service.routes.clone());
+    let pick = obj(json!({ "provider": "openai", "model": "gpt-5", "sessionOnly": true }));
+    chats.set_route(&thread, pick, FollowOptions::default()).await.unwrap();
+    assert_eq!(rig.session.follows.lock().unwrap().len(), 1, "the session follows the named model");
+}
+
+/// A pick is compared with the whole route the session runs: Fast turned off reaches a session on the live model with Fast
+/// on, though the live route already reads Fast off.
+#[tokio::test]
+async fn a_chat_pick_turning_fast_off_reaches_a_session_on_the_live_model_with_fast_on() {
+    let rig = build(gpt_5_row(), true).await;
+    let thread = ThreadId::from("t");
+    *rig.session.selected.lock().unwrap() = Some(obj(json!({ "provider": "openai", "model": "gpt-5", "effort": "high", "fast": true, "effortAuto": true })));
+    let chats = super::chat_routes::ChatRoutes::new(rig.service.routes.clone());
+    let pick = obj(json!({ "provider": "openai", "model": "gpt-5", "fast": false, "sessionOnly": true }));
+    chats.set_route(&thread, pick, FollowOptions::default()).await.unwrap();
+    assert_eq!(rig.session.follows.lock().unwrap().len(), 1, "the session turns Fast off");
+}
+
+/// `route/set` (a desktop pick, or a session's route control of another one) compares with the route the target session
+/// runs: the live model named for a session still on a fallback moves it.
+#[tokio::test]
+async fn a_route_set_of_the_live_model_moves_a_session_on_another() {
+    let rig = build(gpt_5_row(), false).await;
+    *rig.session.selected.lock().unwrap() =
+        Some(obj(json!({ "provider": "openai", "model": "fallback", "effort": "high", "fast": false, "effortAuto": true })));
+    let params = with_op(json!({ "threadId": "t", "route": { "provider": "openai", "model": "gpt-5", "sessionOnly": true } }), 3);
+    value(&rig.service, request(ROUTE_SET, params, Some(3))).await.expect("an answer");
+    assert_eq!(rig.session.follows.lock().unwrap().len(), 1, "the session leaves its fallback");
+}
+
+/// A pick of the model the session already runs, while the shared cell reads another, changes nothing and answers the
+/// session's route, not the cell's.
+#[tokio::test]
+async fn a_route_set_of_the_model_the_session_runs_answers_the_sessions_route() {
+    let rig = build(gpt_5_row(), false).await;
+    let running = json!({ "provider": "openai", "model": "gpt-b", "effort": "high", "fast": false, "effortAuto": true });
+    *rig.session.selected.lock().unwrap() = Some(obj(running.clone()));
+    let params =
+        with_op(json!({ "threadId": "t", "route": { "provider": "openai", "model": "gpt-b", "fast": false, "effortAuto": true, "sessionOnly": true } }), 4);
+    let answer = value(&rig.service, request(ROUTE_SET, params, Some(4))).await.expect("an answer");
+    assert_eq!((answer["provider"].clone(), answer["model"].clone()), (json!("openai"), json!("gpt-b")));
+    assert!(rig.session.follows.lock().unwrap().is_empty(), "nothing was written");
 }
 
 #[tokio::test]

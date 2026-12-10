@@ -724,6 +724,9 @@ fn tool_unit(normalized: &str, a: &Value) -> Option<WorkUnit> {
         "view_image" => counted_unit("Read", a, &["path", "file_path", "file"], "image", ""),
         "read_mcp_resource" => counted_unit("Read", a, &["uri", "uris"], "resource", ""),
         "apply_patch" => apply_patch_unit(a),
+        "edit" if js_to_lowercase(&text_of(field(a, "op"))) == "delete" => {
+            unit_descriptor("Patch", &UnitOverrides { active: "Deleting", done: "Deleted", noun: "file", effect: true, ..UnitOverrides::default() })
+        }
         "grep" => unit_descriptor(
             "Search",
             &UnitOverrides {

@@ -522,6 +522,8 @@ re!(GREP_HEADER, r"^# (.+):(\d+) \[lines (\d+)-(\d+)\]$", "");
 re!(GREP_SECTION, r"^# grep (.+)$", "");
 re!(GREP_DELIM, r"([:-])(\d+)\1", "");
 re!(GREP_OMITTED, r"^(\d+)(?::|-)", "");
+re!(GREP_NUMBERED, r"^(\d+)\t", "");
+re!(GREP_GROUP, r"^(.+?)(?: \(\d+ hits\))?$", "");
 re!(DRIVE_LETTER, r"^[A-Za-z]:", "");
 
 const GREP_COVERAGE_MAX: usize = 512;
@@ -556,6 +558,7 @@ pub fn parse_grep_coverage(result_text: &Value, tool_name: &str, tool_args: Opti
     let mut out: Vec<(String, u64)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut section_path: Option<String> = None;
+    let mut group_path: Option<String> = None;
     let mut raw_remaining = 0_u64;
     let mut add = |path: &str, line_no: u64, out: &mut Vec<(String, u64)>| {
         if path.is_empty() || line_no < 1 || out.len() >= GREP_COVERAGE_MAX {
@@ -583,6 +586,7 @@ pub fn parse_grep_coverage(result_text: &Value, tool_name: &str, tool_args: Opti
                         n += 1;
                     }
                     raw_remaining = e - s + 1;
+                    group_path = None;
                     continue;
                 }
             }
@@ -592,24 +596,24 @@ pub fn parse_grep_coverage(result_text: &Value, tool_name: &str, tool_args: Opti
             if !name.starts_with("pattern:") {
                 section_path = Some(name.to_string());
             }
+            group_path = None;
             continue;
         }
-        let split = split_grep_line_prefix(line);
-        let omitted = if split.is_none() && tool_path.is_some() { GREP_OMITTED.captures(line) } else { None };
-        let section_omitted = if split.is_none() && section_path.is_some() { GREP_OMITTED.captures(line) } else { None };
-        let number = |c: &mixdog_js::Caps| c.get(1).and_then(|s| s.parse::<u64>().ok());
-        let path = split
-            .as_ref()
-            .map(|s| s.path.clone())
-            .filter(|p| !p.is_empty())
-            .or_else(|| omitted.as_ref().and(tool_path).map(str::to_string).filter(|p| !p.is_empty()))
-            .or_else(|| section_omitted.as_ref().and(section_path.clone()).filter(|p| !p.is_empty()));
-        let line_no = split
-            .as_ref()
-            .map(|s| s.line_no)
-            .filter(|n| *n != 0)
-            .or_else(|| omitted.as_ref().and_then(number).filter(|n| *n != 0))
-            .or_else(|| section_omitted.as_ref().and_then(number).filter(|n| *n != 0));
+        // A path never holds a tab, so a `<n>\t` row is one of the file above it even when its text looks like `path:n:`.
+        let numbered = GREP_NUMBERED.captures(line);
+        let split = if numbered.is_none() { split_grep_line_prefix(line) } else { None };
+        let omitted = numbered.or_else(|| if split.is_none() { GREP_OMITTED.captures(line) } else { None });
+        let (path, line_no) = match (split, omitted) {
+            (Some(split), _) => (Some(split.path), Some(split.line_no)),
+            (None, Some(row)) => (
+                [group_path.as_deref(), tool_path, section_path.as_deref()].into_iter().flatten().find(|p| !p.is_empty()).map(str::to_string),
+                row.get(1).and_then(|s| s.parse::<u64>().ok()),
+            ),
+            (None, None) => {
+                group_path = GREP_GROUP.captures(line).and_then(|c| c.get(1)).map(str::to_string);
+                continue;
+            }
+        };
         if let (Some(path), Some(line_no)) = (path, line_no) {
             add(&path, line_no, &mut out);
         }

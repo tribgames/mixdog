@@ -10,7 +10,7 @@
     "compressible": false,
     "compressibleLossless": true
   },
-  "description": "Exact replacement in one file. old_string must match exactly once unless replace_all:true (or N same-response calls share old_string with N distinct new_strings, in order). Matching tolerates EOL/NFC/smart-quote/dash/NBSP variants; trims trailing spaces except .md/.mdx/.diff/.patch; whole-line delete drops EOL. Match existing text; keep intervening lines verbatim.",
+  "description": "Exact replacement in one file. old_string must match exactly once unless replace_all:true (or N same-response calls share old_string with N distinct new_strings, in order). Matching tolerates EOL/NFC/smart-quote/dash/NBSP variants; trims trailing spaces except .md/.mdx/.diff/.patch; whole-line delete drops EOL. Match existing text; keep intervening lines verbatim. Use `op` to delete, move, or overwrite an existing file.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -29,12 +29,23 @@
         "type": "boolean",
         "default": false,
         "description": "Replace all."
+      },
+      "op": {
+        "type": "string",
+        "enum": [
+          "delete",
+          "move",
+          "overwrite"
+        ],
+        "description": "delete: file_path only; move: with to; overwrite: new_string is the whole file."
+      },
+      "to": {
+        "type": "string",
+        "description": "Move destination."
       }
     },
     "required": [
-      "file_path",
-      "old_string",
-      "new_string"
+      "file_path"
     ],
     "additionalProperties": false
   }

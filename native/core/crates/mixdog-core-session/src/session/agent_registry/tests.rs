@@ -2985,6 +2985,182 @@ async fn a_close_that_stops_a_running_turn_reads_cancelled_until_a_turn_starts()
     assert!(sessions.close_session(&id, "agent-task-cancel", options).await);
     assert_ne!(state(&registry.session_of(&id).await.expect("the session")), cancelled, "it was not running");
 }
+
+/// A worker session over the real actor whose turns run until released, with the views that read its model: the agent
+/// tool's card (`Workers`) and its worker row.
+struct ShownWorld {
+    _srig: crate::session::testing::Rig,
+    rig: Rig,
+    registry: Arc<AgentRegistry>,
+    threads: Arc<crate::session::thread_state::SessionThreads>,
+    workers: super::workers::AgentWorkers,
+    handle: Arc<crate::session::SessionHandle>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl ShownWorld {
+    async fn up() -> Self {
+        use crate::session::seams::RunOutcome;
+
+        struct NoJobs;
+        impl mixdog_core_run::run_host::progress::WaitedJobs for NoJobs {
+            fn silence(&self, _: &[String], _: i64) -> Option<mixdog_agent::agent_tool::progress::ToolSilence> {
+                None
+            }
+        }
+        let srig = crate::session::testing::Rig::new();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate = release.clone();
+        srig.set_script(Arc::new(move |_| {
+            let gate = gate.clone();
+            Box::pin(async move {
+                gate.notified().await;
+                RunOutcome::Completed(Default::default())
+            })
+        }));
+        let directory = Arc::new(crate::session::SessionDirectory::new(srig.deps()));
+        let rig = Rig::new();
+        let registry = Arc::new(AgentRegistry::new(rig.store.clone(), directory.clone(), Arc::new(Hour), rig.clock.clone()));
+        let threads = Arc::new(crate::session::thread_state::SessionThreads::new(directory.clone()));
+        let workers = super::workers::AgentWorkers::new(directory.clone(), threads.clone(), registry.clone(), Arc::new(NoJobs), rig.clock.clone());
+        let handle = crate::session::tests::start_thread(&directory).await;
+        let world = Self { _srig: srig, rig, registry, threads, workers, handle, release };
+        world.patch(json!({ "provider": "p", "model": "m-a", "effort": "high", "fast": false }), &[]).await;
+        world
+    }
+
+    async fn patch(&self, set: Value, unset: &[&str]) {
+        let unset = unset.iter().map(|key| (*key).to_owned()).collect();
+        ThreadState::patch_header(&*self.threads, &self.handle.id, obj(set), unset).await.expect("the header patch");
+    }
+
+    /// A model picked for the worker's next turn, as the route API holds it.
+    async fn hold(&self, model: &str) {
+        self.patch(json!({ "pendingRoute": { "provider": "p", "model": model, "effortAuto": false, "effectiveEffort": "low", "fast": true } }), &[]).await;
+    }
+
+    /// The model, effort and Fast the worker's card shows, and the model its worker row is written with.
+    async fn shown(&self) -> ((Option<String>, Option<String>, bool), Value) {
+        use mixdog_agent::agent_tool::views::Workers;
+
+        let id = self.handle.id.as_str();
+        let facts = self.workers.session_status(id).await.expect("the worker");
+        let session = self.registry.session_of(id).await.expect("the session");
+        self.registry.upsert_session_row(&session, "w1", &Row::new());
+        let row = self.rig.store.maps.lock().unwrap().iter().find(|(session, _)| session == id).map(|(_, row)| row["model"].clone()).expect("the row");
+        ((facts.model, facts.effort, facts.fast), row)
+    }
+}
+
+/// An idle worker moved onto another model for its next turn shows that model before the turn starts: on its card and
+/// on its row, with the pick's effort and Fast.
+#[tokio::test(start_paused = true)]
+async fn an_idle_worker_shows_the_model_held_for_its_next_turn() {
+    let world = ShownWorld::up().await;
+    assert_eq!(world.shown().await, ((Some("m-a".into()), Some("high".into()), false), json!("m-a")));
+    world.hold("m-b").await;
+    assert_eq!(world.shown().await, ((Some("m-b".into()), Some("low".into()), true), json!("m-b")));
+}
+
+/// A running worker shows the model its turn was admitted with, from the turn's start, even before the session took it; a
+/// model picked meanwhile shows only once that turn is over.
+#[tokio::test(start_paused = true)]
+async fn a_running_worker_shows_its_turns_model_until_the_turn_ends() {
+    use crate::eventually_on;
+    use crate::session::tests::idle;
+    use crate::session::tests::turn;
+
+    let world = ShownWorld::up().await;
+    let handle = &world.handle;
+    world.hold("m-b").await;
+    turn(handle, "work", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (!idle(handle)).then_some(())).await;
+    assert_eq!(world.shown().await.1, json!("m-b"), "the admitted pick, before the session switched to it");
+    // The session takes the admitted pick (`apply_admitted`), then another model is picked while the turn runs.
+    world.patch(json!({ "model": "m-b", "effort": "low", "fast": true }), &["pendingRoute"]).await;
+    world.hold("m-c").await;
+    assert_eq!(world.shown().await, ((Some("m-b".into()), Some("low".into()), true), json!("m-b")));
+    world.release.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || idle(handle).then_some(())).await;
+    assert_eq!(world.shown().await.1, json!("m-c"), "idle, it shows the model its next turn runs on");
+    assert_eq!(world.shown().await.0.0.as_deref(), Some("m-c"));
+}
+
+/// A model picked after a turn was admitted, before the session took the turn's own pick, leaves the turn's model shown:
+/// the turn switches to the pick it was admitted with. Once the session took it, a quota hop moves what the turn shows.
+#[tokio::test(start_paused = true)]
+async fn a_pick_held_before_the_running_turn_took_its_own_leaves_the_turns_model_shown() {
+    use crate::eventually_on;
+    use crate::session::tests::idle;
+    use crate::session::tests::turn;
+
+    let world = ShownWorld::up().await;
+    let handle = &world.handle;
+    world.hold("m-b").await;
+    turn(handle, "work", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (!idle(handle)).then_some(())).await;
+    world.hold("m-c").await;
+    assert_eq!(world.shown().await, ((Some("m-b".into()), Some("low".into()), true), json!("m-b")), "the turn's pick, not yet taken");
+    // The session takes the turn's pick (`apply_admitted` leaves the later pick held), then a quota hop moves it.
+    world.patch(json!({ "model": "m-b", "effort": "low", "fast": true }), &[]).await;
+    world.patch(json!({ "model": "m-f" }), &[]).await;
+    assert_eq!(world.shown().await.1, json!("m-f"), "the turn runs on the hop's model");
+    world.release.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || idle(handle).then_some(())).await;
+    assert_eq!(world.shown().await.1, json!("m-c"), "idle, it shows the model its next turn runs on");
+}
+
+/// A turn admitted with Fast and another effort on the model already seated shows that pick's effort and Fast until the
+/// session carries the whole pick, not the seated ones the session still holds.
+#[tokio::test(start_paused = true)]
+async fn a_turn_admitted_with_fast_on_the_seated_model_shows_fast_before_the_session_took_it() {
+    use crate::eventually_on;
+    use crate::session::tests::idle;
+    use crate::session::tests::turn;
+
+    let world = ShownWorld::up().await;
+    let handle = &world.handle;
+    world.patch(json!({ "pendingRoute": { "provider": "p", "model": "m-a", "effortAuto": false, "effectiveEffort": "low", "fast": true } }), &[]).await;
+    turn(handle, "work", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (!idle(handle)).then_some(())).await;
+    world.hold("m-c").await;
+    assert_eq!(world.shown().await.0, (Some("m-a".into()), Some("low".into()), true), "the turn's pick, not yet taken");
+    // The session takes the whole pick, then a quota hop moves what the turn runs on.
+    world.patch(json!({ "effort": "low", "fast": true }), &[]).await;
+    world.patch(json!({ "model": "m-f" }), &[]).await;
+    assert_eq!(world.shown().await.1, json!("m-f"), "the turn runs on the hop's model");
+    world.release.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || idle(handle).then_some(())).await;
+}
+
+/// A closed worker runs no next turn: its card and row show the model its last turn ran on, not one held for it.
+#[tokio::test(start_paused = true)]
+async fn a_closed_worker_shows_the_model_its_last_turn_ran_on_not_a_held_one() {
+    let world = ShownWorld::up().await;
+    world.hold("m-b").await;
+    assert!(crate::session::close::write_close(&*world.threads, &world.handle.id, "test", NOW).await.expect("the close"));
+    assert_eq!(world.shown().await, ((Some("m-a".into()), Some("high".into()), false), json!("m-a")));
+}
+
+/// A worker restarted with a model held for its next turn, its session not loaded, is written by the scan with that model:
+/// the scan reads the session as the index summarizes its header.
+#[tokio::test]
+async fn a_scan_after_a_restart_writes_an_idle_worker_with_the_model_held_for_its_next_turn() {
+    let rig = Rig::new();
+    let header = obj(json!({
+        "owner": "agent", "agent": "worker", "agentTag": "w1", "parentSessionId": "lead-a", "ownerSessionId": "lead-a",
+        "status": "idle", "createdAt": at(NOW - HOUR), "provider": "p", "model": "m-a", "effort": "high", "fast": false,
+        "pendingRoute": { "provider": "p", "model": "m-b", "effortAuto": false, "effectiveEffort": "low", "fast": true },
+    }));
+    let summary = mixdog_store::summary::catalog_row_of("sess_w1", "log", None, &header, &Default::default(), NOW as f64).summary;
+    rig.store.sessions.lock().unwrap().push(serde_json::from_str(&summary).expect("the summary is a row"));
+    rig.store.touch_sessions();
+    let registry = rig.registry();
+    registry.refresh_tags_from_sessions(true, &lead("lead-a")).await.unwrap();
+    let row = registry.lock().map("sess_w1").cloned().expect("the scan wrote the worker's row");
+    assert_eq!((&row["model"], &row["effort"], &row["fast"]), (&json!("m-b"), &json!("low"), &json!(true)));
+}
+
 /// The composed sessions over a data folder, as the daemon builds them: the real thread store and index, the session
 /// directory, the worker rows' store and the kept-row table; a new one over the same folder is the next process.
 struct Core {
