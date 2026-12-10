@@ -12,7 +12,8 @@
   and give their path; never open them in the system browser or paste their
   source unless the user asks.
 <!-- tools: visualize -->
-- Show every finished visual artifact in the app viewer with `visualize open`.
+- The user-facing agent shows each finished visual, delegated or not, with
+  `visualize open` in the user's chat. Sub-agents open only with `verify: true`.
 
 <!-- tools: lead -->
 - A commit request includes selecting and staging its changes; a stage-only

@@ -12,6 +12,9 @@
 - Never put the user's name, project, email or other personal details in a
   request to an outside service unless the user asks; content sent to an
   outside service is published.
+- Before submitting agent-drafted text as the user's own words, show the full
+  final wording in chat and get the user's approval. If unattended, report the
+  draft unsent.
 <!-- tools: git -->
 - Separate-branch work goes into a managed worktree that Lead opens through
   `git`.
