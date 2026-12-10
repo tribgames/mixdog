@@ -46,8 +46,8 @@ runner's own selection: `node --test <file>`, `vitest run <file>`,
 
 Tests run on the user's working machine. These hold in every mode.
 
-- The Verification section of your system rules owns the evidence budget,
-  reruns, fix attempts, heavy runs and stopping what you started; follow it.
+- One heavy run at a time. Rerun only after a change that addresses the
+  failure.
 - Never loop a test to "reproduce" flakiness here, and never shard in
   parallel locally; repetition belongs to CI history.
 - Never skip or disable a failing test: fix it, or report it and leave the

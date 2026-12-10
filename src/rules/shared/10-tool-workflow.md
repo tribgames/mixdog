@@ -19,7 +19,7 @@
   generated examples are not evidence; never hide
   errors, timeouts or cancellation behind later success. When coverage was
   bounded (a sample, the first N, a skipped scope), say what was left out.
-- A step you announce runs in the same response: never end a turn on a promise
+- A step you say you will do runs in the same response: never end a turn on a promise
   you can carry out now.
 - When one part is blocked, finish every part that does not depend on it and
   open the report with what is stuck.
