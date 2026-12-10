@@ -112,28 +112,21 @@ export interface VisualizeServiceDeps {
       roots: readonly string[];
     }
   ): Promise<{ result: VisualizeOverlayResult; problems: string[] }>;
-  /** Screen reading: run the inspection in every HTML pane of the displayed
-   *  tab (laid out at `viewport` for the duration when given). The answers are
-   *  the pages' own and untrusted; the service types and bounds them. */
-  inspect?(
-    sessionId: string,
-    tab: VisualizeTabView,
-    options: { viewport?: { width: number; height: number }; selector?: string }
-  ): Promise<Array<{ pane: string; result: unknown }>>;
-  /** Screen reading without the panel (an agent turn leaves it alone): one
-   *  HTML pane loaded in a hidden window at `viewport` (a default size when
-   *  absent), its inspection and the problems it showed while loading. */
+  /** `check`'s layout findings: the inspection of every HTML pane of the
+   *  displayed tab as the panel lays it out. The answers are the pages' own
+   *  and untrusted; the service types and bounds them. */
+  inspect?(sessionId: string, tab: VisualizeTabView): Promise<Array<{ pane: string; result: unknown }>>;
+  /** Screen reading in a hidden window (never disturbs the panel): one HTML
+   *  pane loaded at `viewport` (a default size when absent), its inspection
+   *  and the problems it showed while loading. */
   inspectOffscreen?(
     pane: VisualizePaneView,
     allowNetwork: boolean,
     options: { viewport?: { width: number; height: number }; selector?: string; roots: readonly string[] }
   ): Promise<{ result: unknown; problems: string[] }>;
-  /** `act` in the panel: run `steps` in displayed pane `pane`'s frame (an
-   *  HTML pane of the displayed tab), stopping at the first failure. */
-  act?(sessionId: string, tab: VisualizeTabView, pane: number, steps: VisualizeActStep[]): Promise<ActStepOutcome[]>;
-  /** `act` without the panel: one HTML pane loaded in a hidden window at
-   *  `viewport`, the steps run in it, then (`capture`) a PNG of what it shows,
-   *  with the problems the page showed meanwhile. */
+  /** `act` in a hidden window (never disturbs the panel): one HTML pane loaded
+   *  at `viewport`, the steps run in it, then (`capture`) a PNG of what it
+   *  shows, with the problems the page showed meanwhile. */
   actOffscreen?(
     pane: VisualizePaneView,
     allowNetwork: boolean,

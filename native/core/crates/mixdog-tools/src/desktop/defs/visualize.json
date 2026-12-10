@@ -1,7 +1,7 @@
 {
   "name": "visualize",
   "title": "Mixdog Visualize",
-  "description": "Show files, inline diagrams/charts/HTML/Markdown, or a web URL in the desktop side panel. File tabs reload on edits: do not re-open a file within a turn; after a later turn's edits, open it once again. open: input.targets or input.content ({kind, source, title?}, max 512 KiB; mermaid/svg/markdown static, chart ECharts JSON, html runs scripts), optional label, version, verify; off-screen HTML opens already report load problems and layout findings. Finished deliverables: save a file and open via targets; content is for previews. close: optional tab. annotate: tab + add | remove | clear; HTML only, never edits the file. capture: tab, optional output. export: tab + format (png|pdf) + output (project path), optional version and overwrite (design/ only); single HTML renders whole off screen (PDF: HTML only; PNG has a pixel cap). check: tab; page runtime problems and layout findings. inspect: tab, optional viewport and selector; rendered DOM landmarks, interactive elements and layout findings. act: tab + steps (15 s total), optional pane, viewport (off screen), output or capture (inline); synthetic DOM events. Any result about a tab reports page problems when present; fix them and re-check before reporting done. Outside network is blocked in HTML tabs unless the user allows it.",
+  "description": "Show files, inline diagrams/charts/HTML/Markdown, or a web URL in the desktop side panel. File tabs reload on edits: do not re-open a file within a turn; after a later turn's edits, open it once again. open: input.targets or input.content ({kind, source, title?}, max 512 KiB; mermaid/svg/markdown static, chart ECharts JSON, html runs scripts), optional label, version, verify; off-screen HTML opens already report load problems and layout findings. Finished deliverables: save a file and open via targets; content is for previews. close: optional tab. annotate: tab + add | remove | clear; HTML only, never edits the file. capture: tab, optional output. export: tab + format (png|pdf) + output (project path), optional version and overwrite (design/ only); single HTML renders whole off screen (PDF: HTML only; PNG has a pixel cap). check: tab; page runtime problems and layout findings. inspect: tab, optional viewport and selector; off-screen rendered DOM landmarks, interactive elements and layout findings. act: tab + steps (15 s total), optional pane, viewport, output or capture (inline); runs off screen in a fresh page with synthetic DOM events. Any result about a tab reports page problems when present; fix them and re-check before reporting done. Outside network is blocked in HTML tabs unless the user allows it.",
   "annotations": {},
   "inputSchema": {
     "type": "object",
@@ -180,7 +180,7 @@
               ],
               "additionalProperties": false
             },
-            "description": "act: the steps, run in order; the first failure stops the rest. Off screen, each act call starts from a fresh page, so put dependent steps in one call."
+            "description": "act: the steps, run in order; the first failure stops the rest. Runs off screen from a fresh page on each call, so put dependent steps in one call."
           },
           "pane": {
             "type": "integer",
@@ -218,7 +218,7 @@
               "width"
             ],
             "additionalProperties": false,
-            "description": "inspect, act: size to lay the page out at (height defaults to 800; act applies it off screen); omit for the panel's current size."
+            "description": "inspect, act: size to lay the page out off screen (height defaults to 800); omit for the panel's current size."
           },
           "selector": {
             "type": "string",

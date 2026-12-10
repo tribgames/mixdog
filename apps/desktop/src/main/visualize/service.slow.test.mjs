@@ -2211,28 +2211,27 @@ test('the visualize bridge publishes its discovery file and answers flat results
   rmSync(dataDirectory, { recursive: true, force: true });
 });
 
-test('inspect lays the pane frames out at the requested viewport, reads only the pane frames, and puts them back', async () => {
+test('inspect always runs off screen at the requested or default viewport without resizing, evaluating, or switching the visible panel', async () => {
   const { cwd, cleanup } = workspace();
-  const log = [];
-  let resized = 1;
+  const visibleCalls = [];
+  const offscreenCalls = [];
+  const sent = [];
   const main = { url: 'file:///app/index.html', parent: null, isDestroyed: () => false };
   const frame = {
     url: '',
     parent: main,
     isDestroyed: () => false,
     async executeJavaScript(script) {
-      // Only the inspection script (the feedback script is injected here too).
-      if (!/\)\.inspect\(\{/.test(script)) return true;
-      log.push(['page', script.includes('.inspect({"selector":"main"})') ? 'scoped' : 'whole']);
-      return { error: 'the selector matched nothing' };
+      visibleCalls.push(['frame', script]);
+      return {};
     },
   };
   const nested = {
     url: '',
     parent: frame,
     isDestroyed: () => false,
-    async executeJavaScript() {
-      log.push(['nested']);
+    async executeJavaScript(script) {
+      visibleCalls.push(['nested', script]);
       return {};
     },
   };
@@ -2255,6 +2254,7 @@ test('inspect lays the pane frames out at the requested viewport, reads only the
       on() {},
       session: { webRequest: { onBeforeRequest() {}, onCompleted() {}, onErrorOccurred() {} } },
       send(_channel, event) {
+        sent.push(event);
         const pane = event.state?.tabs[0]?.panes[0];
         if (pane) {
           frame.url = pane.url;
@@ -2262,14 +2262,8 @@ test('inspect lays the pane frames out at the requested viewport, reads only the
         }
       },
       executeJavaScript: async (script) => {
-        if (script.includes('elementFromPoint')) return true;
-        if (!script.includes('[data-visualize-body] iframe')) return { x: 0, y: 0, width: 10, height: 10 };
-        if (script.includes('setProperty')) {
-          log.push(['main', 'resize', script.includes('375px') && script.includes('812px')]);
-          return resized;
-        }
-        log.push(['main', 'restore']);
-        return undefined;
+        visibleCalls.push(['main', script]);
+        return null;
       },
       mainFrame: { framesInSubtree: [main, frame, nested] },
     },
@@ -2282,38 +2276,207 @@ test('inspect lays the pane frames out at the requested viewport, reads only the
     },
     browserAvailable: () => true,
     remoteViewing: async () => remoteViewer,
+    async inspectOffscreen(pane, _allowNetwork, options) {
+      offscreenCalls.push({ pane: pane.label, viewport: options.viewport, selector: options.selector });
+      return {
+        result: options.selector
+          ? { error: 'the selector matched nothing' }
+          : {
+              viewport: options.viewport,
+              page: { width: options.viewport.width, height: 1200 },
+              elements: [],
+              findings: [],
+              findingCount: 0,
+              outline: [],
+            },
+        problems: [],
+      };
+    },
   });
   const inspect = (input) =>
     service.execute({ sessionId: 's1', cwd, action: 'inspect', input: { tab: 'v1', ...input } });
   try {
     await service.execute({ sessionId: 's1', cwd, action: 'open', input: { targets: ['site/index.html'] } });
-    const result = await inspect({ viewport: { width: 375, height: 812 }, selector: 'main' });
-    assert.match(result.text, /^Inspection of tab v1 at 375×812:\nsite: the selector matched nothing/);
-    // Resize, read the pane frame only (not the page nested inside it), restore.
-    assert.deepEqual(log, [
-      ['main', 'resize', true],
-      ['page', 'scoped'],
-      ['main', 'restore'],
-    ]);
+    await service.execute({ sessionId: 's1', cwd, action: 'open', input: { targets: ['chart.png'] } });
+    visibleCalls.length = 0;
+    const sentBefore = sent.length;
+    assert.equal(service.snapshot()[0].active, 'v2');
 
-    // Without a viewport the page is read as shown: no resizing at all.
-    log.length = 0;
-    await inspect({});
-    assert.deepEqual(log, [['page', 'whole']]);
+    const scoped = await inspect({ viewport: { width: 375, height: 812 }, selector: 'main' });
+    assert.match(scoped.text, /^Inspection of tab v1, laid out off screen at 375×812:\nsite: the selector matched nothing/);
+    assert.deepEqual(offscreenCalls, [{ pane: 'site', viewport: { width: 375, height: 812 }, selector: 'main' }]);
 
-    // A panel that cannot resize says so, and nothing is left resized.
-    log.length = 0;
-    resized = 0;
-    await assert.rejects(inspect({ viewport: { width: 375, height: 812 } }), /could not lay the page out at 375×812/);
-    assert.deepEqual(log, [
-      ['main', 'resize', true],
-      ['main', 'restore'],
-    ]);
+    // Without a viewport it also runs off screen at the remembered panel size (or 1280×900 fallback).
+    const whole = await inspect({});
+    assert.match(whole.text, /^Inspection of tab v1, laid out off screen at 1280×900:/);
+    assert.deepEqual(offscreenCalls.at(-1), { pane: 'site', viewport: { width: 1280, height: 900 }, selector: undefined });
 
-    // The desktop window is the only reader: a remote-only tab says so.
-    window.webContents.executeJavaScript = async () => null;
+    // Even when a remote device is the sole viewer, off-screen inspection still succeeds.
     remoteViewer = true;
-    await assert.rejects(inspect({}), /shown only on a paired remote device/);
+    const remote = await inspect({ viewport: { width: 390, height: 844 } });
+    assert.match(remote.text, /^Inspection of tab v1, laid out off screen at 390×844:/);
+
+    assert.deepEqual(visibleCalls, [], 'visible window and pane frames were never resized, restored, or evaluated');
+    assert.equal(sent.length, sentBefore, 'inspect never switches or republishes the active tab');
+    assert.equal(service.snapshot()[0].active, 'v2');
+  } finally {
+    service.dispose();
+    cleanup();
+  }
+});
+
+test("idle lead: a sub-agent's act (with and without viewport) and phone-width inspect leave the page the user is viewing untouched", async () => {
+  const { cwd, cleanup } = workspace();
+  const visiblePage = {
+    documentUrl: '',
+    selection: 'Section B',
+    scrollY: 420,
+    iframeWidth: 960,
+    iframeHeight: 740,
+  };
+  const visibleExecutions = [];
+  const offscreenInspects = [];
+  const offscreenActs = [];
+  const sent = [];
+  const main = { url: 'file:///app/index.html', parent: null, isDestroyed: () => false };
+  const frame = {
+    url: '',
+    parent: main,
+    isDestroyed: () => false,
+    async executeJavaScript(script) {
+      visibleExecutions.push(['frame', script]);
+      visiblePage.selection = 'disturbed';
+      visiblePage.scrollY = 0;
+      return {};
+    },
+  };
+  const window = {
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    isVisible: () => true,
+    isFocused: () => true,
+    webContents: {
+      id: 9,
+      isDestroyed: () => false,
+      getZoomFactor: () => 1,
+      capturePage: async () => ({
+        isEmpty: () => false,
+        getSize: () => ({ width: 16, height: 10 }),
+        toBitmap: () => Buffer.from([1]),
+        toPNG: () => Buffer.from('png'),
+      }),
+      once() {},
+      on() {},
+      session: { webRequest: { onBeforeRequest() {}, onCompleted() {}, onErrorOccurred() {} } },
+      send(_channel, event) {
+        sent.push(structuredClone(event));
+        const pageTab = event.state?.tabs.find((tab) => tab.id === 'v2');
+        if (pageTab?.panes[0]?.url) {
+          frame.url = pageTab.panes[0].url;
+          visiblePage.documentUrl = pageTab.panes[0].url;
+        }
+      },
+      executeJavaScript: async (script) => {
+        visibleExecutions.push(['main', script]);
+        if (script.includes('setProperty')) {
+          visiblePage.iframeWidth = 375;
+          visiblePage.iframeHeight = 812;
+        }
+        return 1;
+      },
+      mainFrame: { framesInSubtree: [main, frame] },
+    },
+  };
+  const service = createDesktopVisualize({
+    window: () => window,
+    invokeDesktopOperation: async () => {
+      throw new Error('unused');
+    },
+    browserAvailable: () => true,
+    ownerSessionId: (sessionId) => (sessionId === 'child' ? 'owner' : sessionId),
+    async inspectOffscreen(pane, _allowNetwork, options) {
+      offscreenInspects.push({ url: pane.url, viewport: options.viewport, selector: options.selector });
+      return {
+        result: {
+          viewport: options.viewport,
+          page: { width: options.viewport.width, height: 1100 },
+          elements: [{ role: 'button', name: 'Switch', selector: '#switch', x: 8, y: 12, w: 96, h: 32 }],
+          elementCount: 1,
+          findings: [],
+          findingCount: 0,
+          outline: [],
+        },
+        problems: [],
+      };
+    },
+    async actOffscreen(pane, _allowNetwork, options) {
+      offscreenActs.push({ url: pane.url, viewport: options.viewport, steps: options.steps });
+      return {
+        outcomes: options.steps.map((step, index) => ({
+          step: index + 1,
+          label: `${step.do} ${step.selector ?? ''}`.trim(),
+          ok: true,
+          detail: `ran ${step.do} at ${options.viewport.width}×${options.viewport.height}`,
+        })),
+        problems: [],
+      };
+    },
+  });
+  try {
+    // The owner's lead opened a page last, which the user is viewing, and is idle (no turn hold).
+    await service.execute({ sessionId: 'owner', cwd, action: 'open', input: { targets: ['chart.png'] } });
+    await service.execute({ sessionId: 'owner', cwd, action: 'open', input: { targets: ['site/index.html'] } });
+    service.setPanelSize({ width: visiblePage.iframeWidth, height: visiblePage.iframeHeight });
+    const initialDocumentUrl = visiblePage.documentUrl;
+    const initialRevision = service.snapshot()[0].tabs.find((tab) => tab.id === 'v2').revision;
+    assert.ok(initialDocumentUrl);
+    assert.equal(service.snapshot()[0].active, 'v2');
+    visibleExecutions.length = 0;
+    const sentBefore = sent.length;
+
+    // Child session runs act without viewport, act with viewport, and inspect at a phone width.
+    const actDefault = await service.execute({
+      sessionId: 'child',
+      cwd,
+      action: 'act',
+      input: { tab: 'v2', steps: [{ do: 'click', selector: '#switch' }] },
+    });
+    const actPhone = await service.execute({
+      sessionId: 'child',
+      cwd,
+      action: 'act',
+      input: { tab: 'v2', viewport: { width: 390, height: 844 }, steps: [{ do: 'scroll', y: 900 }] },
+    });
+    const inspectedPhone = await service.execute({
+      sessionId: 'child',
+      cwd,
+      action: 'inspect',
+      input: { tab: 'v2', viewport: { width: 375, height: 812 } },
+    });
+
+    assert.match(actDefault.text, /off screen in a freshly loaded page at the side panel's size 960×740/);
+    assert.match(actDefault.text, /ran click at 960×740/);
+    assert.match(actPhone.text, /off screen in a freshly loaded page at 390×844/);
+    assert.match(actPhone.text, /ran scroll at 390×844/);
+    assert.match(inspectedPhone.text, /^Inspection of tab v2, laid out off screen at 375×812:/);
+    assert.match(inspectedPhone.text, /viewport 375×812, page 375×1100/);
+    assert.equal(offscreenActs.length, 2);
+    assert.deepEqual(offscreenActs[0].viewport, { width: 960, height: 740 });
+    assert.deepEqual(offscreenActs[1].viewport, { width: 390, height: 844 });
+    assert.deepEqual(offscreenInspects, [{ url: initialDocumentUrl, viewport: { width: 375, height: 812 }, selector: undefined }]);
+
+    // Visible page's document, in-page selection, scroll, iframe dimensions, and active tab are completely unchanged.
+    assert.deepEqual(visibleExecutions, [], 'no script ran in the visible window or pane frame');
+    assert.equal(sent.length, sentBefore, 'no panel publish or tab switch occurred');
+    assert.equal(service.snapshot()[0].active, 'v2');
+    assert.equal(service.snapshot()[0].tabs.find((tab) => tab.id === 'v2').revision, initialRevision);
+    assert.deepEqual(visiblePage, {
+      documentUrl: initialDocumentUrl,
+      selection: 'Section B',
+      scrollY: 420,
+      iframeWidth: 960,
+      iframeHeight: 740,
+    });
   } finally {
     service.dispose();
     cleanup();

@@ -45,12 +45,15 @@ import {
 } from './host-frames';
 import { inlinePageUrl, panePreviewUrl, revokeInlinePageUrl } from './host-pane-preview';
 import { watchPageContents, watchPageRequests } from './host-page-observer';
-import { actPane, annotatePanes, inspectPanes, requireShownWindow, shownHtmlFrames } from './host-page-ops';
+import { annotatePanes, inspectPanes, requireShownWindow, shownHtmlFrames } from './host-page-ops';
 import { watchVisualizeZoomInput } from './host-zoom-input';
 import { preparePaneFrame } from './host-pane-frame';
-import { createVisualizeService, type VisualizeService, type VisualizeThumbnailResult } from './service';
-
-export { resizePaneFramesScript, restorePaneFramesScript } from './host-page-ops';
+import {
+  createVisualizeService,
+  type VisualizeService,
+  type VisualizeServiceDeps,
+  type VisualizeThumbnailResult,
+} from './service';
 
 /** annotate on a tab only a paired remote device is showing (internal: the
  *  marks are then drawn by that device from the tab state). */
@@ -60,11 +63,6 @@ export const REMOTE_ONLY_ANNOTATE = 'the tab is shown only on a paired remote de
  *  in the desktop window's panes. */
 const REMOTE_ONLY_INSPECT =
   'inspect reads the page in the Mixdog desktop window, and this tab is shown only on a paired remote device; ask the user to open the visualize panel on the desktop, then retry';
-
-/** act on a tab only a paired remote device is showing: the steps run in the
- *  desktop window's panes. */
-const REMOTE_ONLY_ACT =
-  'act runs the page in the Mixdog desktop window, and this tab is shown only on a paired remote device; ask the user to open the visualize panel on the desktop, then retry';
 
 /** `sleep` that ends early once `signal` aborts. */
 const pause = (ms: number, signal: AbortSignal) =>
@@ -330,6 +328,10 @@ export function createDesktopVisualize(options: {
   /** The listed conversation a session's work shows in (sub-agents, room
    *  members: the approval surface rules). */
   ownerSessionId?(sessionId: string): string;
+  /** Test seam: override off-screen page inspection. */
+  inspectOffscreen?: VisualizeServiceDeps['inspectOffscreen'];
+  /** Test seam: override off-screen page interaction. */
+  actOffscreen?: VisualizeServiceDeps['actOffscreen'];
 }) {
   const { live: liveWindow, require: requireWindow } = windowAccess(options.window);
   // Only when a remote device is the sole viewer does an error say so.
@@ -474,33 +476,37 @@ export function createDesktopVisualize(options: {
       return { result, problems: read.problems };
     },
     // Screen reading runs in the desktop window's own pane frames.
-    async inspect(sessionId, tab, request) {
+    async inspect(sessionId, tab) {
       const window = await requireShownWindow(sessionId, tab, viewer, REMOTE_ONLY_INSPECT);
-      return inspectPanes(window, tab, request);
+      return inspectPanes(window, tab);
     },
-    // Without the panel (an agent turn leaves it alone): a hidden window.
-    async inspectOffscreen(pane, allowNetwork, { viewport, selector, roots }) {
-      const read = await inspectPageOffscreen(
-        pane.url,
-        allowNetwork,
-        visualizeInspectScript(selector ? { selector } : {}),
-        { ...(viewport ? { viewport } : {}), roots }
-      );
-      return { result: read.data, problems: read.problems };
-    },
-    // `act` runs in the desktop window's own pane frame, the user watching.
-    async act(sessionId, tab, pane, steps) {
-      const window = await requireShownWindow(sessionId, tab, viewer, REMOTE_ONLY_ACT);
-      return actPane(window, tab, pane, steps);
-    },
-    async actOffscreen(pane, allowNetwork, { steps, viewport, roots, capture }) {
-      const read = await actPageOffscreen(pane.url, allowNetwork, (exec) => runActSteps(steps, exec), {
-        viewport,
-        roots,
-        capture: (outcomes) => capture && !actScriptStillRunning(outcomes),
-      });
-      return { outcomes: read.data.result, ...(read.data.png ? { png: read.data.png } : {}), problems: read.problems };
-    },
+    // Screen reading always runs off screen in a hidden window so the user's panel stays untouched.
+    inspectOffscreen:
+      options.inspectOffscreen ??
+      (async (pane, allowNetwork, { viewport, selector, roots }) => {
+        const read = await inspectPageOffscreen(
+          pane.url,
+          allowNetwork,
+          visualizeInspectScript(selector ? { selector } : {}),
+          { ...(viewport ? { viewport } : {}), roots }
+        );
+        return { result: read.data, problems: read.problems };
+      }),
+    // `act` always runs off screen in a hidden window so the user's panel stays untouched.
+    actOffscreen:
+      options.actOffscreen ??
+      (async (pane, allowNetwork, { steps, viewport, roots, capture }) => {
+        const read = await actPageOffscreen(pane.url, allowNetwork, (exec) => runActSteps(steps, exec), {
+          viewport,
+          roots,
+          capture: (outcomes) => capture && !actScriptStillRunning(outcomes),
+        });
+        return {
+          outcomes: read.data.result,
+          ...(read.data.png ? { png: read.data.png } : {}),
+          problems: read.problems,
+        };
+      }),
     async ensureShown(sessionId, tab) {
       const window = requireWindow();
       await shownBody(window, sessionId, tab);

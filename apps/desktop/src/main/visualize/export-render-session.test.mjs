@@ -110,6 +110,7 @@ class FakeWindow {
         this.events[name] = handlers;
       },
       setWindowOpenHandler: () => undefined,
+      getURL: () => this.current ?? this.loaded,
       executeJavaScript: async (script) => {
         if (passwordCheckHook && script.includes('input[type="password"]')) return passwordCheckHook(script, this);
         return false;
@@ -173,9 +174,8 @@ registerHooks({
 
 const { OFFSCREEN_FETCH_PARTITION, OFFSCREEN_PARTITION } = await import('../offscreen-partition.ts');
 const { renderFileSnapshot } = await import('../file-snapshot.ts');
-const { exportConsoleProblem, inspectPageOffscreen, ownOriginProxyHeaders, renderPageThumbnail } = await import(
-  './export-render.ts'
-);
+const { actPageOffscreen, exportConsoleProblem, inspectPageOffscreen, ownOriginProxyHeaders, renderPageThumbnail } =
+  await import('./export-render.ts');
 const { pathToFileURL } = await import('node:url');
 const { tmpdir } = await import('node:os');
 const { join } = await import('node:path');
@@ -428,6 +428,90 @@ test('off-screen console handler filters ResizeObserver deferrals and Electron w
   } finally {
     onLoadConsole = [];
   }
+});
+
+test("an off-screen act follows the page's own links only within the lease it was opened from; inspect stays put", async () => {
+  /** Whether each navigation the page starts is let through. */
+  const navigations = (targets) => {
+    const window = windows.at(-1);
+    const origin = new URL(window.loaded).origin;
+    return targets.map((target) => {
+      const event = { prevented: false, preventDefault: () => (event.prevented = true) };
+      const url = target.replace('ORIGIN', origin);
+      window.emit('will-navigate', event, url);
+      return [target, !event.prevented];
+    });
+  };
+  const targets = ['ORIGIN/lease/next.html', 'ORIGIN/other/page.html', 'https://example.com/'];
+  const act = async (allowNetwork, work = async () => navigations(targets), capture = false) =>
+    (
+      await actPageOffscreen('http://127.0.0.1:4100/lease/page.html', allowNetwork, work, {
+        viewport: { width: 400, height: 300 },
+        capture: () => capture,
+      })
+    ).data.result;
+
+  for (const allowNetwork of [false, true]) {
+    assert.deepEqual(
+      await act(allowNetwork),
+      [
+        ['ORIGIN/lease/next.html', true],
+        ['ORIGIN/other/page.html', false],
+        ['https://example.com/', false],
+      ],
+      `network ${allowNetwork ? 'allowed' : 'blocked'}`
+    );
+  }
+
+  // The address moved off the lease without a navigation (history.pushState): no step or picture runs there.
+  const leave = () => {
+    const window = windows.at(-1);
+    window.current = `${new URL(window.loaded).origin}/other/page.html`;
+  };
+  const stepped = await act(false, async (exec) => {
+    await exec('first');
+    leave();
+    return exec('second').then(
+      () => 'ran',
+      (error) => error.message
+    );
+  });
+  assert.match(stepped, /left the address it was opened at before this step/);
+  // A requested final picture is not taken there either; the steps' report is kept.
+  let captures;
+  const reported = await actPageOffscreen(
+    'http://127.0.0.1:4100/lease/page.html',
+    false,
+    async (exec) => {
+      await exec('first');
+      leave();
+      captures = windows.at(-1).captures;
+      return exec('second').then(
+        () => ['ran'],
+        (error) => ['done', error.message]
+      );
+    },
+    { viewport: { width: 400, height: 300 }, capture: () => true }
+  );
+  assert.deepEqual(reported.data, {
+    result: ['done', 'the page left the address it was opened at before this step'],
+  });
+  assert.equal(windows.at(-1).captures, captures, 'no picture of the other page');
+
+  let read = [];
+  loadUrlHook = async () => {
+    read = navigations(targets);
+  };
+  try {
+    await inspectPageOffscreen('http://127.0.0.1:4100/lease/page.html', true, 'true');
+  } finally {
+    loadUrlHook = null;
+  }
+  assert.deepEqual(
+    read.map(([, allowed]) => allowed),
+    [false, false, false],
+    'a reading or export never leaves the page it loaded'
+  );
 });
 
 test('renderPageThumbnail returns a typed refusal and never captures when the password check fails or returns non-false (req 1)', async () => {

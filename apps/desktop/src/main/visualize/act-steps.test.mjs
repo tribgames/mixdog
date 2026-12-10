@@ -1,5 +1,5 @@
 // `visualize act`: request parsing, the step loop run against a real DOM, and
-// the service routing (panel frame vs. off-screen window, final capture).
+// the service routing (off-screen window, final capture).
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -258,18 +258,29 @@ function service(overrides = {}) {
   mkdirSync(join(dir, 'site'));
   writeFileSync(join(dir, 'site', 'a.html'), '<button id="go">Go</button>');
   writeFileSync(join(dir, 'site', 'pic.png'), 'png');
-  const calls = { act: [], offscreen: [], capture: 0 };
+  const calls = { offscreen: [], capture: 0, exportBytes: 0, inspectOffscreen: [] };
+  const events = [];
   const outcomes = [{ step: 1, label: 'click #go', ok: true, detail: 'clicked button#go' }];
   const visualize = createVisualizeService({
     windowAvailable: () => true,
     browserAvailable: () => true,
     preparePane: async (target) => `http://127.0.0.1:1/${'t'.repeat(32)}/${target.label}`,
-    publish: () => {},
+    publish: (event) => events.push(event),
     watch: () => () => {},
     annotate: async () => [],
-    async act(_sessionId, tab, pane, steps) {
-      calls.act.push({ tab: tab.id, pane, steps });
-      return outcomes;
+    async inspectOffscreen(pane, allowNetwork, options) {
+      calls.inspectOffscreen.push({ pane: pane.label, allowNetwork, options });
+      return {
+        result: {
+          viewport: options.viewport ?? { width: 1280, height: 900 },
+          page: { width: 1280, height: 900 },
+          elements: [],
+          findings: [],
+          findingCount: 0,
+          outline: [],
+        },
+        problems: [],
+      };
     },
     async actOffscreen(pane, allowNetwork, options) {
       calls.offscreen.push({ pane: pane.label, allowNetwork, ...options });
@@ -286,6 +297,10 @@ function service(overrides = {}) {
       calls.capture += 1;
       return Buffer.from('SCREEN');
     },
+    async exportBytes() {
+      calls.exportBytes += 1;
+      return Buffer.from('OFFSCREEN');
+    },
     delay: async () => {},
     reloadDebounceMs: 5,
     ...overrides,
@@ -295,21 +310,34 @@ function service(overrides = {}) {
     visualize.dispose();
     rmSync(dir, { recursive: true, force: true });
   };
-  return { dir, calls, run, cleanup };
+  return { dir, calls, events, visualize, run, cleanup };
 }
 
-test('act on a shown tab runs in its panel frame and captures the end state', async () => {
-  const t = service();
+test('act on a shown tab runs off screen without disturbing the panel and captures the end state', async () => {
+  const outcomes = [{ step: 1, label: 'click #go', ok: true, detail: 'clicked button#go' }];
+  const t = service({
+    async actOffscreen(pane, allowNetwork, options) {
+      t.calls.offscreen.push({ pane: pane.label, allowNetwork, ...options });
+      return { outcomes, ...(options.capture ? { png: Buffer.from('HIDDEN') } : {}), problems: [] };
+    },
+  });
   try {
     await t.run('open', { targets: ['site/a.html'] });
+    await t.run('open', { targets: ['site/pic.png'] });
+    const publishedBefore = t.events.length;
+    assert.equal(t.visualize.snapshot()[0].active, 'v2');
     const result = await t.run('act', { tab: 'v1', output: 'out/end.png', steps: [{ do: 'click', selector: '#go' }] });
-    assert.deepEqual(t.calls.act, [{ tab: 'v1', pane: 0, steps: [{ do: 'click', selector: '#go' }] }]);
-    assert.equal(t.calls.offscreen.length, 0);
+    assert.equal(t.calls.offscreen.length, 1);
+    assert.deepEqual(t.calls.offscreen[0].steps, [{ do: 'click', selector: '#go' }]);
+    assert.equal(t.calls.offscreen[0].capture, true);
+    assert.equal(t.calls.capture, 0);
+    assert.equal(t.events.length, publishedBefore, 'act never publishes or switches the active tab');
+    assert.equal(t.visualize.snapshot()[0].active, 'v2');
     assert.match(
       result.text,
-      /^Ran all 1 steps on tab v1 \(input simulated in the page\):\n1\. click #go — ok: clicked button#go\nCaptured the final state to /
+      /^Ran all 1 steps on tab v1, off screen in a freshly loaded page at 1280×900 \(input simulated in the page\):\n1\. click #go — ok: clicked button#go\nCaptured the final state to /
     );
-    assert.equal(readFileSync(join(t.dir, 'out', 'end.png'), 'utf8'), 'SCREEN');
+    assert.equal(readFileSync(join(t.dir, 'out', 'end.png'), 'utf8'), 'HIDDEN');
     assert.equal(result.path, join(t.dir, 'out', 'end.png'));
   } finally {
     t.cleanup();
@@ -329,7 +357,6 @@ test('act on a verify tab runs off screen and reports the failing step and page 
         { do: 'evaluate', script: '1' },
       ],
     });
-    assert.equal(t.calls.act.length, 0, 'a verify tab never runs in the panel');
     assert.equal(t.calls.offscreen.length, 1);
     assert.equal(t.calls.offscreen[0].capture, true);
     assert.equal(t.calls.capture, 0);
@@ -345,10 +372,9 @@ test('act on a verify tab runs off screen and reports the failing step and page 
   }
 });
 
-test('no final capture is taken after an evaluate timed out, on screen or off', async () => {
+test('no final capture is taken after an evaluate timed out, on shown or verify tabs', async () => {
   const running = [{ step: 1, label: 'evaluate', ok: false, error: 'the script did not finish', scriptRunning: true }];
   const t = service({
-    act: async () => running,
     actOffscreen: async () => ({ outcomes: running, png: Buffer.from('HIDDEN'), problems: [] }),
   });
   try {
@@ -387,7 +413,143 @@ test('act refuses tabs without an HTML page and outputs outside the project', as
       t.run('act', { tab: 'v2', output: '../outside.png', steps: click }),
       /output is outside the working directory/
     );
-    assert.equal(t.calls.act.length, 0);
+    assert.equal(t.calls.offscreen.length, 0);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('inspect runs off screen and never switches the active tab', async () => {
+  const t = service();
+  try {
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.run('open', { targets: ['site/pic.png'] });
+    assert.equal(t.visualize.snapshot()[0].active, 'v2');
+    const publishedBefore = t.events.length;
+    const inspected = await t.run('inspect', { tab: 'v1' });
+    const inspectedWide = await t.run('inspect', { tab: 'v1', viewport: { width: 375, height: 812 } });
+    assert.equal(t.events.length, publishedBefore, 'inspect sends the panel nothing');
+    assert.equal(t.visualize.snapshot()[0].active, 'v2', 'inspect leaves the user on v2');
+    assert.match(inspected.text, /laid out off screen at 1280×900/);
+    assert.match(inspectedWide.text, /laid out off screen at 375×812/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('outside an agent turn check, capture and export still show the tab and read the panel', async () => {
+  const t = service();
+  try {
+    await t.run('open', { targets: ['site/a.html'] });
+    await t.run('open', { targets: ['site/pic.png'] });
+    await t.run('open', { targets: ['site/a.html'] });
+    assert.equal(t.visualize.snapshot()[0].active, 'v1');
+
+    assert.equal((await t.run('check', { tab: 'v1' })).text, 'No page problems on tab v1.');
+    assert.deepEqual(t.calls.inspectOffscreen, [], 'check reads the panel, not a fresh off-screen load');
+
+    const captured = await t.run('capture', { tab: 'v2', output: 'out/cap.png' });
+    assert.equal(t.visualize.snapshot()[0].active, 'v2', 'capture shows the tab');
+    assert.equal(captured.text, `Captured tab v2 to ${join(t.dir, 'out', 'cap.png')}.`);
+    assert.equal(readFileSync(join(t.dir, 'out', 'cap.png'), 'utf8'), 'SCREEN');
+
+    await t.run('open', { targets: ['site/a.html'] });
+    const exported = await t.run('export', { tab: 'v2', format: 'png', output: 'out/pic.png' });
+    assert.equal(t.visualize.snapshot()[0].active, 'v2', 'export shows the tab');
+    assert.match(exported.text, /captured as the panel shows it/);
+    assert.equal(readFileSync(join(t.dir, 'out', 'pic.png'), 'utf8'), 'SCREEN');
+    assert.equal(t.calls.exportBytes, 0, 'nothing was drawn off screen');
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("inspect and act replies carry the problems the user's page already reported", async () => {
+  const t = service({
+    actOffscreen: async () => ({ outcomes: [{ step: 1, label: 'click #go', ok: true }], problems: [] }),
+  });
+  try {
+    await t.run('open', { targets: ['site/a.html'] });
+    const page = t.visualize.snapshot()[0].tabs[0].panes[0].url;
+    t.visualize.reportConsole({
+      level: 'error',
+      message: 'Uncaught TypeError: menu is null',
+      sourceId: page,
+      lineNumber: 7,
+      frameUrl: page,
+    });
+    const inspected = await t.run('inspect', { tab: 'v1' });
+    const acted = await t.run('act', { tab: 'v1', steps: [{ do: 'click', selector: '#go' }] });
+    for (const [action, result] of [
+      ['inspect', inspected],
+      ['act', acted],
+    ]) {
+      assert.match(result.text, /Page problems on tab v1 \(1\):\n- exception: Uncaught TypeError: menu is null/, action);
+      assert.equal(result.problems?.length, 1, action);
+    }
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('an idle sub-agent checking another tab leaves the user on theirs and still gets that tab’s recorded problems', async () => {
+  const t = service({ ownerSessionId: (sessionId) => (sessionId === 'child' ? 's1' : sessionId) });
+  try {
+    writeFileSync(join(t.dir, 'site', 'b.html'), '<h1>B</h1>');
+    await t.run('open', { targets: ['site/b.html'] });
+    const page = t.visualize.snapshot()[0].tabs[0].panes[0].url;
+    t.visualize.reportConsole({
+      level: 'error',
+      message: 'Uncaught TypeError: menu is null',
+      sourceId: page,
+      lineNumber: 7,
+      frameUrl: page,
+    });
+    await t.run('open', { targets: ['site/a.html'] });
+    assert.equal(t.visualize.snapshot()[0].active, 'v2');
+    const published = t.events.length;
+
+    const checked = await t.visualize.execute({
+      sessionId: 'child',
+      cwd: t.dir,
+      action: 'check',
+      input: { tab: 'v1' },
+    });
+    assert.equal(t.visualize.snapshot()[0].active, 'v2', 'the user stays on the tab they look at');
+    assert.equal(t.events.length, published, 'the panel is sent nothing');
+    assert.match(checked.text, /^No page problems while tab v1 loaded off screen \(checked off screen\)\./);
+    assert.match(checked.text, /Page problems on tab v1 \(1\):\n- exception: Uncaught TypeError: menu is null/);
+    assert.doesNotMatch(checked.text, /when this turn ends/);
+    assert.equal(checked.problems?.length, 1);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a sub-agent's act and inspect while the lead is idle leave the page the user is viewing as it is", async () => {
+  const t = service({ ownerSessionId: (sessionId) => (sessionId === 'child' ? 's1' : sessionId) });
+  try {
+    await t.run('open', { targets: ['site/a.html'] });
+    const viewed = () => t.visualize.snapshot()[0];
+    const before = structuredClone(viewed());
+    assert.equal(before.active, 'v1');
+    const published = t.events.length;
+    const child = (action, input) => t.visualize.execute({ sessionId: 'child', cwd: t.dir, action, input });
+    const leftAlone = (action) => {
+      assert.equal(t.events.length, published, `${action} sends the panel nothing: no tab switch, no reload`);
+      assert.deepEqual(viewed(), before, `${action} leaves the viewed tab's page and revision as they were`);
+    };
+
+    const inspected = await child('inspect', { tab: 'v1', viewport: { width: 375, height: 812 } });
+    leftAlone('inspect');
+    assert.match(inspected.text, /laid out off screen at 375×812/);
+    const acted = await child('act', {
+      tab: 'v1',
+      viewport: { width: 390, height: 844 },
+      steps: [{ do: 'click', selector: '#go' }],
+    });
+    leftAlone('act');
+    assert.match(acted.text, /off screen in a freshly loaded page at 390×844/);
   } finally {
     t.cleanup();
   }

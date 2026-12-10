@@ -513,9 +513,9 @@ test('inspect requests are validated: tab, viewport bounds and selector', () => 
 test('inspect returns the page reading for html pages and refuses static or missing content', async () => {
   const calls = [];
   const { service } = pageSetup({
-    async inspect(_sessionId, tab, options) {
-      calls.push(options);
-      return tab.panes.filter((pane) => pane.kind === 'html').map((pane) => ({ pane: pane.label, result: READING }));
+    async inspectOffscreen(_pane, _allowNetwork, options) {
+      calls.push({ viewport: options.viewport, ...(options.selector ? { selector: options.selector } : {}) });
+      return { result: READING, problems: [] };
     },
   });
   await open(service, { content: { kind: 'html', source: '<button id="save">Save</button>', title: 'Sketch' } });
@@ -525,12 +525,12 @@ test('inspect returns the page reading for html pages and refuses static or miss
 
   const result = await run('v1', { viewport: { width: 375, height: 812 }, selector: 'main' });
   assert.deepEqual(calls, [{ viewport: { width: 375, height: 812 }, selector: 'main' }]);
-  assert.match(result.text, /^Inspection of tab v1 at 375×812:\nSketch: viewport 375×812, page 375×1200/);
+  assert.match(result.text, /^Inspection of tab v1, laid out off screen at 375×812:\nSketch: viewport 375×812, page 375×1200/);
   assert.match(result.text, /Layout findings \(1\):\n {2}- \[warning\] small-target: tap target is 100x20px/);
   assert.match(result.text, /- button "Save" · #save \(10,20 100×20\)/);
   assert.doesNotMatch(result.text, /127\.0\.0\.1|fake:/);
   await run('v1');
-  assert.deepEqual(calls.at(-1), {}, 'no viewport: the page is read as shown');
+  assert.deepEqual(calls.at(-1), { viewport: { width: 1280, height: 900 } }, 'no viewport: laid out off screen at default size');
 
   await assert.rejects(run('v2'), /static mermaid content, which has no elements to read/);
   await assert.rejects(run('v9'), /no visualize tab/i);
@@ -568,7 +568,7 @@ test('inspect treats the page answer as untrusted data', async () => {
     },
   ];
   const { service } = pageSetup({
-    inspect: async (_s, tab) => [{ pane: tab.panes[0].label, result: answers.shift() }],
+    inspectOffscreen: async () => ({ result: answers.shift(), problems: [] }),
   });
   await open(service, { content: { kind: 'html', source: '<p>x</p>', title: 'Sketch' } });
   const run = () => service.execute({ sessionId: 's1', cwd, action: 'inspect', input: { tab: 'v1' } });

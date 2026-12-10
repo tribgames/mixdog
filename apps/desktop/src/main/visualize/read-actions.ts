@@ -26,7 +26,10 @@ import { resolveCaptureOutput, type VisualizeRequest } from './targets';
 import { OFFSCREEN_VIEWPORT } from './export-render';
 import { heldTurn, offscreen, offscreenTabPng } from './turn-hold';
 
-type ReadContext = Pick<VisualizeServiceContext, 'deps' | 'tabs' | 'problems' | 'publish' | 'holds' | 'panelSize'>;
+type ReadContext = Pick<
+  VisualizeServiceContext,
+  'deps' | 'sessions' | 'tabs' | 'problems' | 'publish' | 'holds' | 'panelSize'
+>;
 
 /** Max raw bytes for an inline capture image (~171 KiB base64, safely inside
  *  the 192 KiB host result budget / 256 KiB RPC frame cap and all API caps). */
@@ -221,7 +224,8 @@ export async function checkTabOffscreen(
   return { problems, findings, findingsText, size, panel };
 }
 
-/** Reads a displayed HTML tab's elements and layout findings. */
+/** Reads an HTML tab's elements and layout findings off screen, never
+ *  resizing, scrolling or switching the visible panel. */
 async function inspectTab(
   ctx: ReadContext,
   request: Extract<VisualizeRequest, { action: 'inspect' }>
@@ -239,43 +243,30 @@ async function inspectTab(
         : `inspect works on HTML tabs only; tab ${tab.id} shows no HTML page`
     );
   }
+  if (!deps.inspectOffscreen) throw new Error('inspect is unavailable here');
+  const { size, panel } = offscreenSize(ctx, request.viewport);
   const options = {
-    ...(request.viewport ? { viewport: request.viewport } : {}),
+    viewport: size,
     ...(request.selector ? { selector: request.selector } : {}),
   };
-  if (offscreen(ctx, request.sessionId, tab)) {
-    // During an agent turn (or on a verify-only tab): each page is read in a hidden window instead.
-    const { size, panel } = offscreenSize(ctx, request.viewport);
-    const read = await readPagesOffscreen(ctx, request.cwd, tab, { ...options, viewport: size });
-    const problems = read.problems.length
-      ? `\nPage problems while it loaded:\n${read.problems.map((line) => `- ${line}`).join('\n')}`
-      : '';
-    return {
-      text: `Inspection of tab ${tab.id}, laid out off screen at ${panel ? "the side panel's width " : ''}${size.width}×${size.height}${tab.verify ? '' : ' (the side panel shows the tab when this turn ends)'}:\n${inspectionSections(read.answers).join('\n\n')}${problems}`,
-      tabs: [summary(tab)],
-    };
-  }
-  if (!deps.inspect) throw new Error('inspect is unavailable here');
-  await ctx.tabs.display(request.sessionId, tab);
-  await ctx.problems.awaitInlineRender(tab);
-  // The reader checks the tab is on screen itself (and says when only a
-  // remote device shows it); page problems are captured while it is.
-  const answers = await deps.inspect(request.sessionId, view(tab), options);
-  await ctx.problems.settle(tab, 2);
-  const sections = inspectionSections(answers);
+  const read = await readPagesOffscreen(ctx, request.cwd, tab, options);
+  const problems = read.problems.length
+    ? `\nPage problems while it loaded:\n${read.problems.map((line) => `- ${line}`).join('\n')}`
+    : '';
+  const held = heldTurn(ctx, request.sessionId) !== null;
+  const suffix = held && !tab.verify ? ' (the side panel shows the tab when this turn ends)' : '';
   return {
     text: withProblems(
       tab,
-      `Inspection of tab ${tab.id}${request.viewport ? ` at ${request.viewport.width}×${request.viewport.height}` : ''}:\n${sections.join('\n\n')}`
+      `Inspection of tab ${tab.id}, laid out off screen at ${panel ? "the side panel's width " : ''}${size.width}×${size.height}${suffix}:\n${inspectionSections(read.answers).join('\n\n')}${problems}`
     ),
     tabs: [summary(tab)],
     ...problemsOf(tab),
   };
 }
 
-/** Runs `act` steps in one HTML pane of a tab: in the panel's own frame (the
- *  user sees it), or off screen in a freshly loaded page when the tab is
- *  verify-only or a turn holds the panel; optionally captures the end state. */
+/** Runs `act` steps in one HTML pane of a tab off screen in a freshly loaded
+ *  page (never disturbing the visible panel); optionally captures the end state. */
 async function actTab(
   ctx: ReadContext,
   request: Extract<VisualizeRequest, { action: 'act' }>
@@ -304,60 +295,47 @@ async function actTab(
     return `Ran ${done === total ? `all ${total}` : `${done} of ${total}`} steps on tab ${tab.id}${named}${where} (input simulated in the page):`;
   };
   /** The capture line; none is taken while a timed-out script may still be
-   *  changing the page. */
-  const captured = (taken: boolean) => {
+   *  changing the page, nor once the page left the address it was opened at. */
+  const captured = (taken: boolean, outcomes: ActStepOutcome[]) => {
     if (!wantCapture) return [];
+    const why = actScriptStillRunning(outcomes)
+      ? 'the timed-out script may still be changing the page'
+      : 'the page left the address it was opened at';
     if (output) {
-      return taken
-        ? [`Captured the final state to ${output}.`]
-        : [`No final capture written to ${output}: the timed-out script may still be changing the page.`];
+      return taken ? [`Captured the final state to ${output}.`] : [`No final capture written to ${output}: ${why}.`];
     }
-    return taken
-      ? ['Captured the final state inline.']
-      : ['No final capture returned: the timed-out script may still be changing the page.'];
+    return taken ? ['Captured the final state inline.'] : [`No final capture returned: ${why}.`];
   };
-  if (offscreen(ctx, request.sessionId, tab)) {
-    if (!deps.actOffscreen) throw new Error('operating a page off screen is unavailable here');
-    const { size, panel } = offscreenSize(ctx, request.viewport);
-    const run = await deps.actOffscreen(pane, tab.allowNetwork === true, {
-      steps: request.steps,
-      viewport: size,
-      roots: [request.cwd, ...problemRootsOf(tab)],
-      capture: wantCapture,
-    });
-    const taken = Boolean(wantCapture && run.png && !actScriptStillRunning(run.outcomes));
-    let image: VisualizeInlineImage | undefined;
-    if (taken && run.png) {
-      if (output) await writeFile(output, run.png);
-      else image = await encodeInlineCapture(run.png);
-    }
-    const where = `, off screen in a freshly loaded page at ${panel ? "the side panel's size " : ''}${size.width}×${size.height}${tab.verify ? '' : ' (the side panel shows the tab unchanged when this turn ends)'}`;
-    const problems = run.problems.length
-      ? [`Page problems while it ran:`, ...run.problems.map((line) => `- ${line}`)]
-      : [];
-    return {
-      text: [head(run.outcomes, where), ...actOutcomeLines(run.outcomes, total), ...captured(taken), ...problems].join(
-        '\n'
-      ),
-      tabs: [summary(tab)],
-      ...(taken && output ? { path: output } : {}),
-      ...(image ? { image } : {}),
-    };
-  }
-  if (!deps.act) throw new Error('act is unavailable here');
-  await ctx.tabs.display(request.sessionId, tab);
-  await ctx.problems.awaitInlineRender(tab);
-  const outcomes = await deps.act(request.sessionId, view(tab), index, request.steps);
-  await ctx.problems.settle(tab, 2);
-  const taken = wantCapture && !actScriptStillRunning(outcomes);
+  if (!deps.actOffscreen) throw new Error('operating a page off screen is unavailable here');
+  const { size, panel } = offscreenSize(ctx, request.viewport);
+  const run = await deps.actOffscreen(pane, tab.allowNetwork === true, {
+    steps: request.steps,
+    viewport: size,
+    roots: [request.cwd, ...problemRootsOf(tab)],
+    capture: wantCapture,
+  });
+  const taken = Boolean(wantCapture && run.png && !actScriptStillRunning(run.outcomes));
   let image: VisualizeInlineImage | undefined;
-  if (taken) {
-    const png = await deps.capture(request.sessionId, view(tab));
-    if (output) await writeFile(output, png);
-    else image = await encodeInlineCapture(png);
+  if (taken && run.png) {
+    if (output) await writeFile(output, run.png);
+    else image = await encodeInlineCapture(run.png);
   }
+  const held = heldTurn(ctx, request.sessionId) !== null;
+  const suffix = held && !tab.verify ? ' (the side panel shows the tab unchanged when this turn ends)' : '';
+  const where = `, off screen in a freshly loaded page at ${panel ? "the side panel's size " : ''}${size.width}×${size.height}${suffix}`;
+  const problems = run.problems.length
+    ? [`Page problems while it ran:`, ...run.problems.map((line) => `- ${line}`)]
+    : [];
   return {
-    text: withProblems(tab, [head(outcomes, ''), ...actOutcomeLines(outcomes, total), ...captured(taken)].join('\n')),
+    text: withProblems(
+      tab,
+      [
+        head(run.outcomes, where),
+        ...actOutcomeLines(run.outcomes, total),
+        ...captured(taken, run.outcomes),
+        ...problems,
+      ].join('\n')
+    ),
     tabs: [summary(tab)],
     ...(taken && output ? { path: output } : {}),
     ...(image ? { image } : {}),
@@ -373,27 +351,31 @@ export function createReadActions(ctx: ReadContext) {
   async function layoutFindingsBlock(sessionId: string, tab: TabState): Promise<string> {
     if (!deps.inspect || !displayedPanes(tab).some((pane) => pane.kind === 'html')) return '';
     try {
-      const answers = await deps.inspect(sessionId, view(tab), {});
+      const answers = await deps.inspect(sessionId, view(tab));
       return inspectionFindingsBlock(answers);
     } catch {
       return '';
     }
   }
 
-  /** `check` during an agent turn (see `checkTabOffscreen`). */
+  /** `check` during an agent turn (see `checkTabOffscreen`), or (`idle`) of a
+   *  tab the user is not looking at outside one: then the problems its page
+   *  already reported are listed apart from the fresh load's. */
   async function checkOffscreen(
     request: Extract<VisualizeRequest, { action: 'check' }>,
-    tab: TabState
+    tab: TabState,
+    idle = false
   ): Promise<VisualizeResult> {
     const { problems, findingsText, size, panel } = await checkTabOffscreen(ctx, request.sessionId, request.cwd, tab);
-    const where = `checked off screen${panel ? ` at the side panel's width ${size.width}×${size.height}` : ''}${tab.verify ? '' : '; the side panel shows the tab when this turn ends'}`;
-    return {
-      text:
-        (problems.length
-          ? `Checked tab ${tab.id} (${where}). Page problems:\n${problems.map((line) => `- ${line}`).join('\n')}`
-          : `No page problems on tab ${tab.id} (${where}).`) + (findingsText ? `\n${findingsText}` : ''),
-      tabs: [summary(tab)],
-    };
+    const where = `checked off screen${panel ? ` at the side panel's width ${size.width}×${size.height}` : ''}${tab.verify || idle ? '' : '; the side panel shows the tab when this turn ends'}`;
+    const text =
+      (problems.length
+        ? `Checked tab ${tab.id} (${where}). ${idle ? 'Page problems while it loaded off screen' : 'Page problems'}:\n${problems.map((line) => `- ${line}`).join('\n')}`
+        : idle
+          ? `No page problems while tab ${tab.id} loaded off screen (${where}).`
+          : `No page problems on tab ${tab.id} (${where}).`) + (findingsText ? `\n${findingsText}` : '');
+    if (!idle) return { text, tabs: [summary(tab)] };
+    return { text: withProblems(tab, text), tabs: [summary(tab)], ...problemsOf(tab) };
   }
 
   return {
@@ -439,6 +421,8 @@ export function createReadActions(ctx: ReadContext) {
       }
       if (displaysMissingLive(tab)) throw new Error(`tab ${tab.id}'s file is missing`);
       if (offscreen(ctx, request.sessionId, tab)) return checkOffscreen(request, tab);
+      // The user is looking at another tab: they stay on it.
+      if (ctx.sessions.get(request.sessionId)?.active !== tab.id) return checkOffscreen(request, tab, true);
       await ctx.tabs.display(request.sessionId, tab);
       await ctx.problems.awaitInlineRender(tab);
       if (displayedPanes(tab).some((pane) => pane.kind === 'html'))

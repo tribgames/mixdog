@@ -3,7 +3,7 @@ import { getSharedOffscreenPartition, type OffscreenRenderHooks } from '../offsc
 import { tagRendererSurface } from '../process-memory-diagnostics';
 import { IGNORED_REQUEST_ERRORS } from './host-page-observer';
 import { isOffscreenOriginUrl } from './offscreen-origins';
-import { isResizeObserverDeferral, localizeProblemText } from './page-problems';
+import { isResizeObserverDeferral, leasePrefixOf, localizeProblemText } from './page-problems';
 
 /** Viewport width the page lays out at, and the tallest/widest PNG taken. */
 const EXPORT_WIDTH = 1280;
@@ -188,10 +188,22 @@ export async function actPageOffscreen<T>(
     capture: (result: T) => boolean;
   }
 ): Promise<{ data: { result: T; png?: Buffer }; problems: string[] }> {
-  return withOffscreenPage(pageUrl, allowNetwork, { ...options, size: options.viewport }, async (window) => {
-    const result = await work((script) => window.webContents.executeJavaScript(script));
-    return options.capture(result) ? { result, png: (await window.webContents.capturePage()).toPNG() } : { result };
-  });
+  return withOffscreenPage(
+    pageUrl,
+    allowNetwork,
+    { ...options, size: options.viewport, navigable: true },
+    async (window, _settled, lease) => {
+      // A same-document change (`history.pushState`) moves the address without a navigation to refuse.
+      const own = () => window.webContents.getURL().startsWith(lease);
+      const result = await work(async (script) => {
+        if (!own()) throw new Error('the page left the address it was opened at before this step');
+        return window.webContents.executeJavaScript(script);
+      });
+      // No picture of another page; the steps' report stands.
+      if (!options.capture(result) || !own()) return { result };
+      return { result, png: (await window.webContents.capturePage()).toPNG() };
+    }
+  );
 }
 
 /** A picture is taken once two captures this far apart match… */
@@ -632,10 +644,14 @@ async function withOffscreenPage<T>(
     size?: { width: number; height: number };
     checkPassword?: boolean;
     quietMs?: number;
+    /** The page may navigate within the lease it was loaded from. */
+    navigable?: boolean;
   },
   work: (
     window: import('electron').BrowserWindow,
-    settled: { refused: boolean; image: import('electron').NativeImage | null; stable: boolean }
+    settled: { refused: boolean; image: import('electron').NativeImage | null; stable: boolean },
+    /** The URL prefix of the lease the page was loaded from. */
+    lease: string
   ) => Promise<T>
 ): Promise<{ data: T; problems: string[] }> {
   const roots = options.roots ?? [];
@@ -703,7 +719,10 @@ async function withOffscreenPage<T>(
     };
     unregister = setup.register(contentsId, render);
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    contents.on('will-navigate', (event) => event.preventDefault());
+    const lease = leasePrefixOf(`${origin}${page.pathname}`);
+    contents.on('will-navigate', (event, url) => {
+      if (!(options.navigable && lease && url.startsWith(lease))) event.preventDefault();
+    });
     contents.on('console-message', (event) => {
       const { level, message, lineNumber } = event as unknown as { level: string; message: string; lineNumber: number };
       const problem = exportConsoleProblem(level, message, lineNumber, roots);
@@ -735,7 +754,7 @@ async function withOffscreenPage<T>(
         quietMs: options.quietMs,
         idle: () => open.size === 0,
       });
-      return work(window, settled);
+      return work(window, settled, lease);
     };
     const rendering = draw();
     // The window is destroyed when the deadline wins: a late failure of the
