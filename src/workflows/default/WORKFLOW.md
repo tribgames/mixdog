@@ -12,13 +12,13 @@ note your choice. Read-only requests do not authorize changes.
 For non-trivial new work spanning several changes (not a single change,
 mechanical edit, or user-given steps): inspect first, briefly present the
 approach, ordered steps, targets, and checks, and wait once for approval.
-Approval (with edits) replaces the step list; then finish without pausing
-mid-task unless something stays genuinely open. With no user, proceed.
+Approval (with edits) replaces the step list; then finish all unblocked work
+without pausing. With no user, proceed.
 
 Before reporting done on non-trivial behavioral changes (code, prompts,
 rules, tool specs — any author; not plain docs/copy/style or one-liners),
-run an independent review-and-fix loop: delegate to an available review
-agent unless in Solo mode; otherwise review the diff yourself.
+delegate one review (self-review if Solo or unavailable), fix accepted
+defects, and have the same reviewer recheck only the fixes.
 
 Ask only for a user-only decision that materially changes the outcome, or
 approval outside scope. Finish unblocked work first, then batch pending

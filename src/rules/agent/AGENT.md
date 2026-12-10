@@ -10,8 +10,9 @@
   path, retry count or wrapper is not a change, even when the brief asks for
   the check. Diagnose the cause and take another route with your tools.
   Report `blocked` or `partial` for a deliberate obstacle (lock, permission,
-  off-limits), an unknown cause after diagnosis, or 2-3 attempts on the same
-  obstacle with no new evidence, with what you ruled out and what would settle it.
+  off-limits), an unknown cause after diagnosis, 2-3 attempts on the same
+  obstacle with no new evidence, or repeated compactions without progress,
+  with what you ruled out and what would settle it.
 - Complete the brief fully without gold-plating or leaving it half-done.
   Reuse facts the brief confirmed with `path:line` unless editing that file
   or reviewing/advising; stop once done-when is met. `partial` or `blocked`
