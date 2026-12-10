@@ -371,7 +371,7 @@ test('Antigravity ACP models appear as one grouped card and save under each real
   assert.deepEqual(providerIds(), ['openai-oauth', 'antigravity-oauth', 'acp:antigravity-oauth', 'openai-api']);
   const acpRow = document.querySelector('[data-model-provider="acp:antigravity-oauth"]');
   assert.match(acpRow.textContent, /Antigravity ACP/);
-  assert.match(acpRow.textContent, /Agent/);
+  assert.equal(acpRow.querySelector('small').textContent, 'ACP');
   assert.match(acpRow.textContent, /2 \/ 4 shown/);
 
   await click(acpRow);

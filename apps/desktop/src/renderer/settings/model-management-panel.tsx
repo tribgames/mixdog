@@ -231,7 +231,7 @@ export function modelManagementProviders(data: Record<string, unknown>): Managed
         id: group.id,
         providerIds: group.providers,
         name: resolveProviderDisplayName(group.primaryProvider, names),
-        kind: t('Agent'),
+        kind: 'ACP',
         models,
         shown: models.filter((row) => row.saved.shown).length,
         catalogError: providerCatalogFailure({ catalogError: reason }),
