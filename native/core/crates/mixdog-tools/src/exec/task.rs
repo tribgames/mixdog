@@ -27,8 +27,7 @@ use super::jobs::label_of;
 use super::wake::WakeReason;
 use crate::orch::util::spec_from_def;
 
-const WAIT_DEFAULT_MS: u64 = 300_000;
-const WAIT_DEFAULT_AGENT_MS: u64 = 240_000;
+const WAIT_DEFAULT_MS: u64 = 240_000;
 const WAIT_MIN_MS: u64 = 10_000;
 const WAIT_MAX_MS: u64 = 3_600_000;
 
@@ -246,8 +245,7 @@ async fn hold_wait(
     settled: impl std::future::Future,
     timeout: Option<f64>,
 ) -> Result<WaitEnd, ToolOutcome> {
-    let default = if ctx.surface == SurfaceKind::Agent { WAIT_DEFAULT_AGENT_MS } else { WAIT_DEFAULT_MS };
-    let ceiling = Duration::from_millis(wait_ceiling_ms(timeout, default));
+    let ceiling = Duration::from_millis(wait_ceiling_ms(timeout, WAIT_DEFAULT_MS));
     // A caller that must have the answer sooner gets it when the ceiling would come then.
     let ceiling = ctx.options.answer_by.map_or(ceiling, |by| ceiling.min(by.saturating_duration_since(std::time::Instant::now())));
     let wait = runtime.config.wake.begin_for_task(&ctx.thread_id, Some(task_id));

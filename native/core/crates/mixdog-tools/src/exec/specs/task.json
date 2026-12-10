@@ -29,7 +29,7 @@
       "timeout_ms": {
         "type": "integer",
         "minimum": 0,
-        "description": "Wait ceiling in ms; else current output at the ceiling. Default 300000; clamped to 10000-3600000."
+        "description": "Wait ceiling in ms; else current output at the ceiling. Default 240000; clamped to 10000-3600000."
       },
       "output": {
         "type": "string",
