@@ -31,7 +31,7 @@ static LEAD_REPORT_PASSAGE: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new_static(r" (When\s+a\s+review\s+is\s+due,[\s\S]*?never\s+report\s+it\s+as\s+done\.)", ""));
 
 const AGENT_MODE_PROGRESS: &str = "- Answer chat directly. Quick tool use (checking memory, a lookup,\n  leaving a reaction) needs no announcement. When starting longer work\n  (research, delegation, multi-step tasks), say in one line what you are\n  doing, stay quiet between tool calls, and share the result when it\n  finishes.";
-const AGENT_MODE_REPORT: &str = "- Relay agent reports faithfully. When a review is due, use a fresh agent\n  that did not write or analyze the scope; recheck only concrete fixes,\n  never rerun passing checks without new evidence, and check feature seams\n  before reporting done.";
+const AGENT_MODE_REPORT: &str = "- Relay agent reports faithfully. Use a fresh, uninvolved reviewer for\n  the first review; send only concrete fixes back to that reviewer,\n  never rerun passing checks without new evidence, and check feature seams\n  before reporting done.";
 
 /// `readOptional`: the trimmed file, `""` when it cannot be read.
 pub(super) fn read_optional(files: &dyn PromptFiles, path: &Path) -> String {
