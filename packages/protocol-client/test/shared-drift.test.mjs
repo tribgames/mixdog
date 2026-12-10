@@ -13,7 +13,6 @@ const NAMES = [
   'bot-hops',
   'shell-display',
   'object',
-  'numbers',
 ];
 
 for (const name of NAMES) {

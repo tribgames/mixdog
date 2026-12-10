@@ -3,13 +3,6 @@ import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-import {
-  BROWSER_BOUND_DROP_GUARD_INSTALL,
-  BROWSER_BOUND_DROP_GUARD_TAKE,
-  BROWSER_DROP_GUARD_AIM,
-  BROWSER_DROP_GUARD_INSTALL,
-  BROWSER_DROP_GUARD_TAKE,
-} from './file-drop.ts';
 import { APPROVAL_RULES, approvalInspectExpression } from './approval-inspect.ts';
 import { BROWSER_DOCUMENT_ROOTS } from './documents.ts';
 import { BROWSER_EDITABILITY_CHECK } from './editability.ts';
@@ -60,16 +53,6 @@ test('editability, stable-rect, frame-transform and document-roots assets equal 
   assert.equal(asset('stable-rect.js'), BROWSER_STABLE_RECT);
   assert.equal(asset('frame-transform.js'), BROWSER_FRAME_HAS_TRANSFORM);
   assert.equal(asset('document-roots.js'), BROWSER_DOCUMENT_ROOTS);
-});
-
-test('file-drop asset equals every drop guard source', () => {
-  assert.deepEqual(sections('file-drop.js'), {
-    BROWSER_DROP_GUARD_INSTALL,
-    BROWSER_BOUND_DROP_GUARD_INSTALL,
-    BROWSER_DROP_GUARD_AIM,
-    BROWSER_BOUND_DROP_GUARD_TAKE,
-    BROWSER_DROP_GUARD_TAKE,
-  });
 });
 
 test('ref-rect asset equals the rect function and the ref expression', () => {
@@ -169,7 +152,7 @@ test('every asset parses as page JavaScript once its placeholders are filled', (
       .replace(/__MIXDOG_ACCNAME__/g, () => accname)
       .replace(/__MIXDOG_[A-Z_]+__/g, '(function() {})');
   const files = fs.readdirSync(ASSETS).filter((name) => name.endsWith('.js'));
-  assert.equal(files.length, 20);
+  assert.equal(files.length, 19);
   for (const name of files.filter((file) => file !== 'custom-control.js' && file !== 'accessible-name.js')) {
     const bodies = asset(name).includes('//@@ ') ? Object.values(sections(name)) : [asset(name)];
     for (const body of bodies) {

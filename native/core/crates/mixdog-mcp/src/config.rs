@@ -704,7 +704,7 @@ fn js_number(value: &Value) -> f64 {
     }
 }
 
-/// `positiveInt` (runtime/shared/numbers.mjs): `Math.floor(Number(value))` when that is at least 1.
+/// `positiveInt`: `Math.floor(Number(value))` when that is at least 1.
 fn positive_int(value: &Value) -> Option<u64> {
     let floored = js_number(value).floor();
     (floored.is_finite() && floored >= 1.0).then_some(floored as u64)

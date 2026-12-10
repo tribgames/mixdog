@@ -1,5 +1,5 @@
 //! The host decides between `fileInput`, `pickerClick` and `drop` for a ref when it dispatches (a click that opens no picker
-//! falls to a drop, with the drop guards of `assets/page/file-drop.js` on its side); the route sent is the engine's reading of
+//! falls to a drop, with the drop guards on its side); the route sent is the engine's reading of
 //! the element, and `chooser` is the only one that takes no ref.
 
 use std::fmt;
