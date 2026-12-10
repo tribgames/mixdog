@@ -19,6 +19,13 @@ use mixdog_core_api::domain::provider::{ProviderAdapter, Usage};
 use mixdog_core_config::config::Config;
 use serde_json::Value;
 
+/// A quota stop an agent reported for a route: when it resets and what it covers, and the agent's own words of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentQuotaStop {
+    pub info: mixdog_core_api::domain::provider::QuotaExhaustionInfo,
+    pub said: String,
+}
+
 /// What the route services ask of the provider catalog and readiness (Node's `lookupModelMeta`,
 /// `ensureProvidersReady`, `isKnownProvider` and the capability checks), and who sends on a route.
 #[async_trait]
@@ -77,6 +84,11 @@ pub trait RouteFacts: Send + Sync {
     /// The provider registered for a route on `provider` now, none built for the asking: what a reader of the provider's
     /// own declarations (its wires, its quota, its media) asks. A route an agent serves has none.
     fn registered(&self, _provider: &str) -> Option<Arc<dyn ProviderAdapter>> {
+        None
+    }
+    /// The last quota stop the agent serving a route on `provider` reported for `model`, with its reset: a route an agent
+    /// serves has no provider whose quota could be read. `None` for every other route, and for one with no stop known.
+    fn agent_quota_stop(&self, _provider: &str, _model: &str) -> Option<AgentQuotaStop> {
         None
     }
     /// Why the provider of a route could not be made ready, as its initialization recorded it.

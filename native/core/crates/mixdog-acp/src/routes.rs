@@ -299,6 +299,13 @@ impl RouteFacts for AgentRouteFacts {
         self.agents.preset_of_route(provider).is_none().then(|| self.inner.registered(provider)).flatten()
     }
 
+    fn agent_quota_stop(&self, provider: &str, model: &str) -> Option<mixdog_core_ports::ports::route_facts::AgentQuotaStop> {
+        match self.agents.preset_of_route(provider) {
+            Some(_) => self.agents.quota_stop(provider, model),
+            None => self.inner.agent_quota_stop(provider, model),
+        }
+    }
+
     fn init_error(&self, provider: &str) -> Option<String> {
         if self.agents.preset_of_route(provider).is_some() {
             None

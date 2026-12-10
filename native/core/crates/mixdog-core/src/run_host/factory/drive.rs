@@ -278,7 +278,10 @@ fn left_turn(sink: &PortSink, rows: &StoredRows, input_item: &ItemId, preloaded_
                 || (input_msg_id.is_none() && row == &input)
         })
     };
-    let produced = turn.len() > 1;
+    // Rows an earlier route of the turn produced (its calls, their results, its words) are the turn's work as much as the
+    // run's own: the next agent takes them over as work, not as words of the input.
+    let carried_work = preloaded_after_input.iter().any(|(_, row)| matches!(row.get("role").and_then(Value::as_str), Some("assistant" | "tool")));
+    let produced = turn.len() > 1 || carried_work;
     for (index, message) in turn.iter().enumerate().skip(base.held) {
         context.push((if index == 0 { input_item.clone() } else { sink.iid_of(message) }, stored(message)));
         if index == 0 && produced {
@@ -927,8 +930,8 @@ async fn handle_outside_outcome(ctx: &DriveContext, outcome: super::outside::Out
                     slot: ctx.slot.clone(),
                     notify: ctx.notify.clone(),
                     on_tool_result: ctx.on_tool_result.clone(),
-                    taken_over: None,
-                    loop_produced: false,
+                    loop_produced: state.taken_over.is_some(),
+                    taken_over: state.taken_over,
                     guards: Some(state.guards),
                     skill_selection: ctx.skill_selection.clone(),
                     committed_after_input: state.committed_after_input,

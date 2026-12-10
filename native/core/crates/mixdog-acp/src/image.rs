@@ -1331,7 +1331,8 @@ async fn run_image_turn(
         Ok(answer) => {
             let usage = media_usage_of(&answer);
             if let Some(held) = state.held.take() {
-                if let Some(said) = quirks.trailing_failure_notice(&held, usage.is_some()) {
+                let refused = answer.get("stopReason").and_then(Value::as_str) == Some("refusal");
+                if let Some(said) = quirks.trailing_failure_notice(&held, usage.is_some(), refused) {
                     let end = classify_reported_failure(quirks, said, None, None);
                     return state.into_outcome(end, usage, cancelled_prompt);
                 }

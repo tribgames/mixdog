@@ -385,6 +385,12 @@ pub trait HopHost: Send + Sync {
         None
     }
 
+    /// The words the agent of `route` told its quota stop in, while that stop holds.
+    fn route_quota_notice(&self, route: &Value) -> Option<String> {
+        let _ = route;
+        None
+    }
+
     /// Pre-flight readiness of `route` across auth, availability, and quota.
     async fn route_readiness(&self, route: &Value) -> RouteReadiness {
         let provider = text(route.get("provider"));
@@ -578,6 +584,12 @@ fn transient_recover_after_ms(error: &ProviderError, now_ms: u64) -> Option<u64>
         }
     }
     Some(now_ms.saturating_add(TRANSIENT_RECOVERY_COOLDOWN_MS))
+}
+
+/// A quota stop recorded with the instant its quota resets, and that instant passed: what a reading would say of it once
+/// no reading is left to ask (a restart forgets an agent's reported stops), the record still tells.
+fn quota_reset_passed(failure: &Value, now_ms: u64) -> bool {
+    failure.get("kind").and_then(Value::as_str) == Some("quota_exhausted") && failure.get("resetAt").and_then(Value::as_u64).is_some_and(|at| now_ms >= at)
 }
 
 fn transient_cooldown_expired(failure: &Value, session: &Value, now_ms: u64) -> bool {
@@ -844,6 +856,11 @@ impl RouteHop {
             {
                 obj.insert("credentialFingerprint".into(), json!(fp));
             }
+            if error.kind == ErrorKind::QuotaExhausted
+                && let Some(at) = error.reset_at.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            {
+                obj.insert("resetAt".into(), json!(u64::try_from(at.as_millis()).unwrap_or(u64::MAX)));
+            }
         }
         entry
     }
@@ -916,7 +933,8 @@ impl RouteHop {
     /// - `auth` clears for ACP once `agent_ready` succeeds, and for HTTP/OAuth ONLY when the credential fingerprint
     ///   genuinely changes (or becomes absent on logout, or is an unobservable remote proxy route on a new turn) —
     ///   never from quota `Eligible` and never from an unreadable local credential file.
-    /// - `quota_exhausted` clears only on explicit `Eligible`.
+    /// - `quota_exhausted` clears on explicit `Eligible`, or, with no reading either way, once the reset it was recorded
+    ///   with has passed.
     /// - transient 429/overload/5xx clears once its cooldown has expired and its runner is present.
     async fn standing_failures_cancellable(&self, session: &Value) -> Result<Vec<Value>, ()> {
         if self.is_cancelled() {
@@ -942,7 +960,11 @@ impl RouteHop {
                     Ok(Some(Runner::Loop(_))) | Ok(None) => self.run_cancellable(self.auth_credentials_changed(failure, &provider)).await?,
                     Err(_) => false,
                 },
-                Some("quota_exhausted") => self.run_cancellable(self.host.route_eligibility(failure)).await? == RouteEligibility::Eligible,
+                Some("quota_exhausted") => match self.run_cancellable(self.host.route_eligibility(failure)).await? {
+                    RouteEligibility::Eligible => true,
+                    RouteEligibility::Exhausted => false,
+                    RouteEligibility::Unknown => quota_reset_passed(failure, now),
+                },
                 k if is_transient_failure_kind(k) => transient_cooldown_expired(failure, session, now) && self.present_cancellable(&provider, &model).await?,
                 _ => false,
             };
@@ -994,6 +1016,8 @@ impl RouteHop {
                 Ok(Some(Runner::Agent)) => {
                     if verdict == RouteVerdict::Context && !self.next_context_grows(session, next) {
                         absent.push(Skipped { index, refusal: Some("its context window is not larger".to_owned()) });
+                    } else if self.host.route_eligibility(next).await == RouteEligibility::Exhausted {
+                        absent.push(Skipped { index, refusal: Some("usage limit reached".to_owned()) });
                     } else {
                         match self.probe_agent_ready(&provider, &model).await {
                             Ok(Ok(())) => return Ok(Candidate::Present(index, Runner::Agent)),
@@ -1246,12 +1270,18 @@ impl RouteHop {
                 PreflightReason::Unavailable { refusal: refusal.to_owned() }
             }
         } else if outside_serves {
-            return Ok(match self.reconsider_inner(None, true).await? {
-                ReconsiderOutcome::Landed(PreflightLanding::Loop(adapter)) => PreflightDecision::SwitchLoop(adapter),
-                ReconsiderOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
-                ReconsiderOutcome::Cancelled => PreflightDecision::Cancelled,
-                ReconsiderOutcome::None => PreflightDecision::StayOutside,
-            });
+            match self.agent_quota_stopped(&session).await {
+                Err(()) => return Ok(PreflightDecision::Cancelled),
+                Ok(Some(stopped)) => stopped,
+                Ok(None) => {
+                    return Ok(match self.reconsider_inner(None, true).await? {
+                        ReconsiderOutcome::Landed(PreflightLanding::Loop(adapter)) => PreflightDecision::SwitchLoop(adapter),
+                        ReconsiderOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
+                        ReconsiderOutcome::Cancelled => PreflightDecision::Cancelled,
+                        ReconsiderOutcome::None => PreflightDecision::StayOutside,
+                    });
+                }
+            }
         } else {
             let Ok(runner) = self.run_cancellable(self.runner(&provider)).await else {
                 return Ok(PreflightDecision::Cancelled);
@@ -1259,14 +1289,18 @@ impl RouteHop {
             match runner? {
                 Some(Runner::Agent) => match self.probe_agent_ready(&provider, &model).await {
                     Err(()) => return Ok(PreflightDecision::Cancelled),
-                    Ok(Ok(())) => {
-                        return Ok(match self.reconsider_inner(None, true).await? {
-                            ReconsiderOutcome::Landed(PreflightLanding::Loop(adapter)) => PreflightDecision::SwitchLoop(adapter),
-                            ReconsiderOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
-                            ReconsiderOutcome::Cancelled => PreflightDecision::Cancelled,
-                            ReconsiderOutcome::None => PreflightDecision::StayOutside,
-                        });
-                    }
+                    Ok(Ok(())) => match self.agent_quota_stopped(&session).await {
+                        Err(()) => return Ok(PreflightDecision::Cancelled),
+                        Ok(Some(stopped)) => stopped,
+                        Ok(None) => {
+                            return Ok(match self.reconsider_inner(None, true).await? {
+                                ReconsiderOutcome::Landed(PreflightLanding::Loop(adapter)) => PreflightDecision::SwitchLoop(adapter),
+                                ReconsiderOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
+                                ReconsiderOutcome::Cancelled => PreflightDecision::Cancelled,
+                                ReconsiderOutcome::None => PreflightDecision::StayOutside,
+                            });
+                        }
+                    },
                     Ok(Err(refusal)) => {
                         if refusal_is_auth(&refusal) {
                             PreflightReason::Unauthenticated { refusal }
@@ -1316,6 +1350,18 @@ impl RouteHop {
             PreflightSelectOutcome::Cancelled => PreflightDecision::Cancelled,
             PreflightSelectOutcome::None(skipped) => PreflightDecision::Failed(PreflightFailure { reason: failure_reason, provider, model, skipped }),
         })
+    }
+
+    /// Why a session on an agent's route that can run leaves it before its request: the quota stop the agent last reported
+    /// on the route, with its reset, has not reset yet. `Ok(None)` while no such stop holds; `Err` once cancelled.
+    async fn agent_quota_stopped(&self, session: &Value) -> Result<Option<PreflightReason>, ()> {
+        if self.run_cancellable(self.host.route_eligibility(session)).await? != RouteEligibility::Exhausted {
+            return Ok(None);
+        }
+        let info = self.run_cancellable(self.host.route_quota_exhaustion_info(session)).await?;
+        let (reset_at, scope) = info.map_or((None, None), |info| (info.reset_at, info.limit_scope));
+        let refusal = self.host.route_quota_notice(session).unwrap_or_else(|| "usage limit reached".to_owned());
+        Ok(Some(PreflightReason::QuotaExhausted { refusal, reset_at, scope }))
     }
 
     /// Pre-flight route selection before sending: when the current route is unauthenticated, unavailable, or quota-exhausted,
@@ -1373,6 +1419,13 @@ impl RouteHop {
                 }
                 Ok(Some(Runner::Agent)) if allow_outside => match self.probe_agent_ready(&provider, &model).await {
                     Ok(Ok(())) => {
+                        let Ok(eligibility) = self.run_cancellable(self.host.route_eligibility(route)).await else {
+                            return Ok(PreflightSelectOutcome::Cancelled);
+                        };
+                        if eligibility == RouteEligibility::Exhausted {
+                            skipped.push(self.skipped_fallback(route, Some("usage limit reached".to_owned())).await);
+                            continue;
+                        }
                         landing = Some((index, Runner::Agent));
                         break;
                     }
@@ -1387,10 +1440,10 @@ impl RouteHop {
         }
         let Some((index, runner)) = landing else { return Ok(PreflightSelectOutcome::None(skipped)) };
         let next = &order[index];
-        let (failure_kind, refusal, notice_kind) = match reason {
-            PreflightReason::Unavailable { refusal } => (PROVIDER_UNAVAILABLE, refusal, ErrorKind::Transient),
-            PreflightReason::Unauthenticated { refusal } => (kind_name(ErrorKind::Auth), refusal, ErrorKind::Auth),
-            PreflightReason::QuotaExhausted { refusal, .. } => ("quota_exhausted", refusal, ErrorKind::QuotaExhausted),
+        let (failure_kind, refusal, notice_kind, reset_at) = match reason {
+            PreflightReason::Unavailable { refusal } => (PROVIDER_UNAVAILABLE, refusal, ErrorKind::Transient, None),
+            PreflightReason::Unauthenticated { refusal } => (kind_name(ErrorKind::Auth), refusal, ErrorKind::Auth, None),
+            PreflightReason::QuotaExhausted { refusal, reset_at, .. } => ("quota_exhausted", refusal, ErrorKind::QuotaExhausted, reset_at),
         };
         // The route left is the reason of this diversion: its entry is the newest, and the one it lands on leaves the list
         // unless it is the primary, as on any reconsidered route.
@@ -1402,6 +1455,9 @@ impl RouteHop {
             && let Some(obj) = failure_entry.as_object_mut()
         {
             obj.insert("credentialFingerprint".into(), json!(fp));
+        }
+        if let (Some(at), Some(obj)) = (reset_at, failure_entry.as_object_mut()) {
+            obj.insert("resetAt".into(), json!(at));
         }
         failures.push(failure_entry);
         if index != 0 {
@@ -1601,6 +1657,13 @@ impl RouteHop {
                 .is_some_and(|f| f.get("kind").and_then(Value::as_str) == Some("auth"))
                 && !standing.iter().any(|f| same_route_model(Some(f), Some(route)) && f.get("kind").and_then(Value::as_str) == Some("auth"))
         };
+        let now = self.host.now_ms();
+        // A route with no reading either way is eligible again once the reset its quota stop was recorded with passed.
+        let eligible_again = |route: &Value, eligibility: RouteEligibility| {
+            eligibility == RouteEligibility::Eligible
+                || (eligibility == RouteEligibility::Unknown
+                    && recorded_failures.iter().rev().find(|f| same_route_model(Some(f), Some(route))).is_some_and(|f| quota_reset_passed(f, now)))
+        };
         for (index, route) in order.iter().enumerate().take(current) {
             if !usable(route) || blocked_by_standing(route) {
                 continue;
@@ -1618,23 +1681,27 @@ impl RouteHop {
                         match primary_recovery {
                             PrimaryRecovery::Blocked | PrimaryRecovery::Auth { credentials_changed: false } => false,
                             PrimaryRecovery::Auth { credentials_changed: true } | PrimaryRecovery::WhenPresent => eligibility != RouteEligibility::Exhausted,
-                            PrimaryRecovery::QuotaOnly => eligibility == RouteEligibility::Eligible,
+                            PrimaryRecovery::QuotaOnly => eligible_again(route, eligibility),
                         }
                     } else if auth_recovered(route) {
                         eligibility != RouteEligibility::Exhausted
                     } else {
-                        eligibility == RouteEligibility::Eligible
+                        eligible_again(route, eligibility)
                     };
                     if eligible {
                         return Ok((Some((index, Runner::Loop(adapter))), false));
                     }
                 }
                 Runner::Agent if allow_outside => {
+                    // An agent back from being unavailable or signed out is taken back only while no quota stop of its
+                    // holds, as a provider's route is.
                     let recovered = match (index == 0, primary_recovery) {
                         (true, PrimaryRecovery::Blocked) => false,
-                        (true, PrimaryRecovery::WhenPresent | PrimaryRecovery::Auth { .. }) => true,
-                        _ if auth_recovered(route) => true,
-                        _ => self.run_cancellable(self.host.route_eligibility(route)).await? == RouteEligibility::Eligible,
+                        (true, PrimaryRecovery::WhenPresent | PrimaryRecovery::Auth { .. }) => {
+                            self.run_cancellable(self.host.route_eligibility(route)).await? != RouteEligibility::Exhausted
+                        }
+                        _ if auth_recovered(route) => self.run_cancellable(self.host.route_eligibility(route)).await? != RouteEligibility::Exhausted,
+                        _ => eligible_again(route, self.run_cancellable(self.host.route_eligibility(route)).await?),
                     };
                     if recovered {
                         match self.probe_agent_ready(&provider, &model).await {
@@ -1900,6 +1967,8 @@ mod reconsider_tests {
         config: Obj,
         evidence: HashMap<&'static str, RouteEligibility>,
         exhaustion_info: HashMap<&'static str, mixdog_core_api::domain::provider::QuotaExhaustionInfo>,
+        /// The words an agent told the quota stop of a model's route in.
+        notices: HashMap<&'static str, String>,
         windows: HashMap<&'static str, u64>,
         fingerprints: Mutex<HashMap<&'static str, String>>,
         clock_ms: std::sync::atomic::AtomicU64,
@@ -1928,6 +1997,9 @@ mod reconsider_tests {
         }
         async fn route_quota_exhaustion_info(&self, route: &Value) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
             self.exhaustion_info.get(text(route.get("model")).as_str()).cloned()
+        }
+        fn route_quota_notice(&self, route: &Value) -> Option<String> {
+            self.notices.get(text(route.get("model")).as_str()).cloned()
         }
         fn session(&self) -> Option<Value> {
             Some(self.session.lock().unwrap().clone())
@@ -2038,6 +2110,7 @@ mod reconsider_tests {
             config: config(),
             evidence: HashMap::new(),
             exhaustion_info: HashMap::new(),
+            notices: HashMap::new(),
             windows: HashMap::new(),
             fingerprints: Mutex::default(),
             clock_ms: std::sync::atomic::AtomicU64::new(1_000_000),
@@ -2608,6 +2681,140 @@ mod reconsider_tests {
             "unexpected preflight reason: {:?}",
             failure.reason
         );
+    }
+
+    /// A fresh session of an agent whose route holds a quota stop that has not reset starts on the route's fallback before
+    /// its first request, the stop and its reset kept as the reason; with no fallback it fails as that quota stop. Once the
+    /// reset has passed, a session diverted for it goes back to the agent's route.
+    #[tokio::test]
+    async fn a_fresh_session_on_an_agent_route_out_of_quota_starts_on_its_fallback_until_the_reset() {
+        use mixdog_core_api::domain::provider::QuotaExhaustionInfo;
+
+        let cfg = json!({
+            "default": "workflow-lead",
+            "presets": [{ "id": "workflow-lead", "provider": "acp-gem", "model": "gem", "fallbacks": [{ "provider": "openai-oauth", "model": "astra" }] }],
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let on_agent = json!({ "id": "sess_x", "agent": "worker", "provider": "acp-gem", "model": "gem" });
+        let stopped = |session: Value, gone: &[&'static str]| {
+            let mut host = stub(session, gone, &[]);
+            host.config = cfg.clone();
+            host.agents = vec![("acp-gem", Ok(()))];
+            host.evidence = HashMap::from([("gem", Exhausted)]);
+            host.exhaustion_info = HashMap::from([("gem", QuotaExhaustionInfo { reset_at: Some(1_900_000_000_000), limit_scope: None })]);
+            host.notices = HashMap::from([("gem", "Usage Limit Reached. Your limit will reset in 2 days, 19 hours.".to_owned())]);
+            host
+        };
+
+        // 1. While the stop holds, the agent's route is left before anything is sent, the stop recorded with its reset.
+        let (route, host) = hop_over(stopped(on_agent.clone(), &[]));
+        let decision = route.preflight(None, true, false).await.unwrap();
+        assert!(matches!(decision, PreflightDecision::SwitchLoop(_)), "the fallback takes the fresh session");
+        assert_eq!(route.reconsider(None).await.unwrap().expect("the seated switch").model, "astra");
+        let writes = host.writes.lock().unwrap();
+        let (_, write) = &writes[0];
+        assert_eq!((write.failures[0]["provider"].as_str(), write.failures[0]["kind"].as_str()), (Some("acp-gem"), Some("quota_exhausted")));
+        assert_eq!(write.failures[0]["resetAt"], json!(1_900_000_000_000_u64), "the record keeps when the stop ends");
+        drop(writes);
+
+        // 2. With no fallback to take, the turn fails as the quota stop in the agent's words, its reset known.
+        let (route, _) = hop_over(stopped(on_agent, &["openai-oauth"]));
+        let PreflightDecision::Failed(failure) = route.preflight(None, true, false).await.unwrap() else {
+            panic!("a stopped agent route with no fallback fails before sending");
+        };
+        assert!(
+            matches!(&failure.reason, PreflightReason::QuotaExhausted { reset_at: Some(1_900_000_000_000), refusal, .. } if refusal.contains("2 days, 19 hours")),
+            "{:?}",
+            failure.reason
+        );
+
+        // 3. Once the reset has passed, the diverted session goes back to the agent's route; before it, it stays.
+        let diverted = json!({
+            "id": "sess_x", "agent": "worker", "provider": "openai-oauth", "model": "astra",
+            "routeFallbackPrimary": { "provider": "acp-gem", "model": "gem" },
+            "routeFallbackIndex": 1,
+            "routeFallbackFailures": [{ "provider": "acp-gem", "model": "gem", "kind": "quota_exhausted", "error": "usage limit reached" }],
+        });
+        let (route, _) = hop_over(stopped(diverted.clone(), &[]));
+        assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::StayLoop(_)), "the stop still holds");
+        let mut reset = stopped(diverted, &[]);
+        reset.evidence = HashMap::from([("gem", Eligible)]);
+        let (route, _) = hop_over(reset);
+        let PreflightDecision::SwitchOutside(back) = route.preflight(None, false, false).await.unwrap() else {
+            panic!("the agent's route is taken back once its reset passed");
+        };
+        assert_eq!(back.header["model"], "gem");
+    }
+
+    /// The agent's word of its quota stop lives only as long as its process: after a restart the agent's route has no
+    /// reading either way. A session diverted for that stop stays on its fallback until the reset recorded with the stop,
+    /// and goes back to the agent's route by itself once that reset has passed.
+    #[tokio::test]
+    async fn a_session_diverted_for_a_quota_stop_goes_back_after_its_recorded_reset_across_a_restart() {
+        let cfg = json!({
+            "default": "workflow-lead",
+            "presets": [{ "id": "workflow-lead", "provider": "acp-gem", "model": "gem", "fallbacks": [{ "provider": "openai-oauth", "model": "astra" }] }],
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let diverted = json!({
+            "id": "sess_x", "agent": "worker", "provider": "openai-oauth", "model": "astra",
+            "routeFallbackPrimary": { "provider": "acp-gem", "model": "gem" },
+            "routeFallbackIndex": 1,
+            "routeFallbackFailures": [{ "provider": "acp-gem", "model": "gem", "kind": "quota_exhausted", "error": "usage limit reached", "resetAt": 2_000_000 }],
+        });
+        let restarted = |now: u64| {
+            let mut host = stub(diverted.clone(), &[], &[]);
+            host.config = cfg.clone();
+            host.agents = vec![("acp-gem", Ok(()))];
+            host.clock_ms = std::sync::atomic::AtomicU64::new(now);
+            hop_over(host).0
+        };
+
+        assert!(matches!(restarted(1_999_999).preflight(None, false, false).await.unwrap(), PreflightDecision::StayLoop(_)), "before the reset it stays");
+        let PreflightDecision::SwitchOutside(back) = restarted(2_000_000).preflight(None, false, false).await.unwrap() else {
+            panic!("once the recorded reset passed, the agent's route is taken back");
+        };
+        assert_eq!(back.header["model"], "gem");
+    }
+
+    /// An agent's route left because the agent was signed out or not available is taken back once it can run, but not
+    /// while a quota stop of its holds.
+    #[tokio::test]
+    async fn an_agent_route_back_from_sign_in_or_unavailability_is_not_taken_while_its_quota_stop_holds() {
+        let cfg = json!({
+            "default": "workflow-lead",
+            "presets": [{ "id": "workflow-lead", "provider": "acp-gem", "model": "gem", "fallbacks": [{ "provider": "openai-oauth", "model": "astra" }] }],
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        for kind in ["auth", PROVIDER_UNAVAILABLE] {
+            let diverted = json!({
+                "id": "sess_x", "agent": "worker", "provider": "openai-oauth", "model": "astra",
+                "routeFallbackPrimary": { "provider": "acp-gem", "model": "gem" },
+                "routeFallbackIndex": 1,
+                "routeFallbackFailures": [{ "provider": "acp-gem", "model": "gem", "kind": kind, "error": "signed out" }],
+            });
+            let back_to = |evidence: RouteEligibility| {
+                let mut host = stub(diverted.clone(), &[], &[]);
+                host.config = cfg.clone();
+                host.agents = vec![("acp-gem", Ok(()))];
+                host.evidence = HashMap::from([("gem", evidence)]);
+                hop_over(host).0
+            };
+            assert!(
+                matches!(back_to(Exhausted).preflight(None, false, false).await.unwrap(), PreflightDecision::StayLoop(_)),
+                "{kind}: the agent's quota stop holds"
+            );
+            assert!(
+                matches!(back_to(Unknown).preflight(None, false, false).await.unwrap(), PreflightDecision::SwitchOutside(_)),
+                "{kind}: back once it can run"
+            );
+        }
     }
 
     #[tokio::test]

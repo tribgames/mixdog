@@ -99,7 +99,31 @@ struct Agent {
     reserved_log: Mutex<Vec<(ThreadId, String)>>,
     /// Observed `turn.history.rebuilt_prompt()` results captured right after `compact()`.
     rebuilt_prompts: Mutex<Vec<Result<bool, String>>>,
+    /// Its first turn says a line, makes `call` and stores it with its result, then stops on a spent quota; a later turn
+    /// (the fallback agent's, taking the work over) makes no call of its own, so a second run of `call` is Mixdog's.
+    quota_after_work: bool,
+    /// Its first turn opens two calls of its own, stores the second's result before the first's, then stops on a spent
+    /// quota, as an agent whose calls overlap stores them.
+    overlap_then_quota: bool,
 }
+
+/// When the stand-in agent's spent quota resets.
+const QUOTA_RESET_AT: u64 = 1_900_000_000_000;
+
+/// The run outcome of a stand-in agent's turn its spent quota stopped, as an agent's run reports one.
+fn quota_stopped(header: &mixdog_store::schema::record::Header) -> RunOutcome {
+    RunOutcome::Failed(mixdog_core_session::session::failure_record::quota_turn_error(
+        QUOTA_NOTICE.to_owned(),
+        provider_of(header),
+        "default",
+        Some(QUOTA_RESET_AT),
+        None,
+        Value::Null,
+    ))
+}
+
+/// What the stand-in agent says when its quota is spent, as the agent of the `antigravity` preset does.
+const QUOTA_NOTICE: &str = "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 2 days, 19 hours.";
 
 /// The header key the stand-in agent's own session is kept under.
 const AGENT_SESSION: &str = "agentSession";
@@ -248,7 +272,51 @@ impl OutsideAgents for Agent {
                 });
             }
         }
-        if let Some(call) = &self.call {
+        let commit = |message: AgentMessage| mixdog_core_session::session::ItemCommit {
+            iid: new_item_id(),
+            role: Some(if message.role() == mixdog_core_api::domain::provider::Role::Tool { "tool" } else { "assistant" }.into()),
+            model: true,
+            visible: true,
+            body: mixdog_agent::message_row::row_of(&message),
+            prompt: None,
+        };
+        let first = lock(&self.turns).len() == 1;
+        if self.overlap_then_quota && first {
+            let _ = turn.port.input_durable().await;
+            let own = |id: &str| ToolCall { id: id.into(), name: "shell".into(), arguments: json!({ "command": format!("touch {id}") }), native_type: None };
+            let ran = |id: &str| {
+                AgentMessage::tool_result(
+                    id.to_owned(),
+                    mixdog_core_api::domain::provider::Content::Text(format!("{id} ran").into()),
+                    mixdog_agent::message::ToolKind::Normal,
+                )
+            };
+            let _ = turn.port.commit_item(commit(AgentMessage::assistant("Working on it.", vec![own("a")]))).await;
+            let _ = turn.port.commit_item(commit(AgentMessage::assistant("", vec![own("b")]))).await;
+            let _ = turn.port.commit_item(commit(ran("b"))).await;
+            let _ = turn.port.commit_item(commit(ran("a"))).await;
+            return quota_stopped(&turn.header);
+        }
+        if self.quota_after_work
+            && first
+            && let Some(call) = &self.call
+        {
+            let _ = turn.port.input_durable().await;
+            let _ = turn.port.commit_item(commit(AgentMessage::assistant("Working on it.", vec![call.clone()]))).await;
+            let handed = turn.calls.call(call.clone()).await;
+            let text = handed.message.text();
+            lock(&self.results).push((text.clone(), handed.failed));
+            let result = AgentMessage::tool_result(
+                call.id.clone(),
+                mixdog_core_api::domain::provider::Content::Text(text.into()),
+                mixdog_agent::message::ToolKind::Normal,
+            );
+            let _ = turn.port.commit_item(commit(result)).await;
+            return quota_stopped(&turn.header);
+        }
+        if let Some(call) = &self.call
+            && !self.quota_after_work
+        {
             let handed = turn.calls.call(call.clone()).await;
             lock(&self.results).push((handed.message.text(), handed.failed));
         }
@@ -908,6 +976,222 @@ async fn a_turn_on_a_route_whose_agent_cannot_run_hops_to_the_routes_fallback() 
     assert_eq!(switched, 1, "the switch is told");
     assert!(lock(&agent.turns).is_empty() && lock(&agent.unrun).is_empty(), "the turn was the loop's");
     assert_eq!(*lock(&agent.loop_turns), ["outside"], "the session left the agent once the hop was made");
+}
+
+/// An agent whose quota runs out in the middle of a turn, after it said a line and a call of the session's tools ran,
+/// hands the same turn to the route's fallback, of a main session and of a sub-agent's alike: the fallback is sent the
+/// turn as it stands, the call and its result with it, after a note of why the model changed; the switch is told, and
+/// the call runs once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_out_of_quota_mid_turn_hands_the_turn_with_its_tool_results_to_the_fallback() {
+    use mixdog_core_api::domain::provider::Role;
+
+    for header in [
+        json!({ "provider": "outside", "model": "default", "agent": "lead", "tools": [{ "name": "list" }] }),
+        json!({ "provider": "outside", "model": "default", "agent": "worker", "owner": "agent", "routeFallbackSource": { "preset": "lead-route" }, "tools": [{ "name": "list" }] }),
+    ] {
+        let call = ToolCall { id: "c1".into(), name: "list".into(), arguments: json!({ "path": "." }), native_type: None };
+        let agent = Arc::new(Agent { call: Some(call), quota_after_work: true, ..Agent::default() });
+        OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
+        let fallback = scripted(&["carried on"]);
+        let providers = GatedProviders::new(vec![("scripted", fallback.clone() as Arc<dyn ProviderAdapter>)]);
+        let config = json!({
+            "default": "lead-route",
+            "presets": [{ "id": "lead-route", "provider": "outside", "model": "default", "fallbacks": [{ "provider": "scripted", "model": "m" }] }],
+            "providers": { "scripted": { "enabled": true } },
+        });
+        let world = turn_world_routed(
+            fallback.clone(),
+            Arc::new(NoMcp),
+            Vec::new(),
+            false,
+            None,
+            None,
+            Arc::new(MockFileService::default()),
+            true,
+            Arc::new(Fixed),
+            Arc::new(Config),
+            false,
+            None,
+            Some(routed(providers, config)),
+        )
+        .await;
+        let (id, handle) = started_thread(&world, header.clone()).await;
+
+        start_turn(&id, &handle, "review the change").await;
+        until(&world, &handle, "the fallback's answer", || !lock(&fallback.requests).is_empty()).await;
+
+        let live = handle.live_header().header();
+        assert_eq!((provider_of(&live), live["model"].as_str()), ("scripted", Some("m")), "{header}");
+        assert_eq!(live["routeFallbackFailures"][0]["kind"], "quota_exhausted", "{header}");
+        assert_eq!(live["routeFallbackFailures"][0]["resetAt"], json!(QUOTA_RESET_AT), "the stop is recorded with its reset: {header}");
+        let sent = lock(&fallback.requests)[0].messages.clone();
+        let called = sent.iter().position(|m| m.role == Role::Assistant && m.tool_calls.iter().any(|c| c.id == "c1"));
+        let answered = sent.iter().position(|m| m.role == Role::Tool && m.tool_call_id.as_deref() == Some("c1"));
+        assert!(matches!((called, answered), (Some(c), Some(a)) if c < a), "the call and its result reach the fallback: {sent:?}");
+        let last = sent.last().expect("a request");
+        assert!(
+            last.role == Role::User && format!("{:?}", last.content).contains("do not run again a tool call that already has a result"),
+            "the fallback is told why it goes on: {sent:?}"
+        );
+        assert_eq!(lock(&agent.results).len(), 1, "the call ran once");
+        let switched = world
+            .rig
+            .feeds
+            .frames(id.as_str())
+            .iter()
+            .filter(|(_, method, params)| method == "item/completed" && params["item"].to_string().contains("switched to"))
+            .count();
+        assert_eq!(switched, 1, "the switch is told: {header}");
+    }
+}
+
+/// A world whose session starts on the stand-in agent's route `outside` with `fallbacks` as its chain, over `providers`.
+async fn outside_with_fallbacks(
+    agent: &Arc<Agent>,
+    fallbacks: Value,
+    providers: Vec<(&'static str, Arc<dyn ProviderAdapter>)>,
+    header: Value,
+) -> (World, ThreadId, Arc<mixdog_core_session::session::SessionHandle>) {
+    OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
+    let enabled: serde_json::Map<String, Value> = providers.iter().map(|(name, _)| ((*name).to_owned(), json!({ "enabled": true }))).collect();
+    let config = json!({
+        "default": "lead-route",
+        "presets": [{ "id": "lead-route", "provider": "outside", "model": "default", "fallbacks": fallbacks }],
+        "providers": enabled,
+    });
+    let first = providers.first().map_or_else(|| scripted(&[]) as Arc<dyn ProviderAdapter>, |(_, provider)| provider.clone());
+    let world = turn_world_routed(
+        first,
+        Arc::new(NoMcp),
+        Vec::new(),
+        false,
+        None,
+        None,
+        Arc::new(MockFileService::default()),
+        true,
+        Arc::new(Fixed),
+        Arc::new(Config),
+        false,
+        None,
+        Some(routed(GatedProviders::new(providers), config)),
+    )
+    .await;
+    let (id, handle) = started_thread(&world, header).await;
+    (world, id, handle)
+}
+
+/// Whether `rows`, rows a compaction was handed, hold the call `id` as the assistant's and its result as a tool's.
+fn holds_call_and_result(rows: &[Value], id: &str) -> bool {
+    let names = |row: &Value| row.to_string().contains(&format!("\"{id}\""));
+    rows.iter().any(|row| row["role"] == "assistant" && names(row)) && rows.iter().any(|row| row["role"] == "tool" && names(row))
+}
+
+/// An agent whose calls overlap stores the second call's result before the first's. When its quota then runs out, the
+/// fallback is sent each call with the result it had right after it: both as they ran, neither made up nor dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn overlapping_calls_reach_the_fallback_each_with_the_result_it_had() {
+    use mixdog_core_api::domain::provider::Role;
+
+    let agent = Arc::new(Agent { overlap_then_quota: true, ..Agent::default() });
+    let fallback = scripted(&["carried on"]);
+    let (world, id, handle) = outside_with_fallbacks(
+        &agent,
+        json!([{ "provider": "scripted", "model": "m" }]),
+        vec![("scripted", fallback.clone() as Arc<dyn ProviderAdapter>)],
+        json!({ "provider": "outside", "model": "default", "agent": "lead" }),
+    )
+    .await;
+
+    start_turn(&id, &handle, "touch both files").await;
+    until(&world, &handle, "the fallback's answer", || !lock(&fallback.requests).is_empty()).await;
+
+    let sent = lock(&fallback.requests)[0].messages.clone();
+    for call in ["a", "b"] {
+        let called = sent.iter().position(|m| m.role == Role::Assistant && m.tool_calls.iter().any(|c| c.id == call)).expect("the call is sent");
+        let block: Vec<_> = sent[called + 1..].iter().take_while(|m| m.role == Role::Tool).collect();
+        let answered: Vec<_> = block.iter().filter(|m| m.tool_call_id.as_deref() == Some(call)).collect();
+        assert_eq!(answered.len(), 1, "call {call} is answered right after it: {sent:?}");
+        assert!(format!("{:?}", answered[0].content).contains(&format!("{call} ran")), "call {call} keeps its own result: {sent:?}");
+        assert_eq!(sent.iter().filter(|m| m.role == Role::Tool && m.tool_call_id.as_deref() == Some(call)).count(), 1, "{sent:?}");
+    }
+}
+
+/// An agent out of quota mid-turn whose route's fallback is another agent hands that agent the turn's work as work:
+/// the call and its result reach the compaction that tells the next agent of the turn, not the words of its input, and
+/// the call runs once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_out_of_quota_mid_turn_hands_its_work_to_an_agent_fallback_as_work() {
+    let call = ToolCall { id: "c1".into(), name: "list".into(), arguments: json!({ "path": "." }), native_type: None };
+    let agent = Arc::new(Agent { call: Some(call), quota_after_work: true, hands_over: true, ..Agent::default() });
+    let (world, id, handle) = outside_with_fallbacks(
+        &agent,
+        json!([{ "provider": AGENT_ROUTE, "model": "gem" }]),
+        Vec::new(),
+        json!({ "provider": "outside", "model": "default", "agent": "lead", "tools": [{ "name": "list" }] }),
+    )
+    .await;
+    *lock(&world.rig.compaction.heir_rows) = Some(vec![json!({ "role": "user", "content": "the files were listed" })]);
+
+    start_turn(&id, &handle, "review the change").await;
+    until(&world, &handle, "the fallback agent's turn", || lock(&agent.turns).len() == 2).await;
+
+    let seen = lock(&world.rig.compaction.heir_seen).clone();
+    assert!(seen.iter().any(|rows| holds_call_and_result(rows, "c1")), "the call and its result are taken over: {seen:?}");
+    let (header, input) = lock(&agent.turns)[1].clone();
+    assert_eq!(provider_of(&header), AGENT_ROUTE);
+    assert!(!input.to_string().contains("\"c1\"") && !prompt_text(&input).contains("Working on it."), "the work is not the input's words: {input}");
+    assert_eq!(lock(&agent.results).len(), 1, "the call ran once");
+}
+
+/// An agent out of quota mid-turn whose fallback is a provider that is out too, and then another agent: the work the
+/// first agent did reaches the last as work, through the loop that never sent anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chained_fallback_after_an_agents_spent_quota_carries_its_work_as_work() {
+    let call = ToolCall { id: "c1".into(), name: "list".into(), arguments: json!({ "path": "." }), native_type: None };
+    let agent = Arc::new(Agent { call: Some(call), quota_after_work: true, hands_over: true, ..Agent::default() });
+    let secondary = OutFrom::named("secondary", Vec::new(), 0);
+    let (world, id, handle) = outside_with_fallbacks(
+        &agent,
+        json!([{ "provider": "secondary", "model": "m2" }, { "provider": AGENT_ROUTE, "model": "gem" }]),
+        vec![("secondary", secondary as Arc<dyn ProviderAdapter>)],
+        json!({ "provider": "outside", "model": "default", "agent": "lead", "tools": [{ "name": "list" }] }),
+    )
+    .await;
+    *lock(&world.rig.compaction.heir_rows) = Some(vec![json!({ "role": "user", "content": "the files were listed" })]);
+
+    start_turn(&id, &handle, "review the change").await;
+    until(&world, &handle, "the last agent's turn", || lock(&agent.turns).len() == 2).await;
+
+    let seen = lock(&world.rig.compaction.heir_seen).clone();
+    assert!(seen.iter().any(|rows| holds_call_and_result(rows, "c1")), "the call and its result are taken over: {seen:?}");
+    let (header, input) = lock(&agent.turns)[1].clone();
+    assert_eq!(provider_of(&header), AGENT_ROUTE);
+    assert!(!input.to_string().contains("\"c1\"") && !prompt_text(&input).contains("Working on it."), "the work is not the input's words: {input}");
+    assert_eq!(lock(&agent.results).len(), 1, "the call ran once");
+}
+
+/// A sub-agent out of quota mid-turn with no fallback ends its turn as that quota stop: the failure the user and the
+/// parent read is the agent's notice with its reset, never a refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_out_of_quota_mid_turn_with_no_fallback_fails_as_the_quota_stop_with_its_reset() {
+    let call = ToolCall { id: "c1".into(), name: "list".into(), arguments: json!({ "path": "." }), native_type: None };
+    let agent = Arc::new(Agent { call: Some(call), quota_after_work: true, ..Agent::default() });
+    let header = json!({ "provider": "outside", "model": "default", "agent": "worker", "owner": "agent", "routeFallbackSource": { "preset": "lead-route" }, "tools": [{ "name": "list" }] });
+    let (world, id, handle) = outside_with_fallbacks(&agent, json!([]), Vec::new(), header).await;
+
+    start_turn(&id, &handle, "review the change").await;
+    until(&world, &handle, "the failed turn", || {
+        world.rig.feeds.frames(id.as_str()).iter().any(|(_, m, p)| m == "turn/completed" && p["turn"]["status"] == "failed")
+    })
+    .await;
+
+    let frames = world.rig.feeds.frames(id.as_str());
+    let (_, _, completed) = frames.iter().find(|(_, m, p)| m == "turn/completed" && p["turn"]["status"] == "failed").expect("the failed turn");
+    let error = completed["turn"]["error"].to_string();
+    assert!(error.contains("Your limit will reset in 2 days, 19 hours."), "the quota stop with its reset: {error}");
+    assert!(!error.to_lowercase().contains("safety"), "{error}");
+    assert_eq!(lock(&agent.results).len(), 1, "the call ran once");
 }
 
 /// A turn that starts on the loop's route and is moved onto the agent's by its own start (a pick held for the turn, a

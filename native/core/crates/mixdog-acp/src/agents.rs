@@ -422,7 +422,12 @@ impl Agents {
                 _ => None,
             };
             match reading {
-                Some(QuotaReading::Exhausted { reset_at, scope }) => Some((check.model, reset_at, scope)),
+                // A reading that knows no reset leaves the one the agent's own notice states.
+                Some(QuotaReading::Exhausted { reset_at, scope }) => Some((
+                    check.model,
+                    reset_at.or_else(|| preset.quirks.quota_notice(&message).and_then(|notice| quota_notice_reset_at(&notice, check.now_ms))),
+                    scope,
+                )),
                 Some(QuotaReading::Room) => None,
                 Some(QuotaReading::Silent) | None if !check.stop.is_cancelled() && preset.quirks.quota_notice(&message).is_some() => {
                     Some((check.model, quota_notice_reset_at(&message, check.now_ms), None))
@@ -432,10 +437,39 @@ impl Agents {
         }
         .await;
         match stopped {
-            Some((model, reset_at, scope)) => quota_turn_error(message, &preset.provider, model, reset_at, scope, data),
+            Some((model, reset_at, scope)) => {
+                if reset_at.is_some() {
+                    let info = mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at, limit_scope: scope.clone() };
+                    let stop = mixdog_core_ports::ports::route_facts::AgentQuotaStop { info, said: message.clone() };
+                    lock(&self.quota_stops).insert((preset.id.clone(), route_model(model).to_owned()), stop);
+                }
+                quota_turn_error(message, &preset.provider, model, reset_at, scope, data)
+            }
             None => classified_turn_error(message, &preset.provider, data),
         }
     }
+
+    /// The last quota stop the agent of `provider`'s routes reported for `model` with a known reset, in its own words;
+    /// `None` for a route no agent serves or with no such stop. Whether the reset has passed is the reader's to judge.
+    pub fn quota_stop(&self, provider: &str, model: &str) -> Option<mixdog_core_ports::ports::route_facts::AgentQuotaStop> {
+        let preset = self.preset_of_route(provider)?;
+        lock(&self.quota_stops).get(&(preset.id.clone(), route_model(model).to_owned())).cloned()
+    }
+
+    /// The account of `preset_id` changed: a quota stop it reported was of the account before. The stop is kept as one
+    /// whose reset has passed, so a session that left the route for it reads the route as eligible again.
+    pub(crate) fn forget_quota_stops(&self, preset_id: &str) {
+        for ((id, _), stop) in lock(&self.quota_stops).iter_mut() {
+            if id == preset_id {
+                stop.info.reset_at = Some(0);
+            }
+        }
+    }
+}
+
+/// The model a route names, the agent's default for a route that names none.
+fn route_model(model: &str) -> &str {
+    if model.is_empty() { DEFAULT_MODEL } else { model }
 }
 
 /// The context window each agent reported on each of its models: preset id, then model, then size.
@@ -500,6 +534,9 @@ pub struct Agents {
     pub(crate) next_check: AtomicU64,
     /// The window each agent last reported for its context, by preset id: what a route on the agent can be sized within.
     windows: Mutex<Windows>,
+    /// The last quota stop each agent reported with a known reset, by preset id and the route's model: what the route's
+    /// eligibility reads for every session until the reset passes.
+    quota_stops: Mutex<HashMap<(String, String), mixdog_core_ports::ports::route_facts::AgentQuotaStop>>,
     pub(crate) sessions: Mutex<HashMap<ThreadId, Arc<AgentSession>>>,
     /// The one server of each preset whose process serves all its sessions, by preset id, while it starts and runs.
     pub(crate) shared: Mutex<HashMap<String, crate::shared::SharedSlot>>,
@@ -655,6 +692,7 @@ impl Agents {
             slots: Mutex::default(),
             next_check: AtomicU64::new(0),
             windows: Mutex::default(),
+            quota_stops: Mutex::default(),
             sessions: Mutex::default(),
             shared: Mutex::default(),
             own_servers: Mutex::default(),

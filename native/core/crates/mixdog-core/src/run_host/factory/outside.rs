@@ -285,6 +285,43 @@ async fn commit_hidden_message(port: &RunPort, rows: &StoredRows, message: &Agen
     Ok((iid, body))
 }
 
+/// The hidden row a turn that left a spent quota goes on from on its next model, after the work it already did: `notice`
+/// is the route switch the user is shown. `None` when it could not be stored; the turn goes on without it.
+async fn continuation_row(port: &RunPort, rows: &StoredRows, notice: &str) -> Option<(ItemId, Value)> {
+    let said = match notice.trim() {
+        "" => "The model this turn ran on reached its usage limit.",
+        said => said,
+    };
+    let text = format!(
+        "[mixdog-runtime] {said} This turn goes on here: the messages and tool results above are work it already did. Continue from where it stopped, and do not run again a tool call that already has a result. A result that says the call was interrupted or cancelled means its outcome is unknown: check whether it took effect before running it again."
+    );
+    commit_hidden_message(port, rows, &AgentMessage::user(text)).await.ok()
+}
+
+/// `rows` with each tool result right after the call that asked for it. An agent stores a result when its call ends, so
+/// overlapping calls leave results out of call order, which a provider reads as a call left unanswered and a stray result.
+fn answered_in_place(rows: Vec<(ItemId, Value)>) -> Vec<(ItemId, Value)> {
+    let mut left: Vec<Option<(ItemId, Value)>> = rows.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(left.len());
+    for at in 0..left.len() {
+        let Some(row) = left[at].take() else { continue };
+        let calls: Vec<String> =
+            row.1.get("toolCalls").and_then(Value::as_array).into_iter().flatten().filter_map(|call| call.get("id")?.as_str().map(str::to_owned)).collect();
+        out.push(row);
+        for id in calls {
+            let answer = left[at + 1..].iter_mut().find(|slot| {
+                slot.as_ref().is_some_and(|(_, body)| {
+                    body.get("role").and_then(Value::as_str) == Some("tool") && body.get("toolCallId").and_then(Value::as_str) == Some(id.as_str())
+                })
+            });
+            if let Some(answer) = answer {
+                out.extend(answer.take());
+            }
+        }
+    }
+    out
+}
+
 /// The agents that run turns outside Mixdog's loop.
 #[async_trait]
 pub trait OutsideAgents: Send + Sync + 'static {
@@ -1017,6 +1054,9 @@ pub(super) struct OutsideHandover {
     pub(super) stored_ids: Vec<ItemId>,
     pub(super) prior: Vec<Value>,
     pub(super) committed_after_input: Vec<(ItemId, Value)>,
+    /// The model context as the turn left it, its input in its place, when the turn already did work the next agent is
+    /// told of ([`Outside::taken_over`]); `None` when it did none.
+    pub(super) taken_over: Option<Vec<(ItemId, Value)>>,
     pub(super) goal_reminder: Option<GoalReminder>,
     pub(super) notice: CarriedNotice,
     pub(super) guards: Arc<dyn TurnGuards>,
@@ -1079,6 +1119,13 @@ fn acp_failover_error(error: &TurnError, agents: &dyn OutsideAgents, header: &He
     out.message.clone_from(&error.message);
     out.status = status;
     out.code = code.map(|c| c.to_string());
+    if kind == ErrorKind::QuotaExhausted {
+        out.reset_at = error
+            .data
+            .pointer("/providerFacts/quotaExhausted/resetAt")
+            .and_then(Value::as_u64)
+            .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
+    }
     Some(out)
 }
 
@@ -1988,13 +2035,17 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                 state.report.mark_output();
                 let _ = flush_pending_final(&state.end_port, &state.end_port, &state.report, false).await;
             }
-            if state.completed_rounds == 0
-                && !state.loop_produced
-                && !state.cancel.is_cancelled()
+            if !state.cancel.is_cancelled()
                 && !state.signal.is_aborted()
                 && let Some(route_hop) = state.route.clone()
                 && let Some(provider_error) = acp_failover_error(&error, state.agents.as_ref(), &state.round_header)
+                // A spent quota ends nothing the turn did: the stored conversation, the calls and results of this turn with
+                // it, goes on with the next model, so the turn moves whatever it already produced. Any other failure moves
+                // only a turn that produced nothing yet, as its request is sent again.
+                && (provider_error.kind == mixdog_core_api::domain::provider::ErrorKind::QuotaExhausted
+                    || (state.completed_rounds == 0 && !state.loop_produced))
             {
+                let goes_on = provider_error.kind == mixdog_core_api::domain::provider::ErrorKind::QuotaExhausted;
                 let after_progress = state.progress.borrow().snapshot(state.clock.now_ms());
                 let streamed_output = match (&pre_progress, &after_progress) {
                     (Some(before), Some(after)) => {
@@ -2006,14 +2057,15 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                     _ => false,
                 };
                 let visible_output = state.report.output_produced() || streamed_output;
-                let after_rows = if !visible_output { conversation_after(&state.redactor).await.ok() } else { None };
-                if !visible_output
+                let after_rows = if goes_on || !visible_output { conversation_after(&state.redactor).await.ok() } else { None };
+                let produced = after_rows.as_ref().is_none_or(|rows| {
+                    let at = state.held.load(Ordering::SeqCst).min(rows.len());
+                    rows[at..].iter().any(|(iid, _)| !state.preloaded_ids.contains(iid))
+                });
+                if (goes_on || (!visible_output && !produced))
                     && let Some(mut after_rows) = after_rows
-                    && {
-                        let at = state.held.load(Ordering::SeqCst).min(after_rows.len());
-                        !after_rows[at..].iter().any(|(iid, _)| !state.preloaded_ids.contains(iid))
-                    }
                 {
+                    let produced = produced || state.loop_produced || state.completed_rounds > 0;
                     let leave_header = state.parts.live_header(&state.thread).unwrap_or_else(|| state.round_header.clone());
                     if state.cancel.is_cancelled() || state.signal.is_aborted() {
                         super::drive::flush_buffered_switches(state.switch_bus.as_ref(), &state.port).await;
@@ -2048,7 +2100,10 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                             state.progress.send_modify(|p| p.evict_terminal());
                             state.asked.store(false, Ordering::SeqCst);
                             let at = state.held.load(Ordering::SeqCst).min(after_rows.len());
-                            let committed_after_input = after_rows.split_off(at);
+                            let mut committed_after_input = answered_in_place(after_rows.split_off(at));
+                            if produced && let Some(row) = continuation_row(&state.port, &state.stored_rows, &switch.notice).await {
+                                committed_after_input.push(row);
+                            }
                             let (stored_ids, prior) = after_rows.into_iter().unzip();
                             return OutsideRoundStep::Switch(OutsideOutcome::SwitchLoop {
                                 preflight: Box::new(PreflightLoop {
@@ -2066,6 +2121,7 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                                     stored_ids,
                                     prior,
                                     committed_after_input,
+                                    taken_over: None,
                                     goal_reminder: state.goal_reminder,
                                     notice: state.notice,
                                     guards: state.guards,
@@ -2080,7 +2136,20 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                             state.hints.finish().await;
                             state.progress.send_modify(|p| p.evict_terminal());
                             let at = state.held.load(Ordering::SeqCst).min(after_rows.len());
-                            let committed_after_input = after_rows.split_off(at);
+                            let mut committed_after_input = answered_in_place(after_rows.split_off(at));
+                            // The next agent starts without this agent's session: what the turn did reaches it as the
+                            // turn's context does when the loop hands a turn over.
+                            let taken_over = if produced {
+                                let mut taken = after_rows.clone();
+                                taken.push(state.turn_input.clone());
+                                taken.append(&mut committed_after_input);
+                                if let Some(row) = continuation_row(&state.port, &state.stored_rows, &moved.notice).await {
+                                    taken.push(row);
+                                }
+                                Some(taken)
+                            } else {
+                                None
+                            };
                             let (stored_ids, prior) = after_rows.into_iter().unzip();
                             return OutsideRoundStep::Switch(OutsideOutcome::SwitchOutside {
                                 header: moved.header,
@@ -2092,6 +2161,7 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                                     stored_ids,
                                     prior,
                                     committed_after_input,
+                                    taken_over,
                                     goal_reminder: state.goal_reminder,
                                     notice: state.notice,
                                     guards: state.guards,

@@ -1587,6 +1587,12 @@ impl Agents {
     }
 
     fn tell(&self, preset_id: &str, event: AccountEvent) {
+        if event != AccountEvent::Askable {
+            self.forget_quota_stops(preset_id);
+            for owner in self.parts.presets.iter().filter(|other| other.usage_server.as_ref().is_some_and(|server| server.preset_id == preset_id)) {
+                self.forget_quota_stops(&owner.id);
+            }
+        }
         let Some(told) = self.account_changed.get() else { return };
         told(preset_id, event);
         // The quota a server answers is kept under the preset that asks it there: that reading is of this account too.

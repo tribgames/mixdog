@@ -124,16 +124,41 @@ pub trait RouteEligibilitySource: Send + Sync {
     async fn exhaustion_info(&self, _provider: &str, _model: &str) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
         None
     }
+
+    /// The words the route's exhaustion was told in, where its own agent told it and it still holds.
+    fn exhaustion_notice(&self, _provider: &str, _model: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Read the same adapter and account selection policy that would send the route. A cold or
-/// superseded registration is not evidence about the configured destination, and a route an agent
-/// serves has no adapter to read.
+/// superseded registration is not evidence about the configured destination. A route an agent
+/// serves has no adapter to read: the quota stop its agent last reported with a known reset is the
+/// evidence there, exhausted until that reset passes and eligible after it.
 pub struct RegisteredEligibility(pub Arc<dyn RouteFacts>);
+
+impl RegisteredEligibility {
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    /// The quota stop the agent reported on the route with a known reset: `Some(Some(stop))` until the reset, `Some(None)`
+    /// once it has passed, `None` with no such stop.
+    fn agent_stop(&self, provider: &str, model: &str) -> Option<Option<mixdog_core_ports::ports::route_facts::AgentQuotaStop>> {
+        let stop = self.0.agent_quota_stop(provider, model)?;
+        let reset = stop.info.reset_at?;
+        Some((reset > Self::now_ms()).then_some(stop))
+    }
+}
 
 #[async_trait]
 impl RouteEligibilitySource for RegisteredEligibility {
     async fn eligibility(&self, provider: &str, model: &str) -> RouteEligibility {
+        match self.agent_stop(provider, model) {
+            Some(Some(_)) => return RouteEligibility::Exhausted,
+            Some(None) => return RouteEligibility::Eligible,
+            None => {}
+        }
         let Some(adapter) = self.0.registered(provider) else {
             return RouteEligibility::Unknown;
         };
@@ -149,12 +174,19 @@ impl RouteEligibilitySource for RegisteredEligibility {
     }
 
     async fn exhaustion_info(&self, provider: &str, model: &str) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+        if let Some(stop) = self.agent_stop(provider, model) {
+            return stop.map(|stop| stop.info);
+        }
         let adapter = self.0.registered(provider)?;
         let info = adapter.quota_exhaustion_info(model).await;
         if !self.0.registered(provider).is_some_and(|current| Arc::ptr_eq(&current, &adapter)) {
             return None;
         }
         info
+    }
+
+    fn exhaustion_notice(&self, provider: &str, model: &str) -> Option<String> {
+        self.agent_stop(provider, model).flatten().map(|stop| stop.said)
     }
 }
 
@@ -874,6 +906,10 @@ impl HopHost for RegistryHopHost {
             Some(source) => source.exhaustion_info(&text(route.get("provider")), &text(route.get("model"))).await,
             None => None,
         }
+    }
+
+    fn route_quota_notice(&self, route: &Value) -> Option<String> {
+        self.eligibility.as_ref()?.exhaustion_notice(&text(route.get("provider")), &text(route.get("model")))
     }
 
     fn session(&self) -> Option<Value> {

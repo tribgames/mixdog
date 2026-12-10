@@ -2175,6 +2175,145 @@ async fn an_official_mid_turn_quota_notice_fails_with_usage_preserved_and_notice
     assert_eq!((usage.input_tokens, usage.output_tokens), (50, 12));
 }
 
+/// The official server's quota notice streamed in pieces after a call of its own, followed by that call's late update
+/// and a blank chunk, in a prompt closed as a `refusal`: the turn is a spent quota with the notice's reset, never a
+/// refusal; the work before it stays, the notice is no reply, and the stop stays the route's for every session.
+#[tokio::test]
+async fn a_streamed_quota_notice_closed_as_a_refusal_after_tool_work_fails_as_a_spent_quota() {
+    use mixdog_core_session::session::RunOutcome;
+
+    let world = World::official(&[]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let now_ms = 1_700_000_000_000_i64;
+    let reset_at = (now_ms + (2 * 86_400 + 19 * 3_600) * 1_000) as u64;
+    let (outcome, surface, _, _) = drive_quota_turn(&world, "quotanoticesplit", "gemini-4-neon", now_ms).await;
+    let RunOutcome::Failed(err) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
+    assert_eq!(err.message, "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 2 days, 19 hours.");
+    assert_eq!(err.provider_error.as_ref().map(|detail| detail.kind.as_str()), Some("quota_exhausted"));
+    assert_eq!(err.data["providerFacts"]["quotaExhausted"]["resetAt"], json!(reset_at));
+    assert!(shown(&surface, "Working on it."), "earlier work stays committed: {:?}", surface.rows());
+    assert!(!shown(&surface, "Usage Limit"), "quota notice must not be committed: {:?}", surface.rows());
+    let facts = AgentRouteFacts { inner: Arc::new(AnyCatalog), agents: world.agents.clone() };
+    assert_eq!(facts.agent_quota_stop(&world.preset.provider, "gemini-4-neon").and_then(|stop| stop.info.reset_at), Some(reset_at));
+}
+
+/// A refusal with no notice is retried once; a quota notice answering that retry is the turn's spent quota, not a
+/// second refusal.
+#[tokio::test]
+async fn a_quota_notice_answering_the_refusal_recovery_prompt_fails_as_a_spent_quota() {
+    use mixdog_core_session::session::RunOutcome;
+
+    let world = World::official(&[]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let (outcome, _, _, _) = drive_quota_turn(&world, "refusalthenquota", "gemini-4-neon", 1_700_000_000_000).await;
+    let RunOutcome::Failed(err) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
+    assert_eq!(err.provider_error.as_ref().map(|detail| detail.kind.as_str()), Some("quota_exhausted"));
+    assert!(err.message.starts_with("Usage Limit Reached"), "{}", err.message);
+}
+
+/// On the preset whose quota notice is known, a refusal that carries no notice stays a refusal, and records no quota stop.
+#[tokio::test]
+async fn a_refusal_without_the_quota_notice_stays_a_refusal() {
+    use mixdog_core_session::session::RunOutcome;
+
+    let world = World::official(&[]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let (outcome, _, _, _) = drive_quota_turn(&world, "stopreason_n 2 refusal", "gemini-4-neon", 1_700_000_000_000).await;
+    let RunOutcome::Completed(result) = outcome else { panic!("expected Completed outcome, got {outcome:?}") };
+    assert_eq!(result.termination, Some(mixdog_agent::response::Termination::Refusal));
+    assert!(world.agents.quota_stop(&world.preset.provider, "gemini-4-neon").is_none());
+}
+
+/// A normal answer (`end_turn` with usage) that ends on the words of the quota notice, streamed in pieces or as one
+/// chunk, is the reply: the turn completes with them in it, and no quota stop is recorded.
+#[tokio::test]
+async fn a_quota_notice_quoted_at_the_end_of_a_normal_answer_stays_the_reply_and_records_no_stop() {
+    use mixdog_core_session::session::RunOutcome;
+
+    for prompt in ["quotanoticequoted", "quotanoticequotedwhole"] {
+        let world = World::official(&[]);
+        assert_eq!(world.checked().await["state"], "ready");
+        let (outcome, surface, _, defer_final) = drive_quota_turn(&world, prompt, "gemini-4-neon", 1_700_000_000_000).await;
+        assert!(matches!(outcome, RunOutcome::Completed(_)), "{prompt}: {outcome:?}");
+        // The run defers the reply's final row to its caller, which commits it.
+        let reply = defer_final.lock().unwrap().as_ref().map(|row| row.body.to_string()).unwrap_or_default();
+        assert!(
+            reply.contains("Your limit will reset in 2 days, 19 hours.") || shown(&surface, "Your limit will reset in 2 days, 19 hours."),
+            "{prompt}: the quoted words are the reply's: {reply} {:?}",
+            surface.events()
+        );
+        assert!(world.agents.quota_stop(&world.preset.provider, "gemini-4-neon").is_none(), "{prompt}: no stop is recorded");
+    }
+}
+
+/// A call of the agent's own still running when its quota stops the turn gets a result that says it was interrupted
+/// and that its outcome is unknown, so a model that goes on from the turn checks it instead of taking it as done.
+#[tokio::test]
+async fn a_call_open_when_the_quota_stops_the_turn_is_left_as_interrupted() {
+    use mixdog_core_session::session::RunOutcome;
+
+    let world = World::official(&[]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let (outcome, surface, _, _) = drive_quota_turn(&world, "quotanoticeopen", "gemini-4-neon", 1_700_000_000_000).await;
+    let RunOutcome::Failed(err) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
+    assert_eq!(err.provider_error.as_ref().map(|detail| detail.kind.as_str()), Some("quota_exhausted"));
+    let results: Vec<String> = surface.rows().iter().filter(|row| row["role"] == "tool").map(|row| row.to_string()).collect();
+    assert!(
+        results.len() == 1 && results[0].contains("Interrupted:") && results[0].contains("whether it took effect is unknown"),
+        "the open call is closed as interrupted: {results:?}"
+    );
+}
+
+/// A chunk held as the possible start of the quota notice is the reply's when the agent cancels the prompt itself.
+#[tokio::test]
+async fn a_held_chunk_is_kept_when_the_agent_cancels_its_prompt() {
+    let world = World::official(&[]);
+    assert_eq!(world.checked().await["state"], "ready");
+    let surface = Surface::default();
+    let end = world.ask(&surface, "heldagentcancel", Turns::default()).await;
+    assert_eq!(end, TurnEnd::Interrupted);
+    assert!(shown(&surface, "Usage Limit"), "the held chunk is kept: {:?}", surface.rows());
+}
+
+/// A quota stop the agent reported is of the account it was signed in with: signing out forgets it.
+#[tokio::test]
+async fn signing_the_agent_out_forgets_its_quota_stop() {
+    use mixdog_core_session::session::RunOutcome;
+
+    let prefix = "Usage Limit Reached\n\nYou have reached your current quota for this period.";
+    let world = World::build(&[("FAKE_AGENT_USAGE_FAILS", "no quota read")], |preset, _| preset.quirks.quota_notice_prefix = Some(prefix.into()));
+    assert_eq!(world.checked().await["state"], "ready");
+    let (outcome, _, _, _) = drive_quota_turn(&world, "quotanoticesplit", "default", 1_700_000_000_000).await;
+    assert!(matches!(&outcome, RunOutcome::Failed(err) if err.provider_error.as_ref().is_some_and(|d| d.kind == "quota_exhausted")), "{outcome:?}");
+    assert!(world.agents.quota_stop(&world.preset.provider, "default").is_some(), "the stop is kept for the account");
+
+    assert_eq!(within("the sign-out", world.agents.sign_out(&world.preset)).await, Ok(()));
+    assert_eq!(
+        world.agents.quota_stop(&world.preset.provider, "default").and_then(|stop| stop.info.reset_at),
+        Some(0),
+        "the stop is over for the next account: its routes read as eligible again"
+    );
+}
+
+/// A quota reading that shows the model exhausted without a reset time keeps the reset the agent's notice states.
+#[tokio::test]
+async fn a_quota_reading_without_a_reset_keeps_the_reset_the_notice_states() {
+    use mixdog_core_session::session::RunOutcome;
+
+    let now_ms = 1_700_000_000_000_i64;
+    let exhausted = r#"{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.0}]}]}"#;
+    let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_USAGE", exhausted)], |_, _| {});
+    assert_eq!(world.checked().await["state"], "ready");
+    let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
+    assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
+    let (outcome, _, _, _) = drive_quota_turn(&world, "quotanotice", "gemini-4-neon", now_ms).await;
+    let RunOutcome::Failed(spent) = outcome else { panic!("expected Failed outcome, got {outcome:?}") };
+    assert_eq!(world.logged("usage"), 1, "the reading was taken");
+    let reset_at = (now_ms + (3 * 86_400 + 8 * 3_600) * 1_000) as u64;
+    assert_eq!(spent.data["providerFacts"]["quotaExhausted"]["resetAt"], json!(reset_at));
+    assert_eq!(world.agents.quota_stop(&world.preset.provider, "gemini-4-neon").and_then(|stop| stop.info.reset_at), Some(reset_at));
+}
+
 /// A chunk matching the official quota notice that is followed by more reply text is flushed and stays ordinary reply
 /// text.
 #[tokio::test]

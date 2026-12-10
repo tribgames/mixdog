@@ -416,6 +416,11 @@ async fn until(due: Option<tokio::time::Instant>) {
     }
 }
 
+/// The result of an agent's call still open when its turn failed: the agent never told how it ended, so a model that
+/// goes on from the turn is told it may have taken effect.
+const INTERRUPTED_CALL: &str =
+    "Interrupted: the agent's turn failed before this call ended, so whether it took effect is unknown. Check its effect before running it again.";
+
 /// A call of a Mixdog tool the agent made, as far as it got.
 type Running = std::pin::Pin<Box<dyn std::future::Future<Output = Handed> + Send>>;
 
@@ -2125,6 +2130,15 @@ impl Reply<'_> {
                     }
                 }
                 Some(text) => {
+                    // A notice the agent streams in pieces is held as one until it is whole or something else follows.
+                    if let Some((held, trailing)) = &mut self.held {
+                        let joined = format!("{held}{trailing}{text}");
+                        if self.session.preset.quirks.may_be_quota_notice(&joined) {
+                            *held = joined;
+                            trailing.clear();
+                            return Ok(());
+                        }
+                    }
                     self.show_held().await?;
                     if self.session.preset.quirks.may_be_failure_notice(text) {
                         self.held = Some((text.to_owned(), String::new()));
@@ -2160,7 +2174,12 @@ impl Reply<'_> {
                 }
             }
             "tool_call" | "tool_call_update" => {
-                self.show_held().await?;
+                // An update of a call already shown is the end of earlier work, not the agent going on past a held notice.
+                let known = kind == "tool_call_update"
+                    && update.get("toolCallId").and_then(Value::as_str).is_some_and(|id| self.calls.contains_key(id) || self.reports.contains(id));
+                if !known {
+                    self.show_held().await?;
+                }
                 self.call(update).await.map(drop)
             }
             "plan" => {
@@ -3356,7 +3375,7 @@ async fn finish_turn(
             reply.launches_ended(surface.as_ref(), stop, launched_rows).await;
             reply.report_tool_exclusions().await;
             let _ = reply.show_held().await;
-            let saved = reply.close(surface.as_ref(), ("The agent's turn failed before this call ended.", true), TextClose::Plain).await.is_ok();
+            let saved = reply.close(surface.as_ref(), (INTERRUPTED_CALL, true), TextClose::Plain).await.is_ok();
             session.detach(stream, Vec::new()).await;
             let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
             if let Some(usage) = usage_of(&Value::Null, reported, reply.cost, context, timing, tool_calls) {
@@ -3384,7 +3403,11 @@ async fn finish_turn(
             // the agent's verbatim in-band quota-exhausted notice (`quota_notice_prefix`); anything else is reply text.
             let quirks = &session.preset.quirks;
             let notice = match (reply.held.take(), &answer) {
-                (Some((held, trailing)), Some(answer)) => match quirks.trailing_failure_notice(&held, answer.get("usage").is_some()) {
+                (Some((held, trailing)), Some(answer)) => match quirks.trailing_failure_notice(
+                    &held,
+                    answer.get("usage").is_some(),
+                    answer.get("stopReason").and_then(Value::as_str) == Some("refusal"),
+                ) {
                     Some(said) => Some(said),
                     None => {
                         let _ = reply.text(&format!("{held}{trailing}")).await;
@@ -3407,17 +3430,19 @@ async fn finish_turn(
             let refused_by_text = notice.is_none() && tool_calls == 0 && refuses(&reply.said);
             // A call still open when the agent closes its turn normally is work it keeps running in its own process;
             // on a refusal, token/request limit, or failure notice, open calls are closed with why it stopped.
-            let (background, close_err) = if let Some(why) = short {
+            // A notice decides the turn whatever stop reason closed it: the agent's own quota notice ends the turn as a
+            // failure even when the agent reported the stop as a refusal.
+            let (background, close_err) = if let Some(notice_text) = notice.as_deref() {
+                reply.launches_ended(surface.as_ref(), stop, launched_rows).await;
+                let mode = if refuses(notice_text) { TextClose::Refusal } else { TextClose::Plain };
+                let close_err = reply.close(surface.as_ref(), (INTERRUPTED_CALL, true), mode).await.err();
+                (Vec::new(), close_err)
+            } else if let Some(why) = short {
                 reply.launches_ended(surface.as_ref(), stop, launched_rows).await;
                 let text = format!("{} stopped before this call ended ({why}).", session.preset.label);
                 let mode = if stop_reason.as_deref() == Some("refusal") { TextClose::Refusal } else { TextClose::Plain };
                 // The "stopped early" notice follows the reply below, so this reply is committed unmarked.
                 let close_err = reply.close(surface.as_ref(), (&text, true), mode).await.err();
-                (Vec::new(), close_err)
-            } else if let Some(notice_text) = notice.as_deref() {
-                reply.launches_ended(surface.as_ref(), stop, launched_rows).await;
-                let mode = if refuses(notice_text) { TextClose::Refusal } else { TextClose::Plain };
-                let close_err = reply.close(surface.as_ref(), ("The agent's turn failed before this call ended.", true), mode).await.err();
                 (Vec::new(), close_err)
             } else {
                 reply.launches_ended(surface.as_ref(), release, launched_rows).await;
@@ -3534,6 +3559,8 @@ async fn finish_turn(
             let answer = answer.and_then(Result::ok).unwrap_or(Value::Null);
             let closing = surface.closing();
             reply.launches_ended(closing.as_ref(), stop, launched_rows).await;
+            reply.surface = closing.clone();
+            let _ = reply.show_held().await;
             let _ = reply.close(closing.as_ref(), ("Cancelled", true), TextClose::Plain).await;
             session.detach(stream, Vec::new()).await;
             let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
@@ -3548,6 +3575,8 @@ async fn finish_turn(
             session.cancel(prompt);
             let closing = surface.closing();
             reply.launches_ended(closing.as_ref(), stop, launched_rows).await;
+            reply.surface = closing.clone();
+            let _ = reply.show_held().await;
             let _ = reply.close(closing.as_ref(), ("Cancelled", true), TextClose::Plain).await;
             session.detach(stream, Vec::new()).await;
             let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());
@@ -3562,6 +3591,8 @@ async fn finish_turn(
             session.cancel(prompt);
             let closing = surface.closing();
             reply.launches_ended(closing.as_ref(), stop, launched_rows).await;
+            reply.surface = closing.clone();
+            let _ = reply.show_held().await;
             let _ = reply.close(closing.as_ref(), ("Cancelled", true), TextClose::Plain).await;
             session.detach(stream, Vec::new()).await;
             let timing = timing_of(started_at_ms, reply.model_time.worked_ms(answered_at), (context.now_ms)());

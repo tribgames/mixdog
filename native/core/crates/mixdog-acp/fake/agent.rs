@@ -87,7 +87,13 @@ struct Session {
     meta: Value,
     /// Optional cut-short `stopReason` repeated on subsequent `[mixdog-runtime]` recovery prompts (`remaining` more times).
     remaining_stop: Option<(String, usize)>,
+    /// The next `[mixdog-runtime]` recovery prompt is answered with the streamed quota notice and a `refusal`.
+    quota_on_recovery: bool,
 }
+
+/// The official server's quota notice as its stream splits it, ending on its reset sentence.
+const QUOTA_PIECES: [&str; 4] =
+    ["Usage Limit", " Reached\n\nYou have reached your current", " quota for this period. Your limit will reset in 2 days,", " 19 hours."];
 
 #[derive(Default)]
 struct Agent {
@@ -1232,6 +1238,13 @@ impl Agent {
             // Mid-turn continuation prompt sent by Mixdog on a fresh session after rollover (or after a failed compaction),
             // or a cut-short recovery prompt (`max_tokens` / `refusal`).
             "[mixdog-runtime]" | "<system-reminder>" if word == "[mixdog-runtime]" || text.contains("<active-turn-continuation>") => {
+                if word == "[mixdog-runtime]" && std::mem::take(&mut self.session().quota_on_recovery) {
+                    for piece in QUOTA_PIECES {
+                        self.say(piece);
+                    }
+                    answer(&id, json!({ "stopReason": "refusal" }));
+                    return;
+                }
                 if word == "[mixdog-runtime]"
                     && let Some((reason, remaining)) = self.session().remaining_stop.clone()
                 {
@@ -1352,11 +1365,57 @@ impl Agent {
                 self.update(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "\n\t " } }));
                 answer(&id, json!({ "stopReason": "end_turn" }));
             }
-            // Official server's CCPA quota-exhausted notice mid-turn: earlier output + usage already accrued in the turn.
+            // Official server's CCPA quota-exhausted notice mid-turn: earlier output + usage already accrued in the turn, the
+            // prompt closed as the server closes a quota stop mid-turn, as a `refusal`.
             "quotanoticemid" => {
                 self.say("Working on it.");
                 self.say("Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 3 days, 8 hours.");
+                answer(&id, json!({ "stopReason": "refusal", "usage": { "inputTokens": 50, "outputTokens": 12 } }));
+            }
+            // A normal answer that quotes the quota notice at its end, streamed in the server's pieces or as one chunk.
+            "quotanoticequoted" | "quotanoticequotedwhole" => {
+                self.say("When the quota runs out the agent shows:\n\n");
+                if word == "quotanoticequoted" {
+                    for piece in QUOTA_PIECES {
+                        self.say(piece);
+                    }
+                } else {
+                    self.say(&QUOTA_PIECES.concat());
+                }
                 answer(&id, json!({ "stopReason": "end_turn", "usage": { "inputTokens": 50, "outputTokens": 12 } }));
+            }
+            // A quota stop mid-turn while a call of the agent's own is still running: the call never reports its end.
+            "quotanoticeopen" => {
+                self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run migration", "kind": "execute", "status": "in_progress", "rawInput": { "command": "migrate" } }));
+                for piece in QUOTA_PIECES {
+                    self.say(piece);
+                }
+                answer(&id, json!({ "stopReason": "refusal", "usage": { "inputTokens": 50, "outputTokens": 12 } }));
+            }
+            // A chunk that may open the quota notice, then the agent cancels its prompt itself.
+            "heldagentcancel" => {
+                self.say("Working.");
+                self.say("Usage Limit");
+                answer(&id, json!({ "stopReason": "cancelled" }));
+            }
+            // The quota notice mid-turn as the server streams it: after a call of its own, in pieces, followed by the late
+            // update of that call and a blank chunk, closed as a `refusal` with the turn's usage.
+            "quotanoticesplit" => {
+                self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run check", "kind": "execute", "status": "in_progress", "rawInput": { "command": "check" } }));
+                self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "content": [{ "type": "content", "content": { "type": "text", "text": "checked" } }] }));
+                self.say("Working on it.");
+                for piece in QUOTA_PIECES {
+                    self.say(piece);
+                }
+                self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" }));
+                self.say("\n");
+                answer(&id, json!({ "stopReason": "refusal", "usage": { "inputTokens": 50, "outputTokens": 12 } }));
+            }
+            // A refusal with no notice, whose recovery prompt is then answered with the streamed quota notice.
+            "refusalthenquota" => {
+                self.session().quota_on_recovery = true;
+                self.say("partial");
+                answer(&id, json!({ "stopReason": "refusal" }));
             }
             // A chunk in the form of the official quota notice followed by more reply text.
             "quotanoticefirst" => {

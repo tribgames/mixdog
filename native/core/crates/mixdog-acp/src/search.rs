@@ -881,7 +881,8 @@ async fn run_search_turn(session: &Arc<AgentSession>, quirks: &Quirks, request: 
             let usage = usage_of(&answer, state.seen_context.map(|(_, ctx)| ctx), state.cost, &request.model, started_at_ms, run_ms, calls.len() as u64);
             // A trailing failure notice is the agent reporting a failure inside the reply.
             if let Some(held) = state.held.take() {
-                if let Some(said) = quirks.trailing_failure_notice(&held, usage.is_some()) {
+                let refused = answer.get("stopReason").and_then(Value::as_str) == Some("refusal");
+                if let Some(said) = quirks.trailing_failure_notice(&held, usage.is_some(), refused) {
                     let end = classify_reported_failure(quirks, said, None, None);
                     return SearchTurnOutcome { end, calls, citations, usage, cancelled_prompt };
                 }

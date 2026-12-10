@@ -162,18 +162,39 @@ impl Quirks {
         valid_tail.then(|| trimmed.to_owned())
     }
 
+    /// Whether `text`, the agent's text since its last other output, is its quota-limit notice or the start of one: the
+    /// agent may stream the notice in several chunks, so it is held until it is whole or the agent goes on.
+    pub fn may_be_quota_notice(&self, text: &str) -> bool {
+        const RESET: &str = " Your limit will reset ";
+        let Some(prefix) = self.quota_notice_prefix.as_deref() else { return false };
+        let text = text.trim_start();
+        if text.is_empty() {
+            return false;
+        }
+        if prefix.starts_with(text) {
+            return true;
+        }
+        let Some(rest) = text.strip_prefix(prefix) else { return false };
+        let rest = rest.trim_end();
+        rest.is_empty() || RESET.starts_with(rest) || (rest.starts_with(RESET) && !rest.contains('\n'))
+    }
+
     /// Whether `chunk` has the form of an in-band failure or quota notice that should be held back until the turn ends
     /// or more output arrives.
     pub fn may_be_failure_notice(&self, chunk: &str) -> bool {
-        self.failure_notice(chunk).is_some() || self.quota_notice(chunk).is_some()
+        self.failure_notice(chunk).is_some() || self.may_be_quota_notice(chunk)
     }
 
     /// Resolves a held trailing chunk when the agent closes its prompt. A `failure_mark` chunk is a failure only when
-    /// the prompt answer carried no usage (a reply may end with a warning line); a verbatim `quota_notice` chunk is the
-    /// server's own quota-exhausted notice even when earlier steps in the turn recorded usage.
-    pub fn trailing_failure_notice(&self, chunk: &str, has_usage: bool) -> Option<String> {
+    /// the prompt answer carried no usage (a reply may end with a warning line). A verbatim `quota_notice` is the
+    /// server's own quota stop only where the prompt closed as one does: with no usage (the stop at the turn's start)
+    /// or as a `refusal` (the stop mid-turn, `refused`); the same words closing a normal answer are the reply's.
+    pub fn trailing_failure_notice(&self, chunk: &str, has_usage: bool, refused: bool) -> Option<String> {
         if !has_usage && let Some(said) = self.failure_notice(chunk) {
             return Some(said);
+        }
+        if has_usage && !refused {
+            return None;
         }
         self.quota_notice(chunk)
     }
@@ -821,8 +842,9 @@ mod tests {
         assert_eq!(official.quirks.quota_notice(base).as_deref(), Some(base));
         assert_eq!(official.quirks.quota_notice(&with_delay).as_deref(), Some(with_delay.as_str()));
         assert_eq!(official.quirks.quota_notice(&with_moment).as_deref(), Some(with_moment.as_str()));
-        assert_eq!(official.quirks.trailing_failure_notice(&with_delay, false).as_deref(), Some(with_delay.as_str()));
-        assert_eq!(official.quirks.trailing_failure_notice(&with_delay, true).as_deref(), Some(with_delay.as_str()));
+        assert_eq!(official.quirks.trailing_failure_notice(&with_delay, false, false).as_deref(), Some(with_delay.as_str()));
+        assert_eq!(official.quirks.trailing_failure_notice(&with_delay, true, true).as_deref(), Some(with_delay.as_str()));
+        assert_eq!(official.quirks.trailing_failure_notice(&with_delay, true, false), None, "a normal answer ending on the words is a reply");
 
         assert_eq!(official.quirks.quota_notice("Usage Limit Reached\n\nHere is how we handle quota errors."), None);
         assert_eq!(official.quirks.quota_notice(&format!("{base}\n\nExtra paragraph.")), None);
