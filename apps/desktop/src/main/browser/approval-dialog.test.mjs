@@ -162,7 +162,7 @@ test('the card names the chat it docks in and the bot; a denial note reaches the
     pending,
     (error) =>
       error.message ===
-      'tool "browser" was not approved: Use the staging account. Do not retry it or reach the same result another way; report it.'
+      'tool "browser" was not approved: Use the staging account. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it.'
   );
   assert.deepEqual(window.sent[1].payload, { id: payload.id, closed: true });
   assert.equal(listenerCount(window), 0);

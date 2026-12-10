@@ -32,9 +32,9 @@ wins.
   including its page content, uses `computer` without a trial Browser Use call;
   keep that window and its login session. Web work Mixdog performs on its own
   goes to Browser Use, sign-in included, even when the user names a browser.
-- Mixdog browser pages → Browser Use (`browser`). A refused or unfinished
-  page action stays on that route for recovery or user handoff; never retry
-  it through `computer` or move it to another browser.
+- Mixdog browser pages → Browser Use (`browser`). An unfinished page action
+  stays on that route for recovery or user handoff; never move it to
+  `computer` or another browser on your own.
 - On either route, permission denials, CAPTCHA/2FA (authenticator, SMS,
   passkey), identity checks, and user stops are not fallback signals: report
   or hand off (Human-only input below), never bypass them. A "check your e-mail" step of a sign-up or

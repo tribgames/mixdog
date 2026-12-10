@@ -511,18 +511,18 @@ test('rules 1 & 2: Enter/newline always ask, opener exemption never applies to s
 test('a denial reaches the agent in the wording of every tool denial; a changed page is not called a denial', async () => {
   assert.equal(
     browserNotApproved(' use the other form.  '),
-    'tool "browser" was not approved: use the other form. Do not retry it or reach the same result another way; report it.'
+    'tool "browser" was not approved: use the other form. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it.'
   );
   for (const none of [undefined, '', '   ', '.']) {
     assert.equal(
       browserNotApproved(none),
-      'tool "browser" was not approved. Do not retry it or reach the same result another way; report it.'
+      'tool "browser" was not approved. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it.'
     );
   }
   const denied = createBrowserActionApproval({ ask: async () => false });
   await assert.rejects(
     denied.approve({ action: 'press', key: 'Enter', dom: { resolved: true } }, target),
-    /^Error: tool "browser" was not approved\. Do not retry it or reach the same result another way; report it\.$/
+    /^Error: tool "browser" was not approved\. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it\.$/
   );
   let url = 'https://fixture.example/';
   const moved = createBrowserActionApproval({

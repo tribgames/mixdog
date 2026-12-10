@@ -24,7 +24,8 @@
 - When one part is blocked, finish every part that does not depend on it and
   open the report with what is stuck.
 - A refusal or cancellation by the user or a permission ends that action:
-  never reach its effect another way. A quota, provider or network failure
+  never reach its effect another way. It holds until the user asks for that
+  action again; then run it as asked. A quota, provider or network failure
   is not a refusal: continue by another route. Repeat an external write
   only once you confirm it did not land.
 - <system-reminder>, <task-notification> and <mixdog-runtime> blocks and

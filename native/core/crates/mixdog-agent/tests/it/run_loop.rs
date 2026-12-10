@@ -3526,7 +3526,7 @@ async fn a_denied_approval_answers_the_call_without_running_it() {
     let output = finish(h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
     assert_eq!(
         dump(&output.transcript)[2],
-        "tool#c1(Error):Error: tool \"echo\" was not approved: Not now. Do not retry it or reach the same result another way; report it."
+        "tool#c1(Error):Error: tool \"echo\" was not approved: Not now. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it."
     );
     let waits: Vec<bool> = h
         .observer

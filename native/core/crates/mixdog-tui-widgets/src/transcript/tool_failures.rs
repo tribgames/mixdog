@@ -13,7 +13,7 @@ use serde_json::Value;
 static HOOK_DENIAL: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r#"^Error:\s*tool\s*"[^"]*"\s*(?:denied by hook|was not approved)\b"#, "im"));
 /// The not-approved denial's instruction to the model, not shown to the user.
 static NOT_APPROVED_INSTRUCTION: LazyLock<JsRegex> =
-    LazyLock::new(|| JsRegex::new_static(r"\s*Do not retry it or reach the same result another way; report it\.\s*$", ""));
+    LazyLock::new(|| JsRegex::new_static(r"\s*Do not retry it or reach the same result another way(?: unless the user asks for it again after this refusal)?; report it\.\s*$", ""));
 static APPROVAL_UNAVAILABLE: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new_static(r"denied by hook:\s*approval required but no approval UI is available", "i"));
 static ERROR_PREFIX: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r#"^Error:\s*tool\s*"[^"]*"\s*"#, "i"));
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn a_not_approved_call_stays_a_visible_denial_and_its_model_instruction_is_not_shown() {
-        let result = "Error: tool \"github\" was not approved: denied by user. Do not retry it or reach the same result another way; report it.";
+        let result = "Error: tool \"github\" was not approved: denied by user. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it.";
         assert!(is_hook_approval_denial_tool_item(&json!({ "kind": "tool", "isError": true, "result": result })));
         assert_eq!(format_hook_denial_detail(result), "was not approved: denied by user.");
         let hook = "Error: tool \"shell\" denied by hook: blocked";

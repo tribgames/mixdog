@@ -216,7 +216,7 @@ fn not_approved(name: &str, detail: &str, ask_reason: &str) -> ToolError {
     let detail = if detail.is_empty() { "not approved" } else { detail };
     ToolError::new(
         ToolErrorCode::PermissionDenied,
-        format!("Error: tool \"{name}\" was not approved: {detail}. Do not retry it or reach the same result another way; report it."),
+        format!("Error: tool \"{name}\" was not approved: {detail}. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it."),
     )
 }
 
@@ -962,7 +962,7 @@ mod tests {
         assert_eq!(err.code, ToolErrorCode::PermissionDenied);
         assert_eq!(
             err.message_for_model,
-            "Error: tool \"github\" was not approved: This sends or posts on your behalf; it needs your approval. Do not retry it or reach the same result another way; report it."
+            "Error: tool \"github\" was not approved: This sends or posts on your behalf; it needs your approval. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it."
         );
         assert_eq!(h.store.mode_for("mailer", &GrantKey::Kind(ActionKind::Comment), false).await, Ok(PermissionMode::Ask));
     }

@@ -164,7 +164,7 @@ type ApprovalStepInput = Partial<Pick<BrowserCommand, 'action'>> &
  *  reason when they gave one. */
 export function browserNotApproved(reason = ''): string {
   const why = reason.trim().replace(/[.\s]+$/, '');
-  return `tool "browser" was not approved${why ? `: ${why}` : ''}. Do not retry it or reach the same result another way; report it.`;
+  return `tool "browser" was not approved${why ? `: ${why}` : ''}. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it.`;
 }
 
 const TARGET_CHANGED = 'Browser Use approval target changed; nothing was dispatched';
