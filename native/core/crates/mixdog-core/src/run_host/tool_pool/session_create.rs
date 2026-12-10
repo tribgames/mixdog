@@ -715,6 +715,7 @@ impl CreateHost for DirectoryCreate {
         header.insert("titleSource".into(), json!("ai"));
         header.insert("titleUpdatedAt".into(), json!(now));
         let id = self.directory.create_session(header, params).await.map_err(|e| format!("{e:?}"))?;
+        self.directory.start_on_ready_route(&id).await;
         Ok(id.as_str().to_owned())
     }
 

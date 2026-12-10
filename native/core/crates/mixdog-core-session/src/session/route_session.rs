@@ -339,6 +339,16 @@ impl HopSession for SessionHop {
     async fn restore_hop(&self, token: u64, previous: Header) -> Result<(), PortError> {
         self.adapter.restore_hop(&self.handle.id, token, previous).await
     }
+
+    /// The header's route in the shape a seated route is shown in: its `effort` is the route's effective one.
+    fn write_statusline(&self) {
+        let header = self.handle.cell.header.load_full();
+        let mut route: Route = ["provider", "model", "fast"].into_iter().filter_map(|key| Some((key.to_owned(), header.get(key)?.clone()))).collect();
+        if let Some(effort) = header.get("effort").filter(|effort| truthy(Some(effort))) {
+            route.insert("effectiveEffort".into(), effort.clone());
+        }
+        RouteSession::write_statusline(&*self.adapter, &self.handle.id, &route);
+    }
 }
 
 #[cfg(test)]

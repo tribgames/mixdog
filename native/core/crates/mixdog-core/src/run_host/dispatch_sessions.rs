@@ -235,15 +235,18 @@ pub async fn admit_stamped_header(
     on_fallback: impl Fn(&Value, &PrepareSpec) -> (Map<String, Value>, Value),
 ) -> Result<AdmittedHeader, String> {
     let provider_windows = ProviderWindows(providers);
-    admit_stamped_header_with_windows(spec, providers, agents, config, &provider_windows, on_fallback).await
+    admit_stamped_header_with_windows(spec, providers, agents, config, &provider_windows, true, on_fallback).await
 }
 
+/// [`admit_stamped_header`] over `primary_windows`. Without `quota_diverts` a primary that is admitted is kept even out of
+/// quota: the session is started on its first ready route once created (`SessionDirectory::start_on_ready_route`).
 pub async fn admit_stamped_header_with_windows(
     spec: &PrepareSpec,
     providers: &ProviderRegistry,
     agents: Option<&dyn AgentRoutes>,
     config: &Map<String, Value>,
     primary_windows: &dyn RouteWindows,
+    quota_diverts: bool,
     on_fallback: impl Fn(&Value, &PrepareSpec) -> (Map<String, Value>, Value),
 ) -> Result<AdmittedHeader, String> {
     let field = |key: &str| spec.preset.get(key).filter(|value| truthy(Some(value)));
@@ -259,7 +262,7 @@ pub async fn admit_stamped_header_with_windows(
 
     match admit_route_async(providers, agents, config, &primary_provider).await {
         Ok(adapter) => {
-            if fallbacks.is_empty() || !is_exhausted(adapter.as_ref(), &primary_model).await {
+            if fallbacks.is_empty() || !quota_diverts || !is_exhausted(adapter.as_ref(), &primary_model).await {
                 let header = stamped_header(spec, |_| Ok(()))?;
                 return Ok(AdmittedHeader { header, provider: adapter });
             }
@@ -444,7 +447,7 @@ impl DispatchSessions for SessionDispatch {
         let provider_windows = ProviderWindows(&self.providers);
         let windows: &dyn RouteWindows = self.windows.as_deref().unwrap_or(&provider_windows);
         let AdmittedHeader { mut header, provider } =
-            admit_stamped_header_with_windows(&spec, &self.providers, self.agents.as_deref(), &config, windows, |bound_preset, spec| {
+            admit_stamped_header_with_windows(&spec, &self.providers, self.agents.as_deref(), &config, windows, true, |bound_preset, spec| {
                 (rebind_fallback_context(bound_preset, windows), resolve_runtime_spec(bound_preset, &spec.agent))
             })
             .await?;

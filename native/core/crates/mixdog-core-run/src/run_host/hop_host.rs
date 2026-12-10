@@ -84,6 +84,8 @@ pub trait HopSession: Send + Sync {
     async fn restore_hop(&self, _token: u64, previous: Header) -> Result<(), PortError> {
         self.restore_header(previous).await
     }
+    /// `writeStatuslineRoute` for the route the header is on now.
+    fn write_statusline(&self) {}
 }
 
 /// The sessions a hop can write: one handle per open thread.
@@ -1119,6 +1121,10 @@ impl HopHost for RegistryHopHost {
 
     fn wiring(&self, updated: &Value, provider: &Arc<dyn ProviderAdapter>) -> (Option<EffortWiring>, Option<TextOnlyInput>) {
         self.deps.wiring.wiring(updated, provider)
+    }
+
+    fn write_statusline(&self) {
+        self.session.write_statusline();
     }
 }
 

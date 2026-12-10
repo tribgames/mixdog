@@ -473,6 +473,8 @@ pub trait HopHost: Send + Sync {
     async fn apply_hop(&self, route: Obj, write: HopWrite) -> Result<Option<Value>, String>;
     /// The new route's effort projection and text-only input handling.
     fn wiring(&self, updated: &Value, provider: &Arc<dyn ProviderAdapter>) -> (Option<EffortWiring>, Option<TextOnlyInput>);
+    /// Shows the route the session is on now on the gateway statusline; a host with no statusline shows nothing.
+    fn write_statusline(&self) {}
 }
 
 /// The session fields a hop writes alongside the route (all four in one update).
@@ -548,6 +550,11 @@ type RouteSwitchSink = dyn Fn(RouteSwitchEvent) + Send + Sync;
 /// The failure kind a route left at turn preflight because its provider was not available carries. Transient: the next
 /// reconsider returns to that route once its provider is available again.
 pub const PROVIDER_UNAVAILABLE: &str = "provider_unavailable";
+
+/// What a route whose account pool has no quota left is refused with.
+const POOL_QUOTA_REFUSAL: &str = "No applicable account has quota for this model.";
+/// What a route an agent serves is refused with while its quota stop holds, when the agent's own words are not kept.
+const AGENT_QUOTA_REFUSAL: &str = "usage limit reached";
 
 /// Default cooldown before recovering to a primary diverted by a transient 429, overload, or 5xx error when the
 /// error carried no explicit `Retry-After` or `reset_at` timestamp.
@@ -1270,7 +1277,7 @@ impl RouteHop {
                 PreflightReason::Unavailable { refusal: refusal.to_owned() }
             }
         } else if outside_serves {
-            match self.agent_quota_stopped(&session).await {
+            match self.quota_stopped(&session, AGENT_QUOTA_REFUSAL).await {
                 Err(()) => return Ok(PreflightDecision::Cancelled),
                 Ok(Some(stopped)) => stopped,
                 Ok(None) => {
@@ -1289,7 +1296,7 @@ impl RouteHop {
             match runner? {
                 Some(Runner::Agent) => match self.probe_agent_ready(&provider, &model).await {
                     Err(()) => return Ok(PreflightDecision::Cancelled),
-                    Ok(Ok(())) => match self.agent_quota_stopped(&session).await {
+                    Ok(Ok(())) => match self.quota_stopped(&session, AGENT_QUOTA_REFUSAL).await {
                         Err(()) => return Ok(PreflightDecision::Cancelled),
                         Ok(Some(stopped)) => stopped,
                         Ok(None) => {
@@ -1309,28 +1316,18 @@ impl RouteHop {
                         }
                     }
                 },
-                Some(Runner::Loop(adapter)) => {
-                    let Ok(eligibility) = self.run_cancellable(self.host.route_eligibility(&session)).await else {
-                        return Ok(PreflightDecision::Cancelled);
-                    };
-                    match eligibility {
-                        RouteEligibility::Exhausted => {
-                            let Ok(info) = self.run_cancellable(self.host.route_quota_exhaustion_info(&session)).await else {
-                                return Ok(PreflightDecision::Cancelled);
-                            };
-                            let (reset_at, scope) = info.map_or((None, None), |info| (info.reset_at, info.limit_scope));
-                            PreflightReason::QuotaExhausted { refusal: "No applicable account has quota for this model.".to_owned(), reset_at, scope }
-                        }
-                        RouteEligibility::Eligible | RouteEligibility::Unknown => {
-                            return Ok(match self.reconsider_inner(None, true).await? {
-                                ReconsiderOutcome::Landed(PreflightLanding::Loop(next_adapter)) => PreflightDecision::SwitchLoop(next_adapter),
-                                ReconsiderOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
-                                ReconsiderOutcome::Cancelled => PreflightDecision::Cancelled,
-                                ReconsiderOutcome::None => PreflightDecision::StayLoop(adapter),
-                            });
-                        }
+                Some(Runner::Loop(adapter)) => match self.quota_stopped(&session, POOL_QUOTA_REFUSAL).await {
+                    Err(()) => return Ok(PreflightDecision::Cancelled),
+                    Ok(Some(stopped)) => stopped,
+                    Ok(None) => {
+                        return Ok(match self.reconsider_inner(None, true).await? {
+                            ReconsiderOutcome::Landed(PreflightLanding::Loop(next_adapter)) => PreflightDecision::SwitchLoop(next_adapter),
+                            ReconsiderOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
+                            ReconsiderOutcome::Cancelled => PreflightDecision::Cancelled,
+                            ReconsiderOutcome::None => PreflightDecision::StayLoop(adapter),
+                        });
                     }
-                }
+                },
                 None => {
                     let config = self.host.config();
                     let (cause, switched_off) = self.host.unavailable_cause(&provider).await;
@@ -1352,16 +1349,34 @@ impl RouteHop {
         })
     }
 
-    /// Why a session on an agent's route that can run leaves it before its request: the quota stop the agent last reported
-    /// on the route, with its reset, has not reset yet. `Ok(None)` while no such stop holds; `Err` once cancelled.
-    async fn agent_quota_stopped(&self, session: &Value) -> Result<Option<PreflightReason>, ()> {
+    /// Why a session leaves its route before its request for quota: the route is known exhausted (no account of its pool
+    /// has quota, or the quota stop its agent last reported has not reset), with the reset where known, told in the words
+    /// its agent told the stop in, else `unnoticed`. `Ok(None)` while the route is not known exhausted; `Err` once cancelled.
+    async fn quota_stopped(&self, session: &Value, unnoticed: &str) -> Result<Option<PreflightReason>, ()> {
         if self.run_cancellable(self.host.route_eligibility(session)).await? != RouteEligibility::Exhausted {
             return Ok(None);
         }
         let info = self.run_cancellable(self.host.route_quota_exhaustion_info(session)).await?;
         let (reset_at, scope) = info.map_or((None, None), |info| (info.reset_at, info.limit_scope));
-        let refusal = self.host.route_quota_notice(session).unwrap_or_else(|| "usage limit reached".to_owned());
+        let refusal = self.host.route_quota_notice(session).unwrap_or_else(|| unnoticed.to_owned());
         Ok(Some(PreflightReason::QuotaExhausted { refusal, reset_at, scope }))
+    }
+
+    /// A session just created, before its first turn: while its route is known out of quota as that turn's pre-flight
+    /// reads it, it is written onto the route that pre-flight would select, with the quota recorded as the reason, so the
+    /// session starts there and its first turn has nothing to switch. Nothing ran on the route it leaves, so a hop built
+    /// with no switch sink tells no one, and the switch it holds for a run is never seated. No turn runs, so no retry is
+    /// budgeted and the routes after the one selected are never probed. The route it moved to is shown on the gateway
+    /// statusline. `Ok(true)` once it moved; a route not known out of quota, or no other ready route, leaves the session
+    /// where it was created.
+    pub async fn start_on_ready_route(&self) -> Result<bool, String> {
+        let Some(session) = self.host.session() else { return Ok(false) };
+        let Ok(Some(reason)) = self.quota_stopped(&session, POOL_QUOTA_REFUSAL).await else { return Ok(false) };
+        if !matches!(self.preflight_land(reason, None, true).await?, PreflightSelectOutcome::Landed(_)) {
+            return Ok(false);
+        }
+        self.host.write_statusline();
+        Ok(true)
     }
 
     /// Pre-flight route selection before sending: when the current route is unauthenticated, unavailable, or quota-exhausted,
@@ -1374,6 +1389,16 @@ impl RouteHop {
     }
 
     async fn preflight_select_detailed(&self, reason: PreflightReason, cause: Option<&str>, allow_outside: bool) -> Result<PreflightSelectOutcome, String> {
+        let outcome = self.preflight_land(reason, cause, allow_outside).await?;
+        if matches!(outcome, PreflightSelectOutcome::Landed(_)) && self.refresh_has_fallbacks_cancellable().await.is_err() {
+            *self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            return Ok(PreflightSelectOutcome::Cancelled);
+        }
+        Ok(outcome)
+    }
+
+    /// The pre-flight selection and its write onto the route selected, without the retry budget's count of the routes left.
+    async fn preflight_land(&self, reason: PreflightReason, cause: Option<&str>, allow_outside: bool) -> Result<PreflightSelectOutcome, String> {
         let Some(session) = self.host.session().filter(has_agent) else { return Ok(PreflightSelectOutcome::None(Vec::new())) };
         let config = self.host.config();
         let Ok(live) = self.run_cancellable(live_route_fallbacks(&session, &config, self.host.bots())).await else {
@@ -1504,10 +1529,6 @@ impl RouteHop {
                 PreflightLanding::Outside(outside)
             }
         };
-        if self.refresh_has_fallbacks_cancellable().await.is_err() {
-            *self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-            return Ok(PreflightSelectOutcome::Cancelled);
-        }
         Ok(PreflightSelectOutcome::Landed(outcome))
     }
 
@@ -2681,6 +2702,75 @@ mod reconsider_tests {
             "unexpected preflight reason: {:?}",
             failure.reason
         );
+    }
+
+    /// A new session whose route is known out of quota starts on the first ready route of its configured order (an
+    /// exhausted one passed over), the quota recorded as why it left its route.
+    #[tokio::test]
+    async fn a_new_session_out_of_quota_starts_on_the_first_ready_fallback() {
+        let mut host = stub(fresh(), &[], &[]);
+        host.evidence = HashMap::from([("fable", Exhausted), ("astra", Exhausted), ("gem", Eligible)]);
+        host.mutate_session_on_hop = true;
+        let (route, host) = hop_over(host);
+        assert!(route.start_on_ready_route().await.unwrap(), "the session moves");
+        let session = host.session.lock().unwrap().clone();
+        assert_eq!((session["provider"].as_str(), session["model"].as_str()), (Some("google"), Some("gem")));
+        assert_eq!(session["routeFallbackPrimary"]["model"], "fable");
+        assert_eq!(session["routeFallbackFailures"][0]["kind"], "quota_exhausted");
+    }
+
+    /// A new session whose route is out of quota stays on the route it was created on while no other route is ready, and
+    /// its first turn fails on that quota as before; once a fallback's provider is back it starts there.
+    #[tokio::test]
+    async fn a_new_session_out_of_quota_starts_on_its_route_only_while_no_fallback_is_ready() {
+        for (gone, started_on) in [(&["openai-oauth", "google"][..], "fable"), (&["openai-oauth"][..], "gem")] {
+            let mut host = stub(fresh(), gone, &[]);
+            host.evidence = HashMap::from([("fable", Exhausted)]);
+            host.mutate_session_on_hop = true;
+            let (route, host) = hop_over(host);
+            assert_eq!(route.start_on_ready_route().await.unwrap(), started_on != "fable", "{gone:?}");
+            assert_eq!(host.session.lock().unwrap()["model"], started_on, "{gone:?}");
+            if started_on == "fable" {
+                assert!(host.writes.lock().unwrap().is_empty());
+                let PreflightDecision::Failed(failure) = route.preflight(None, false, false).await.unwrap() else {
+                    panic!("its first turn fails on the quota");
+                };
+                assert!(matches!(failure.reason, PreflightReason::QuotaExhausted { .. }));
+            }
+        }
+    }
+
+    /// A new session out of quota is started on the first ready route without waiting on a readiness probe of a route
+    /// after it (here an agent whose check never answers): no turn runs, so no retry is budgeted from the routes left.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_session_starts_without_probing_the_routes_after_the_one_selected() {
+        let mut host = stub(fresh(), &[], &[]);
+        host.evidence = HashMap::from([("fable", Exhausted), ("astra", Eligible)]);
+        host.agents = vec![("google", Ok(()))];
+        host.agent_wait = Some(Arc::new(tokio::sync::Notify::new()));
+        host.mutate_session_on_hop = true;
+        let (route, host) = hop_over(host);
+        let started = tokio::time::timeout(std::time::Duration::from_secs(60), route.start_on_ready_route()).await;
+        assert!(started.expect("the start waits on no probe of the agent after astra").unwrap(), "the session moves");
+        assert_eq!(host.session.lock().unwrap()["model"], "astra");
+    }
+
+    /// The first turn of a session that started on its fallback while its route's quota is still out runs there and
+    /// announces no switch.
+    #[tokio::test]
+    async fn the_first_turn_of_a_session_started_on_its_fallback_announces_no_switch() {
+        let mut host = stub(fresh(), &[], &[]);
+        host.evidence = HashMap::from([("fable", Exhausted), ("astra", Eligible)]);
+        host.mutate_session_on_hop = true;
+        let host = Arc::new(host);
+        assert!(RouteHop::new(host.clone()).start_on_ready_route().await.unwrap(), "the session starts on astra");
+        let events: Arc<Mutex<Vec<RouteSwitchEvent>>> = Arc::default();
+        let sink = events.clone();
+        let turn = RouteHop::new(host.clone()).with_on_route_switch(move |event| sink.lock().unwrap().push(event));
+        assert!(matches!(turn.preflight(None, false, false).await.unwrap(), PreflightDecision::StayLoop(_)), "the turn runs on astra");
+        assert!(turn.reconsider(None).await.unwrap().is_none(), "no switch is seated");
+        assert!(events.lock().unwrap().is_empty(), "no switch is announced");
+        assert_eq!(host.writes.lock().unwrap().len(), 1, "only the start wrote the route");
     }
 
     /// A fresh session of an agent whose route holds a quota stop that has not reset starts on the route's fallback before

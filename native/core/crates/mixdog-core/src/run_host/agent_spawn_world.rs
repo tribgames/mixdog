@@ -21,18 +21,18 @@ use mixdog_core_agents::agents::{AgentDefinitions, is_contact};
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_config::config::hidden_agents::hidden_agent;
 use mixdog_core_config::config::{Config, agent_disabled};
-use mixdog_core_run::run_host::route_chain::{BotRoutes, route_candidates};
+use mixdog_core_run::run_host::route_chain::{BotRoutes, route_candidates, same_route_model};
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::agent_registry::AgentRegistry;
 use mixdog_core_session::session::delegation::{acting_agent_of, delegation_chain, delegation_for_new_session};
 use mixdog_core_session::session::route_session::RouteStatusline;
-use mixdog_store::schema::record::Header;
+use mixdog_store::schema::record::{Header, HeaderChange};
 use mixdog_tools::policy::run_policy::RunKind;
 use serde_json::{Map, Value, json};
 
 use super::agent_dispatch::PrepareSpec;
 use super::agent_world::{RouteWindows, resolve_runtime_spec};
-use super::dispatch_sessions::{AdmittedHeader, AgentRoutes, admit_stamped_header_with_windows, rebind_fallback_context};
+use super::dispatch_sessions::{AdmittedHeader, AgentRoutes, admit_stamped_header_with_windows, apply_fallback_to_preset, rebind_fallback_context};
 use super::unattended::UnattendedRunRegistry;
 
 /// `runOfSession(creator)` (`human-gate/delegation.mjs:96`): the schedule or webhook run a
@@ -138,8 +138,9 @@ impl DirectorySpawnWorld {
     /// The header `createAgentChild` (`agent-child.mjs`) creates the child with: the record
     /// `prepareAgentSession` stamps (`stamped_header`), with the session profile the child adds
     /// (`agentTag`, `agent-only` visibility, the host pid, route fallbacks) and the delegation and
-    /// run its creator gives it (`session-record.mjs:112-118`).
-    async fn child_header(&self, spec: &Obj, parent: &str, owner: &str, tag: &str) -> Result<Header, String> {
+    /// run its creator gives it (`session-record.mjs:112-118`). With `quota_diverts` a primary out of quota is left at
+    /// admission; else the child is started on its first ready route once created.
+    async fn child_header(&self, spec: &Obj, parent: &str, owner: &str, tag: &str, quota_diverts: bool) -> Result<Header, String> {
         build_child_header(
             &self.config,
             &self.providers,
@@ -151,6 +152,7 @@ impl DirectorySpawnWorld {
             parent,
             owner,
             tag,
+            quota_diverts,
         )
         .await
     }
@@ -168,6 +170,7 @@ async fn build_child_header(
     parent: &str,
     owner: &str,
     tag: &str,
+    quota_diverts: bool,
 ) -> Result<Header, String> {
     let preset = spec.get("preset").filter(|p| p.is_object()).cloned().unwrap_or_else(|| json!({}));
     let (provider, model) = (text(preset.get("provider")).to_owned(), text(preset.get("model")));
@@ -204,11 +207,12 @@ async fn build_child_header(
             .map(|tools| tools.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
     };
     let config = config_store.agent();
-    let tag_for_runtime = nonempty(text(spec.get("agentTag"))).or_else(|| nonempty(tag.to_owned())).unwrap_or_else(|| agent.clone());
-    let AdmittedHeader { mut header, .. } = admit_stamped_header_with_windows(&prepare, providers, agents, &config, windows, |bound_preset, _| {
-        (rebind_fallback_context(bound_preset, windows), resolve_runtime_spec(bound_preset, &tag_for_runtime))
-    })
-    .await?;
+    let tag_for_runtime = runtime_tag(spec, tag, &agent);
+    let AdmittedHeader { mut header, .. } =
+        admit_stamped_header_with_windows(&prepare, providers, agents, &config, windows, quota_diverts, |bound_preset, _| {
+            (rebind_fallback_context(bound_preset, windows), resolve_runtime_spec(bound_preset, &tag_for_runtime))
+        })
+        .await?;
     header.insert("visibility".into(), json!("agent-only"));
     super::session_cache_opts::stamp_cache_opts(&mut header);
     let tag = nonempty(text(spec.get("agentTag"))).or_else(|| nonempty(tag.to_owned()));
@@ -235,8 +239,10 @@ async fn build_child_header(
             ));
         }
         header.insert("isolatedWorktreeRoot".into(), json!(parent_root));
-        if let Some(parent_build) = nonempty(text(parent_header.get("isolatedBuildDir"))) {
-            header.insert("isolatedBuildDir".into(), json!(parent_build));
+        for key in ["isolatedBuildDir", super::prompt_rebuild::ISOLATED_SOURCE_CWD] {
+            if let Some(value) = nonempty(text(parent_header.get(key))) {
+                header.insert(key.into(), json!(value));
+            }
         }
         let confined = nonempty(text(header.get("cwd"))).is_some_and(|cwd| {
             let cwd_lex = mixdog_workspace::pathguard::lexical(std::path::Path::new(&cwd));
@@ -247,7 +253,7 @@ async fn build_child_header(
             header.insert("cwd".into(), json!(fallback_cwd));
         }
     } else {
-        for key in ["isolatedWorkerId", "isolatedWorktreeRoot", "isolatedBuildDir"] {
+        for key in ["isolatedWorkerId", "isolatedWorktreeRoot", "isolatedBuildDir", super::prompt_rebuild::ISOLATED_SOURCE_CWD] {
             if let Some(value) = nonempty(text(spec.get(key))) {
                 header.insert(key.into(), json!(value));
             }
@@ -266,6 +272,71 @@ async fn build_child_header(
         header.insert("run".into(), run);
     }
     Ok(header)
+}
+
+/// The agent id a child's runtime scope names: its tag, else its agent.
+fn runtime_tag(spec: &Obj, tag: &str, agent: &str) -> String {
+    nonempty(text(spec.get("agentTag"))).or_else(|| nonempty(tag.to_owned())).unwrap_or_else(|| agent.to_owned())
+}
+
+/// The record of a child just created with `header`, as its creator is told of it ([`started_child`]); a child refused
+/// there is closed and leaves no statusline route, the one its start showed included.
+async fn created_child(
+    directory: &SessionDirectory,
+    sessions: &dyn Sessions,
+    id: &ThreadId,
+    header: Header,
+    scope_tag: &str,
+    spawned: bool,
+    admitted: impl FnOnce() -> Result<(), String>,
+) -> Result<Header, String> {
+    let (error, reason) = match started_child(directory, id, header, scope_tag, spawned, admitted).await {
+        Ok(session) => return Ok(session),
+        Err(refused) => refused,
+    };
+    sessions.close_session(id.as_str(), reason, CloseOptions { tombstone: false, owner_close: false }).await;
+    sessions.clear_statusline_route(id.as_str());
+    Err(error)
+}
+
+/// The record of a child just created with `header`: a `spawned` child is first started on the route its first turn
+/// would take, its runtime scope moved with it. `Err` with the reason to close it: the start's scope could not be
+/// written, or `admitted` refuses the child once every step of its creation has ended (its parent was cancelled
+/// meanwhile, `agent-child.mjs:51-69`).
+async fn started_child(
+    directory: &SessionDirectory,
+    id: &ThreadId,
+    header: Header,
+    scope_tag: &str,
+    spawned: bool,
+    admitted: impl FnOnce() -> Result<(), String>,
+) -> Result<Header, (String, &'static str)> {
+    let mut moved = None;
+    if spawned {
+        directory.start_on_ready_route(id).await;
+        let created = Value::Object(header.clone());
+        if let Some(started) = directory.handle(id).map(|handle| Value::Object((*handle.live_header().header()).clone()))
+            && !same_route_model(Some(&started), Some(&created))
+        {
+            let route = json!({ "provider": started.get("provider"), "model": started.get("model") });
+            let scope = resolve_runtime_spec(&route, scope_tag)["scopeKey"].clone();
+            let set = Map::from_iter([("scopeKey".to_owned(), scope.clone())]);
+            directory
+                .update_header(id, Box::new(move |_: &Header| HeaderChange { set, unset: Vec::new(), patch: Default::default() }))
+                .await
+                .map_err(|error| (format!("{error:?}"), "agent creation failed"))?;
+            moved = Some((started, scope));
+        }
+    }
+    admitted().map_err(|cancelled| (cancelled, "parent cancelled during agent creation"))?;
+    let Some((started, scope)) = moved else { return Ok(header) };
+    // Its start left a route out of quota for the one its first turn would take: the child is told on that one.
+    let mut session = row(&apply_fallback_to_preset(&Value::Object(header), &started));
+    for key in ["routeFallbackPrimary", "routeFallbackIndex", "routeFallbackFailures", "selectedContextWindow"] {
+        session.insert(key.into(), started.get(key).cloned().unwrap_or(Value::Null));
+    }
+    session.insert("scopeKey".into(), scope);
+    Ok(session)
 }
 
 #[async_trait]
@@ -373,20 +444,19 @@ impl SpawnWorld for DirectorySpawnWorld {
             None => self.registry.session_row(&parent).await.and_then(|session| nonempty(text(session.get("ownerSessionId")))),
         }
         .unwrap_or_else(|| parent.clone());
-        let mut header = self.child_header(spec, &parent, &owner, tag).await?;
+        // A routine's executor is created under an id no session holds; only a child a session spawns starts on the route
+        // its first turn would take.
+        let spawned = self.directory.stored_header(&ThreadId::from(parent.as_str())).await.is_some();
+        let mut header = self.child_header(spec, &parent, &owner, tag, !spawned).await?;
         let now = json!(self.directory.deps().clock.now_ms());
         for key in ["createdAt", "updatedAt", "lastUsedAt"] {
             header.insert(key.into(), now.clone());
         }
         let id = self.directory.create_agent_session(header.clone(), json!({})).await.map_err(|error| format!("{error:?}"))?;
-        // The parent was cancelled while the session was being created (`agent-child.mjs:51-69`):
-        // close the child like any cancelled child instead of leaving it unlinked and open.
-        if let Err(cancelled) = self.registry.assert_admission(&parent, Some(parent_epoch)) {
-            self.sessions.close_session(id.as_str(), "parent cancelled during agent creation", CloseOptions { tombstone: false, owner_close: false }).await;
-            return Err(cancelled);
-        }
         let cwd = nonempty(text(header.get("cwd"))).or_else(|| nonempty(text(spec.get("cwd"))));
-        let mut session = header;
+        let scope_tag = runtime_tag(spec, tag, &text(header.get("agent")));
+        let admitted = || self.registry.assert_admission(&parent, Some(parent_epoch)).map(drop);
+        let mut session = created_child(&self.directory, self.sessions.as_ref(), &id, header, &scope_tag, spawned, admitted).await?;
         session.insert("id".into(), json!(id.as_str()));
         session.insert("status".into(), json!("idle"));
         session.insert("stage".into(), json!("idle"));
@@ -523,7 +593,7 @@ mod tests {
         .unwrap()
         .clone();
 
-        let header = build_child_header(&config, &providers, None, &CatalogPrimaryWindows, &directory, &NoRuns, &spec, "parent-1", "owner-1", "worker-1")
+        let header = build_child_header(&config, &providers, None, &CatalogPrimaryWindows, &directory, &NoRuns, &spec, "parent-1", "owner-1", "worker-1", true)
             .await
             .expect("child header should fall back to anthropic");
         assert_eq!(header["provider"], json!("anthropic"));
@@ -569,6 +639,7 @@ mod tests {
             "isolatedWorkerId": "iso_parent",
             "isolatedWorktreeRoot": copy_root_str,
             "isolatedBuildDir": build_dir_str,
+            "isolatedSourceCwd": lead_dir_str,
         })
         .as_object()
         .unwrap()
@@ -585,7 +656,7 @@ mod tests {
         .unwrap()
         .clone();
         let sub_header =
-            build_child_header(&config, &providers, None, &CatalogPrimaryWindows, &directory, &NoRuns, &sub_spec, parent_id.as_str(), "lead-1", "sub-1")
+            build_child_header(&config, &providers, None, &CatalogPrimaryWindows, &directory, &NoRuns, &sub_spec, parent_id.as_str(), "lead-1", "sub-1", true)
                 .await
                 .expect("sub-agent header should build");
         assert_eq!(sub_header.get("isolatedWorktreeRoot").and_then(Value::as_str), Some(copy_root_str.as_str()));
@@ -604,11 +675,12 @@ mod tests {
         .unwrap()
         .clone();
         let grand_header =
-            build_child_header(&config, &providers, None, &CatalogPrimaryWindows, &directory, &NoRuns, &grand_spec, sub_id.as_str(), "lead-1", "grand-1")
+            build_child_header(&config, &providers, None, &CatalogPrimaryWindows, &directory, &NoRuns, &grand_spec, sub_id.as_str(), "lead-1", "grand-1", true)
                 .await
                 .expect("grandchild header should build");
         assert_eq!(grand_header.get("isolatedWorktreeRoot").and_then(Value::as_str), Some(copy_root_str.as_str()));
         assert_eq!(grand_header.get("isolatedBuildDir").and_then(Value::as_str), Some(build_dir_str.as_str()));
+        assert_eq!(grand_header.get("isolatedSourceCwd").and_then(Value::as_str), Some(lead_dir_str.as_str()), "the copy's project stays the Lead's");
         assert!(grand_header.get("isolatedWorkerId").is_none());
         assert_eq!(
             grand_header.get("cwd").and_then(Value::as_str),
@@ -638,6 +710,7 @@ mod tests {
             parent_id.as_str(),
             "lead-1",
             "nested-1",
+            true,
         )
         .await
         .unwrap_err();
@@ -652,18 +725,428 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
-        let other_root_err =
-            build_child_header(&config, &providers, None, &CatalogPrimaryWindows, &directory, &NoRuns, &other_root_spec, sub_id.as_str(), "lead-1", "nested-2")
-                .await
-                .unwrap_err();
+        let other_root_err = build_child_header(
+            &config,
+            &providers,
+            None,
+            &CatalogPrimaryWindows,
+            &directory,
+            &NoRuns,
+            &other_root_spec,
+            sub_id.as_str(),
+            "lead-1",
+            "nested-2",
+            true,
+        )
+        .await
+        .unwrap_err();
         assert!(other_root_err.contains("separate isolated checkout"), "differing isolatedWorktreeRoot must be refused: {other_root_err}");
 
         // Non-isolated parent produces a child with no isolation headers (unchanged).
-        let plain_header = build_child_header(&config, &providers, None, &CatalogPrimaryWindows, &directory, &NoRuns, &sub_spec, "lead-1", "lead-1", "plain-1")
-            .await
-            .expect("non-isolated child header should build");
+        let plain_header =
+            build_child_header(&config, &providers, None, &CatalogPrimaryWindows, &directory, &NoRuns, &sub_spec, "lead-1", "lead-1", "plain-1", true)
+                .await
+                .expect("non-isolated child header should build");
         assert!(plain_header.get("isolatedWorktreeRoot").is_none());
         assert!(plain_header.get("isolatedBuildDir").is_none());
         assert_eq!(plain_header.get("cwd").and_then(Value::as_str), Some(lead_dir_str.as_str()));
+    }
+
+    mod start_on_ready_route {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::Mutex;
+        use std::sync::OnceLock;
+
+        use mixdog_core_api::domain::provider::{ModelRequest, ModelStream, ProviderAdapter, ProviderError};
+        use mixdog_core_ports::ports::route::Route;
+        use mixdog_core_ports::ports::route_facts::{AgentAnswer, AgentAsk, AgentQuotaStop, RouteFacts, RouteSender};
+        use mixdog_core_run::run_host::hop_host::{HopDeps, HopFactory, HopWiring, RegisteredEligibility};
+        use mixdog_core_run::run_host::route_fallback::RouteHop;
+        use mixdog_core_session::session::route_session::{ContextStatusCache, RouteChange, RouteConfig, RouteLookups, SessionHops, SessionRouteAdapter};
+        use mixdog_core_session::session::{CrashedRows, CrashedRun, RunFactory, RunOutcome, RunStart};
+        use mixdog_store::schema::record::HeaderChange;
+
+        use super::*;
+
+        /// The route provider an agent outside the loop serves.
+        const AGENT: &str = "acp-agent";
+
+        /// The primary's provider, every account of it out of quota.
+        struct OutOfQuota(mixdog_core_api::domain::mock::MockProvider);
+
+        #[async_trait]
+        impl ProviderAdapter for OutOfQuota {
+            fn id(&self) -> &mixdog_protocol::ProviderId {
+                self.0.id()
+            }
+            fn codec(&self) -> &dyn mixdog_core_api::domain::provider::WireCodec {
+                self.0.codec()
+            }
+            fn retry_policy(&self) -> &mixdog_core_api::domain::retry::RetryPolicy {
+                self.0.retry_policy()
+            }
+            fn keepalive(&self) -> &mixdog_core_api::domain::keepalive::KeepaliveSchedule {
+                self.0.keepalive()
+            }
+            async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+                self.0.attempt(request).await
+            }
+            fn release_send(&self, group: &str) {
+                self.0.release_send(group);
+            }
+            async fn quota_eligibility(&self, _: &str) -> Option<bool> {
+                Some(false)
+            }
+        }
+
+        struct OutOfQuotaHost;
+        #[async_trait]
+        impl mixdog_ai::registry::providers::ProviderBuilder for OutOfQuotaHost {
+            async fn build(&self, _: &str, _: &Value) -> Result<Arc<dyn ProviderAdapter>, String> {
+                Ok(Arc::new(OutOfQuota(mixdog_core_api::domain::mock::MockProvider::new([]))))
+            }
+            async fn custom_key_ids(&self, _: &str) -> Result<Vec<String>, String> {
+                Ok(Vec::new())
+            }
+            fn available(&self, _: &str) -> bool {
+                true
+            }
+            async fn oauth_credentials_usable(&self, _: &str) -> Result<bool, String> {
+                Ok(false)
+            }
+        }
+
+        /// [`AGENT`] can take a session now.
+        struct ReadyAgent;
+        impl AgentRoutes for ReadyAgent {
+            fn admits(&self, provider: &str) -> Option<Result<(), String>> {
+                (provider == AGENT).then_some(Ok(()))
+            }
+        }
+
+        struct Unasked;
+        #[async_trait]
+        impl AgentAsk for Unasked {
+            async fn ask(&self, _: &str, _: Option<&str>, _: &str, _: &str) -> Result<AgentAnswer, String> {
+                unreachable!("a start asks no agent anything")
+            }
+        }
+
+        /// The registry's providers, and [`AGENT`]'s route holding `stop` when given.
+        struct Facts {
+            providers: Arc<ProviderRegistry>,
+            stop: Option<AgentQuotaStop>,
+        }
+
+        #[async_trait]
+        impl RouteFacts for Facts {
+            fn is_known(&self, _: &str, _: &Obj) -> bool {
+                true
+            }
+            async fn ensure_ready(&self, _: &Obj, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn model_meta(&self, _: &str, _: &str) -> Value {
+                Value::Null
+            }
+            fn window_meta(&self, _: &str, _: &str, _: &Value) -> Option<Value> {
+                None
+            }
+            fn catalog_knows(&self, _: &str, _: &str) -> bool {
+                false
+            }
+            fn fast_capable(&self, _: &str, _: &Value, _: Option<&str>, _: &Value) -> bool {
+                false
+            }
+            fn ultrafast_capable(&self, _: &str, _: &Value) -> bool {
+                false
+            }
+            async fn sender(&self, _: Option<&Obj>, provider: &str) -> Result<Option<RouteSender>, String> {
+                if provider == AGENT {
+                    return Ok(Some(RouteSender::Agent(Arc::new(Unasked))));
+                }
+                Ok(self.providers.registered(provider).map(RouteSender::Provider))
+            }
+            fn registered(&self, provider: &str) -> Option<Arc<dyn ProviderAdapter>> {
+                (provider != AGENT).then(|| self.providers.registered(provider)).flatten()
+            }
+            fn agent_quota_stop(&self, provider: &str, _: &str) -> Option<AgentQuotaStop> {
+                (provider == AGENT).then(|| self.stop.clone()).flatten()
+            }
+        }
+
+        struct NoWiring;
+        impl HopWiring for NoWiring {
+            fn wiring(
+                &self,
+                _: &Value,
+                _: &Arc<dyn ProviderAdapter>,
+            ) -> (Option<mixdog_agent::effort::EffortWiring>, Option<mixdog_agent::text_only::TextOnlyInput>) {
+                (None, None)
+            }
+        }
+
+        struct NoBots;
+        #[async_trait]
+        impl BotRoutes for NoBots {
+            async fn bot_route(&self, _: &str) -> Result<Option<Option<Value>>, mixdog_core_run::run_host::route_chain::RouteReadUnavailable> {
+                Ok(None)
+            }
+            async fn stored_bot_route(&self, _: &str) -> Result<Option<Value>, mixdog_core_run::run_host::route_chain::RouteReadUnavailable> {
+                Ok(None)
+            }
+        }
+
+        /// A route change that adds nothing to the route's fields, and the statusline writes it records.
+        #[derive(Default)]
+        struct Shown(Mutex<Vec<(String, Route)>>);
+
+        #[async_trait]
+        impl RouteChange for Shown {
+            fn route_change(&self, _: &Header, _: &Route, _: &Route, _: bool, _: &RouteLookups) -> HeaderChange {
+                HeaderChange { set: Map::new(), unset: Vec::new(), patch: Default::default() }
+            }
+            fn environment_reset(&self, _: &Header) -> HeaderChange {
+                HeaderChange { set: Map::new(), unset: Vec::new(), patch: Default::default() }
+            }
+        }
+        impl RouteStatusline for Shown {
+            fn write(&self, session: &str, route: &Route, _: Option<u64>) {
+                self.0.lock().unwrap().push((session.to_owned(), route.clone()));
+            }
+        }
+        impl ContextStatusCache for Shown {
+            fn invalidate(&self, _: &ThreadId) {}
+        }
+        impl RouteConfig for Shown {
+            fn agent_config(&self) -> Obj {
+                Obj::new()
+            }
+            fn bots(&self) -> &(dyn BotRoutes + Send + Sync) {
+                &NoBots
+            }
+        }
+
+        /// The rig's runs, whose start of a created session is the run host's: the route hop over the session.
+        struct Starting {
+            inner: Arc<dyn RunFactory>,
+            hops: OnceLock<HopFactory>,
+            /// Set once a start has selected the route of a created session.
+            selected: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        impl RunFactory for Starting {
+            fn start(&self, run: RunStart) -> Pin<Box<dyn Future<Output = RunOutcome> + Send>> {
+                self.inner.start(run)
+            }
+            fn crashed(&self, run: CrashedRun) -> CrashedRows {
+                self.inner.crashed(run)
+            }
+            fn created(&self, thread: ThreadId) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+                let host = self.hops.get().and_then(|hops| hops.hop_host(&thread, &Header::new())).expect("the created session is open");
+                let selected = self.selected.clone();
+                Box::pin(async move {
+                    RouteHop::new(host).start_on_ready_route().await.expect("the start runs");
+                    selected.store(true, std::sync::atomic::Ordering::SeqCst);
+                })
+            }
+        }
+
+        async fn catalog() -> Arc<mixdog_ai::catalog::CatalogService> {
+            struct Offline;
+            #[async_trait]
+            impl mixdog_ai::transport::http::HttpSend for Offline {
+                async fn send(
+                    &self,
+                    _: mixdog_core_api::domain::provider::WireRequest,
+                    _: mixdog_ai::transport::Exchange,
+                ) -> Result<mixdog_ai::transport::http::HttpResponse, ProviderError> {
+                    Err(ProviderError::new(mixdog_core_api::domain::provider::ErrorKind::Transient, mixdog_core_api::domain::provider::DeliveryState::NotSent))
+                }
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let tokens = mixdog_rt::testing::tokens();
+            let io = mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+            let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
+            Arc::new(mixdog_ai::catalog::CatalogService::cold_start(mixdog_ai::catalog::CatalogSnapshot::default(), Vec::new(), metadata).await)
+        }
+
+        /// A child just created on an HTTP primary out of quota whose only fallback is an agent's route (holding `stop` when
+        /// given), admitted as an agent-tool spawn admits it, over runs that start a created session as the run host does.
+        struct NewChild {
+            directory: Arc<SessionDirectory>,
+            id: ThreadId,
+            header: Header,
+            shown: Arc<Shown>,
+            selected: Arc<std::sync::atomic::AtomicBool>,
+            _rig: mixdog_core_session::session::testing::Rig,
+            _config: tempfile::TempDir,
+        }
+
+        async fn created(stop: Option<AgentQuotaStop>) -> NewChild {
+            {
+                let rig = mixdog_core_session::session::testing::Rig::new();
+                let mut deps = rig.deps_parts(rig.store.clone());
+                let selected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let runs = Arc::new(Starting { inner: deps.runs.clone(), hops: OnceLock::new(), selected: selected.clone() });
+                deps.runs = runs.clone();
+                let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
+                let providers = Arc::new(ProviderRegistry::new(Arc::new(OutOfQuotaHost)));
+                providers.init_providers(&json!({ "primary": { "enabled": true } }).as_object().unwrap().clone()).await.unwrap();
+                let shown = Arc::new(Shown::default());
+                let threads = Arc::new(mixdog_core_session::session::thread_state::SessionThreads::new(directory.clone()));
+                let adapter = Arc::new(SessionRouteAdapter::new(
+                    directory.clone(),
+                    threads,
+                    shown.clone(),
+                    shown.clone(),
+                    shown.clone(),
+                    shown.clone(),
+                    rig.clock.clone(),
+                ));
+                let facts: Arc<dyn RouteFacts> = Arc::new(Facts { providers: providers.clone(), stop });
+                let deps = HopDeps {
+                    facts: facts.clone(),
+                    catalog: catalog().await,
+                    config: Arc::new(Obj::new),
+                    bots: Arc::new(NoBots),
+                    errors: Arc::new(|error| error.message.clone()),
+                    wiring: Arc::new(NoWiring),
+                };
+                let hops = HopFactory::new(deps, Arc::new(SessionHops::new(adapter))).with_eligibility(Arc::new(RegisteredEligibility(facts)));
+                assert!(runs.hops.set(hops).is_ok());
+
+                let dir = tempfile::tempdir().unwrap();
+                let tokens = mixdog_rt::testing::tokens();
+                let lanes = mixdog_core_config::config::ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+                let (config, _) =
+                    Config::open(dir.path().join("mixdog-config.json"), Arc::new(mixdog_core_api::mock::MockStatePublisher::default()), lanes).await.unwrap();
+                // The spec the spawn flow hands `create_child` (`spawn.rs`): its tag and the runtime scope of its preset.
+                let preset = json!({ "provider": "primary", "model": "p1", "fallbacks": [{ "provider": AGENT, "model": "default" }] });
+                let spec = json!({
+                    "agent": "worker",
+                    "agentTag": "worker-1",
+                    "runtimeSpec": resolve_runtime_spec(&preset, "worker-1"),
+                    "preset": preset
+                })
+                .as_object()
+                .unwrap()
+                .clone();
+                let header = build_child_header(
+                    &config,
+                    &providers,
+                    Some(&ReadyAgent as &dyn AgentRoutes),
+                    &CatalogPrimaryWindows,
+                    &directory,
+                    &NoRuns,
+                    &spec,
+                    "lead-1",
+                    "lead-1",
+                    "worker-1",
+                    false,
+                )
+                .await
+                .expect("the child is admitted");
+                let id = directory.create_agent_session(header.clone(), json!({})).await.expect("created");
+                NewChild { directory, id, header, shown, selected, _rig: rig, _config: dir }
+            }
+        }
+
+        /// While the agent's quota stop holds no fallback is ready and the spawned child is on its primary; once no stop
+        /// holds it starts on the agent's route, shown there on the gateway statusline before its first message, and the
+        /// child its creator is told of and the stored one name that route alike, in their runtime scope too.
+        #[tokio::test]
+        async fn a_spawned_child_out_of_quota_starts_on_its_first_ready_route() {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+            let held = AgentQuotaStop {
+                info: mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at: Some(now + 3_600_000), limit_scope: None },
+                said: "Usage Limit Reached".to_owned(),
+            };
+            for (stop, started_on, model) in [(Some(held), "primary", "p1"), (None, AGENT, "default")] {
+                let child = created(stop).await;
+                let sessions = Closing::new(&child.shown);
+                let told = created_child(&child.directory, &sessions, &child.id, child.header.clone(), "worker-1", true, || Ok(()))
+                    .await
+                    .expect("the child is created");
+
+                let stored = child.directory.stored_header(&child.id).await.expect("stored");
+                let scope = json!(format!("agent:worker-1:{started_on}:{model}"));
+                for record in [&told, &stored] {
+                    assert_eq!(record.get("provider").and_then(Value::as_str), Some(started_on));
+                    assert_eq!(record.get("model").and_then(Value::as_str), Some(model));
+                    assert_eq!(record.get("scopeKey"), Some(&scope));
+                }
+                let statusline: Vec<_> =
+                    child.shown.0.lock().unwrap().iter().map(|(session, route)| (session.clone(), route["provider"].clone(), route["model"].clone())).collect();
+                if started_on == AGENT {
+                    assert_eq!(told.get("routeFallbackPrimary").and_then(|primary| primary.get("model")), Some(&json!("p1")));
+                    assert_eq!(statusline, [(child.id.as_str().to_owned(), json!(AGENT), json!("default"))]);
+                } else {
+                    assert!(statusline.is_empty(), "a child left on its primary is shown as spawned: {statusline:?}");
+                }
+            }
+        }
+
+        /// The agent sessions over the statusline `shown`: a close is recorded, a cleared route leaves it.
+        struct Closing {
+            shown: Arc<Shown>,
+            closed: Mutex<Vec<(String, String)>>,
+        }
+
+        impl Closing {
+            fn new(shown: &Arc<Shown>) -> Self {
+                Self { shown: shown.clone(), closed: Mutex::new(Vec::new()) }
+            }
+        }
+
+        #[async_trait]
+        impl Sessions for Closing {
+            async fn rehydrate_agent_sessions(&self) -> bool {
+                false
+            }
+            async fn read_session_handoff(&self, _: &str) -> Option<String> {
+                None
+            }
+            async fn close_session(&self, session_id: &str, reason: &str, _: CloseOptions) -> bool {
+                self.closed.lock().unwrap().push((session_id.to_owned(), reason.to_owned()));
+                true
+            }
+            async fn close_turn(&self, _: &str, _: &str, _: &str) -> bool {
+                false
+            }
+            async fn descendant_session_ids(&self, _: &str) -> Result<Vec<String>, String> {
+                Ok(Vec::new())
+            }
+            fn clear_statusline_route(&self, session_id: &str) {
+                self.shown.0.lock().unwrap().retain(|(session, _)| session != session_id);
+            }
+            async fn hide_sessions(&self, _: &[mixdog_agent::agent_tool::host::Hide]) -> Vec<mixdog_tools::orch::agent::HideFailed> {
+                Vec::new()
+            }
+            async fn reveal_session(&self, _: &str) {}
+            async fn is_hidden(&self, _: &str) -> bool {
+                false
+            }
+        }
+
+        /// A parent cancelled while its child's route is being selected gets no child: once that selection has ended its
+        /// creation is refused, the child closed, and the route its start moved it to is no longer on the statusline.
+        #[tokio::test]
+        async fn a_child_whose_parent_is_cancelled_during_its_route_selection_is_not_created() {
+            let child = created(None).await;
+            let sessions = Closing::new(&child.shown);
+            let selected = child.selected.clone();
+            let admitted = move || if selected.load(std::sync::atomic::Ordering::SeqCst) { Err("cancelled".to_owned()) } else { Ok(()) };
+
+            let refused = created_child(&child.directory, &sessions, &child.id, child.header.clone(), "worker-1", true, admitted).await;
+
+            assert_eq!(refused.err().as_deref(), Some("cancelled"));
+            let live = child.directory.handle(&child.id).map(|handle| handle.live_header().header().get("provider").cloned());
+            assert_eq!(live, Some(Some(json!(AGENT))), "the start moved the child before its refusal");
+            assert_eq!(*sessions.closed.lock().unwrap(), [(child.id.as_str().to_owned(), "parent cancelled during agent creation".to_owned())]);
+            let shown: Vec<_> = child.shown.0.lock().unwrap().iter().map(|(session, _)| session.clone()).collect();
+            assert!(shown.is_empty(), "a refused child is left on the statusline: {shown:?}");
+        }
     }
 }

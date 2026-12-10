@@ -1352,6 +1352,11 @@ pub trait RunFactory: Send + Sync + 'static {
     fn start(&self, run: RunStart) -> Pin<Box<dyn Future<Output = RunOutcome> + Send>>;
     /// The rows the crashed `run` leaves; pure work on cpu-interactive.
     fn crashed(&self, run: CrashedRun) -> CrashedRows;
+    /// `thread` was just created and nothing has run on it: a route known out of quota is left now for the route its first
+    /// turn would take, so the thread is announced on that one. A host with no route to choose leaves it as created.
+    fn created(&self, _thread: ThreadId) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// The thread feed of one actor instance (`feed.id = threadId`, a fresh epoch per load).

@@ -2203,6 +2203,10 @@ impl SessionDirectory {
                 })
                 .await?;
         }
+        // The control session is created before any model is chosen.
+        if !control {
+            self.start_on_ready_route(&handle.id).await;
+        }
         self.session_started(&handle, &req.ctx).await;
         Ok(handle)
     }
@@ -3387,6 +3391,13 @@ impl SessionDirectory {
             starting: None,
         };
         self.inner.create(spec).await.map(|handle| handle.id.clone())
+    }
+
+    /// A conversation or spawned agent session just created, before its first turn: a route known out of quota is left
+    /// for the route that turn would take (the run factory's [`created`](super::RunFactory::created)), so it is shown on
+    /// that one from the start. A session created for an internal run is not passed here and starts where it was created.
+    pub async fn start_on_ready_route(&self, thread: &ThreadId) {
+        self.inner.deps.runs.created(thread.clone()).await;
     }
 
     /// Creates a thread under a minted id with `header` as its first durable write (an internal

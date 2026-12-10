@@ -292,6 +292,10 @@ pub trait RunParts: Send + Sync + 'static {
         None
     }
 
+    /// The just-created thread leaves a route known out of quota for the route its first turn would take
+    /// (`RouteHop::start_on_ready_route`); a host with no route hop leaves it as created.
+    async fn start_on_ready_route(&self, _thread: &ThreadId) {}
+
     /// Unified single-pass pre-flight route decision before dispatching either the loop or an outside ACP agent.
     async fn preflight_turn(
         &self,
@@ -431,6 +435,11 @@ impl RunFactory for RunHostFactory {
 
     fn crashed(&self, run: mixdog_core_session::session::CrashedRun) -> mixdog_core_session::session::CrashedRows {
         crashed_rows(run)
+    }
+
+    fn created(&self, thread: ThreadId) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let parts = self.parts.clone();
+        Box::pin(async move { parts.start_on_ready_route(&thread).await })
     }
 }
 

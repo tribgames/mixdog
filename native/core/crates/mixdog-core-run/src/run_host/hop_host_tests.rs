@@ -1106,45 +1106,43 @@ async fn vertex_authorized_user_adc_requires_resolvable_cloud_project_and_prefli
     );
 }
 
+/// Facts whose agent route [`AGENT`] holds a quota stop resetting at the given time.
+struct Stopped(u64);
+#[async_trait]
+impl RouteFacts for Stopped {
+    fn is_known(&self, _: &str, _: &Obj) -> bool {
+        true
+    }
+    async fn ensure_ready(&self, _: &Obj, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn model_meta(&self, _: &str, _: &str) -> Value {
+        Value::Null
+    }
+    fn window_meta(&self, _: &str, _: &str, _: &Value) -> Option<Value> {
+        None
+    }
+    fn catalog_knows(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn fast_capable(&self, _: &str, _: &Value, _: Option<&str>, _: &Value) -> bool {
+        false
+    }
+    fn ultrafast_capable(&self, _: &str, _: &Value) -> bool {
+        false
+    }
+    fn agent_quota_stop(&self, provider: &str, _: &str) -> Option<mixdog_core_ports::ports::route_facts::AgentQuotaStop> {
+        (provider == AGENT).then(|| mixdog_core_ports::ports::route_facts::AgentQuotaStop {
+            info: mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at: Some(self.0), limit_scope: None },
+            said: "Usage Limit Reached".to_owned(),
+        })
+    }
+}
+
 /// A route an agent serves is exhausted, with the reset, while the quota stop its agent reported has not reset, and
 /// eligible once that reset has passed; a route with no stop reported is read as before.
 #[tokio::test]
 async fn an_agent_routes_quota_stop_is_its_eligibility_until_the_reset() {
-    use mixdog_core_api::domain::provider::QuotaExhaustionInfo;
-
-    /// Facts whose agent route [`AGENT`] holds a quota stop resetting at the given time.
-    struct Stopped(u64);
-    #[async_trait]
-    impl RouteFacts for Stopped {
-        fn is_known(&self, _: &str, _: &Obj) -> bool {
-            true
-        }
-        async fn ensure_ready(&self, _: &Obj, _: &str) -> Result<(), String> {
-            Ok(())
-        }
-        fn model_meta(&self, _: &str, _: &str) -> Value {
-            Value::Null
-        }
-        fn window_meta(&self, _: &str, _: &str, _: &Value) -> Option<Value> {
-            None
-        }
-        fn catalog_knows(&self, _: &str, _: &str) -> bool {
-            false
-        }
-        fn fast_capable(&self, _: &str, _: &Value, _: Option<&str>, _: &Value) -> bool {
-            false
-        }
-        fn ultrafast_capable(&self, _: &str, _: &Value) -> bool {
-            false
-        }
-        fn agent_quota_stop(&self, provider: &str, _: &str) -> Option<mixdog_core_ports::ports::route_facts::AgentQuotaStop> {
-            (provider == AGENT).then(|| mixdog_core_ports::ports::route_facts::AgentQuotaStop {
-                info: QuotaExhaustionInfo { reset_at: Some(self.0), limit_scope: None },
-                said: "Usage Limit Reached".to_owned(),
-            })
-        }
-    }
-
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     let ahead = RegisteredEligibility(Arc::new(Stopped(now + 3_600_000)));
     assert_eq!(ahead.eligibility(AGENT, "default").await, RouteEligibility::Exhausted);
@@ -1156,4 +1154,25 @@ async fn an_agent_routes_quota_stop_is_its_eligibility_until_the_reset() {
     assert_eq!(passed.eligibility(AGENT, "default").await, RouteEligibility::Eligible);
     assert!(passed.exhaustion_info(AGENT, "default").await.is_none());
     assert!(passed.exhaustion_notice(AGENT, "default").is_none());
+}
+
+/// A new session on an agent's route starts on its fallback while the quota stop the agent reported holds, and on the
+/// agent's route once that stop's reset has passed.
+#[tokio::test]
+async fn a_new_session_on_an_agent_route_starts_on_it_once_its_quota_stop_has_reset() {
+    use crate::run_host::route_fallback::RouteHop;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let config = json!({
+        "default": "lead-route",
+        "presets": [{ "id": "lead-route", "provider": AGENT, "model": "default", "fallbacks": [{ "provider": "openrouter", "model": "m2" }] }],
+        "providers": { "openrouter": { "enabled": true, "apiKey": "sk-test" } },
+    });
+    for (reset, started_on) in [(now + 3_600_000, "openrouter"), (now - 60_000, AGENT)] {
+        let header = json!({ "agent": "lead", "provider": AGENT, "model": "default" });
+        let (mut host, session, _) = harness_with_config(Arc::new(Script::default()), header, config.clone()).await;
+        host.eligibility = Some(Arc::new(RegisteredEligibility(Arc::new(Stopped(reset)))));
+        let moved = RouteHop::new(Arc::new(host)).start_on_ready_route().await.expect("the start runs");
+        assert_eq!(moved, started_on != AGENT, "reset {reset}");
+        assert_eq!(session.header.lock().unwrap().get("provider").and_then(Value::as_str), Some(started_on), "reset {reset}");
+    }
 }

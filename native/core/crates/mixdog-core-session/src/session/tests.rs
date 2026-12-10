@@ -1944,6 +1944,86 @@ async fn a_started_thread_adopts_its_route_before_its_tools_and_seats_it_once_cr
     assert_eq!(*lock(&steps), [json!(["adopt", second, Value::Null]), json!(["seed", second]), json!(["seat", second])]);
 }
 
+/// Runs whose `created` moves the just-created thread onto another route, as the route hop moves one out of quota, and
+/// keep each thread they were given.
+struct StartingRuns {
+    inner: Arc<super::testing::ScriptRuns>,
+    directory: std::sync::OnceLock<std::sync::Weak<SessionDirectory>>,
+    created: Mutex<Vec<ThreadId>>,
+}
+
+impl super::RunFactory for StartingRuns {
+    fn start(&self, run: super::RunStart) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcome> + Send>> {
+        super::RunFactory::start(&*self.inner, run)
+    }
+
+    fn crashed(&self, run: super::CrashedRun) -> super::CrashedRows {
+        super::RunFactory::crashed(&*self.inner, run)
+    }
+
+    fn created(&self, thread: ThreadId) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        lock(&self.created).push(thread.clone());
+        let handle = self.directory.get().and_then(std::sync::Weak::upgrade).and_then(|directory| directory.handle(&thread));
+        Box::pin(async move {
+            let handle = handle.expect("the created thread is loaded");
+            let set = json!({ "provider": "fallback-provider", "model": "fallback-model" });
+            let patch = CoreRequest {
+                method: Method("thread/header/patch"),
+                params: json!({ "threadId": thread, "set": set, "unset": [] }),
+                op: None,
+                ctx: CallContext::internal("route"),
+            };
+            handle.request(patch).await.expect("the route moves");
+        })
+    }
+}
+
+fn starting_directory(rig: &Rig) -> (Arc<SessionDirectory>, Arc<StartingRuns>) {
+    let runs = Arc::new(StartingRuns { inner: rig.runs.clone(), directory: std::sync::OnceLock::new(), created: Mutex::default() });
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.runs = runs.clone();
+    let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
+    assert!(runs.directory.set(Arc::downgrade(&directory)).is_ok());
+    (directory, runs)
+}
+
+fn route_of(directory: &SessionDirectory, thread: &ThreadId) -> (Value, Value) {
+    let header = directory.handle(thread).expect("loaded").cell.header.load_full();
+    (header.get("provider").cloned().unwrap_or(Value::Null), header.get("model").cloned().unwrap_or(Value::Null))
+}
+
+/// A new conversation is created on the route its creation moved it to (a route out of quota left for the one its first
+/// turn would take) before `thread/start` answers; the control session, created before any model is chosen, is not moved.
+#[tokio::test(start_paused = true)]
+async fn a_new_conversation_starts_on_the_route_its_creation_moved_it_to() {
+    let rig = Rig::new();
+    let (directory, runs) = starting_directory(&rig);
+    let started = |reply: Reply| match reply {
+        Reply::Subscribe(started) => ThreadId::from(started.result["thread"]["id"].as_str().expect("thread id")),
+        Reply::Value(_) => panic!("thread/start subscribes"),
+    };
+    let task = started(directory.request(request("thread/start", json!({ "opId": "op-task", "kind": "task" }), "op-task")).await.expect("thread/start"));
+    assert_eq!(route_of(&directory, &task), (json!("fallback-provider"), json!("fallback-model")));
+    let control =
+        started(directory.request(request("thread/start", json!({ "opId": "op-control", "kind": "control" }), "op-control")).await.expect("thread/start"));
+    assert_ne!(route_of(&directory, &control).1, json!("fallback-model"), "the control session keeps the route it was created on");
+    assert_eq!(*lock(&runs.created), [task]);
+}
+
+/// An agent session an internal run creates stays on the route it was created on; it moves only once its creator starts
+/// it on a ready route, as a spawned child is.
+#[tokio::test(start_paused = true)]
+async fn an_agent_session_moves_only_when_its_creator_starts_it_on_a_ready_route() {
+    let rig = Rig::new();
+    let (directory, runs) = starting_directory(&rig);
+    let header = json!({ "cwd": "/ws", "agent": "worker", "owner": "agent", "provider": "primary-provider", "model": "primary-model" });
+    let worker = directory.create_agent_session(header.as_object().cloned().expect("header"), json!({})).await.expect("created");
+    assert_eq!(route_of(&directory, &worker), (json!("primary-provider"), json!("primary-model")), "an internal run's session stays");
+    directory.start_on_ready_route(&worker).await;
+    assert_eq!(route_of(&directory, &worker), (json!("fallback-provider"), json!("fallback-model")));
+    assert_eq!(*lock(&runs.created), [worker]);
+}
+
 /// `inheritFrom` into a thread that has no session yet (the control session, started before any model was chosen) creates
 /// that session first - the route the config now resolves to is readied and seated - and only then looks the source up
 /// (Node: `createCurrentSession('inherit')`, then "session ... was not found"); a thread that has its session is left as it is.

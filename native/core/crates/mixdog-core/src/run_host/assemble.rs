@@ -1639,6 +1639,14 @@ impl RunParts for HostRunParts {
         Some((*directory.live_header(thread).header()).clone())
     }
 
+    async fn start_on_ready_route(&self, thread: &ThreadId) {
+        let Some(header) = self.live_header(thread) else { return };
+        let Some(host) = self.services.seams.hop_host(thread, &header).filter(|host| host.session().is_some()) else { return };
+        if let Err(error) = RouteHop::new(host).start_on_ready_route().await {
+            tracing::warn!(thread = thread.as_str(), "[route] the new session stays on the route it was created on: {error}");
+        }
+    }
+
     async fn reconcile_turn(&self, thread: &ThreadId, admitted: Header, conversation: bool) -> Result<Header, TurnError> {
         self.services.turn_settings.reconcile_admitted(thread, conversation, admitted.get("pendingRoute")).await.map_err(refuse)
     }
