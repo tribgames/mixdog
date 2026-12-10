@@ -380,7 +380,7 @@ fn pool_error(error: PoolError) -> ProviderError {
                 }
             }
             if provider.quota_limit_scope.is_none() {
-                provider.quota_limit_scope = provider.quota_limit.as_deref().and_then(crate::accounts::policy::claim_limit_scope);
+                provider.quota_limit_scope = provider.quota_limit.as_deref().and_then(crate::accounts::policy::unattributed_claim_scope);
             }
             provider
         }

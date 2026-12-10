@@ -162,9 +162,13 @@ fn block_windows<'a>(usage: &'a Option<Usage>, block: &Block) -> Vec<&'a Window>
             return named;
         }
     }
-    // A named claim is never guessed from the earned model: its own window, or no known meter.
+    // A claim naming a shared window or one family is never guessed from the earned model: its own window, or no
+    // known meter. Any other claim (`seven_day_overage_included`) names no meter, so the earned model's own does.
     if let Some(label) = claim_label(limit) {
-        return windows.iter().filter(|w| js_trim(&w.label).eq_ignore_ascii_case(&label)).collect();
+        let named: Vec<_> = windows.iter().filter(|w| js_trim(&w.label).eq_ignore_ascii_case(&label)).collect();
+        if !named.is_empty() || matches!(label.as_str(), "5H" | "7D") || family_of_label(&label).is_some() {
+            return named;
+        }
     }
     let earned = js_trim(block.blocked_model.as_deref().unwrap_or(""));
     if earned.is_empty() {
@@ -414,8 +418,13 @@ pub fn claim_limit_scope(limit: &str) -> Option<QuotaLimitScope> {
     let label = claim_label(js_trim(limit))?;
     match family_of_label(&label) {
         Some(family) => Some(QuotaLimitScope::Model { models: vec![family.to_ascii_lowercase()], except: Vec::new() }),
-        None => Some(QuotaLimitScope::Account),
+        None => matches!(label.as_str(), "5H" | "7D").then_some(QuotaLimitScope::Account),
     }
+}
+
+/// The scope reported for a claim no roster limit could be attributed to: the claim's own, else the whole account.
+pub fn unattributed_claim_scope(limit: &str) -> Option<QuotaLimitScope> {
+    claim_label(js_trim(limit)).map(|_| claim_limit_scope(limit).unwrap_or(QuotaLimitScope::Account))
 }
 
 fn lower_tokens(tokens: &[String]) -> Vec<String> {
@@ -849,6 +858,20 @@ mod tests {
     }
 
     #[test]
+    fn a_claim_naming_no_meter_holds_only_the_models_on_the_refused_models_own_window() {
+        let mut acct = row("a", vec![win("5H", 10.0, None), win("7D", 40.0, None), win("7D Fable", 100.0, Some(NOW + 5))], NOW);
+        acct.set_blocks(vec![Block {
+            blocked_until: NOW + 10,
+            blocked_model: Some("claude-fable-5".into()),
+            blocked_limit: Some("seven_day_overage_included".into()),
+            ..Block::default()
+        }]);
+        assert!(account_exhausted(&acct, NOW, "claude-fable-5", false));
+        assert!(!account_exhausted(&acct, NOW, "claude-opus-5", false), "another model's requests still go to this account");
+        assert_eq!(account_limit(&acct, NOW, false), Some(Limit::Model(vec!["Fable".into()])));
+    }
+
+    #[test]
     fn stale_readings_are_those_with_an_unscoped_label_of_a_scoped_family() {
         let plain = win("EXTRA", 1.0, None);
         assert!(stale_quota_windows("anthropic-oauth", std::slice::from_ref(&plain)));
@@ -1034,6 +1057,7 @@ mod tests {
         assert_eq!(claim_limit_scope("five_hour"), Some(QuotaLimitScope::Account));
         assert_eq!(claim_limit_scope("seven_day_opus"), Some(QuotaLimitScope::Model { models: vec!["opus".into()], except: Vec::new() }));
         assert_eq!(claim_limit_scope("unknown"), None);
+        assert_eq!(claim_limit_scope("seven_day_overage_included"), None, "a claim naming no meter states no scope");
     }
 
     #[test]

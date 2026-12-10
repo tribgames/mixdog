@@ -391,6 +391,29 @@ async fn mixed_model_entitlement_block_and_quota_exhausted_sibling_never_sets_re
     assert!(err3.quota_exhausted.is_none());
 }
 
+/// A refusal whose claim names no meter, surfaced without a roster-wide proof, still says which models it holds.
+#[tokio::test]
+async fn a_quota_refusal_naming_no_meter_reports_the_refused_models_own_limit() {
+    mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let pace = clock();
+    let now = pace.now_ms() as i64;
+    let (rot, s) = rotation(&dir, pace.clone()).await;
+    let own = QuotaWindowInput { label: "7D Grok".into(), used_pct: Some(99.0), reset_at: Some(now + 3_600_000), ..QuotaWindowInput::default() };
+    let s = s.with_clock(pace);
+    s.record_usage(PROVIDER, ID_A, vec![own]).await.unwrap();
+    s.block(PROVIDER, ID_B, now + 300_000, "grok-4", BlockOptions { limit: policy::AUTH_BLOCK_LIMIT.into(), ..BlockOptions::default() }).await.unwrap();
+    let mut spent = refusal(ErrorKind::QuotaExhausted, 429);
+    spent.error.quota_limit = Some("seven_day_overage_included".into());
+    let script = Script::new(vec![(ID_A, vec![Err(spent)])]);
+    let err = rot.pool_send(PROVIDER, &ctx(), &script).await.unwrap_err();
+    assert_eq!(script.calls(), [ID_A]);
+    assert!(err.quota_exhausted.is_none(), "the other account is not quota-spent: {:?}", err.cause);
+    let Cause::Provider(error) = &err.cause else { panic!("{:?}", err.cause) };
+    let scope = error.quota_limit_scope.as_ref().expect("a stated scope");
+    assert!(policy::scope_covers(scope, "grok-4") && !policy::scope_covers(scope, "other-9"), "{scope:?}");
+}
+
 #[tokio::test]
 async fn mixed_roster_reauth_required_is_false_regardless_of_attempt_order() {
     mixdog_rt::testing::tokens();

@@ -749,6 +749,20 @@ impl AccountRotation {
             {
                 err.reauth_required = all_wide_auth;
             }
+            // A quota refusal whose claim names no meter takes the scope of the limits holding the model here.
+            if let Cause::Provider(err) = &mut cause
+                && err.kind == ErrorKind::QuotaExhausted
+                && err.quota_limit.as_deref().is_none_or(|claim| policy::claim_limit_scope(claim).is_none())
+            {
+                let held: Vec<Account> = rows
+                    .iter()
+                    .map(|r| r.with_blocks(|b| b.blocked_quota == Some(true)))
+                    .filter(|r| policy::account_exhausted(r, now, model, credits))
+                    .collect();
+                if let Some(scope) = policy::accounts_limit_scope(&held, now, model, credits) {
+                    err.quota_limit_scope = Some(scope);
+                }
+            }
             return PoolError::of(cause);
         }
         let wait = earliest_cooldown_ms(&rows, now, model);
