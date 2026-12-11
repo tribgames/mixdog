@@ -27,6 +27,7 @@ import { displaySessionTitle } from './session-display-title';
 import { OPEN_CONNECTION_SETTINGS_EVENT } from './remote-claim-events';
 import { requestConnectionDialog } from './settings/connection-intent';
 import { SshLogDialog } from './settings/ssh-log-dialogs';
+import { formatElapsedOrZero } from './text-format';
 import './settings/settings.css';
 import './connection-status.css';
 
@@ -81,7 +82,11 @@ function LinkBanner({ view, serverName }: { view: DesktopConnectionLinkView; ser
   let sub: string;
   if (state.status === 'lost') sub = lostDetail(state);
   else if (state.nextRetryAt === null) sub = t('Trying now…');
-  else sub = t('Next try in {{seconds}}s', { seconds: Math.max(0, Math.ceil((state.nextRetryAt - now) / 1000)) });
+  else {
+    sub = t('Next try in {{time}}', {
+      time: formatElapsedOrZero(Math.max(0, Math.ceil((state.nextRetryAt - now) / 1000)) * 1000),
+    });
+  }
   return (
     <div className="mx-toast conn-link-banner" role={reconnecting ? 'status' : 'alert'} data-state={state.status}>
       <div className="conn-link-copy">

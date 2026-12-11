@@ -1,7 +1,6 @@
 import { createContext, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import type { TranscriptItem } from './desktop-types';
 import { t, uiFormatLocale } from './i18n';
-import { uiTimeUnit } from './ui-format';
 import { MxIcon } from './MxIcon';
 import { copyTextToClipboard } from './text-format';
 import { announceStatus } from './status-announcer';
@@ -33,34 +32,6 @@ export function timeMs(value: unknown): number {
   }
   const parsed = Date.parse(text);
   return Number.isFinite(parsed) ? parsed : 0;
-}
-
-export function formatWorkElapsed(value: unknown): string {
-  const elapsed = Math.max(0, Number(value) || 0);
-  if (!Number.isFinite(elapsed) || elapsed < 1_000) return '';
-  const days = Math.floor(elapsed / 86_400_000);
-  const hours = Math.floor((elapsed % 86_400_000) / 3_600_000);
-  const minutes = Math.floor((elapsed % 3_600_000) / 60_000);
-  const seconds = Math.floor((elapsed % 60_000) / 1_000);
-  if (days > 0) return `${uiTimeUnit(days, 'day')} ${uiTimeUnit(hours, 'hour')} ${uiTimeUnit(minutes, 'minute')}`;
-  if (hours > 0)
-    return `${uiTimeUnit(hours, 'hour')} ${uiTimeUnit(minutes, 'minute')} ${uiTimeUnit(seconds, 'second')}`;
-  if (minutes > 0) return `${uiTimeUnit(minutes, 'minute')} ${uiTimeUnit(seconds, 'second')}`;
-  return uiTimeUnit(seconds, 'second');
-}
-
-/** A running clock read at a glance: seconds under a minute, then minutes alone ("24m"), hours and minutes past an
- *  hour, days and hours past a day. */
-export function formatWorkClock(value: unknown): string {
-  const elapsed = Math.max(0, Number(value) || 0);
-  if (!Number.isFinite(elapsed) || elapsed < 1_000) return '';
-  const days = Math.floor(elapsed / 86_400_000);
-  const hours = Math.floor((elapsed % 86_400_000) / 3_600_000);
-  const minutes = Math.floor((elapsed % 3_600_000) / 60_000);
-  if (days > 0) return `${uiTimeUnit(days, 'day')} ${uiTimeUnit(hours, 'hour')}`;
-  if (hours > 0) return `${uiTimeUnit(hours, 'hour')} ${uiTimeUnit(minutes, 'minute')}`;
-  if (minutes > 0) return uiTimeUnit(minutes, 'minute');
-  return uiTimeUnit(Math.floor(elapsed / 1_000), 'second');
 }
 
 // CSS measures the shimmer in terminal cells, where CJK characters are wide.

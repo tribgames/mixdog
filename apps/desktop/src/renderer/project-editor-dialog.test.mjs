@@ -160,9 +160,9 @@ const refusedOverIpc = (message, code) =>
 test('the instructions pane names the step of a memory database still opening and shows the rows once it is open', async (t) => {
   const { reads, settle, pane } = await memoryEditor(t);
   await settle(({ reject }) => reject(refusedOverIpc('memory runtime is starting (phase: starting, 3 s)', 'MEMORY_RUNTIME_STARTING')));
-  assert.match(pane().querySelector('[role="status"]').textContent, /Memory is starting its database \(\d+ s\)/);
+  assert.match(pane().querySelector('[role="status"]').textContent, /Memory is starting its database \((\d+m )?\d+s\)/);
   await settle(({ reject }) => reject(refusedOverIpc('memory runtime is starting (phase: recovering, 90 s)', 'MEMORY_RUNTIME_RECOVERING')));
-  assert.match(pane().querySelector('[role="status"]').textContent, /Memory is recovering its database after an unclean shutdown \(\d+ s\)/);
+  assert.match(pane().querySelector('[role="status"]').textContent, /Memory is recovering its database after an unclean shutdown \((\d+m )?\d+s\)/);
   assert.equal(document.querySelector('.error-notice'), null, 'an opening that still runs is a state, not an error');
   assert.equal(reads.length, 3, 'the read is sent again while the opening runs');
   await settle(({ resolve }) => resolve(EMPTY_CATALOG));

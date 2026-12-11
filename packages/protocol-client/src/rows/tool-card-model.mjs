@@ -69,7 +69,7 @@ export { pluralize as plural };
  * @param {object} input Tool item fields (name/args/result/rawResult/isError/
  *   errorCount/callErrorCount/exitErrorCount/count/completedCount/startedAt/
  *   completedAt/aggregate/categories/doneCategories/headerFinalized/nowMs).
- * @param {object} options { truncate(text,width), maxResultChars }.
+ * @param {object} options { truncate(text,width), maxResultChars, formatElapsed(ms) }.
  */
 export function deriveToolCardModel(input = {}, options = {}) {
   const identity = toolCallDisplayIdentity(input.name, input.args);

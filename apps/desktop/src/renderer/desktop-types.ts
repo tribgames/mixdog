@@ -85,10 +85,11 @@ export type TranscriptItem = RecordValue & {
   tone?: string;
   verb?: string;
   elapsedMs?: number;
-  /** `turndone` rows: when the first turn of this turn's loop started (absent on ends stored before loops were recorded). */
+  /** `turndone` and `loopdone` rows: when the first turn of the row's loop started (absent on ends stored before loops were
+   *  recorded). */
   loopStartedAt?: number;
-  /** `turndone` rows: background work remained when the turn ended, so its loop goes on. */
-  backgroundRemaining?: boolean;
+  /** The row that closed its loop (a `turndone`, or a `loopdone` when the loop closed between turns): when it settled. */
+  loopSettledAt?: number;
   startedAt?: number;
   completedAt?: number;
   liveOutput?: string;
@@ -271,6 +272,15 @@ export type Snapshot = RecordValue & {
   selectedContextWindow?: number;
   thinking?: unknown;
   spinner?: RecordValue | null;
+  /** The session's open turn loop (the core's runtime `turnLoop`), absent while none is open: its start and what holds it. */
+  turnLoop?: {
+    startedAt?: number;
+    turnId?: string;
+    running?: number;
+    queued?: number;
+    shells?: number;
+    reports?: number;
+  } | null;
   commandStatus?: RecordValue | null;
   goal?: GoalSnapshot | null;
   todo?: TodoSnapshot | null;

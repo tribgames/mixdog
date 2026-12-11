@@ -15,13 +15,7 @@ import { sectionStoreFor } from './section-store.ts';
 import { createDesktopCancellationLedger, desktopAgentActivityState } from '../shared/agent-activity.ts';
 import { backgroundJobRows } from './background-jobs-model.ts';
 import { agentElapsedText } from './agent-row-meta.ts';
-import {
-  formatGoalDuration,
-  goalCompletedTimeLabel,
-  goalElapsedLabel,
-  goalTimeLabel,
-  SessionGoalIsland,
-} from './SessionGoalIsland.tsx';
+import { goalCompletedTimeLabel, goalElapsedLabel, goalTimeLabel, SessionGoalIsland } from './SessionGoalIsland.tsx';
 import { CompletionStatus, ContextUsageIndicator } from './transcript-status.tsx';
 import { PaneContextIndicator } from './app-snapshot-views.tsx';
 import { defaultSessionLaneStore } from './session-lane-store.ts';
@@ -591,8 +585,8 @@ test('Goal island keeps its summary compact and toggles from the capsule', async
     assert.equal(trigger.querySelector('.session-goal-pips'), null);
     assert.equal(document.querySelector('.session-goal-title')?.textContent, 'Short Goal Title');
     // The segment reads n/m plus elapsed time, as the island mockup does.
-    assert.equal(trigger.querySelector('.session-goal-meta')?.textContent, '1/35m');
-    assert.equal(trigger.querySelector('.session-goal-trigger-time')?.textContent, '5m');
+    assert.equal(trigger.querySelector('.session-goal-meta')?.textContent, '1/35:00');
+    assert.equal(trigger.querySelector('.session-goal-trigger-time')?.textContent, '5:00');
     assert.equal(document.querySelector('.session-goal-panel .session-goal-tab-label')?.textContent, 'Goal');
     assert.equal(document.querySelector('.session-goal-panel .session-goal-progress')?.textContent, '1/3');
     assert.match(document.querySelector('.session-goal-panel .session-goal-time')?.textContent || '', /^\d+m$/);
@@ -607,7 +601,7 @@ test('Goal island keeps its summary compact and toggles from the capsule', async
     assert.equal(document.querySelector('.session-goal-drawer')?.getAttribute('aria-hidden'), 'false');
     assert.match(
       document.querySelector('.session-goal-statusline')?.textContent || '',
-      /^In progress·\d+m \/ 1h 0m · \d+m remaining$/
+      /^In progress·5m \/ 1h · 55m remaining$/
     );
     assert.equal(document.querySelectorAll('.session-goal-task-list > li').length, 3);
     // Remaining steps first, then the done ones; each row holds one state ring, empty while the step waits.
@@ -733,7 +727,7 @@ test('a blocker on a Goal that is not blocked reads neutrally', async () => {
     const block = document.querySelector('.session-goal-note');
     assert.equal(block?.textContent, 'Earlier note');
     assert.equal(block?.getAttribute('data-tone'), null);
-    assert.equal(document.querySelector('.session-goal-statusline')?.textContent, 'Paused·0m elapsed');
+    assert.equal(document.querySelector('.session-goal-statusline')?.textContent, 'Paused·0s elapsed');
   } finally {
     await act(async () => dom.root.unmount());
     dom.close();
@@ -1051,8 +1045,6 @@ test('Goal completed time and response completion time stay semantically separat
 
 test('Goal clock labels explicit elapsed, total, and remaining time', () => {
   const now = 1_000_000;
-  assert.equal(formatGoalDuration(40_619), '0:41');
-  assert.equal(formatGoalDuration(3_661_000), '1:01:01');
   assert.equal(
     goalTimeLabel(
       {
@@ -1064,7 +1056,7 @@ test('Goal clock labels explicit elapsed, total, and remaining time', () => {
       },
       now
     ),
-    '0:41 / 5:00 · 4:19 remaining'
+    '0:40 / 5:00 · 4:19 remaining'
   );
   assert.equal(
     goalElapsedLabel(
@@ -1077,7 +1069,7 @@ test('Goal clock labels explicit elapsed, total, and remaining time', () => {
       },
       now
     ),
-    '0:41'
+    '0:40'
   );
   assert.equal(
     goalTimeLabel(
@@ -1090,7 +1082,7 @@ test('Goal clock labels explicit elapsed, total, and remaining time', () => {
       },
       now + 1_000
     ),
-    '0:42 elapsed'
+    '0:41 elapsed'
   );
 });
 

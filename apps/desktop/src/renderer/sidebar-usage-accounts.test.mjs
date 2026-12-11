@@ -134,7 +134,7 @@ test('expanded: one block per account with no index badge, name, email, in-use d
   );
   assert.deepEqual(
     accounts.map((account) => text(account.querySelector('.sidebar-usage-account-limit'))),
-    [null, 'Resets in 2d 2h', null]
+    [null, 'Resets in 2d 02h', null]
   );
   // Each account repeats the existing meter grammar for its own windows.
   assert.deepEqual(
@@ -186,7 +186,7 @@ test('expanded: only the runtime limit state turns an account red, and only with
     [...claudeRow().querySelectorAll('.sidebar-usage-account')].map((account) =>
       text(account.querySelector('.sidebar-usage-account-limit'))
     ),
-    [null, 'Resets in 2d 2h', null]
+    [null, 'Resets in 2d 02h', null]
   );
 });
 

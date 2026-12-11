@@ -5,6 +5,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 import { SessionGoalIsland } from './SessionGoalIsland.tsx';
 import { ComposerGoalDialog } from './ComposerGoalDialog.tsx';
 import { t } from './i18n.ts';
+import { formatElapsed } from './text-format.ts';
 
 installTestDom(null, {
   html: '<!doctype html><body></body>',
@@ -262,8 +263,8 @@ test('a stalled Goal is dismissed from its segment in one click, with no oversho
       assert.deepEqual(calls.at(-1).args, [{ action: 'dismiss', expectedGoalId: `goal-${status}` }]);
     }
     await render(spent);
-    assert.ok(host.textContent.includes(`${t('{{hours}}h {{minutes}}m', { hours: 21, minutes: 23 })} / `));
-    assert.equal(host.textContent.includes(t('{{hours}}h {{minutes}}m', { hours: 23, minutes: 26 })), false);
+    assert.ok(host.textContent.includes(`${formatElapsed(spent.timeLimitMs)} / `));
+    assert.equal(host.textContent.includes(formatElapsed(spent.timeUsedMs)), false);
     await render({ ...spent, id: 'goal-running', status: 'active' });
     assert.equal(host.querySelector('.session-goal-dismiss'), null, 'running work is stopped, never dismissed');
   } finally {

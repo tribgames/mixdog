@@ -8,7 +8,7 @@ import {
   patchLineCounts,
   type PatchDigest,
 } from './renderer-logic.mjs';
-import { asRecord, oneLine } from './text-format';
+import { asRecord, formatElapsed, oneLine } from './text-format';
 import {
   toolFileEntries,
   toolFileSection,
@@ -227,6 +227,7 @@ const rendererFactsFormatters: ToolOutputFactsFormatters = {
   formatNonString: (value) => toolActivityFieldValue('output', value),
   formatBackgroundFailure: toolActivityBackgroundFailureHint,
   formatTaskList: toolActivityLocalizeTaskList,
+  formatElapsed,
 };
 
 /** The facts of the row's own output alone, preserving active-locale formatting

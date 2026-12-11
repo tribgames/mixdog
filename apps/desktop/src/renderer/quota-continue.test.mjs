@@ -71,10 +71,12 @@ test('panel visibility: idle, undismissed, quota present', () => {
 test('remaining label rounds up to whole minutes', () => {
   const now = 1_000_000;
   const at = (ms) => quotaRemainingLabel(now + ms, now);
-  assert.equal(at((2 * 60 + 15) * 60_000), translate('{{hours}}h {{minutes}}m', { hours: 2, minutes: 15 }));
-  assert.equal(at(2 * 3_600_000), translate('{{hours}}h', { hours: 2 }));
-  assert.equal(at(5 * 60_000 - 1), translate('{{minutes}}m', { minutes: 5 }));
-  assert.equal(at(1), translate('{{minutes}}m', { minutes: 1 }));
+  assert.equal(at((2 * 60 + 15) * 60_000), '2h 15m');
+  assert.equal(at((2 * 60 + 5) * 60_000), '2h 05m');
+  assert.equal(at(2 * 3_600_000), '2h');
+  assert.equal(at(5 * 60_000 - 1), '5m');
+  assert.equal(at(1), '1m');
+  assert.equal(at((26 * 60 + 15) * 60_000), '1d 02h 15m');
   assert.equal(at(-5), translate('Under 1m'));
 });
 
@@ -189,7 +191,7 @@ test('the quota banner is one line between the island and the composer, with no 
   assert.equal(
     section.querySelector('.composer-quota-card-reset').textContent,
     translate('· {{remaining}} left', {
-      remaining: translate('{{hours}}h {{minutes}}m', { hours: 2, minutes: 15 }),
+      remaining: '2h 15m',
     })
   );
   assert.equal(section.querySelector('.composer-quota-card-guide').textContent, `· ${guidanceText()}`);
@@ -1052,7 +1054,7 @@ test('a waiting resume shows the warning pill and expands into its panel', async
   assert.match(pill.textContent, new RegExp(quotaResetLabel(resetAt)));
   assert.match(
     pill.querySelector('.composer-island-seg-sub').textContent,
-    new RegExp(translate('{{hours}}h {{minutes}}m', { hours: 2, minutes: 15 }).replace(/[()]/g, '.'))
+    /2h 15m/
   );
 
   await act(async () => pill.click());

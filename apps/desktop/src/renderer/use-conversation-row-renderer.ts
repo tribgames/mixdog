@@ -72,7 +72,15 @@ import { type TurnCardsSeat, transcriptRowNode } from './conversation-support';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { type TranscriptRowModel, transcriptDayDividerAt } from './transcript-rows';
 import { backgroundWorkCounts } from './transcript-status';
-import { sameTurnLoop, type TurnLoop, turnLoopOf } from './turn-loop';
+import {
+  type LiveLoop,
+  liveLoopOf,
+  NO_LIVE_LOOP,
+  sameLiveLoop,
+  sameTurnLoop,
+  type TurnLoop,
+  turnLoopOf,
+} from './turn-loop';
 import { ToolVisualizeCards, type TurnPreviewContext } from './transcript-visualize-card';
 import { turnCardsRevealed, turnOf, turnRowsRevealOf } from './conversation-turn-index';
 import { carriedLast } from './list-carry';
@@ -662,18 +670,25 @@ export function useConversationRowRenderer({
   // The loops of the rows shown; the live rows' own where both hold an end. Kept while unchanged: a streamed frame
   // gives new rows, and every footer hears this.
   const running = snapshotBusy || optimisticActivityStartedAt > 0;
+  const liveLoopRef = useRef<LiveLoop>(NO_LIVE_LOOP);
+  const nextLiveLoop = liveLoopOf(snapshot, running);
+  if (!sameLiveLoop(liveLoopRef.current, nextLiveLoop)) liveLoopRef.current = nextLiveLoop;
+  const liveLoop = liveLoopRef.current;
   const turnLoopRef = useRef<TurnLoop | null>(null);
   const turnLoop = useMemo(() => {
-    const live = turnLoopOf(liveItems, running);
+    const live = turnLoopOf(liveItems, liveLoop);
     const next =
       settledItems === liveItems
         ? live
-        : { ends: new Map([...turnLoopOf(settledItems, false).ends, ...live.ends]), liveStartedAt: live.liveStartedAt };
+        : {
+            ends: new Map([...turnLoopOf(settledItems, liveLoop).ends, ...live.ends]),
+            liveStartedAt: live.liveStartedAt,
+          };
     const previous = turnLoopRef.current;
     if (previous && sameTurnLoop(previous, next)) return previous;
     turnLoopRef.current = next;
     return next;
-  }, [settledItems, liveItems, running]);
+  }, [settledItems, liveItems, liveLoop]);
 
   return useMemo(() => ({ renderTranscriptRow, turnLoop }), [renderTranscriptRow, turnLoop]);
 }

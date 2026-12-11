@@ -375,10 +375,10 @@ html[data-pet-over-transcript] .live-activity-tokens {
   /* A settled turn is history, not news: regular weight, so "Response
      complete" stops reading as loud as the answer above it. The running band keeps its medium weight. */
   font-weight: var(--mx-weight-regular);
-  /* The sent message's time size (.message.user .message-time): the row under a reply is metadata like it. The
-     24px row stays, so the live band settling into it moves nothing. */
-  font-size: var(--mx-font-micro);
-  line-height: var(--mx-line-meta);
+  /* The phrase keeps the live band's size, so the band settling into it changes no size; only the end time beside it
+     (.response-time) is the smaller metadata face. */
+  font-size: var(--mx-font-ui);
+  line-height: var(--mx-line-ui);
   font-variant-numeric: tabular-nums;
 }
 .turn-status.complete .turn-status-icon,

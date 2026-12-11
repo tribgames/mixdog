@@ -1,4 +1,5 @@
 import { t, uiFormatLocale, type UiLanguage } from './i18n';
+import { formatElapsed } from './text-format';
 // @ts-expect-error The shared TUI module is plain ESM and has no declaration file.
 import { SPINNER_MODE_OVERRIDE_VERBS, SPINNER_VERBS, spinnerVerbFor } from '../../../../src/tui/spinner-verbs.mjs';
 
@@ -41,16 +42,6 @@ function localizedOrFallback(key: string, language: UiLanguage): string {
   return text;
 }
 
-// Short (not narrow) units: the narrow Japanese form is Latin (`15s`).
-function waitUnit(value: number, unit: 'minute' | 'second'): string {
-  return new Intl.NumberFormat(uiFormatLocale(), {
-    style: 'unit',
-    unit,
-    unitDisplay: 'short',
-    useGrouping: false,
-  }).format(value);
-}
-
 // The wait tail of an engine retry status line (`… in 210s`, `… in 3m`).
 const RETRY_WAIT_TAIL = /\s+in (\d+)(ms|s|m)$/;
 
@@ -88,13 +79,7 @@ export interface RetryStage {
 /** The first retry the band announces: a single blip (retry 1) is not news. */
 const FIRST_SHOWN_RETRY = 2;
 
-function waitLabel(seconds: number): string {
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  if (!minutes) return waitUnit(rest, 'second');
-  return rest ? `${waitUnit(minutes, 'minute')} ${waitUnit(rest, 'second')}` : waitUnit(minutes, 'minute');
-}
-
+const waitLabel = (seconds: number) => formatElapsed(seconds * 1_000);
 const retryDeadlines = new Map<string, number>();
 
 function localRetryDeadline(key: string, retryInMs: number, now: number): number {
@@ -169,7 +154,7 @@ export function reconnectActivityVerb(
   const seconds = remainingWaitSeconds(text, wait);
   if (language === 'en') {
     if (seconds === null) return text || t('Working');
-    return text.replace(RETRY_WAIT_TAIL, seconds > 0 ? ` in ${seconds}s` : '');
+    return text.replace(RETRY_WAIT_TAIL, seconds > 0 ? ` in ${waitLabel(seconds)}` : '');
   }
   const attempt = /(\d+)\s*\/\s*(\d+)/.exec(text);
   const reason = RETRY_REASONS.find(([pattern]) => pattern.test(text))?.[1];

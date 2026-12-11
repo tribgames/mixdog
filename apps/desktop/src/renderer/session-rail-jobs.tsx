@@ -9,7 +9,6 @@ import {
   agentsHeadMark,
   agentsInProgress,
   islandAgentCounts,
-  widestAgentClocks,
   AgentsSummary,
   dismissShellRows,
   jobsTabMark,
@@ -111,7 +110,7 @@ export function AgentsSection({
         usage={usage}
         clock={clock}
         className="composer-island-jobs composer-island-agents schedules-list agent-pool-list"
-        sizer={<StateColumnSizer clocks={widestAgentClocks()} words={agentStateWords()} />}
+        sizer={<StateColumnSizer words={agentStateWords()} />}
         kindsOpen={false}
         onOpenSession={onOpenSession}
       />

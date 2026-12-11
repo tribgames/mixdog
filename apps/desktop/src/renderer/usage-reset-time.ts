@@ -1,19 +1,12 @@
+import { formatElapsed } from './text-format';
+
+/** Time to a usage reset: whole minutes, or whole hours once it is a day or more away (`3d 04h`). */
 export function formatUsageResetRemaining(remainingMs: number): string {
   const remaining = Number(remainingMs);
   if (!Number.isFinite(remaining) || remaining <= 0) return '';
-
   const totalMinutes = Math.ceil(remaining / 60_000);
-  if (totalMinutes >= 24 * 60) {
-    const totalHours = Math.ceil(totalMinutes / 60);
-    const days = Math.floor(totalHours / 24);
-    const hours = totalHours % 24;
-    return `${days}d${hours ? ` ${hours}h` : ''}`;
-  }
-
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  return `${minutes}m`;
+  const shownMinutes = totalMinutes >= 24 * 60 ? Math.ceil(totalMinutes / 60) * 60 : totalMinutes;
+  return formatElapsed(shownMinutes * 60_000);
 }
 
 type UsageResetDisplayState = 'active' | 'assumed-reset' | 'unknown';

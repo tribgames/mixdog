@@ -98,12 +98,12 @@ export function resolveBackgroundTaskMeta(parsedArgs = {}, resultText = '') {
   return backgroundTaskMetaFromArgs(parsedArgs);
 }
 
-export function backgroundTaskElapsed(meta = {}, fallback = '') {
+export function backgroundTaskElapsed(meta = {}, fallback = '', format = formatElapsed) {
   const startedMs = Date.parse(meta.startedAt || '');
   const finishedMs = Date.parse(meta.finishedAt || '');
   if (Number.isFinite(startedMs) && Number.isFinite(finishedMs) && finishedMs >= startedMs) {
     const elapsedMs = finishedMs - startedMs;
-    return elapsedMs >= 1000 ? formatElapsed(elapsedMs) : '';
+    return elapsedMs >= 1000 ? format(elapsedMs) : '';
   }
   return fallback || '';
 }

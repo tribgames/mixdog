@@ -14,7 +14,7 @@ import {
   goalDisplayStatus,
   goalBudgetFraction,
   goalDrawerTimeLabel,
-  goalElapsedHoursMinutesLabel,
+  goalDrawerElapsedLabel,
   goalSegmentTimeLabel,
   goalHasBackgroundWork,
   goalStateKind,
@@ -30,12 +30,7 @@ import { ComposerGoalDialog } from './ComposerGoalDialog';
 import { IslandPanelHead } from './IslandPanelFoot';
 import { useClock } from './use-clock';
 
-export {
-  formatGoalDuration,
-  goalCompletedTimeLabel,
-  goalElapsedLabel,
-  goalTimeLabel,
-} from './session-goal-presentation';
+export { goalCompletedTimeLabel, goalElapsedLabel, goalTimeLabel } from './session-goal-presentation';
 
 const RING_RADIUS = 6.2;
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
@@ -534,7 +529,7 @@ export function useSessionGoal(snapshot: Snapshot) {
     stateLabel,
     objective,
     title: String(goal?.title || objective || t('Goal')),
-    elapsedLabel: goal ? goalElapsedHoursMinutesLabel(goal, clock) : '',
+    elapsedLabel: goal ? goalDrawerElapsedLabel(goal, clock) : '',
     terminal: goal?.status === 'complete' || goal?.status === 'stopped',
     // A stalled Goal (paused, blocked, usage limited, time budget reached)
     // waits for the user and clears like a finished one.

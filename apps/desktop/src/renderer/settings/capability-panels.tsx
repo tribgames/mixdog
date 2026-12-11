@@ -33,7 +33,6 @@ import { WorktreesPanel } from './worktrees-panel';
 import { ActionButton, AutoSaveRow, Group, ListEmpty, ResourceRow, SelectRow, ToggleRow } from './capability-controls';
 import {
   durationTextInput,
-  formatDuration,
   label,
   rows,
   sectionError,
@@ -42,6 +41,7 @@ import {
   type PanelContext,
   type RecordValue,
 } from './capability-data';
+import { formatElapsed } from '../text-format';
 import { McpPanel, PluginExtensionsPanel, SkillsPanel } from './extension-panels';
 import { ConnectorsPanel } from './connectors-panel';
 import { PhoneUpdatePanel } from './phone-app-update-group';
@@ -479,7 +479,7 @@ function ContextPanel({ data, pending, run }: PanelContext) {
               : t(
                   'Clear idle sessions after {{value0}} ({{value1}}). A provider idle window below overrides the global duration.',
                   {
-                    value0: formatDuration(autoClear.idleMs) || t('the provider default'),
+                    value0: formatElapsed(autoClear.idleMs) || t('the provider default'),
                     value1: autoClearSource(autoClear),
                   }
                 )

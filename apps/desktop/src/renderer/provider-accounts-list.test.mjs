@@ -855,11 +855,11 @@ test('account rows show every usage window, the limit holding them and the switc
       line.querySelector('em').textContent,
       line.querySelector('b').textContent,
     ]);
-  assert.deepEqual(meters('codex'), [['', '7D', 'Resets in 3d 2h', '61%']]);
+  assert.deepEqual(meters('codex'), [['', '7D', 'Resets in 3d 02h', '61%']]);
   assert.deepEqual(meters('claude'), [
     ['tone-danger', '5H', 'Resets in 1h 12m', '92%'],
-    ['tone-warning', '7D', 'Resets in 2d 2h', '75%'],
-    ['tone-danger', '7D FABLE', 'Resets in 2d 2h', '100%'],
+    ['tone-warning', '7D', 'Resets in 2d 02h', '75%'],
+    ['tone-danger', '7D FABLE', 'Resets in 2d 02h', '100%'],
   ]);
   assert.equal(row('claude').querySelector('.provider-account-usage i > i').style.width, '92%');
   assert.deepEqual(meters('fresh'), []);

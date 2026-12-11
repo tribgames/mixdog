@@ -1,4 +1,5 @@
 import { t } from './i18n';
+import { formatElapsed } from './text-format';
 
 // Fixed sentences from the session runtime (presentErrorText / transportErrorText), optionally with a
 // diagnostic code in parentheses that stays untranslated. Static t() literals keep the catalog extractor's keys.
@@ -129,6 +130,8 @@ export function localizedTurnFailureReason(reason: string): string {
   if (!match || !localize) return text;
   const sentence = localize();
   if (!match[2]) return sentence;
-  const wait = /^retry in (\S+)$/.exec(match[2])?.[1];
-  return wait ? t('{{sentence}} (retry in {{wait}})', { sentence, wait }) : `${sentence} (${match[2]})`;
+  const wait = /^retry in (\d+)(ms|s|m)$/.exec(match[2]);
+  if (!wait) return `${sentence} (${match[2]})`;
+  const waitMs = Number(wait[1]) * { ms: 1, s: 1_000, m: 60_000 }[wait[2] as 'ms' | 's' | 'm'];
+  return t('{{sentence}} (retry in {{wait}})', { sentence, wait: formatElapsed(Math.ceil(waitMs / 1_000) * 1_000) });
 }

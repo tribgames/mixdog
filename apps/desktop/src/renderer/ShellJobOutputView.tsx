@@ -4,9 +4,7 @@ import { type JobRow, shellFinishedOk, type ShellStopState } from './background-
 import { CONNECTION_REATTACHED_EVENT } from './desktop-connection';
 import { t } from './i18n';
 import { ShellRowButton } from './shell-job-controls';
-import { copyTextToClipboard } from './text-format';
-import { formatWorkElapsed } from './transcript-primitives';
-import { uiTimeUnit } from './ui-format';
+import { copyTextToClipboard, formatCompactElapsed } from './text-format';
 
 const POLL_WAIT_MS = 2_000;
 const FAST_EMPTY_BACKOFF_MS = 50;
@@ -355,8 +353,7 @@ export function ShellJobOutputView({
   }, [text]);
 
   const isRunning = running && !row.finished;
-  const zero = uiTimeUnit(0, 'second');
-  const elapsed = row.startedAt > 0 ? formatWorkElapsed(clock - row.startedAt) || zero : zero;
+  const elapsed = formatCompactElapsed(row.startedAt > 0 ? clock - row.startedAt : 0);
   const effectiveRow: JobRow = {
     ...row,
     finished: !isRunning,

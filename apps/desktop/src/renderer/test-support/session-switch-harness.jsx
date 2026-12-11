@@ -998,13 +998,19 @@ let watched = null;
 const SLOT = 'pane-conversation-slot-';
 const paneIdOf = (cell) => cell.querySelector('.pane-conversation-slot')?.id.slice(SLOT.length) ?? '';
 const hostsOf = (leafId) => [...document.querySelectorAll(`#${SLOT}${leafId} > .persistent-pane-surface`)];
-const surfaceOf = (leafId) =>
-  hostsOf(leafId).find((host) => !host.hasAttribute('data-retained') && !host.hasAttribute('data-preparing'));
-
 const paintedOpacity = (element) => {
   let opacity = 1;
   for (let at = element; at; at = at.parentElement) opacity *= Number(getComputedStyle(at).opacity);
   return opacity;
+};
+
+/** A conversation still prepared past the spinner's delay is put up over the one the pane shows (pane-layout.css). */
+const surfaceOf = (leafId) => {
+  const hosts = hostsOf(leafId);
+  return (
+    hosts.find((host) => host.hasAttribute('data-preparing') && paintedOpacity(host) > 0) ??
+    hosts.find((host) => !host.hasAttribute('data-retained') && !host.hasAttribute('data-preparing'))
+  );
 };
 
 function composerUsable(surface) {

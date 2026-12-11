@@ -1,7 +1,8 @@
 import type { DesktopAgentActivityState } from '../shared/agent-activity';
 import type { DesktopAgentPoolRow } from '../shared/contract';
 import { t } from './i18n';
-import { formatWorkElapsed, timeMs } from './transcript-primitives';
+import { formatElapsed } from './text-format';
+import { timeMs } from './transcript-primitives';
 import { uiTimeUnit } from './ui-format';
 
 /** The right-column text of an agent row, shared by the Agents pane and the
@@ -11,7 +12,7 @@ export function agentElapsedText(
   state: DesktopAgentActivityState,
   agent: Pick<DesktopAgentPoolRow, 'turnStartedAt'>,
   clock: number,
-  format: (elapsed: number) => string = formatWorkElapsed
+  format: (elapsed: number) => string = formatElapsed
 ): string {
   // Idle duration carries no information: a resting agent says only that it
   // rests. Time belongs to work.

@@ -34,7 +34,8 @@ export function uiTimeUnit(value: number, unit: 'month' | 'day' | 'hour' | 'minu
     formatter = new Intl.NumberFormat(locale, {
       style: 'unit',
       unit,
-      unitDisplay: 'narrow',
+      // Japanese narrow units are Latin (`15s`); its short ones are its own words (`15 秒`).
+      unitDisplay: locale === 'ja' ? 'short' : 'narrow',
       useGrouping: false,
       ...(pad ? { minimumIntegerDigits: 2 } : {}),
     });

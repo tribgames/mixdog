@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { paneFrames } from './test-support/session-switch-rig.mjs';
-import { describe, rig } from './test-support/session-switch-transcript.mjs';
+import { assertStill, describe, rig } from './test-support/session-switch-transcript.mjs';
 
 // A conversation the pane switches to is shown once its rows are mounted and its reader placed, whatever is still to
 // arrive (a reply's parse, the dock's segments, a page above). From the first frame that shows it, no row of it moves
@@ -283,9 +283,10 @@ test('a session kept with its sizes: shown in the first frame, and no row of it 
   assert.equal(seen.revealed, 1, 'a warm session is shown in the frame of the switch');
 });
 
-test('a cold session is covered whole while its lane is read: no composer but its own is drawn from the first frame of the switch, and the indicator shows once the wait passes 400 ms', async (t) => {
+test('a cold session: the pane shows what it showed while the lane is read, and past 400 ms it is covered whole with the indicator, no composer but its own drawn', async (t) => {
   const p = await docked(t);
   await p.act(() => window.rig.ws.open(window.rig.ws.session('A')));
+  const [left] = await p.act(() => {});
   // The core answers nothing while the frames are taken: B stays unread.
   await p.run(() => window.rig.core.hold());
   const frames = paneFrames(
@@ -298,18 +299,17 @@ test('a cold session is covered whole while its lane is read: no composer but it
       `frame ${index + 1} at ${Math.round(view.time - start)}ms: ${view.session} cover:${view.cover} lane:${view.laneCover} composer:${view.composerUsable} indicator:${view.indicator}`
   );
   t.diagnostic(seen.filter((_, index) => index < 2 || index % 8 === 0).join('; '));
-  frames.forEach((view, index) => {
-    // Until B's state is read, its covered transcript names no session yet; the pane prepares nothing else.
-    assert.ok(view.session === 'B' || (view.cover && view.session === 'new-task'), `the pane shows B (${seen[index]})`);
-    assert.equal(view.preparing, null, `no conversation is laid out behind it (${seen[index]})`);
-    assert.equal(view.cover, true, `B's transcript is covered (${seen[index]})`);
-    // A composer drawn before B's lane is read is a draft's: the conversation is covered whole instead.
-    if (view.session !== 'B') {
-      assert.ok(view.laneCover && !view.composerUsable, `no draft composer is drawn for B (${seen[index]})`);
-    }
-  });
   const quiet = frames.filter((view) => view.time - start < 380);
-  assert.ok(quiet.length > 0 && quiet.every((view) => view.indicator === 0), 'no indicator before 400 ms');
+  assert.ok(quiet.length > 0, 'frames before 400 ms');
+  // No blank, draft or covered frame: A's rows stay as they were.
+  assertStill(quiet, left, 'before 400 ms');
   const late = frames.filter((view) => view.time - start >= 520);
-  assert.ok(late.length > 0 && late.every((view) => view.indicator > 0), 'the indicator shows once the wait is long');
+  assert.ok(late.length > 0, 'frames past 520 ms');
+  late.forEach((view) => {
+    const label = seen[frames.indexOf(view)];
+    // Until B's state is read, its covered conversation names no session yet.
+    assert.equal(view.session, 'new-task', `B's conversation is put up (${label})`);
+    assert.ok(view.laneCover && !view.composerUsable, `covered whole, no draft composer drawn for B (${label})`);
+    assert.ok(view.indicator > 0, `the indicator shows once the wait is long (${label})`);
+  });
 });

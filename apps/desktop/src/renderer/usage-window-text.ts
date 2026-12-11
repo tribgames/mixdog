@@ -42,7 +42,7 @@ export function usageResetText(value: unknown): string {
   return schedule.state === 'soon' ? t('Resets soon') : '';
 }
 
-/** Compact reset duration closing the meter row; units are notation, left untranslated. */
+/** Compact reset duration closing the meter row. */
 export function usageResetShortText(value: unknown): string {
   const schedule = usageResetSchedule(value);
   if (schedule.state === 'due') return '—';

@@ -25,12 +25,16 @@ test('fixed runtime failure sentences are localized and keep their diagnostic co
   assert.equal(localizedTurnFailureReason('Context too large.'), '컨텍스트가 너무 큽니다');
   assert.equal(
     localizedTurnFailureReason('Provider is rate-limited (retry in 90s).'),
-    '프로바이더 요청이 일시적으로 제한되었습니다 (90s 후 다시 시도)'
+    '프로바이더 요청이 일시적으로 제한되었습니다 (1분 30초 후 다시 시도)'
+  );
+  assert.equal(
+    localizedTurnFailureReason('Provider is rate-limited (retry in 45s).'),
+    '프로바이더 요청이 일시적으로 제한되었습니다 (45초 후 다시 시도)'
   );
   await i18n.changeLanguage('en');
   assert.equal(
     localizedTurnFailureReason('Provider is rate-limited (retry in 90s).'),
-    'Provider is rate-limited (retry in 90s)'
+    'Provider is rate-limited (retry in 1m 30s)'
   );
   assert.equal(localizedTurnFailureReason('Could not reach the provider.'), 'Could not reach the provider');
 });

@@ -381,12 +381,12 @@ async function returnEndedBy(p, ending) {
   return { away, frames };
 }
 
-test('the session is deleted with its read out on a return: its transcript is covered under its composer until the pane says it cannot be read', async (t) => {
+test('the session is deleted with its read out on a return: the pane shows what it showed until it says the session cannot be read', async (t) => {
   const p = await rig(t);
-  const { frames } = await returnEndedBy(p, ({ core }) => core.delete('A'));
+  const { away, frames } = await returnEndedBy(p, ({ core }) => core.delete('A'));
   const arrived = frames.findIndex((view) => view.unavailable);
   assert.ok(arrived >= 1, `the notice comes once the session is gone (frame ${arrived + 1})`);
-  for (const [index, view] of frames.slice(0, arrived).entries()) assertCovered(view, `deleted: frame ${index + 1}`);
+  assertStill(frames.slice(0, arrived), away, 'deleted, before the notice');
   for (const view of frames.slice(arrived))
     assert.equal(view.unavailable, true, `the notice stays (${describe(view)})`);
   assert.equal(await p.run(() => document.querySelectorAll('.persistent-pane-surface[data-preparing]').length), 0);

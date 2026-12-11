@@ -374,7 +374,7 @@ export function describeError(value) {
     if (descriptor.kind === 'rate_limited' && retryAfterMs) {
       recovery = `Try again in ${waitLabel(retryAfterMs)}.`;
       recoveryTemplate = 'Try again in {{wait}}.';
-      params = { wait: waitLabel(retryAfterMs) };
+      params = { wait: waitLabel(retryAfterMs), waitMs: String(retryAfterMs) };
     } else if (descriptor.kind === 'quota_exhausted' && resetAt) {
       recovery = `Resets at ${resetLabel(resetAt)}. Switch accounts or providers to continue now.`;
       recoveryTemplate = 'Resets at {{time}}. Switch accounts or providers to continue now.';

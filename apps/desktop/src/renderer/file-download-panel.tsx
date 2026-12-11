@@ -21,7 +21,8 @@ import {
 } from './file-download-transfer';
 import { t } from './i18n';
 import { formatBytes } from './studio-support';
-import { uiNumber, uiTimeUnit } from './ui-format';
+import { formatElapsed } from './text-format';
+import { uiNumber } from './ui-format';
 import './file-download-panel.css';
 
 interface DownloadRow {
@@ -58,7 +59,7 @@ let mount: { host: HTMLElement; root: Root } | null = null;
 
 function timeLeft(ms: number): string {
   const seconds = Math.max(1, Math.ceil(ms / 1000));
-  return seconds < 60 ? uiTimeUnit(seconds, 'second') : uiTimeUnit(Math.ceil(seconds / 60), 'minute');
+  return formatElapsed((seconds < 60 ? seconds : Math.ceil(seconds / 60) * 60) * 1000);
 }
 
 function statusText(row: DownloadRow): string {

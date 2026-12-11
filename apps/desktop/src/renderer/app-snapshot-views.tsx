@@ -504,13 +504,19 @@ export const PaneConversation = memo(function PaneConversation({
     () => sessionId !== '' && defaultSessionLaneStore.sessionEnded(sessionId)
   );
   const unavailable = (readUnavailable || ended) && !hidden;
-  // The conversation a pane switches to takes the pane in the commit it is put up: its rows in hand are shown in that
-  // commit, and until it has rows its cover stands, whose spinner shows only past a short wait (18-surface-states.css).
+  const lanePending = !contentReady && !unavailable && !mobileSurface;
+  // The presentation this conversation said was ready: once for each time it is put up.
+  const readied = useRef<typeof presentation | null>(null);
+  // The conversation a pane switches to takes the pane in the commit its lane is in hand: its rows in hand are shown in
+  // that commit. Until then the pane keeps the conversation it shows; a read that outlasts the spinner's delay puts the
+  // cover up (pane-layout.css). The side panel's Context breakdown is not waited for: a conversation shown but not yet
+  // handed over takes no input.
   useLayoutEffect(() => {
-    if (!presentation.preparing) return;
+    if (!presentation.preparing || readied.current === presentation || lanePending) return;
+    readied.current = presentation;
     setCoveredVisit(presentation.visit);
     presentation.ready();
-  }, [presentation]);
+  }, [presentation, lanePending]);
   return (
     <ContextPrefetchOwnerContext.Provider value={prefetchOwnerRef.current}>
       <Conversation
@@ -537,7 +543,7 @@ export const PaneConversation = memo(function PaneConversation({
       />
       {/* Until the session's lane is in hand its composer can only be drawn for no session, or for the one the pane
           leaves: the conversation is covered whole, composer included, and its own composer shows with its lane. */}
-      {!contentReady && !unavailable && !mobileSurface ? (
+      {lanePending ? (
         <div className="pane-surface-cover" data-lane-pending="">
           <DesktopLoadingSurface label={t('Loading conversation…')} brand delayed />
         </div>

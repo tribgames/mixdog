@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatElapsed } from './text-format.ts';
+import { formatCompactElapsed, formatElapsed } from './text-format.ts';
 import { uiTimeUnit } from './ui-format.ts';
 
-test('elapsed time preserves sub-hour output and switches to hours at 60 minutes', () => {
+test('elapsed time preserves sub-hour output, switches to hours at 60 minutes and to days at 24 hours', () => {
   const cases = [
     [0, []],
     [999, []],
@@ -40,7 +40,22 @@ test('elapsed time preserves sub-hour output and switches to hours at 60 minutes
         [25, 'second', true],
       ],
     ],
-    [90_000_000, [[25, 'hour']]],
+    [
+      90_000_000,
+      [
+        [1, 'day'],
+        [1, 'hour', true],
+      ],
+    ],
+    [86_400_000, [[1, 'day']]],
+    [
+      273_900_000,
+      [
+        [3, 'day'],
+        [4, 'hour', true],
+        [5, 'minute', true],
+      ],
+    ],
   ];
   for (const [elapsedMs, units] of cases) {
     assert.equal(
@@ -57,6 +72,28 @@ test('running timers are compact and zero-pad every unit after the first', () =>
   assert.equal(formatElapsed(125_000), '2m 05s');
   assert.equal(formatElapsed(7_389_000), '2h 03m 09s');
   assert.equal(formatElapsed(3_605_000), '1h 00m 05s');
+});
+
+test('the standard form names seconds, zero-pads seconds once minutes show, and adds hours and days', () => {
+  assert.equal(formatElapsed(5_000), '5s');
+  assert.equal(formatElapsed(53_900), '53s');
+  assert.equal(formatElapsed(65_000), '1m 05s');
+  assert.equal(formatElapsed(600_000), '10m');
+  assert.equal(formatElapsed(3_725_000), '1h 02m 05s');
+  assert.equal(formatElapsed(273_600_000), '3d 04h');
+  assert.equal(formatElapsed(259_500_000), '3d 00h 05m');
+});
+
+test('the compact form reads m:ss, h:mm:ss past an hour, and 0:00 under a second', () => {
+  assert.equal(formatCompactElapsed(0), '0:00');
+  assert.equal(formatCompactElapsed(999), '0:00');
+  assert.equal(formatCompactElapsed(5_000), '0:05');
+  assert.equal(formatCompactElapsed(65_900), '1:05');
+  assert.equal(formatCompactElapsed(3_599_000), '59:59');
+  assert.equal(formatCompactElapsed(3_725_000), '1:02:05');
+  assert.equal(formatCompactElapsed(36_000_000), '10:00:00');
+  assert.equal(formatCompactElapsed(-5_000), '0:00');
+  assert.equal(formatCompactElapsed(Number.NaN), '0:00');
 });
 
 test('zero padding follows the active locale unit style', async () => {

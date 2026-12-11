@@ -73,7 +73,7 @@ import { desktopJobsSnapshotsEqual, paneJobsView } from './desktop-snapshot-stor
 import { EMPTY_SNAPSHOT } from './desktop-types';
 import { t } from './i18n';
 import { IslandColumnSizer, IslandPanelFoot, IslandPanelHead } from './IslandPanelFoot';
-import { formatWorkClock, formatWorkElapsed } from './transcript-primitives';
+import { formatCompactElapsed } from './text-format';
 import { MxIcon } from './MxIcon';
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
 import { quotaRemainingLabel, quotaResetLabel } from './quota-continue';
@@ -437,15 +437,12 @@ export function agentsInProgress(agents: readonly IslandAgentRow[]): number {
   return agents.filter((row) => !row.finished).length;
 }
 
-/** A clock under an hour and one under ten hours, at their widest digits. */
-export const widestClocks = () => [formatWorkElapsed(3_599_000), formatWorkElapsed(35_999_000)];
-
-/** An agent row's clock (minutes past a minute) under an hour and under ten hours, at their widest digits. */
-export const widestAgentClocks = () => [formatWorkClock(3_599_000), formatWorkClock(35_999_000)];
+/** A shell or agent row's clock under an hour and one under ten hours, at their widest digits. */
+export const widestClocks = () => [formatCompactElapsed(3_599_000), formatCompactElapsed(35_999_000)];
 
 /** Everything an agent row's state column can read (agentElapsedText). */
 function agentStateLabels(): string[] {
-  return [...widestAgentClocks(), ...agentStateWords()];
+  return [...widestClocks(), ...agentStateWords()];
 }
 
 /** Every word a shell row's state column can read besides its clock (ShellJobContent): how it finished, or that

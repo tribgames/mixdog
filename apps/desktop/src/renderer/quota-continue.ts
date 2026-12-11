@@ -1,6 +1,7 @@
 import type { TranscriptItem } from './desktop-types';
 import { t, uiFormatLocale } from './i18n';
 import { carriedLast } from './list-carry';
+import { formatElapsed } from './text-format';
 import { clockText } from './time-format-preference';
 
 /** Provider kinds the composer banner speaks to; only the first can be resumed at a reset. */
@@ -176,10 +177,5 @@ export function quotaResetLabel(resetAt: number, now = Date.now()): string {
 /** Time left until `resetAt`, rounded up to whole minutes ("2h 15m"). */
 export function quotaRemainingLabel(resetAt: number, now = Date.now()): string {
   const total = Math.max(0, Math.ceil((resetAt - now) / 60_000));
-  const hours = Math.floor(total / 60);
-  const minutes = total % 60;
-  if (hours > 0 && minutes > 0) return t('{{hours}}h {{minutes}}m', { hours, minutes });
-  if (hours > 0) return t('{{hours}}h', { hours });
-  if (minutes > 0) return t('{{minutes}}m', { minutes });
-  return t('Under 1m');
+  return total > 0 ? formatElapsed(total * 60_000) : t('Under 1m');
 }

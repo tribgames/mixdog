@@ -24,7 +24,8 @@ import {
   uiLanguageForLocale,
   selectUiLanguage,
 } from '../shared/ui-language';
-import { formatTokenCount, formatWorkElapsed } from './transcript-primitives';
+import { formatTokenCount } from './transcript-primitives';
+import { formatElapsed } from './text-format';
 import { goalCompletedTimeLabel } from './session-goal-presentation';
 import { uiCurrency } from './ui-format';
 import { memoryCacheStorage } from './sw-test-harness.mjs';
@@ -343,11 +344,12 @@ test('all UI languages format tokens, timestamps, durations and currency using t
         language
       );
       assert.equal(
-        formatWorkElapsed(5000),
+        formatElapsed(5000),
         new Intl.NumberFormat(language, {
           style: 'unit',
           unit: 'second',
-          unitDisplay: 'narrow',
+          // Japanese narrow units are Latin; the UI takes its short (Japanese) ones.
+          unitDisplay: language === 'ja' ? 'short' : 'narrow',
           useGrouping: false,
         }).format(5),
         language

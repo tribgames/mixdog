@@ -8,7 +8,8 @@ import { AgentTodoRing, type StepGlyph, agentTodoFigure, agentTodoLabel } from '
 import { formatCompactTokens, tokensReadoutItem } from './composer-usage-readout';
 import { t } from './i18n';
 import { pinnedAccountProblemText, usePinnedAccount } from './route-account';
-import { formatWorkClock, formatWorkElapsed, timeMs } from './transcript-primitives';
+import { formatCompactElapsed, formatElapsed } from './text-format';
+import { timeMs } from './transcript-primitives';
 import { plainFloorNote } from './usage-stats-model';
 
 /** An agent's own name under its kind's group: its tag, or its kind when the tag says no more (the Lead). */
@@ -76,7 +77,7 @@ export function AgentIslandRow({
     pin && routeText ? `${routeText} · ${pin.label}` : routeText,
     problem,
     agent.todo?.current ? agentTodoLabel(agent.todo) : '',
-    worked ? t('Worked {{time}}', { time: formatWorkElapsed(worked) }) : '',
+    worked ? t('Worked {{time}}', { time: formatElapsed(worked) }) : '',
     agentRowTokensText(tokens, tokensFloor),
   ]
     .filter(Boolean)
@@ -120,7 +121,7 @@ export function AgentIslandRow({
             </span>
           </>
         )}
-        <AgentRowElapsed state={state} agent={agent} clock={clock} format={formatWorkClock} />
+        <AgentRowElapsed state={state} agent={agent} clock={clock} format={formatCompactElapsed} />
       </span>
       {detail && (
         <span id={detailId} hidden>

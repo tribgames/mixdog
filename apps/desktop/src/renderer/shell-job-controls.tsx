@@ -12,8 +12,7 @@ import { confirmText } from './confirm-text';
 import { confirmAction } from './app-confirm';
 import { t } from './i18n';
 import { MxIcon } from './MxIcon';
-import { formatWorkElapsed } from './transcript-primitives';
-import { uiTimeUnit } from './ui-format';
+import { formatCompactElapsed } from './text-format';
 
 type ShellKind = 'stop' | 'release';
 // `held`: the stop was asked of a row already reported unconfirmed (it ends
@@ -102,8 +101,7 @@ export function ShellJobContent({
   stop: ShellStopState;
   releasing?: boolean;
 }) {
-  const zero = uiTimeUnit(0, 'second');
-  const elapsed = row.startedAt > 0 ? formatWorkElapsed(clock - row.startedAt) || zero : zero;
+  const elapsed = formatCompactElapsed(row.startedAt > 0 ? clock - row.startedAt : 0);
   return (
     <>
       <span className="sidebar-resource-icon" aria-hidden="true">

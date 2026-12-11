@@ -1,4 +1,5 @@
 import { t } from './i18n';
+import { formatElapsed } from './text-format';
 import { localizedFailureHeadline } from './transcript-failure-text';
 
 // Runtime phrases use explicit translation keys so catalog extraction keeps
@@ -190,7 +191,11 @@ export function localizeErrorRecovery(presentation: {
   params?: Record<string, string> | null;
 }): string {
   const { recovery, recoveryTemplate, params } = presentation;
-  if (recoveryTemplate === 'Try again in {{wait}}.') return t('Try again in {{wait}}.', params ?? {});
+  if (recoveryTemplate === 'Try again in {{wait}}.') {
+    const waitMs = Number(params?.waitMs);
+    const wait = waitMs > 0 ? formatElapsed(Math.ceil(waitMs / 1_000) * 1_000) : params?.wait;
+    return t('Try again in {{wait}}.', { wait });
+  }
   if (recoveryTemplate === 'Resets at {{time}}. Switch accounts or providers to continue now.') {
     return t('Resets at {{time}}. Switch accounts or providers to continue now.', params ?? {});
   }

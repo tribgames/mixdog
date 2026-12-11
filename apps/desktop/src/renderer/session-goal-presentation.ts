@@ -1,5 +1,6 @@
 import type { GoalSnapshot, Snapshot, TodoSnapshot } from './desktop-types';
 import { t, uiFormatLocale } from './i18n';
+import { formatCompactElapsed, formatElapsedOrZero } from './text-format';
 import { timeFormatOptions } from './time-format-preference';
 
 export type GoalDisplayStatus = NonNullable<GoalSnapshot['status']> | 'responding';
@@ -24,17 +25,6 @@ export function goalDisplayStatus(
   if (status === 'paused' && executing) return 'responding';
   if (snapshot.toolApproval && !backgroundWorking) return 'paused';
   return status;
-}
-
-export function formatGoalDuration(milliseconds: number): string {
-  const totalSeconds = Math.max(0, Math.round(Number(milliseconds || 0) / 1_000));
-  const hours = Math.floor(totalSeconds / 3_600);
-  const minutes = Math.floor((totalSeconds % 3_600) / 60);
-  const seconds = totalSeconds % 60;
-  if (hours > 0) {
-    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-  }
-  return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
 export function goalCompletedTimeLabel(goal: GoalSnapshot): string {
@@ -62,14 +52,13 @@ function goalElapsedMs(goal: GoalSnapshot, clock: number): number {
 }
 
 export function goalElapsedLabel(goal: GoalSnapshot, clock: number): string {
-  return formatGoalDuration(goalElapsedMs(goal, clock));
+  return formatCompactElapsed(goalElapsedMs(goal, clock));
 }
 
-/** Collapsed-segment elapsed time: localized hours/minutes, no seconds, and
- *  empty under one minute ("0m" says nothing). */
+/** Collapsed-segment elapsed time in the narrow form, empty under one minute. */
 export function goalSegmentTimeLabel(goal: GoalSnapshot, clock: number): string {
   const elapsed = goalElapsedMs(goal, clock);
-  return elapsed < 60_000 ? '' : hoursMinutesLabel(elapsed);
+  return elapsed < 60_000 ? '' : formatCompactElapsed(elapsed);
 }
 
 /** Share of the time budget used (0..1), or null for a Goal with no limit. */
@@ -80,36 +69,28 @@ export function goalBudgetFraction(goal: GoalSnapshot, clock: number): number | 
   return Math.min(1, Math.max(0, used / total));
 }
 
-/** Drawer elapsed time, localized and without seconds: `3h 34m`, `18m`
- *  (ko `3시간 34분`, `18분`). Unlike the segment label it never goes empty. */
-export function goalElapsedHoursMinutesLabel(goal: GoalSnapshot, clock: number): string {
-  return hoursMinutesLabel(goalElapsedMs(goal, clock));
+/** Drawer elapsed time in the standard form; unlike the segment label it never goes empty. */
+export function goalDrawerElapsedLabel(goal: GoalSnapshot, clock: number): string {
+  return formatElapsedOrZero(goalElapsedMs(goal, clock));
 }
 
-function hoursMinutesLabel(milliseconds: number): string {
-  const totalMinutes = Math.floor(Math.max(0, milliseconds) / 60_000);
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  return hours > 0 ? t('{{hours}}h {{minutes}}m', { hours, minutes }) : t('{{minutes}}m', { minutes });
-}
-
-/** Drawer status-line time, hours/minutes only: `18m in progress` while the
- *  Goal is active, `18m elapsed` in any other state. A Goal with a time budget
- *  keeps the elapsed / total / remaining line in the same format. */
+/** Drawer status-line time: `18m 05s in progress` while the Goal is active,
+ *  `18m 05s elapsed` in any other state. A Goal with a time budget keeps the
+ *  elapsed / total / remaining line in the same form. */
 export function goalDrawerTimeLabel(goal: GoalSnapshot, clock: number): string {
   if (goal.status === 'complete') {
-    return t('{{time}} elapsed', { time: hoursMinutesLabel(Number(goal.timeUsedMs) || 0) });
+    return t('{{time}} elapsed', { time: formatElapsedOrZero(Number(goal.timeUsedMs) || 0) });
   }
   const total = Math.max(0, Number(goal.timeLimitMs) || 0);
   const elapsed = goalElapsedMs(goal, clock);
   if (total > 0) {
     return t('{{elapsed}} / {{total}} · {{remaining}} remaining', {
-      elapsed: hoursMinutesLabel(elapsed),
-      total: hoursMinutesLabel(total),
-      remaining: hoursMinutesLabel(Math.max(0, total - elapsed)),
+      elapsed: formatElapsedOrZero(elapsed),
+      total: formatElapsedOrZero(total),
+      remaining: formatElapsedOrZero(Math.max(0, total - elapsed)),
     });
   }
-  const time = hoursMinutesLabel(elapsed);
+  const time = formatElapsedOrZero(elapsed);
   return goal.status === 'active' || !goal.status
     ? t('{{time}} in progress', { time })
     : t('{{time}} elapsed', { time });
@@ -182,17 +163,17 @@ export function todoStateKind(progress: TodoProgress): GoalStateKind {
 }
 export function goalTimeLabel(goal: GoalSnapshot, clock: number): string {
   if (goal.status === 'complete') {
-    return t('{{time}} elapsed', { time: formatGoalDuration(Number(goal.timeUsedMs) || 0) });
+    return t('{{time}} elapsed', { time: formatCompactElapsed(Number(goal.timeUsedMs) || 0) });
   }
   const total = Math.max(0, Number(goal.timeLimitMs) || 0);
   const elapsed = goalElapsedMs(goal, clock);
   if (total <= 0) {
-    return t('{{time}} elapsed', { time: formatGoalDuration(elapsed) });
+    return t('{{time}} elapsed', { time: formatCompactElapsed(elapsed) });
   }
   const remaining = Math.max(0, total - elapsed);
   return t('{{elapsed}} / {{total}} · {{remaining}} remaining', {
-    elapsed: formatGoalDuration(elapsed),
-    total: formatGoalDuration(total),
-    remaining: formatGoalDuration(remaining),
+    elapsed: formatCompactElapsed(elapsed),
+    total: formatCompactElapsed(total),
+    remaining: formatCompactElapsed(remaining),
   });
 }

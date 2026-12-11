@@ -269,7 +269,7 @@ test('a continued agent times its current turn, not its session creation', async
   ]);
   await act(async () => document.querySelector('.composer-island-seg').click());
   const row = document.querySelector('.agent-pool-row');
-  assert.match(row.textContent, /[0-9]s$/);
+  assert.match(row.textContent, /0:0[0-9]$/);
   assert.doesNotMatch(row.textContent, /7h/);
 });
 
@@ -443,7 +443,7 @@ test('a clean exit, like a failed one, stays past a minute while its report is c
   const [running, ...ended] = status();
   // A running row shows its clock in the right column, like an agent row.
   assert.equal(running[0], 'npm run dev');
-  assert.match(running[1], /^\d+s$/);
+  assert.match(running[1], /^0:0\d$/);
   assert.deepEqual(ended, [
     ['run auto-ok', translate('Island: Exited')],
     ['run auto-fail', translate('Failed')],
@@ -653,7 +653,7 @@ test('Stop calls stopShellJob once; a refused stop keeps the row running with a 
   await act(async () => root.render(React.createElement(ComposerDock, dockProps())));
   await act(async () => document.querySelector('.composer-island-seg-shell').click());
   assert.equal(document.querySelector('.composer-island-shell-command').title, 'npm test\n/work/cart-service');
-  assert.match(document.querySelector('.composer-island-row .agent-activity-elapsed').textContent, /^\d+s$/);
+  assert.match(document.querySelector('.composer-island-row .agent-activity-elapsed').textContent, /^0:0\d$/);
   await act(async () => document.querySelector('.composer-island-row button').click());
   assert.deepEqual(calls, [['island-session', 'j1']]);
   assert.equal(document.querySelector('.composer-island-row-error').textContent, translate("Island: Couldn't stop"));

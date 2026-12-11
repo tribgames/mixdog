@@ -528,6 +528,7 @@ const SECTIONS: Readonly<Record<string, SectionDef>> = {
       'activeToolSummary',
       'toolMode',
       'setupChanged',
+      'turnLoop',
     ],
   },
   'thread/route/updated': {

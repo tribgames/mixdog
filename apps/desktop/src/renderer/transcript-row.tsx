@@ -45,7 +45,7 @@ import {
 import { CopyControl } from './transcript-primitives';
 import { REVEAL_JOIN_CHARS, useTranscriptTextReveal } from './use-transcript-text-reveal';
 import { type BackgroundWorkCounts, CompletionStatus, ModelSwitchDivider } from './transcript-status';
-import { useTurnLoopEnd } from './turn-loop';
+import { loopWaitingOf, useTurnLoopEnd } from './turn-loop';
 import { ToolCard } from './transcript-tool-ui';
 import { SteerStatus } from './transcript-steer-status';
 import { AppliedSkills, SkillMentionText, appliedSkillsOf } from './composer-skill-mentions';
@@ -353,9 +353,10 @@ export function TranscriptResponseFooter({
   if (rowStreaming) return null;
   const text = copyText ?? String(item.text || '');
   // A loop still waiting has not ended.
-  const loopWaiting = Boolean(loop && backgroundWork && backgroundWork.shell + backgroundWork.agent > 0);
-  // When the turn ended, else when the reply was written.
-  const endedAt = showTime && !loopWaiting ? stampedAt(completion.at) || stampedAt(item.at) : 0;
+  const loopWaiting = Boolean(loop && loopWaitingOf(loop, backgroundWork));
+  // When the loop settled, else when the turn ended, else when the reply was written.
+  const endedAt =
+    showTime && !loopWaiting ? stampedAt(loop?.settledAt) || stampedAt(completion.at) || stampedAt(item.at) : 0;
   return (
     // biome-ignore lint/a11y/useSemanticElements: the footer names a group of response details; a <fieldset> would restyle it.
     <footer

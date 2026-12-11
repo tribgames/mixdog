@@ -771,6 +771,7 @@ export interface ToolOutputFactsFormatters {
   formatNonString?: (value: unknown) => string;
   formatBackgroundFailure?: (parsed: ParsedBackgroundTask) => string;
   formatTaskList?: (text: string) => string;
+  formatElapsed?: (elapsedMs: number) => string;
 }
 
 function deferredTranslation() {
@@ -836,7 +837,7 @@ export function outputFactsOf(
       headerFinalized: item.headerFinalized,
       nowMs,
     },
-    { translate: deferred.translate }
+    { translate: deferred.translate, formatElapsed: formatters?.formatElapsed }
   ) as Record<string, unknown>;
   const bodyFallback = String(model.displayedResultBodyText ?? '');
   const rawOutputText = rawOutputTextForFacts(

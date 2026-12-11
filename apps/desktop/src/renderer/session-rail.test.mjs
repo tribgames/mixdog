@@ -660,7 +660,7 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
   assert.equal(fold('Worker').getAttribute('aria-label'), 'Worker: 7 agents, 6 not finished');
   // A row, as a to-do row: its ring where a to-do's state circle stands (a step list or none), the dot of a step in
   // hand at its centre while the agent is not finished, the agent's own name, then its step
-  // figure and its state (a running clock in minutes past a minute) in their own columns.
+  // figure and its state (a running clock in the narrow `m:ss` form) in their own columns.
   const rows = [...list.querySelectorAll(':scope > .composer-island-agent-item > [role="treeitem"]')];
   const read = (row) => ({
     name: row.querySelector('.agent-pool-name').textContent,
@@ -672,9 +672,9 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
     working: row.hasAttribute('data-working'),
   });
   assert.deepEqual(rows.map(read), [
-    { name: 'fold-rules', ring: true, dot: true, step: '2/8', sep: true, time: '11m', working: true },
-    { name: 'no-step', ring: true, dot: true, step: '', sep: false, time: '1h 16m', working: true },
-    { name: 'tasks', ring: true, dot: true, step: '', sep: false, time: '30s', working: true },
+    { name: 'fold-rules', ring: true, dot: true, step: '2/8', sep: true, time: '11:52', working: true },
+    { name: 'no-step', ring: true, dot: true, step: '', sep: false, time: '1:16:05', working: true },
+    { name: 'tasks', ring: true, dot: true, step: '', sep: false, time: '0:30', working: true },
     { name: 'unconfirmed', ring: true, dot: true, step: '', sep: false, time: 'Cancel unconfirmed', working: false },
     { name: 'queued', ring: true, dot: true, step: '', sep: false, time: 'Queued', working: false },
     { name: 'ask', ring: true, dot: true, step: '', sep: false, time: 'Waiting for approval', working: false },
@@ -710,7 +710,7 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
   const [model, step] = rows[0].title.split('\n');
   assert.match(model, /\S/);
   assert.equal(step, 'To-do 2 of 8 done: Rewrite the fold rules');
-  assert.deepEqual(described(rows[0]), ['2/8·11m', rows[0].title]);
+  assert.deepEqual(described(rows[0]), ['2/8·11:52', rows[0].title]);
   const [auditModel, worked] = rows[6].title.split('\n');
   assert.notEqual(auditModel, model, 'each its own model');
   assert.equal(worked, 'Worked 11m 53s');
@@ -741,7 +741,7 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
   const rowsAgain = [...list.querySelectorAll(':scope > .composer-island-agent-item > [role="treeitem"]')];
   rows.splice(0, rows.length, ...rowsAgain);
   // A row is described by its trailing meta cluster first.
-  assert.equal(document.getElementById(rows[0].getAttribute('aria-describedby').split(' ')[0]).textContent, '2/8·11m');
+  assert.equal(document.getElementById(rows[0].getAttribute('aria-describedby').split(' ')[0]).textContent, '2/8·11:52');
 
   // A second's tick moves the working rows' clocks; their model lines do not read the catalog again.
   const storage = Object.getPrototypeOf(window.localStorage);
@@ -759,8 +759,8 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
     for (const run of intervals) run();
   });
   storage.getItem = getItem;
-  assert.equal(read(rows[2]).time, '31s', 'the clock ticked');
-  assert.equal(read(rows[0]).time, '11m', 'past a minute, minutes alone');
+  assert.equal(read(rows[2]).time, '0:31', 'the clock ticked');
+  assert.equal(read(rows[0]).time, '11:53', 'past a minute, still minutes and seconds');
   assert.equal(catalogReads, 0, 'a tick reads the catalog zero times');
   assert.equal(read(rows[6]).time, 'Idle');
 

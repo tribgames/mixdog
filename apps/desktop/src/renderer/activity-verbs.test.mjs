@@ -238,8 +238,9 @@ test('English reconnect text recounts the wait locally', async () => {
         anchor: 1,
         now,
       });
-    assert.equal(english(1_000), 'Rate limited by the provider · retry 1/5 in 210s');
-    assert.equal(english(2_000), 'Rate limited by the provider · retry 1/5 in 209s');
+    assert.equal(english(1_000), 'Rate limited by the provider · retry 1/5 in 3m 30s');
+    assert.equal(english(2_000), 'Rate limited by the provider · retry 1/5 in 3m 29s');
+    assert.equal(english(181_000), 'Rate limited by the provider · retry 1/5 in 30s');
     assert.equal(english(211_000), 'Rate limited by the provider · retry 1/5');
   } finally {
     await i18n.changeLanguage('en');
@@ -296,16 +297,16 @@ test('from the second retry the status is worded from its fields, never from the
         anchor: 1,
         now: 5_000,
       });
-    const sec = (value) =>
-      new Intl.NumberFormat('en', { style: 'unit', unit: 'second', unitDisplay: 'short', useGrouping: false }).format(
-        value
-      );
     assert.equal(
       paint({ reasonClass: 'overloaded', attempt: 2, max: 5 }, 15_000),
-      `Provider overloaded… 2/5 · retry in ${sec(15)}`
+      'Provider overloaded… 2/5 · retry in 15s'
     );
     assert.equal(paint({ reasonClass: 'stalled', attempt: 7, max: null }, 0), 'Provider stopped sending data… 7');
-    assert.equal(paint({ reasonClass: 'other', attempt: 3, max: 3 }, 2_000), `Reconnecting… 3/3 · retry in ${sec(2)}`);
+    assert.equal(paint({ reasonClass: 'other', attempt: 3, max: 3 }, 2_000), 'Reconnecting… 3/3 · retry in 2s');
+    assert.equal(
+      paint({ reasonClass: 'server_error', attempt: 2, max: 5 }, 125_000),
+      'Provider server error… 2/5 · retry in 2m 05s'
+    );
     await switchLanguage('ko');
     assert.equal(
       paint({ reasonClass: 'rate_limited', attempt: 2, max: 10 }, 5_000),
@@ -319,11 +320,11 @@ test('from the second retry the status is worded from its fields, never from the
 test('every retry still waiting keeps its countdown anchor, however many are tracked', () => {
   const text = 'Rate limited · retry 1/5 in 100s';
   const paint = (retryKey, now) => reconnectActivityVerb(text, 'en', { retryKey, retryInMs: 100_000, now });
-  assert.equal(paint('kept-0', 0), 'Rate limited · retry 1/5 in 100s');
+  assert.equal(paint('kept-0', 0), 'Rate limited · retry 1/5 in 1m 40s');
   for (let index = 1; index < 40; index += 1) paint(`kept-${index}`, 0);
   // Revisiting the first retry counts down from its first sighting, not from the full wait again.
-  assert.equal(paint('kept-0', 40_000), 'Rate limited · retry 1/5 in 60s');
+  assert.equal(paint('kept-0', 40_000), 'Rate limited · retry 1/5 in 1m');
   // A retry whose wait ended is dropped once another is read, so its key can anchor afresh.
   paint('kept-1', 101_000);
-  assert.equal(paint('kept-0', 102_000), 'Rate limited · retry 1/5 in 100s');
+  assert.equal(paint('kept-0', 102_000), 'Rate limited · retry 1/5 in 1m 40s');
 });

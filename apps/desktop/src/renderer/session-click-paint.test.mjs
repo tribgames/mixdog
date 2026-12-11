@@ -210,6 +210,42 @@ test('a reused pane lets the outgoing full snapshot go once its cold handoff end
   assert.equal(outgoing.deref(), undefined, 'the finished handoff no longer holds the outgoing snapshot');
 });
 
+test('PC: a pane switching to a session whose lane is not read keeps the conversation it shows until the lane lands', async (t) => {
+  const pane = await installPhonePaneDom(t, { mobile: false });
+  const { PanePresentationContext } = await import('./pane-presentation.ts');
+  pane.dom.window.mixdogDesktop = { prefetchSession: () => new Promise(() => {}) };
+  t.after(() => {
+    delete pane.dom.window.mixdogDesktop;
+  });
+  const sessionId = 'cold-lane-hold';
+  pane.defaultSessionLaneStore.setShownSessionIds([sessionId]);
+  t.after(() => pane.defaultSessionLaneStore.setShownSessionIds([]));
+  let ready = 0;
+  const presentation = { preparing: true, visit: 1, ready: () => (ready += 1), keep: () => {} };
+  await act(async () =>
+    pane.root.render(
+      React.createElement(
+        PanePresentationContext.Provider,
+        { value: presentation },
+        React.createElement(pane.PaneConversation, pane.props(sessionId))
+      )
+    )
+  );
+  await act(async () => {
+    for (const [id, callback] of [...pane.frames]) {
+      pane.frames.delete(id);
+      callback(performance.now());
+    }
+  });
+  assert.equal(ready, 0, 'the pane is not handed over while the lane is read');
+  assert.ok(
+    pane.dom.window.document.querySelector('.pane-surface-cover[data-lane-pending]'),
+    'the conversation laid out behind the pane is covered whole'
+  );
+  await act(async () => pane.defaultSessionLaneStore.apply({ ...laneSnapshot(sessionId), frameSource: 'live' }));
+  assert.equal(ready, 1, 'the pane is handed over in the commit the lane lands');
+});
+
 test('PC: a cold handover is not held for contextStatus; the real rail portal paints the prefetched breakdown once it settles, through split leases and compaction retargets, and no handover timer is armed', async (t) => {
   const pane = await installPhonePaneDom(t, { mobile: false });
   const { flushSync } = await import('react-dom');

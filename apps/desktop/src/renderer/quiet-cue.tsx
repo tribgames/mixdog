@@ -4,8 +4,7 @@ import type { QuietProgressParts } from '../../../../packages/protocol-client/sr
 import { t } from './i18n';
 import { showLocalizedErrorToast } from './notifications';
 import { defaultSessionLaneStore } from './session-lane-store';
-import { asRecord } from './text-format';
-import { uiTimeUnit } from './ui-format';
+import { asRecord, formatElapsed } from './text-format';
 
 /** The published quiet state of a session's live turn, read straight from its
  *  lane. A silence changes nothing but `spinner.quiet`, and the transcript
@@ -46,7 +45,7 @@ function quietWaitText(parts: QuietProgressParts): string {
 /** One short phrase, so the live status line keeps to one row (#326):
  *  "waiting on provider for 2 min", or "No updates for 2 min" without a wait. */
 export function quietCueText(parts: QuietProgressParts): string {
-  const duration = uiTimeUnit(parts.minutes, 'minute');
+  const duration = formatElapsed(parts.minutes * 60_000);
   const wait = quietWaitText(parts);
   return wait ? t('{{wait}} for {{duration}}', { wait, duration }) : t('No updates for {{duration}}', { duration });
 }

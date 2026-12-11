@@ -6,6 +6,7 @@ import {
   type MemoryOpeningPhase,
 } from '../shared/memory-error-codes';
 import { t } from './i18n';
+import { formatElapsedOrZero } from './text-format';
 
 /** Successful reads stay available while a panel refresh runs in the background. */
 export class ProjectEditorCache<T> {
@@ -141,17 +142,18 @@ export function memoryFailedCopy({ retry }: { retry: boolean }): { summary: stri
 
 /** What the pane says while the memory runtime's opening runs, by the step it reached and how long the pane has waited for it. */
 export function memoryStartingText({ phase, seconds }: { phase: MemoryOpeningPhase; seconds: number }): string {
+  const time = formatElapsedOrZero(seconds * 1000);
   switch (phase) {
     case 'installing':
-      return t('Memory is installing its database runtime ({{seconds}} s)…', { seconds });
+      return t('Memory is installing its database runtime ({{time}})…', { time });
     case 'creating':
-      return t('Memory is creating its database ({{seconds}} s)…', { seconds });
+      return t('Memory is creating its database ({{time}})…', { time });
     case 'recovering':
-      return t('Memory is recovering its database after an unclean shutdown ({{seconds}} s)…', { seconds });
+      return t('Memory is recovering its database after an unclean shutdown ({{time}})…', { time });
     case 'preparing':
-      return t('Memory is preparing its database ({{seconds}} s)…', { seconds });
+      return t('Memory is preparing its database ({{time}})…', { time });
     default:
-      return t('Memory is starting its database ({{seconds}} s)…', { seconds });
+      return t('Memory is starting its database ({{time}})…', { time });
   }
 }
 

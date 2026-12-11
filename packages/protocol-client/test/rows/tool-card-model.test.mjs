@@ -42,6 +42,28 @@ test('golden file covers exactly the case list', () => {
   assert.deepEqual(Object.keys(golden).sort(), GOLDEN_CASES.map((c) => c.id).sort());
 });
 
+test('an injected elapsed formatter writes the time a card shows; without one the card keeps its own', () => {
+  const shell = (options) =>
+    deriveToolCardModel(
+      {
+        name: 'shell',
+        args: { command: 'ls' },
+        result: '[elapsed: 65000 ms]\nfile-a',
+        startedAt: 1000,
+        completedAt: 5000,
+        nowMs: 20000,
+      },
+      options
+    ).detailLine;
+  assert.equal(shell({ formatElapsed: (ms) => `<${ms}>` }), '[elapsed: 65000 ms] · <65000>');
+  assert.equal(shell(), '[elapsed: 65000 ms] · 1m 5s');
+  const running = deriveToolCardModel(
+    { name: 'shell', args: { command: 'npm test' }, completedCount: 0, startedAt: 1000, nowMs: 66000 },
+    { formatElapsed: (ms) => `<${ms}>` }
+  );
+  assert.equal(running.detailLine, 'Running · <65000>');
+});
+
 test('line delta tokens preserve punctuation and normalize only signed counts', () => {
   const expected = [
     { text: '[' },

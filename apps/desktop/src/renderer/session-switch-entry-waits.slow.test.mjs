@@ -64,7 +64,8 @@ function assertNamesOnly(record) {
   );
 }
 
-// Its lane in hand, the session is shown in the switch; read late, it is covered until its lane lands.
+// Its lane in hand, the session is shown in the switch; read late, the pane keeps what it shows and, past the spinner's
+// delay, covers it until its lane lands.
 for (const [how, late] of [
   ['in hand', false],
   ['read late', true],
@@ -84,8 +85,11 @@ for (const [how, late] of [
     await p.run(() => window.rig.ws.open(window.rig.ws.session('B')));
     if (late) {
       await wait(p, 300);
+      const held = await view(p);
+      assert.ok(held.session === 'A' && held.shown !== null, `the pane keeps A while B is read (${describe(held)})`);
+      await wait(p, 300);
       const covered = await view(p);
-      assert.ok(covered.session !== 'A' && covered.preparing === null, `the pane leaves A at once (${describe(covered)})`);
+      assert.ok(covered.session !== 'A', `past the delay the pane leaves A (${describe(covered)})`);
       assert.ok(covered.cover && covered.shown === null, `B is covered while it is read (${describe(covered)})`);
       assert.ok(covered.laneCover && !covered.composerUsable, 'its lane read, the conversation is covered whole, composer too');
       await p.run(() => window.rig.core.release());
@@ -423,12 +427,13 @@ test("a switch that lands before the spinner's delay never shows it", async (t) 
     warm.every((frame) => !frame.cover),
     'a warm switch shows no cover'
   );
-  // C, never read: covered until its lane lands a few frames later, its spinner never painted.
+  // C, never read: A stays as it was until C's lane lands a few frames later; no cover, no spinner.
   await p.run(() => window.rig.core.hold());
   const cold = paneFrames(await p.frames(open('C'), { count: 12, at: { 6: ({ core }) => core.release() } }));
-  const covered = cold.filter((frame) => frame.cover);
-  t.diagnostic(`C: ${covered.length} covered frames`);
-  assert.ok(covered.length > 0, 'C is covered while it is read');
-  for (const frame of covered) assert.equal(frame.indicator, 0, `the spinner is not painted (${describe(frame)})`);
+  assertPainted(cold, 'a cold switch that lands before the delay');
+  assert.ok(
+    cold.every((frame) => !frame.cover && (frame.session === 'A' || frame.session === 'C')),
+    `every frame shows A or C, uncovered (${cold.map(describe).join('; ')})`
+  );
   assert.ok(cold.at(-1).session === 'C' && cold.at(-1).shown !== null, `C is shown (${describe(cold.at(-1))})`);
 });

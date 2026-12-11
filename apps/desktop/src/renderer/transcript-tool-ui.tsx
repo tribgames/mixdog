@@ -1391,28 +1391,31 @@ export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem;
   const rawResult = item.result ?? item.rawResult;
   const model = useMemo(
     () =>
-      deriveToolCardModel({
-        name: item.name,
-        args: item.args,
-        result: item.result,
-        rawResult: item.rawResult,
-        isError: item.isError,
-        errorCount: item.errorCount,
-        callErrorCount: item.callErrorCount,
-        exitErrorCount: item.exitErrorCount,
-        count: item.count,
-        completedCount: done ? Math.max(1, Math.round(Number(item.count || 1))) : 0,
-        startedAt: item.startedAt,
-        completedAt: item.completedAt,
-        aggregate: Boolean(item.aggregate),
-        categories: item.categories,
-        doneCategories: item.doneCategories,
-        headerFinalized: item.headerFinalized,
-        // A pending card is derived at zero elapsed ("Running"); the ticking
-        // `<Elapsed>` leaf appends the live time, so the card never re-renders
-        // per second.
-        nowMs: done ? undefined : startedAt || undefined,
-      }) as ToolCardModel,
+      deriveToolCardModel(
+        {
+          name: item.name,
+          args: item.args,
+          result: item.result,
+          rawResult: item.rawResult,
+          isError: item.isError,
+          errorCount: item.errorCount,
+          callErrorCount: item.callErrorCount,
+          exitErrorCount: item.exitErrorCount,
+          count: item.count,
+          completedCount: done ? Math.max(1, Math.round(Number(item.count || 1))) : 0,
+          startedAt: item.startedAt,
+          completedAt: item.completedAt,
+          aggregate: Boolean(item.aggregate),
+          categories: item.categories,
+          doneCategories: item.doneCategories,
+          headerFinalized: item.headerFinalized,
+          // A pending card is derived at zero elapsed ("Running"); the ticking
+          // `<Elapsed>` leaf appends the live time, so the card never re-renders
+          // per second.
+          nowMs: done ? undefined : startedAt || undefined,
+        },
+        { formatElapsed }
+      ) as ToolCardModel,
     [item, done, startedAt]
   );
   const hasResult = typeof rawResult === 'string' ? Boolean(rawResult.trim()) : rawResult != null;

@@ -6,6 +6,7 @@ import {
 } from '../shared/contract';
 import { readGlobalCapabilities } from './global-capability-reads';
 import { t } from './i18n';
+import { formatCompactElapsed } from './text-format';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 
 export type MediaKind = 'image' | 'video' | 'audio';
@@ -529,6 +530,5 @@ export async function callCapability(
 
 /** A length as a clock reads it: 72 seconds is 1:12. */
 export function studioClock(seconds: number): string {
-  const whole = Math.round(seconds);
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+  return formatCompactElapsed(Math.round(seconds) * 1_000);
 }

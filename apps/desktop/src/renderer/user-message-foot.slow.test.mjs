@@ -247,7 +247,7 @@ test('a reply footer at phone width keeps the changes, the time and copy on its 
   }
 });
 
-test('the reply’s completed and waiting rows take the sent message’s time style, and their icon and row follow it', async (t) => {
+test('the reply’s end time takes the sent message’s time style, its completed and waiting phrases the live band’s size, and their icon and row follow', async (t) => {
   const css = await appStyles();
   const endedAt = new Date(2026, 11, 11, 23, 58).getTime();
   const waitingEnd = { kind: 'turndone', id: 'w1', status: 'complete', toolCount: 3, elapsedMs: 40_000, at: endedAt };
@@ -373,8 +373,9 @@ test('the reply’s completed and waiting rows take the sent message’s time st
   t.diagnostic(JSON.stringify(seen));
   assert.equal(sent.size, '12px', 'the sent message’s time is 12px');
   assert.deepEqual(seen.clock, sent, 'the reply’s clock: same size, line, ink and numerals as the sent time');
-  assert.equal(seen.status.size, sent.size, 'status phrase size');
-  assert.equal(seen.status.line, sent.line, 'status phrase line height');
+  // The completed phrase keeps the live band's size; only the end time beside it is the smaller face.
+  assert.equal(seen.status.size, seen.band.size, 'status phrase size');
+  assert.equal(seen.status.line, seen.band.line, 'status phrase line height');
   assert.equal(seen.status.numerals, sent.numerals, 'status phrase numerals');
   // The waiting row is the live band standing still: the band's size and line for its phrase and its clock.
   assert.notEqual(seen.band.size, sent.size, 'the live band is larger than the sent time');

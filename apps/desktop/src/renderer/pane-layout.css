@@ -1701,10 +1701,13 @@ html[data-mixdog-mobile-tabs] .sidebar-diff-column {
   pointer-events: none;
 }
 /* The conversation a pane is switching to is laid out at its real size, with its rows mounted and its reader placed,
-   behind the one the pane still shows; the pane hands over in the commit it can be shown (pane-presentation.ts). */
+   behind the one the pane still shows; the pane hands over in the commit it can be shown (pane-presentation.ts). One
+   still read past the spinner's delay (18-surface-states.css) is put up over it, under its cover. */
 .pane-conversation-slot > .conversation-persistent-surface[data-preparing] {
+  z-index: 1;
   opacity: 0;
   pointer-events: none;
+  animation: cover-spinner-reveal 1ms linear 400ms forwards;
 }
 .pane-conversation-slot > .conversation-persistent-surface > .workspace {
   width: 100%;

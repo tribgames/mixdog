@@ -87,11 +87,11 @@ export function stripLeadingStatusMarkerFromText(text) {
   return stripLeadingStatusMarkerLines(String(text || '').split('\n')).join('\n');
 }
 
-export function shellResultElapsed(value) {
+export function shellResultElapsed(value, format = formatElapsed) {
   const match = String(value || '').match(/^\[elapsed:\s*(\d+)\s*ms\]/im);
   if (!match) return '';
   const elapsedMs = Number(match[1]);
-  return Number.isFinite(elapsedMs) && elapsedMs >= 1000 ? formatElapsed(elapsedMs) : '';
+  return Number.isFinite(elapsedMs) && elapsedMs >= 1000 ? format(elapsedMs) : '';
 }
 
 export function clampFailureCount(errorCount, groupCount, isError) {

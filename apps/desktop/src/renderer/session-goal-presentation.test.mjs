@@ -48,7 +48,7 @@ test('a paused Goal shows reply activity without inventing approval or elapsed w
     await render(true);
     assert.equal(activity(), t('Responding'));
     assert.equal(host.querySelector('.session-goal-progress'), null, 'no list, no count');
-    assert.match(host.textContent, /0m elapsed/);
+    assert.match(host.textContent, /12s elapsed/);
     assert.equal(goalElapsedLabel(goal, 200_000), '0:12');
     await render(true, { id: 'approval', name: 'apply_patch' });
     assert.equal(activity(), t('Paused'), 'a live approval prompt is not running work');
@@ -87,7 +87,7 @@ test('background shell execution stays visible without resuming a paused Goal', 
   try {
     await render({ count: 1 });
     assert.equal(activity(), t('Responding'));
-    assert.match(host.textContent, /0m elapsed/);
+    assert.match(host.textContent, /12s elapsed/);
     await render({ jobs: [{ taskId: 'running-shell' }] }, { id: 'other-approval' });
     assert.equal(activity(), t('Responding'));
     await render({ count: 1 }, { id: 'other-approval' }, { ...goal, status: 'active' });
@@ -101,7 +101,7 @@ test('background shell execution stays visible without resuming a paused Goal', 
   }
 });
 
-test('collapsed trigger shows minute-format time and finished glyphs', async () => {
+test('collapsed trigger shows the narrow time form and finished glyphs', async () => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -112,15 +112,15 @@ test('collapsed trigger shows minute-format time and finished glyphs', async () 
   const trigger = () => host.querySelector('.session-goal-trigger');
   try {
     await render({ id: 'g', status: 'paused', timeUsedMs: 59_000 });
-    assert.equal(trigger().querySelector('.session-goal-trigger-time'), null, 'no "0m" in the first minute');
+    assert.equal(trigger().querySelector('.session-goal-trigger-time'), null, 'no time in the first minute');
     await render({ id: 'g', status: 'paused', timeUsedMs: 12 * 60_000 + 40_000 });
-    assert.equal(trigger().querySelector('.session-goal-trigger-time').textContent, '12m');
+    assert.equal(trigger().querySelector('.session-goal-trigger-time').textContent, '12:40');
     const paused = trigger().querySelector('.session-goal-state');
     assert.equal(paused.dataset.state, 'paused');
     assert.ok(paused.querySelector('svg'));
     assert.equal(trigger().firstElementChild, paused, 'the state icon leads the segment');
     await render({ id: 'g', status: 'complete', timeUsedMs: 65 * 60_000 + 30_000 });
-    assert.equal(trigger().querySelector('.session-goal-trigger-time').textContent, '1h 5m');
+    assert.equal(trigger().querySelector('.session-goal-trigger-time').textContent, '1:05:30');
     const done = trigger().querySelector('.session-goal-state');
     assert.equal(done.dataset.state, 'complete');
     assert.ok(done.querySelector('svg'));
@@ -128,7 +128,7 @@ test('collapsed trigger shows minute-format time and finished glyphs', async () 
     await render({ id: 'g', status: 'stopped', timeUsedMs: 5 * 60_000 });
     const stopped = trigger().querySelector('.session-goal-state');
     assert.equal(stopped.dataset.state, 'stopped');
-    assert.equal(trigger().querySelector('.session-goal-trigger-time').textContent, '5m');
+    assert.equal(trigger().querySelector('.session-goal-trigger-time').textContent, '5:00');
   } finally {
     await act(async () => root.unmount());
     host.remove();

@@ -116,26 +116,46 @@ export function oneLine(value: unknown, max = 180) {
   return text.length > max ? `${text.slice(0, Math.max(1, max - 1)).trimEnd()}…` : text;
 }
 
+const ELAPSED_UNITS = [
+  [86_400, 'day'],
+  [3_600, 'hour'],
+  [60, 'minute'],
+  [1, 'second'],
+] as const;
+
 export function formatElapsed(value: unknown): string {
   const elapsedMs = Math.max(0, Number(value) || 0);
   if (elapsedMs < 1_000) return '';
-  const seconds = Math.floor(elapsedMs / 1_000);
-  if (seconds < 60) return uiTimeUnit(seconds, 'second');
-  const minutes = Math.floor(seconds / 60);
-  const remainder = seconds % 60;
+  let rest = Math.floor(elapsedMs / 1_000);
+  const parts = ELAPSED_UNITS.map(([size, unit]) => {
+    const count = Math.floor(rest / size);
+    rest %= size;
+    return [count, unit] as const;
+  });
+  const first = parts.findIndex(([count]) => count > 0);
+  let last = parts.length - 1;
+  while (last > first && parts[last][0] === 0) last -= 1;
   // Compact: a zero tail is dropped, and every unit after the first is
-  // zero-padded so a running timer keeps its width (`1m 05s`, `2h 03m 09s`).
-  if (minutes >= 60) {
-    return [
-      uiTimeUnit(Math.floor(minutes / 60), 'hour'),
-      minutes % 60 || remainder ? uiTimeUnit(minutes % 60, 'minute', true) : '',
-      remainder ? uiTimeUnit(remainder, 'second', true) : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
-  }
-  const text = uiTimeUnit(minutes, 'minute');
-  return remainder ? `${text} ${uiTimeUnit(remainder, 'second', true)}` : text;
+  // zero-padded so a running timer keeps its width (`1m 05s`, `2h 03m 09s`, `3d 04h`).
+  return parts
+    .slice(first, last + 1)
+    .map(([count, unit], index) => uiTimeUnit(count, unit, index > 0))
+    .join(' ');
+}
+
+/** `formatElapsed` for a readout that names a time even at zero (`0s`). */
+export function formatElapsedOrZero(value: unknown): string {
+  return formatElapsed(value) || uiTimeUnit(0, 'second');
+}
+
+/** `formatElapsed`'s form for narrow places: `1:05`, `2:03:09` past an hour, `0:00` under a second. */
+export function formatCompactElapsed(value: unknown): string {
+  const elapsedMs = Number(value);
+  const total = Number.isFinite(elapsedMs) && elapsedMs > 0 ? Math.floor(elapsedMs / 1_000) : 0;
+  const hours = Math.floor(total / 3_600);
+  const minutes = Math.floor((total % 3_600) / 60);
+  const seconds = String(total % 60).padStart(2, '0');
+  return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`;
 }
 
 export const TURN_LOCKED_SLASH_COMMANDS = new Set(['clear', 'resume', 'outputstyle', 'effort', 'fast', 'fork']);

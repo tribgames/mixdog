@@ -34,13 +34,13 @@ function shellFragments(base, display, isShellSurface) {
       isError,
       result: display.displayedResultText,
     }),
-    shellElapsed: shellResultElapsed(display.displayedResultText) || elapsed,
+    shellElapsed: shellResultElapsed(display.displayedResultText, base.formatElapsed) || elapsed,
   };
 }
 
 function backgroundElapsedFor(base, display, normalizedName, parsedArgs) {
-  if (display.backgroundMeta) return backgroundTaskElapsed(display.backgroundMeta, base.elapsed);
-  if (isBackgroundTaskTool(normalizedName)) return backgroundTaskElapsed(parsedArgs, base.elapsed);
+  if (display.backgroundMeta) return backgroundTaskElapsed(display.backgroundMeta, base.elapsed, base.formatElapsed);
+  if (isBackgroundTaskTool(normalizedName)) return backgroundTaskElapsed(parsedArgs, base.elapsed, base.formatElapsed);
   return '';
 }
 

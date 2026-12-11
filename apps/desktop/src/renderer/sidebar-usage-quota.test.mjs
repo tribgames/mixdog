@@ -253,7 +253,7 @@ test('Antigravity meters show distinct server 5H and 7D usage and reset times', 
   ]);
   assert.deepEqual(meterRows(), [
     ['5H', '4%', 'Resets in 4h 16m'],
-    ['7D', '18%', 'Resets in 3d 2h'],
+    ['7D', '18%', 'Resets in 3d 02h'],
   ]);
 });
 
@@ -291,7 +291,7 @@ test('Antigravity meters keep reset presentation and never invent a weekly perce
   ]);
   assert.deepEqual(meterRows(), [
     ['5H', '—', '—'],
-    ['7D', '—', 'Resets in 3d 2h'],
+    ['7D', '—', 'Resets in 3d 02h'],
   ]);
 });
 

@@ -24,7 +24,7 @@ import { subscribeUiLanguage, t, uiFormatLocale } from './i18n';
 import { modelDisplayName, modelRouteDisplayParts } from './provider-display';
 import { uiCurrency } from './ui-format';
 import { useClock } from './use-clock';
-import { useLiveLoopStart, useTurnLoopEnd } from './turn-loop';
+import { loopWaitingOf, useLiveLoopStart, useTurnLoopEnd } from './turn-loop';
 import { lockDecorativeLoops } from './decorative-motion-sync';
 import { liveAgentRows } from './agent-activity-model';
 import { onSessionPreviewsDeleted } from './image-preview-store';
@@ -690,7 +690,7 @@ function thinkingPartsLabel(
   language: Parameters<typeof thinkingEffortLabel>[1]
 ): string {
   if (!parts) return '';
-  if (parts.kind === 'thought') return t('Thought for {{seconds}}s', { seconds: parts.seconds });
+  if (parts.kind === 'thought') return t('Thought for {{time}}', { time: formatElapsed(parts.seconds * 1_000) });
   // The effort word is an untranslated name, spelled like the model chip's.
   const effortWord = modelRouteDisplayParts('', parts.effort).effort;
   return thinkingEffortLabel(effortWord, language);
@@ -1337,7 +1337,8 @@ export function CompletionStatus({
     liveActivityTurns.delete(activityKey);
   }, [activityKey]);
   const loop = useTurnLoopEnd(item);
-  const waiting = Boolean(backgroundWork && backgroundWork.shell + backgroundWork.agent > 0);
+  const waitingOn = loopWaitingOf(loop, backgroundWork);
+  const waiting = Boolean(waitingOn);
   // A loop still waiting counts from its first turn's start, with no end yet; the clock only draws it again.
   useClock(waiting && Boolean(loop));
   const tone = completionTone(item);
@@ -1348,12 +1349,13 @@ export function CompletionStatus({
   if (tone === 'compaction') return compactionDivider(item, label);
   // A later turn of the same loop goes on with its work: this end finished none of it.
   if (loop?.continues) return null;
-  const endedAt = Number(item.at) || 0;
+  // The loop's end once its closing row is held: a loop that closed between turns settled after this end.
+  const endedAt = loop?.settledAt || Number(item.at) || 0;
   const completionLabel =
-    loop?.spans && endedAt > loop.startedAt
+    loop && (loop.spans || endedAt > (Number(item.at) || 0)) && endedAt > loop.startedAt
       ? t('Work complete in {{elapsed}}', { elapsed: formatElapsed(endedAt - loop.startedAt) })
       : completedLabel(item, label);
-  if (backgroundWork && waiting) {
+  if (waitingOn) {
     const loopElapsed = loop ? formatElapsed(Date.now() - loop.startedAt) : '';
     return (
       <div className="turn-status complete waiting" role="status">
@@ -1362,7 +1364,7 @@ export function CompletionStatus({
           <span />
           <span />
         </span>
-        <span>{backgroundWaitingLabel(backgroundWork)}</span>
+        <span>{backgroundWaitingLabel(waitingOn)}</span>
         {loopElapsed && <small>{loopElapsed}</small>}
       </div>
     );
