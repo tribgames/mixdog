@@ -4,6 +4,86 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+Esta versão faz o turno de um agente ACP continuar no modelo de fallback quando a cota dele se esgota, traz os modelos dos agentes ACP para o Gerenciamento de modelos e adiciona links de sessão e configurações de limpeza automática. Também corrige a sessão em exibição que mudava sozinha e a geração de imagens que nunca terminava.
+
+### Novos recursos
+
+- **Fallback de cota no meio do turno** — Adicionada a continuação do turno de um agente ACP, com o trabalho feito até então, no modelo de fallback quando a cota dele se esgota; novas sessões usam o fallback até a redefinição (#510).
+- **Links de sessão** — Adicionado Link da sessão ao menu Copiar de cada sessão: um link `mixdog://session/<id>` que abre a sessão a partir de outros apps ou de uma transcrição, incluindo o AppImage do Linux (#519).
+- **Agendamentos cron personalizados** — Adicionada a opção Personalizado ao editor de agendamentos para usar sua própria expressão cron, com um exemplo enquanto o campo está vazio e erros exibidos no próprio campo (#530).
+- **Cartões visuais de subagentes** — Adicionado um cartão na conversa principal para cada visual que um subagente abre, para que você possa abri-lo de onde o trabalho começou.
+- **Cópia e horário das mensagens** — Adicionados um botão de copiar ao lado de cada mensagem enviada e um horário nas mensagens enviadas e nas respostas (#546, #532, thanks @Lahai-Roi).
+- **Busca na conversa** — Adicionada a pesquisa de uma palavra na conversa aberta, navegando pelas ocorrências. No celular, ela abre pelo botão de pesquisa no cabeçalho (#532).
+- **Contas e limites de uso por modelo** — Adicionada a escolha da conta que um modelo usa ao selecioná-lo, e um limite de uso por conta a partir do qual a próxima conta assume.
+- **Vocabulário de ditado** — Adicionada em Configurações › Voz uma lista de nomes e termos cuja grafia o ditado segue (#551).
+- **Habilidades somente por invocação** — Adicionada a opção de marcar uma habilidade para rodar apenas quando você a chama, sem nunca ser escolhida pelo agente por conta própria (#335, #534).
+- **Dreamina CLI 1.5.2** — Adicionado suporte aos comandos e opções da nova Dreamina CLI, com upscaling de imagens padrão e pro e suas opções detalhadas.
+- **Fundos transparentes no Nano Banana 3** — Adicionada a geração de imagens com fundo transparente diretamente no Nano Banana 3 conectado por chave de API.
+- **Modelos de agentes ACP no Gerenciamento de modelos** — Adicionados os modelos de agentes ACP como o Antigravity a Configurações › Gerenciamento de modelos, com um cartão por serviço onde você define favoritos e visibilidade (#545, #532, thanks @Lahai-Roi).
+- **Configurações de limpeza automática** — Adicionadas configurações para definir se comandos concluídos e agentes finalizados ou fechados saem sozinhos da barra de status. Quando desativadas, eles permanecem até você limpá-los (#547).
+- **Esforço de raciocínio do DeepSeek** — Adicionada a escolha do esforço de raciocínio (none, low, high, max) para modelos DeepSeek (#532).
+- **Modelo do agente sob pedido** — Adicionada a execução de um agente no modelo que você indicar, mantido até você indicar outro.
+- **Mais configurações pelo chat** — Adicionada a possibilidade de pedir ao agente para alterar as notificações (escopo, eventos, horário de silêncio), o vocabulário de ditado, a tela inicial, as abas de sessão, as sugestões de próxima mensagem, o histórico de rolagem do terminal e a limpeza automática de comandos concluídos. Após uma alteração, ele informa o valor anterior e quando a alteração entra em vigor.
+
+### Alterações
+
+- Alterado o Browser Use para aguardar enquanto você usa a página dele em vez de falhar, e para segurar cliques e digitação até que o agente tenha olhado a página novamente.
+- Alterados os cartões da transcrição para passarem suavemente à nova altura em vez de pularem, mantendo sua posição de leitura, e corrigido o problema em que fechar o detalhe de uma ferramenta exibia rapidamente a saída completa.
+- Alterada a geração de mídia para que Auto use o último gerador utilizado por você, uma fixação nas configurações de Geração de mídia (agora o seletor do Studio) sempre prevaleça e os agentes perguntem quando nenhuma estiver definida. Quando você não indica nenhum modelo, o agente não escolhe nem troca o gerador ou a lane por conta própria, e informa uma lane bloqueada em vez de passar para outra.
+- Alterada uma imagem pedida com o fundo removido para ser entregue como concluída quando o fundo não pode ser removido, com uma nota de que ela não é transparente e o motivo.
+- Ajustados o Visualize, o Browser Use e o Computer Use para iniciarem no primeiro uso em vez de na inicialização, e os processos ociosos de agentes ACP para serem encerrados após dez minutos.
+- Alteradas as novas sessões e os novos agentes para começarem no primeiro modelo utilizável da rota configurada enquanto o modelo principal estiver no limite da cota.
+- Alterado o cabeçalho do painel lateral para uma única linha, separados a lista de alterações e os diffs por arquivo em painéis distintos, e adicionada uma confirmação antes de abrir um arquivo em um programa externo.
+- Alterados os agentes para editarem pelo intervalo de linhas da visualização que leram, e unificado o formato de números de linha de `read`, `grep` e similares. Um arquivo sem alterações desde a leitura é editado sem nova verificação, e uma edição recusada mostra as linhas em questão para que não precisem ser lidas novamente.
+- Alterada a solicitação de resumo de uma compactação para ser registrada como uso separado do chat.
+- Alterados os agentes para receberem a Core Memory, e encurtadas as frases repetidas nas regras e descrições de ferramentas enviadas a cada solicitação.
+- Ajustada a linha abaixo de uma resposta: o horário de término assume o tamanho do horário das mensagens enviadas, e a frase de conclusão mantém o próprio tamanho.
+- Alterados os agentes para, após uma compactação, realizarem trabalhos irreversíveis como um commit ou um push somente quando você pediu, e não apenas com base em um resumo ou uma lista de tarefas.
+- Alterado o diagnóstico (`/doctor`) para julgar pelo modelo e pela conta que a conversa atual realmente usa, e para relatar o que não pôde verificar como "não verificado" em vez de saudável. Uma execução de diagnóstico não corrige nenhum arquivo nem inicia nada.
+- Alterada uma Dreamina CLI conectada anterior à 1.5.2 para ser atualizada com o instalador oficial depois que o Mixdog inicia, assim que nenhuma geração estiver em andamento. Se a atualização falhar, a CLI antiga continua funcionando e a atualização é oferecida no conector com o motivo da falha.
+- Alterados os tempos decorridos e restantes para um único formato em todos os lugares (1m 05s, ou 1:05 em espaços estreitos), incluindo redefinições de uso e esperas de nova tentativa, com unidades no seu idioma.
+- Alterada uma sessão para a qual você muda para aparecer quando as linhas dela preenchem a visualização. Até lá, a conversa que você estava lendo permanece, e uma cobertura de carregamento só aparece após uma breve espera.
+- Alteradas as leituras de arquivos, pesquisas, `git` e web dos agentes para retornarem mais por chamada, de modo que os resultados sejam cortados com menos frequência.
+
+### Correções de bugs
+
+- Corrigido o problema em que o terminal iniciava no tamanho errado e redesenhava a saída anterior embaralhada, inclusive quando aberto pelo celular.
+- Corrigido o problema em que Desfazer excluía um arquivo que o turno apenas havia renomeado mudando maiúsculas e minúsculas; agora o arquivo é mantido com o aviso de que não foi alterado.
+- Corrigido o problema em que cliques e verificações de um agente em uma aba do Visualize redefiniam ou trocavam a página que você estava vendo; agora eles rodam fora da tela.
+- Corrigido o problema em que o campo de mensagem alternava entre o layout de uma linha e o de cartão até a janela travar, ou continuava como cartão depois que o texto voltava a caber (#536).
+- Corrigido o problema em que a imagem da skin aparecia através do texto dos cartões de pergunta no chat de bots (#537).
+- Corrigido o problema em que agentes executavam outras chamadas de ferramentas, ou cancelavam a pergunta por conta própria, enquanto uma pergunta em segundo plano aguardava sua resposta (#535).
+- Corrigido o problema em que ações do Browser Use falhavam depois que a página atualizava seus elementos, e a verificação de pagamento tratava como páginas de pagamento aquelas que não conseguia ler (#531, #533).
+- Corrigido o problema em que a preparação de dependências do worktree não conseguia iniciar o `npm` no Windows, e scripts `.cmd` e `.bat` em caminhos com espaços falhavam ou recebiam argumentos alterados.
+- Corrigido o problema em que uma cota atingida em um modelo bloqueava a conta inteira e seus outros modelos; agora apenas os modelos que compartilham essa cota são ignorados (#548).
+- Corrigido o problema em que uma retomada agendada por você não era executada com a retomada automática desativada, e agendar ou cancelar uma retomada e continuar em outro modelo se aplicava a outra conversa no celular.
+- Corrigido o problema em que agentes continuavam recusando uma ação que você havia negado mesmo depois de você pedi-la novamente.
+- Corrigido o problema em que a conversa saltava quando uma colagem longa era recolhida ou expandida, e após desfazer um arquivo individual.
+- Corrigido o problema em que a marca de somente leitura na lista de agentes parecia um item desativado.
+- Corrigido o problema em que o app travava de vez em quando, e as sessões não alternavam, enquanto vários agentes rodavam.
+- Corrigido o problema em que arquivos fora do projeto não eram anexados para um agente mesmo em uma sessão com todas as permissões concedidas.
+- Corrigido o problema em que a conversa se deslocava para cima e para baixo quando um cartão de pergunta saía após o fim da resposta.
+- Corrigido o problema em que mensagens agendadas e na fila ficavam escondidas atrás do campo de mensagem.
+- Corrigido o problema em que o cabeçalho do celular amontoava os botões a ponto de o menu não abrir; a pesquisa e o Visualize ficam de fora, e o restante foi movido para o menu.
+- Corrigido o problema em que um trabalho interrompido não recebia nenhum aviso depois que um motor sem resposta era reiniciado.
+- Corrigido o problema em que a sessão em exibição mudava para outra, ou sua aba se fechava, sem que nada fosse feito.
+- Corrigido o problema em que a geração de imagens do Dreamina esperava indefinidamente atrás de um trabalho anterior. Uma solicitação retorna com o número do trabalho dentro de um tempo definido, e um trabalho já pago é recuperado mesmo após o app reiniciar.
+- Corrigido o problema em que toques e deslizes não eram registrados por um momento após abrir o painel esquerdo no celular.
+- Corrigido o problema em que a conversa se acomodava em vários saltos ao trocar de sessão, com o campo de mensagem inutilizável e sem indicador de carregamento nesse meio-tempo.
+- Corrigido o problema em que o Computer Use lia e agia sobre uma imagem desatualizada de uma janela do Chrome totalmente coberta por outra; agora ele informa que a janela está coberta, traz a janela para a frente e olha novamente (#554).
+- Corrigido o problema em que um subagente enviava o mesmo relatório duas vezes após terminar.
+- Corrigido o problema em que o horário e o botão de copiar abaixo de uma resposta eram empurrados para fora da linha em uma tela estreita com tamanho de texto grande.
+- Corrigido o problema em que o comprimento de corte de uma linha muito longa era exibido diferente do comprimento real ao ser lida.
+- Corrigido o problema em que o app do celular esperava dezenas de segundos ao iniciar por um PC desligado. Com vários PCs registrados, ele mostra a lista de PCs imediatamente (#557).
+- Corrigido o problema em que o tempo abaixo de uma resposta recomeçava do zero, ou o trabalho aparecia como concluído, enquanto agentes em segundo plano ainda estavam em execução.
+- Corrigido o problema em que a linha abaixo de uma resposta se movia quando você enviava a mensagem seguinte.
+- Corrigido o problema em que chamadas de ferramentas falhavam, ou apareciam como falhas mesmo tendo funcionado: `git diff --no-index` em arquivos diferentes, salvar uma lista de tarefas enquanto o índice estava ocupado e `edit` criando um novo arquivo.
+- Corrigido o problema em que `code_graph` falhava em projetos nos quais arquivos como capturas de tela são adicionados continuamente.
+
+### Outros
+
+- Atualizado o `serde_json` para 1.0.157 para resolver um aviso de auditoria de dependências (#542, #543, thanks @22nsuk).
+
 ## v1.5.5 - 2026-12-09
 
 Esta versão adiciona a revisão de Goal no chat, estabiliza a rolagem da transcrição e corrige cartões de pergunta em espera e a remoção de worktrees compartilhados.

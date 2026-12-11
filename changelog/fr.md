@@ -5,6 +5,86 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+Cette version poursuit le tour d'un agent ACP sur le modèle de secours lorsque son quota est épuisé, intègre les modèles des agents ACP à la Gestion des modèles, et ajoute les liens de session ainsi que des réglages d'effacement automatique. Elle corrige aussi la session affichée qui changeait d'elle-même et la génération d'images qui ne se terminait jamais.
+
+### Nouvelles fonctionnalités
+
+- **Bascule de quota en cours de tour** — Ajout de la poursuite du tour d'un agent ACP, avec le travail déjà effectué, sur le modèle de secours lorsque son quota est épuisé ; les nouvelles sessions utilisent le modèle de secours jusqu'à la réinitialisation (#510).
+- **Liens de session** — Ajout de Lien de la session au menu Copier de chaque session : un lien `mixdog://session/<id>` qui ouvre la session depuis d'autres applications ou une transcription, AppImage Linux comprise (#519).
+- **Planifications cron personnalisées** — Ajout d'une option Personnalisé à l'éditeur de planification pour saisir votre propre expression cron, avec un exemple tant que le champ est vide et les erreurs affichées au niveau du champ (#530).
+- **Cartes visuelles des sous-agents** — Ajout d'une carte dans la conversation principale pour chaque visuel qu'ouvre un sous-agent, afin que vous puissiez l'ouvrir là où le travail a commencé.
+- **Copie et heure des messages** — Ajout d'un bouton de copie à côté de chaque message envoyé, et d'une heure sur les messages envoyés et les réponses (#546, #532, thanks @Lahai-Roi).
+- **Recherche dans la conversation** — Ajout de la recherche d'un mot dans la conversation ouverte, avec navigation d'une occurrence à l'autre. Sur téléphone, elle s'ouvre depuis le bouton de recherche de l'en-tête (#532).
+- **Comptes et plafonds d'utilisation par modèle** — Ajout du choix du compte utilisé par un modèle au moment de le sélectionner, et d'un plafond d'utilisation par compte au-delà duquel le compte suivant prend le relais.
+- **Vocabulaire de dictée** — Ajout dans Réglages › Voix d'une liste de noms et de termes dont la dictée respecte l'orthographe (#551).
+- **Compétences sur appel uniquement** — Ajout de la possibilité de marquer une compétence pour qu'elle ne s'exécute que lorsque vous l'appelez, sans jamais être choisie d'elle-même par l'agent (#335, #534).
+- **Dreamina CLI 1.5.2** — Ajout de la prise en charge des commandes et options de la nouvelle Dreamina CLI, avec l'agrandissement d'images standard et pro et leurs options détaillées.
+- **Arrière-plans transparents avec Nano Banana 3** — Ajout de la génération d'images à arrière-plan transparent directement sur Nano Banana 3 connecté par clé API.
+- **Modèles des agents ACP dans la Gestion des modèles** — Ajout des modèles des agents ACP tels qu'Antigravity dans Réglages › Gestion des modèles, sous forme d'une carte par service où vous définissez favoris et visibilité (#545, #532, thanks @Lahai-Roi).
+- **Réglages d'effacement automatique** — Ajout de réglages indiquant si les commandes terminées et les agents achevés ou fermés quittent d'eux-mêmes la barre d'état. Désactivés, ces éléments restent jusqu'à ce que vous les effaciez (#547).
+- **Effort de raisonnement DeepSeek** — Ajout du choix de l'effort de raisonnement (none, low, high, max) pour les modèles DeepSeek (#532).
+- **Modèle d'agent sur demande** — Ajout de l'exécution d'un agent sur le modèle que vous nommez, conservé jusqu'à ce que vous en nommiez un autre.
+- **Davantage de réglages par la discussion** — Ajout de la possibilité de demander à l'agent de modifier les notifications (portée, événements, heures calmes), le vocabulaire de dictée, la vue de démarrage, les onglets de session, les suggestions de message suivant, l'historique de défilement du terminal et l'effacement automatique des commandes terminées. Après un changement, il indique la valeur précédente et le moment où le changement s'applique.
+
+### Modifications
+
+- Modification de Browser Use pour qu'il attende pendant que vous utilisez sa page au lieu d'échouer, et retienne les clics et la saisie jusqu'à ce que l'agent ait de nouveau regardé la page.
+- Modification des cartes de la transcription pour qu'elles passent en douceur à leur nouvelle hauteur au lieu de sauter, en conservant votre position de lecture, et correction de la fermeture d'un détail d'outil qui affichait brièvement sa sortie complète.
+- Modification de la génération de médias pour qu'Auto utilise le dernier générateur que vous avez utilisé, qu'un épinglage dans les réglages Génération de médias (désormais le sélecteur de Studio) l'emporte toujours, et que les agents demandent lorsqu'aucun n'est défini. Si vous ne nommez aucun modèle, l'agent ne choisit ni ne change lui-même le générateur ou la voie, et signale une voie bloquée au lieu de passer à une autre.
+- Modification d'une image demandée sans arrière-plan pour qu'elle soit livrée comme terminée lorsque l'arrière-plan ne peut pas être retiré, avec une note indiquant qu'elle n'est pas transparente et pourquoi.
+- Ajustement de Visualize, Browser Use et Computer Use pour qu'ils démarrent à la première utilisation plutôt qu'au lancement, et des processus d'agents ACP inactifs pour qu'ils se ferment au bout de dix minutes.
+- Modification des nouvelles sessions et des nouveaux agents pour qu'ils démarrent sur le premier modèle utilisable de la route configurée tant que le modèle principal a atteint son quota.
+- Modification de l'en-tête du panneau latéral pour qu'il tienne sur une ligne, séparation de la liste des modifications et des diffs par fichier en panneaux distincts, et ajout d'une confirmation avant l'ouverture d'un fichier dans un programme externe.
+- Modification des agents pour qu'ils modifient selon la plage de lignes de la vue qu'ils ont lue, et unification du format des numéros de ligne de `read`, `grep` et consorts. Un fichier inchangé depuis sa lecture est modifié sans vérification supplémentaire, et une modification refusée affiche les lignes concernées pour qu'il ne soit pas nécessaire de les relire.
+- Modification de la demande de résumé d'un compactage pour qu'elle soit comptabilisée comme une utilisation distincte de la discussion.
+- Modification des agents pour qu'ils reçoivent la Core Memory, et raccourcissement des phrases répétées dans les règles et descriptions d'outils envoyées avec chaque requête.
+- Ajustement de la ligne sous une réponse : son heure de fin prend la taille de l'heure des messages envoyés, et la formule de fin conserve sa propre taille.
+- Modification des agents pour qu'après un compactage, ils n'effectuent un travail irréversible tel qu'un commit ou un push que si vous l'avez demandé, et non sur la seule base d'un résumé ou d'une liste de tâches.
+- Modification du diagnostic (`/doctor`) pour qu'il juge d'après le modèle et le compte qu'utilise réellement la conversation en cours, et signale ce qu'il n'a pas pu vérifier comme « non vérifié » plutôt que sain. Un diagnostic ne corrige aucun fichier et ne démarre rien.
+- Modification d'une Dreamina CLI connectée antérieure à 1.5.2 pour qu'elle soit mise à jour avec son installateur officiel après le démarrage de Mixdog, dès qu'aucune génération n'est en cours. En cas d'échec, l'ancienne CLI continue de fonctionner et la mise à jour est proposée sur le connecteur avec la raison de l'échec.
+- Modification des durées écoulées et restantes pour un format unique partout (1m 05s, ou 1:05 dans les espaces étroits), réinitialisations d'utilisation et attentes avant nouvelle tentative comprises, avec les unités dans votre langue.
+- Modification d'une session vers laquelle vous basculez pour qu'elle apparaisse une fois que ses lignes remplissent la vue. La conversation que vous lisiez reste affichée jusque-là, et un écran de chargement n'apparaît qu'après une courte attente.
+- Modification des lectures de fichiers, recherches, `git` et lectures web des agents pour qu'elles renvoient davantage par appel, afin que les résultats soient moins souvent tronqués.
+
+### Corrections de bugs
+
+- Correction du terminal qui démarrait à la mauvaise taille et redessinait la sortie précédente de façon brouillée, y compris lorsqu'il était ouvert depuis votre téléphone.
+- Correction d'Annuler qui supprimait un fichier que le tour avait seulement renommé en changeant la casse ; le fichier est désormais conservé avec une mention indiquant qu'il n'a pas été touché.
+- Correction des clics et vérifications d'un agent dans un onglet Visualize qui réinitialisaient ou changeaient la page que vous consultiez ; ils s'exécutent désormais hors écran.
+- Correction de la zone de saisie qui basculait entre sa disposition sur une ligne et sa disposition en carte jusqu'au plantage de la fenêtre, ou restait en carte une fois le texte de nouveau contenu (#536).
+- Correction de l'image du skin qui transparaissait à travers le texte des cartes de question dans la discussion avec les bots (#537).
+- Correction des agents qui lançaient d'autres appels d'outils, ou annulaient eux-mêmes la question, pendant qu'une question en arrière-plan attendait votre réponse (#535).
+- Correction des actions Browser Use qui échouaient après l'actualisation des éléments de la page, et de sa vérification des paiements qui considérait comme pages de paiement des pages qu'elle ne pouvait pas lire (#531, #533).
+- Correction de la préparation des dépendances du worktree qui ne parvenait pas à lancer `npm` sous Windows, et des scripts `.cmd` et `.bat` situés dans des chemins avec espaces qui échouaient ou recevaient des arguments altérés.
+- Correction d'un quota atteint sur un modèle qui bloquait tout le compte et ses autres modèles ; seuls les modèles partageant ce quota sont désormais écartés (#548).
+- Correction d'une reprise que vous aviez planifiée vous-même qui ne s'exécutait pas lorsque la reprise automatique était désactivée, et de la planification ou de l'annulation d'une reprise et de la poursuite sur un autre modèle qui s'appliquaient à une autre conversation sur téléphone.
+- Correction des agents qui refusaient encore une action que vous aviez refusée, même après que vous l'aviez redemandée.
+- Correction de la conversation qui sautait lors du repli ou du dépli d'un long collage, et après une annulation par fichier.
+- Correction de la marque de lecture seule dans la liste des agents qui ressemblait à un élément désactivé.
+- Correction de l'application qui se figeait de temps à autre, et des sessions qui ne changeaient pas, pendant l'exécution de plusieurs agents.
+- Correction des fichiers hors du projet qui ne pouvaient pas être joints pour un agent, même dans une session où toutes les autorisations étaient accordées.
+- Correction de la conversation qui se décalait vers le haut et le bas lorsqu'une carte de question disparaissait après la fin de la réponse.
+- Correction des messages planifiés et en file d'attente qui étaient masqués derrière la zone de saisie.
+- Correction de l'en-tête sur téléphone qui entassait ses boutons au point d'empêcher l'ouverture du menu ; la recherche et Visualize restent visibles, le reste a été déplacé dans le menu.
+- Correction du travail interrompu qui ne recevait aucun avis après le redémarrage d'un moteur qui ne répondait plus.
+- Correction de la session affichée qui passait à une autre, ou dont l'onglet se fermait, sans aucune action de votre part.
+- Correction de la génération d'images Dreamina qui attendait indéfiniment derrière une tâche précédente. Une requête revient avec son numéro de tâche dans un délai fixe, et une tâche déjà payée est récupérée même après le redémarrage de l'application.
+- Correction des tapotements et balayages qui n'étaient pas pris en compte pendant un instant après l'ouverture du panneau gauche sur téléphone.
+- Correction de la conversation qui se stabilisait en plusieurs sauts lors d'un changement de session, avec une zone de saisie inutilisable et aucun indicateur de chargement entre-temps.
+- Correction de Computer Use qui lisait et agissait sur une image périmée d'une fenêtre Chrome entièrement recouverte par une autre ; il signale désormais la fenêtre comme recouverte, la ramène au premier plan et regarde de nouveau (#554).
+- Correction d'un sous-agent qui envoyait deux fois le même rapport après avoir terminé.
+- Correction de l'heure et du bouton de copie sous une réponse qui étaient repoussés hors de la ligne sur un écran étroit avec une grande taille de texte.
+- Correction de la longueur de coupure d'une ligne très longue qui s'affichait différemment de sa longueur réelle à la lecture.
+- Correction de l'application mobile qui attendait au démarrage, pendant des dizaines de secondes, un PC éteint. Avec plusieurs PC enregistrés, elle affiche immédiatement la liste des PC (#557).
+- Correction du temps sous une réponse qui repartait de zéro, ou du travail affiché comme terminé, alors que des agents en arrière-plan étaient encore en cours d'exécution.
+- Correction de la ligne sous une réponse qui bougeait lorsque vous envoyiez le message suivant.
+- Correction d'appels d'outils qui échouaient, ou s'affichaient comme échoués alors qu'ils avaient abouti : `git diff --no-index` sur des fichiers différents, l'enregistrement d'une liste de tâches pendant que l'index était occupé, et `edit` créant un nouveau fichier.
+- Correction de `code_graph` qui échouait dans les projets où des fichiers tels que des captures d'écran sont ajoutés en continu.
+
+### Divers
+
+- Mise à jour de `serde_json` vers 1.0.157 pour lever un avis d'audit des dépendances (#542, #543, thanks @22nsuk).
+
 ## v1.5.5 - 2026-12-09
 
 Cette version ajoute la révision de Goal dans la discussion, stabilise le défilement de la transcription, et corrige les cartes de question en attente ainsi que la suppression des worktrees partagés.
