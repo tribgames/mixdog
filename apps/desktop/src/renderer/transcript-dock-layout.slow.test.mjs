@@ -836,7 +836,11 @@ test('a place the rows under it cannot reach yet stays owed while they parse: th
   t.diagnostic(`message-38 lands ${clamped}px below the place`);
   assert.ok(clamped > 1, 'the place is out of reach while the rows under it are short');
   assert.equal(await page.evaluate(() => window.owedPlace('owed')), true, 'the place is still owed');
-  assert.equal(await page.evaluate(() => window.fixture.following()), false, 'the reader is at the place, not on the end');
+  assert.equal(
+    await page.evaluate(() => window.fixture.following()),
+    false,
+    'the reader is at the place, not on the end'
+  );
   // The last row's body lands taller: the place comes in reach, and the reader is put there.
   await page.evaluate(async () => {
     window.fixture.grow('message-39', 2000);

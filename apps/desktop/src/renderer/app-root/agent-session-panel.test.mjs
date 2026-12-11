@@ -346,7 +346,10 @@ test('a sub-agent the dock covers and shows again is drawn at once from the rows
   render(true);
   frame();
   frame();
-  assert.ok(painted.length > 0 && painted.every(Boolean), `its rows are shown in every commit of the return (${painted})`);
+  assert.ok(
+    painted.length > 0 && painted.every(Boolean),
+    `its rows are shown in every commit of the return (${painted})`
+  );
 });
 
 /** The real PaneConversation of sub-agent `sub` in the side panel, over the real lane store; frames, lane delivery and

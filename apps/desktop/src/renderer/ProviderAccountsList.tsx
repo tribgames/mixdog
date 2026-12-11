@@ -849,7 +849,11 @@ export function ProviderAccountsList({
           )}
           <span className="provider-accounts-heading-actions">
             {!listOnly && pool && pool.accounts.length > 1 && (
-              <AccountPolicyMenu policy={poolPolicy(pool)} disabled={pending} onPolicy={(policy) => void change({ policy })} />
+              <AccountPolicyMenu
+                policy={poolPolicy(pool)}
+                disabled={pending}
+                onPolicy={(policy) => void change({ policy })}
+              />
             )}
             {!listOnly && pool && pool.accounts.length > 0 && (
               <button

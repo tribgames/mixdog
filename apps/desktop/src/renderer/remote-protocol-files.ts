@@ -502,8 +502,7 @@ export const adapter: PhoneProtocolAdapter = {
       })();
     },
     codeGraphQuery: ([projectPath, mode, symbol], host) => {
-      if (mode !== 'definition' && mode !== 'references' && mode !== 'outline')
-        throw new TypeError('mode is invalid.');
+      if (mode !== 'definition' && mode !== 'references' && mode !== 'outline') throw new TypeError('mode is invalid.');
       const path = requiredString(projectPath, 'projectPath');
       const query = requiredString(symbol, 'symbol');
       return rpc(host, 'project/codeGraph', { path, mode, query });

@@ -447,8 +447,7 @@ export const PaneConversation = memo(function PaneConversation({
   const [transcriptHidden] = useState(createSurfaceHoldSignal);
   const surfaceReady = paintGate.reveal && !entryPending && !listHeld;
   const showingIncoming = presentedSessionId === sessionId;
-  const timelinePending =
-    showingIncoming && !promotingFromDraft && Boolean(sessionId && !hidden && lane === null);
+  const timelinePending = showingIncoming && !promotingFromDraft && Boolean(sessionId && !hidden && lane === null);
   const bootKey = sessionId || 'new-task';
   const warmDraftHandoff = useWarmDraftHandoff(bootKey, surfaceReady);
   const contextIndicator = useMemo(

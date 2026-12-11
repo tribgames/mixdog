@@ -194,7 +194,7 @@ export interface ApprovalPromptProps {
   children?: ReactNode;
 }
 
-export const clock = (ms: number) => formatCompactElapsed(Math.ceil(Math.max(0, ms) / 1000) * 1000);
+export const clock = (ms: number) => formatCompactElapsed(Math.ceil(ms / 1000) * 1000);
 
 /** "15분 안에": the time a request has left, in whole minutes (seconds in the last one). */
 export function deadlineText(ms: number): string {

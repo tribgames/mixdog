@@ -130,7 +130,7 @@ for (const [dpr, height] of [
   });
 }
 
-test("a place on a row its list paints nothing for puts the reader on the next row that paints, or at the end when none does", (t) => {
+test('a place on a row its list paints nothing for puts the reader on the next row that paints, or at the end when none does', (t) => {
   const { root, document } = installTestDom(t, {
     html: '<!doctype html><div id="root"></div><div id="viewport"></div>',
     rootId: 'root',

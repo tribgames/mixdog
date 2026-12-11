@@ -85,7 +85,7 @@ fn a_mode_that_needs_one_project_is_refused_where_the_folder_holds_two() {
     assert!(refusal.contains("is not inside a project") && refusal.contains("holds 2 separate project roots (\"alpha\", \"beta\")"), "{refusal}");
     assert!(
         refusal.ends_with(
-            "Refusing to index an arbitrary tree. Switch Project with the session tool (set-project), or pass an explicit 'cwd' (repo root) or a 'file' anchor."
+            "Refusing to index an arbitrary tree. Switch Project with the session tool (set-project), or pass an explicit 'cwd' (repo root) or a 'files' anchor."
         ),
         "{refusal}"
     );

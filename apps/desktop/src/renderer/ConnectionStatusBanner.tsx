@@ -84,7 +84,7 @@ function LinkBanner({ view, serverName }: { view: DesktopConnectionLinkView; ser
   else if (state.nextRetryAt === null) sub = t('Trying now…');
   else {
     sub = t('Next try in {{time}}', {
-      time: formatElapsedOrZero(Math.max(0, Math.ceil((state.nextRetryAt - now) / 1000)) * 1000),
+      time: formatElapsedOrZero(Math.ceil((state.nextRetryAt - now) / 1000) * 1000),
     });
   }
   return (

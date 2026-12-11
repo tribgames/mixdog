@@ -10,7 +10,17 @@ import { assertPainted, describe, open, rig } from './test-support/session-switc
 /** use-conversation-timeline.ts `TRANSCRIPT_ENTRY_REPORT_MS`. */
 const REPORT_MS = 5_000;
 // Names, counts and times: no field that could carry what the transcript says.
-const RECORD_FIELDS = new Set(['kind', 'sessionId', 'traceId', 'stage', 'atMs', 'elapsedMs', 'itemCount', 'hasLane', 'waits']);
+const RECORD_FIELDS = new Set([
+  'kind',
+  'sessionId',
+  'traceId',
+  'stage',
+  'atMs',
+  'elapsedMs',
+  'itemCount',
+  'hasLane',
+  'waits',
+]);
 
 const entryRecords = (p, id) =>
   p.run(
@@ -91,7 +101,10 @@ for (const [how, late] of [
       const covered = await view(p);
       assert.ok(covered.session !== 'A', `past the delay the pane leaves A (${describe(covered)})`);
       assert.ok(covered.cover && covered.shown === null, `B is covered while it is read (${describe(covered)})`);
-      assert.ok(covered.laneCover && !covered.composerUsable, 'its lane read, the conversation is covered whole, composer too');
+      assert.ok(
+        covered.laneCover && !covered.composerUsable,
+        'its lane read, the conversation is covered whole, composer too'
+      );
       await p.run(() => window.rig.core.release());
     }
     const seen = await shownView(p, 'B');
@@ -156,12 +169,18 @@ test('a visit waiting on the read of its place writes what it waits on once, and
     assert.ok(record.waits.includes(name), `it names ${name} (${record.waits})`);
   assertNamesOnly(record);
   const written = await view(p);
-  assert.ok(written.session !== 'A' || written.shown === null, `A is not shown as the line is written (${describe(written)})`);
+  assert.ok(
+    written.session !== 'A' || written.shown === null,
+    `A is not shown as the line is written (${describe(written)})`
+  );
   await pastDeadline(p);
   assert.equal((await entryRecords(p, 'A')).length, 1, 'one line for the visit');
   const [rested] = await p.act(() => window.rig.core.release());
   assert.equal(rested.session, 'A');
-  assert.ok(rested.shown?.some((entry) => entry.startsWith('A:A-u40@')), `A is shown at the record (${describe(rested)})`);
+  assert.ok(
+    rested.shown?.some((entry) => entry.startsWith('A:A-u40@')),
+    `A is shown at the record (${describe(rested)})`
+  );
   assert.equal((await entryRecords(p, 'A')).length, 1, 'still one line');
 });
 
@@ -203,12 +222,18 @@ test('a session whose newest records show no row waits on the page above them: h
   assert.ok(record.waits.includes('read-older'), `it names the page above (${record.waits})`);
   assertNamesOnly(record);
   const unshown = await view(p);
-  assert.ok(unshown.session !== 'B' || unshown.shown === null, `B is not shown while the page is held (${describe(unshown)})`);
+  assert.ok(
+    unshown.session !== 'B' || unshown.shown === null,
+    `B is not shown while the page is held (${describe(unshown)})`
+  );
   assert.equal(unshown.composerUsable, true, 'the composer is usable');
   await p.run(() => window.rig.core.release());
   const seen = await shownView(p, 'B');
   t.diagnostic(`B: ${describe(seen)}; ${seen.mounted.length} rows`);
-  assert.ok(seen.session === 'B' && seen.shown !== null, `B is shown with the rows above its waits (${describe(seen)})`);
+  assert.ok(
+    seen.session === 'B' && seen.shown !== null,
+    `B is shown with the rows above its waits (${describe(seen)})`
+  );
   assert.equal((await entryRecords(p, 'B')).length, 1, 'one line for the visit');
 });
 
@@ -273,7 +298,10 @@ test('a session whose newest records show no row and whose page above goes unans
   const failed = await failure(p);
   assert.equal(failed?.role, 'alert', 'the failed read says so, with a Retry');
   const entered = await view(p);
-  assert.ok(entered.session === 'B' && !entered.cover && !entered.hidden, `B is entered, uncovered (${describe(entered)})`);
+  assert.ok(
+    entered.session === 'B' && !entered.cover && !entered.hidden,
+    `B is entered, uncovered (${describe(entered)})`
+  );
   assert.equal(entered.composerUsable, true, 'the composer is usable');
   await retry(p);
   const seen = await shownView(p, 'B');
@@ -402,12 +430,17 @@ for (const [how, act, key] of [
       core.release();
       core.hold();
     };
-    const frames = paneFrames(await p.frames(act, { count: 24, at: { 3: step, 6: step, 9: step, 12: step }, rest: false }));
+    const frames = paneFrames(
+      await p.frames(act, { count: 24, at: { 3: step, 6: step, 9: step, 12: step }, rest: false })
+    );
     await p.act(() => window.rig.core.release());
     const arrived = frames.findIndex((view) => view.session === 'A' && view.shown !== null);
     t.diagnostic(`A shown in frame ${arrived + 1}`);
     assert.ok(arrived >= 0, 'A is shown');
-    assert.ok(frames[arrived].shown.some((entry) => entry.startsWith(`${key}@`)), `${key} is in view`);
+    assert.ok(
+      frames[arrived].shown.some((entry) => entry.startsWith(`${key}@`)),
+      `${key} is in view`
+    );
     assertNoFrameMountedUnshown(frames, key, `opened ${how}`);
   });
 }

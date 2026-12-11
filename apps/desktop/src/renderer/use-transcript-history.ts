@@ -628,22 +628,19 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
   const [olderCappedKey, setOlderCappedKey] = useState('');
   const latestRef = useRef({ sessionId, versionKey, hasOlder });
   latestRef.current = { sessionId, versionKey, hasOlder };
-  const noteOlderSettled = useCallback(
-    (served: boolean | null, askedKey: string, askedVersion: number | undefined) => {
-      const now = latestRef.current;
-      if (served === null) {
-        setFailed({ sessionId: now.sessionId, place: null, version: askedVersion });
-        return;
-      }
-      if (!served || now.versionKey !== askedKey || now.hasOlder !== true) return;
-      const latestStoreVersion = (
-        defaultSessionLaneStore.get(now.sessionId) as { transcriptWindowVersion?: unknown } | null
-      )?.transcriptWindowVersion;
-      if (typeof latestStoreVersion === 'number' && latestStoreVersion !== askedVersion) return;
-      setOlderCappedKey(askedKey);
-    },
-    []
-  );
+  const noteOlderSettled = useCallback((served: boolean | null, askedKey: string, askedVersion: number | undefined) => {
+    const now = latestRef.current;
+    if (served === null) {
+      setFailed({ sessionId: now.sessionId, place: null, version: askedVersion });
+      return;
+    }
+    if (!served || now.versionKey !== askedKey || now.hasOlder !== true) return;
+    const latestStoreVersion = (
+      defaultSessionLaneStore.get(now.sessionId) as { transcriptWindowVersion?: unknown } | null
+    )?.transcriptWindowVersion;
+    if (typeof latestStoreVersion === 'number' && latestStoreVersion !== askedVersion) return;
+    setOlderCappedKey(askedKey);
+  }, []);
   const requestEarlier = useCallback(() => {
     if (
       !agentMode ||

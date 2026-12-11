@@ -83,7 +83,7 @@ fn not_in_graph(file: &str, graph: &Graph) -> String {
     }
 }
 
-pub(super) fn append_same_basename_hint(message: String, norm_file: Option<&str>, graph: &Graph) -> String {
+fn append_same_basename_hint(message: String, norm_file: Option<&str>, graph: &Graph) -> String {
     let raw = norm_file.unwrap_or("").replace('\\', "/");
     let base = raw.rsplit('/').next().unwrap_or("").to_lowercase();
     if base.is_empty() {
@@ -695,7 +695,6 @@ fn search_keyword(ctx: &Ctx<'_>, keyword: &str, limit: usize) -> String {
 // ── declaration lookup ─────────────────────────────────────────────────────
 
 pub(super) fn definition(ctx: &Ctx<'_>) -> Result<String, String> {
-    // The anchor is checked before the symbol.
     if ctx.rel.is_some() && ctx.node.is_none() {
         return Ok(file_not_found("definition", ctx.norm_file, ctx.graph));
     }

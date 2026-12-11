@@ -373,7 +373,8 @@ test('the reply’s end time takes the sent message’s time style, its complete
     probe.remove();
     return {
       band,
-      weight: getComputedStyle(document.querySelector('#waiting .turn-status > span:not(.turn-status-dots)')).fontWeight,
+      weight: getComputedStyle(document.querySelector('#waiting .turn-status > span:not(.turn-status-dots)'))
+        .fontWeight,
       sent: style('#prompt .message-time'),
       clock: style('#reply .response-time'),
       status: style('#reply .turn-status.complete > span'),
@@ -428,7 +429,11 @@ test('the reply’s end time takes the sent message’s time style, its complete
     assert.deepEqual(seen[row], { height: 24, inside: true, whole: true, centred: true }, row);
   }
   assert.match(seen.waitingText, /^Waiting on 2 agents\s*1m 2\ds$/, 'one middot, drawn by the style');
-  assert.equal(seen.duration, null, 'the duration in “Work complete in 18s” takes its label’s ink; only the end time is a clock');
+  assert.equal(
+    seen.duration,
+    null,
+    'the duration in “Work complete in 18s” takes its label’s ink; only the end time is a clock'
+  );
   assert.equal(seen.dots, 'visible', 'the waiting dots hop out of their line box unclipped');
 });
 

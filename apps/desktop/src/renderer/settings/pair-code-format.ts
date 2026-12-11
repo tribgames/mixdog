@@ -6,7 +6,7 @@ export function formatPairCode(code: string): string {
 }
 
 export function remainingLabel(expiresAt: number, now: number): string {
-  return formatCompactElapsed(Math.ceil(Math.max(0, expiresAt - now) / 1000) * 1000);
+  return formatCompactElapsed(Math.ceil((expiresAt - now) / 1000) * 1000);
 }
 
 /** Fraction of the code's life left, 0..1, for the progress bar. */

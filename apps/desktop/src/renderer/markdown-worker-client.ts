@@ -204,7 +204,7 @@ export function parseEntryMarkdownAstNow(text: string): MarkdownAstRoot | null {
   const value = String(text ?? '');
   const cached = readCachedStreamingMarkdownAst(value);
   if (cached) return cached;
-  if (!rendererParser || !value || !canSyncParseMarkdown(value)) return null;
+  if (!value || !canSyncParseMarkdown(value)) return null;
   return parsedOnPage(value);
 }
 

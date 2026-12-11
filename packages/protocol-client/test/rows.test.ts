@@ -115,7 +115,12 @@ test('a Skill call hides while pending or unanswered, hides on built-in load, an
 
 test('the records a merge draws nothing for stand at the row merged after them', () => {
   const at = (id: string): Obj => ({ ext: { historyPosition: `h1:0:${id}` } });
-  const prompt = (id: string): Obj => ({ type: 'userMessage', id, content: [{ type: 'text', text: id }], meta: at(id) });
+  const prompt = (id: string): Obj => ({
+    type: 'userMessage',
+    id,
+    content: [{ type: 'text', text: id }],
+    meta: at(id),
+  });
   const skill = (id: string): Obj => ({
     type: 'toolCall',
     id,
@@ -137,7 +142,12 @@ test('the records a merge draws nothing for stand at the row merged after them',
 
 test('every record the merge draws nothing for stands at a row: before the next row, inside a card, or after the last row', () => {
   const at = (id: string): Obj => ({ ext: { historyPosition: `h1:0:${id}` } });
-  const prompt = (id: string): Obj => ({ type: 'userMessage', id, content: [{ type: 'text', text: id }], meta: at(id) });
+  const prompt = (id: string): Obj => ({
+    type: 'userMessage',
+    id,
+    content: [{ type: 'text', text: id }],
+    meta: at(id),
+  });
   const call = (id: string, name: string, input: Obj, output: string): Obj => ({
     type: 'toolCall',
     id,
@@ -167,7 +177,11 @@ test('every record the merge draws nothing for stands at a row: before the next 
     'the plan update, the wait and the loads have no row; the reads are one card'
   );
   assert.equal(merged[2]?.name, '__aggregate__');
-  assert.deepEqual(hiddenPositionsBefore(merged[1]), ['h1:0:todo', 'h1:0:wait'], 'a control tool and a wait stand at the row after them');
+  assert.deepEqual(
+    hiddenPositionsBefore(merged[1]),
+    ['h1:0:todo', 'h1:0:wait'],
+    'a control tool and a wait stand at the row after them'
+  );
   assert.deepEqual(hiddenPositionsBefore(merged[2]), ['h1:0:inside'], 'a load between two reads stands at their card');
   assert.deepEqual(hiddenPositionsAfter(merged[3]), ['h1:0:last'], 'a load after the last row stands after it');
   assert.deepEqual(hiddenPositionsAfter(merged[2]), []);

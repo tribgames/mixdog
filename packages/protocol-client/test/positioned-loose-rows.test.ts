@@ -316,7 +316,9 @@ test('a window the core let go is asked for again by the next thing that needs i
   assert.equal(await keepTranscriptWindow(sent, 't'), false);
   assert.equal(failing.wants.length, 1, 'not for every change');
   failing.fail = false;
-  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'r1', last: 'r2', end: true, reader: 'A' }).catch(() => undefined);
+  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'r1', last: 'r2', end: true, reader: 'A' }).catch(
+    () => undefined
+  );
   await settled();
   assert.deepEqual(failing.wants, [anew, anew], 'a pane showing the session asks');
 });
@@ -378,7 +380,9 @@ test('a read of what the window owes that fails is asked again by one rule: anot
   }
   assert.equal(anew().length, 1, 'no retry per record');
   // A reader's move follows the same rule: it asks nothing of what failed, before its own want or as it.
-  await moveTranscriptWindow(sent, 't', { kind: 'read', first: 'n4', last: 'n4', end: true, reader: 'A' }).catch(() => false);
+  await moveTranscriptWindow(sent, 't', { kind: 'read', first: 'n4', last: 'n4', end: true, reader: 'A' }).catch(
+    () => false
+  );
   await moveTranscriptWindow(sent, 't', { kind: 'follow', reader: 'A' }).catch(() => false);
   assert.equal(anew().length, 1, 'no retry per move');
   // What is held grew by a page: the read owed is asked again, once.
@@ -682,7 +686,9 @@ test("two readers of one window: one's move never lets go of the stretch the oth
   const sent = client as unknown as ProtocolClient<SessionFold>;
   await keepTranscriptWindow(sent, 't');
   client.fold = more;
-  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'a1', last: 'a3', reader: 'left' }).catch(() => undefined);
+  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'a1', last: 'a3', reader: 'left' }).catch(
+    () => undefined
+  );
   await settled();
   for (const version of [13, 14]) {
     client.land({ ...more, held: { ...more.held!, version } });
@@ -690,7 +696,9 @@ test("two readers of one window: one's move never lets go of the stretch the oth
   }
   // The tail, past its bound and with no reader off its end, is read anew beside the stretch a reader stands in.
   assert.deepEqual(retained(client.wants[0]!), ['q:hit']);
-  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'z8', last: 'z9', reader: 'right' }).catch(() => undefined);
+  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'z8', last: 'z9', reader: 'right' }).catch(
+    () => undefined
+  );
   await settled();
   // The second reader's page keeps the first one's stretch, its own and the tail the core gave.
   assert.deepEqual(retained(client.wants.at(-1)!)?.sort(), ['q:hit', 'q:z', 'tail']);
@@ -717,7 +725,9 @@ test('a reader exists as long as its pane shows the thread: withdrawn, what only
   const retained = (want: WindowWant) => want.ranges.flatMap((range) => (range.at === 'retain' ? [range.id] : []));
   // Pane A reads the stretch apart; pane B follows the end. Nothing is asked: the window serves both.
   void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'a2', last: 'a2', reader: 'A' }).catch(() => undefined);
-  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'g0592', last: 'g0599', end: true, reader: 'B' }).catch(() => undefined);
+  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'g0592', last: 'g0599', end: true, reader: 'B' }).catch(
+    () => undefined
+  );
   await settled();
   assert.deepEqual(client.wants, []);
   // A closes, or shows another session: its withdrawal lets go of the stretch only it held.
@@ -730,14 +740,18 @@ test('a reader exists as long as its pane shows the thread: withdrawn, what only
   await settled();
   assert.equal(rows(), many.length, 'the stretch is gone');
   // The same with A standing in the tail's stretch off its end before it left: B's long run is bounded.
-  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'g0400', last: 'g0410', reader: 'A' }).catch(() => undefined);
+  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'g0400', last: 'g0410', reader: 'A' }).catch(
+    () => undefined
+  );
   void moveTranscriptWindow(sent, 't', { kind: 'follow', reader: 'A' }).catch(() => undefined);
   await settled();
   let grown = client.fold;
   for (let n = 0; n <= many.length; n += 1) grown = insert(grown, unit(`n${n}`, 9_000 + n));
   client.land(grown);
   assert.ok(rows() > 2 * many.length, 'the tail grew past twice what the core gave');
-  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'n590', last: 'n599', end: true, reader: 'B' }).catch(() => undefined);
+  void moveTranscriptWindow(sent, 't', { kind: 'read', first: 'n590', last: 'n599', end: true, reader: 'B' }).catch(
+    () => undefined
+  );
   await settled();
   assert.deepEqual(
     client.wants.at(-1),

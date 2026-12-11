@@ -1342,7 +1342,11 @@ test('desktop labels keep the code_graph direction and the overview file', () =>
     'Search'
   );
   for (const mode of ['name_search', 'definition']) {
-    assert.equal(desktopToolActivityItemPresentation(item('code_graph', { mode, symbols: 'run' })).category, 'Search', mode);
+    assert.equal(
+      desktopToolActivityItemPresentation(item('code_graph', { mode, symbols: 'run' })).category,
+      'Search',
+      mode
+    );
   }
   const outline = desktopToolActivityItemPresentation(item('code_graph', { mode: 'outline', files: 'src/a.ts' }));
   assert.equal(outline.title, 'Code structure');

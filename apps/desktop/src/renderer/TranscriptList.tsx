@@ -2245,7 +2245,8 @@ export function TranscriptList({
   const topSpacerHeight = model.topSpacerHeight(renderWindow.start);
   const bottomSpacerHeight = model.bottomSpacerHeight(renderWindow.end, bottomInset.current);
 
-  const entryRows = !laidOutRef.current || viewport.current?.style.visibility === 'hidden' ? entryRowsRef.current : null;
+  const entryRows =
+    !laidOutRef.current || viewport.current?.style.visibility === 'hidden' ? entryRowsRef.current : null;
   return (
     <div className="transcript-virtual-space" ref={bindSpacer}>
       <div

@@ -1052,10 +1052,7 @@ test('a waiting resume shows the warning pill and expands into its panel', async
   assert.ok(pill.querySelector('svg'), 'clock glyph');
   assert.match(pill.textContent, /Claude Opus/);
   assert.match(pill.textContent, new RegExp(quotaResetLabel(resetAt)));
-  assert.match(
-    pill.querySelector('.composer-island-seg-sub').textContent,
-    /2h 15m/
-  );
+  assert.match(pill.querySelector('.composer-island-seg-sub').textContent, /2h 15m/);
 
   await act(async () => pill.click());
   const panel = document.querySelector('.composer-island-quota');

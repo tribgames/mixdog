@@ -1137,7 +1137,8 @@ function agentPanel(id) {
   if (!agentHost) {
     agentHost = document.createElement('div');
     agentHost.className = 'rig-agent-dock';
-    agentHost.style.cssText = 'position:fixed;right:0;top:0;bottom:0;width:520px;display:flex;flex-direction:column;z-index:10';
+    agentHost.style.cssText =
+      'position:fixed;right:0;top:0;bottom:0;width:520px;display:flex;flex-direction:column;z-index:10';
     document.body.append(agentHost);
     agentRoot = createRoot(agentHost);
   }

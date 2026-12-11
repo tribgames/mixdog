@@ -229,11 +229,6 @@ function isCategoryOpen(folds: SessionFolds, category: SessionRailCategory): boo
   return FOLDED_BY_DEFAULT.includes(category) ? folds.opened.includes(category) : !folds.closed.includes(category);
 }
 
-/** Whether a category is open for `sessionId` according to stored folds and defaults. */
-export function isSessionRailCategoryOpen(sessionId: string, category: SessionRailCategory): boolean {
-  return isCategoryOpen(foldsOf(sessionId), category);
-}
-
 export function useSessionRailFolds(sessionId: string) {
   const folds = useSyncExternalStore(
     subscribeFolds,

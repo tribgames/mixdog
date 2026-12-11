@@ -146,7 +146,8 @@ test('every change of the shown tab is observed with the inputs before it and th
   const kept = normalizeRendererViewObservedDiagnostic({
     ...lines[0],
     input: 'pointer0:div.session-row@120|key:C-[@4000|key:char@9000 C:\\Users\\me',
-    stack: 'Error: view\n    at open (file:///C:/Users/me/app/assets/index-ab12.js:3:456)\n    at file:///C:/x/y.js:1:2',
+    stack:
+      'Error: view\n    at open (file:///C:/Users/me/app/assets/index-ab12.js:3:456)\n    at file:///C:/x/y.js:1:2',
   });
   assert.deepEqual(kept, {
     from: 'session:room-planning',

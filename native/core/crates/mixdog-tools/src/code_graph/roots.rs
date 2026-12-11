@@ -437,7 +437,7 @@ pub(super) fn resolve_directory_root(name: &str, cwd: &Path) -> Result<PathBuf, 
     }
     let listed = children.iter().take(5).map(|r| format!("\"{}\"", basename(r))).collect::<Vec<_>>().join(", ");
     Err(format!(
-        "{name}: cwd '{}' is not inside a project (no {} at it or any ancestor){}. {}Refusing to index an arbitrary tree. Switch Project with the session tool (set-project), or pass an explicit 'cwd' (repo root) or a 'file' anchor.",
+        "{name}: cwd '{}' is not inside a project (no {} at it or any ancestor){}. {}Refusing to index an arbitrary tree. Switch Project with the session tool (set-project), or pass an explicit 'cwd' (repo root) or a 'files' anchor.",
         cwd.display(),
         SENTINELS.join("/"),
         if children.len() > 1 { format!(" and holds {} separate project roots ({listed})", children.len()) } else { String::new() },

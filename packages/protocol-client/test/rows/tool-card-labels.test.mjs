@@ -183,7 +183,10 @@ test('code_graph reads the renamed modes as the ones they replaced', () => {
   assert.equal(formatToolSurface('code_graph', { mode: 'name_search', symbols: 'run' }).label, 'Search');
   assert.equal(formatToolSurface('code_graph', { mode: 'definition', symbols: 'run' }).label, 'Search');
   assert.equal(formatToolSurface('code_graph', { mode: 'outline', files: 'src/a.ts' }).label, 'Read');
-  assert.equal(formatToolSurface('code_graph', { mode: 'importers', files: 'src/a.ts', symbols: 'S' }).summary, 'importers · a.ts, S');
+  assert.equal(
+    formatToolSurface('code_graph', { mode: 'importers', files: 'src/a.ts', symbols: 'S' }).summary,
+    'importers · a.ts, S'
+  );
 });
 
 test('a shell is never "Verified" without explicit provenance', () => {

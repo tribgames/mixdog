@@ -741,7 +741,10 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
   const rowsAgain = [...list.querySelectorAll(':scope > .composer-island-agent-item > [role="treeitem"]')];
   rows.splice(0, rows.length, ...rowsAgain);
   // A row is described by its trailing meta cluster first.
-  assert.equal(document.getElementById(rows[0].getAttribute('aria-describedby').split(' ')[0]).textContent, '2/8·11:52');
+  assert.equal(
+    document.getElementById(rows[0].getAttribute('aria-describedby').split(' ')[0]).textContent,
+    '2/8·11:52'
+  );
 
   // A second's tick moves the working rows' clocks; their model lines do not read the catalog again.
   const storage = Object.getPrototypeOf(window.localStorage);

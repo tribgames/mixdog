@@ -106,7 +106,10 @@ export function normalizeTranscriptReadDiagnostic(value: unknown): TranscriptRea
 }
 
 export type TranscriptReadDetails = Partial<
-  Pick<TranscriptReadDiagnostic, 'elapsedMs' | 'durationMs' | 'itemCount' | 'attempt' | 'accepted' | 'hasLane' | 'waits'>
+  Pick<
+    TranscriptReadDiagnostic,
+    'elapsedMs' | 'durationMs' | 'itemCount' | 'attempt' | 'accepted' | 'hasLane' | 'waits'
+  >
 >;
 
 let diagnosticSink = (diagnostic: TranscriptReadDiagnostic): void => {

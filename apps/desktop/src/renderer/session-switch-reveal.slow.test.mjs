@@ -166,7 +166,9 @@ test('a cold session ending in three replies of 20k units: shown with the ones i
     const shown = frames[seen.revealed - 1];
     const inView = new Set(shown.shown.map((entry) => entry.split('@')[0]));
     const pending = new Set(shown.pending);
-    const long = shown.mounted.map((entry) => entry.slice(entry.indexOf(':') + 1)).filter((key) => /-r[789]$/.test(key));
+    const long = shown.mounted
+      .map((entry) => entry.slice(entry.indexOf(':') + 1))
+      .filter((key) => /-r[789]$/.test(key));
     const near = long.filter((key) => inView.has(key));
     const around = long.filter((key) => !inView.has(key));
     const tasks = await p.run(() => [...window.longTasks]);
@@ -215,7 +217,10 @@ test('a session kept mounted, opened again at a record by a jump: its entry pars
     }
   });
   t.diagnostic(`L: ${describe(view)}; mounted ${view.mounted.join(' ')}; pending ${view.pending.join(' ')}`);
-  assert.ok(view.session === 'L' && view.shown?.some((entry) => entry.startsWith('L:L-u40@')), `L is shown at the record (${describe(view)})`);
+  assert.ok(
+    view.session === 'L' && view.shown?.some((entry) => entry.startsWith('L:L-u40@')),
+    `L is shown at the record (${describe(view)})`
+  );
   const inView = view.shown.map((entry) => entry.split('@')[0]);
   assert.deepEqual(
     inView.filter((key) => view.pending.includes(key)),
@@ -246,7 +251,9 @@ test("a reader off the end: replies above the view parsed late leave the reader'
       (row) => row.getBoundingClientRect().bottom <= view.top && row.querySelector('[data-transcript-pending]')
     ).length;
   });
-  t.diagnostic(`${above} rows above the view wait for their parse; the reader's row ${reading.first.key}@${reading.first.offset}`);
+  t.diagnostic(
+    `${above} rows above the view wait for their parse; the reader's row ${reading.first.key}@${reading.first.offset}`
+  );
   assert.ok(above > 0, 'a reply above the view waits for its parse');
   const frames = paneFrames(await p.frames(({ core }) => core.releaseParses(), { count: 24 }));
   for (const [index, view] of frames.entries()) {

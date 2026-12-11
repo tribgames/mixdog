@@ -564,7 +564,11 @@ test('a row its entry mounts parses in that commit whatever its length, outside 
         React.createElement(
           MarkdownParseOffscreenContext.Provider,
           { value: 'entry' },
-          React.createElement('div', { 'data-role': 'entry' }, React.createElement(MarkdownResponse, { text: entryText, streaming: false }))
+          React.createElement(
+            'div',
+            { 'data-role': 'entry' },
+            React.createElement(MarkdownResponse, { text: entryText, streaming: false })
+          )
         ),
         React.createElement(
           MarkdownParseOffscreenContext.Provider,
@@ -574,7 +578,11 @@ test('a row its entry mounts parses in that commit whatever its length, outside 
         React.createElement(
           MarkdownParseOffscreenContext.Provider,
           { value: false },
-          React.createElement('div', { 'data-role': 'visible' }, React.createElement(MarkdownResponse, { text: visibleText, streaming: false }))
+          React.createElement(
+            'div',
+            { 'data-role': 'visible' },
+            React.createElement(MarkdownResponse, { text: visibleText, streaming: false })
+          )
         )
       )
     );
@@ -584,7 +592,11 @@ test('a row its entry mounts parses in that commit whatever its length, outside 
   assert.equal(entryNode.querySelector('[data-transcript-pending]'), null, 'the entry row is parsed in the commit');
   assert.equal(entryNode.querySelector('strong')?.textContent, 'entry-long');
   const visibleNode = document.querySelector('[data-role="visible"]');
-  assert.equal(visibleNode.querySelector('[data-transcript-pending]'), null, 'the frame budget is left to visible rows');
+  assert.equal(
+    visibleNode.querySelector('[data-transcript-pending]'),
+    null,
+    'the frame budget is left to visible rows'
+  );
   assert.deepEqual(
     worker.sent.map((message) => message.text),
     [normalOffscreenText],
@@ -611,13 +623,25 @@ test('a reply whose page parser throws in the commit that shows it renders its t
         React.createElement(
           MarkdownParseOffscreenContext.Provider,
           { value: 'entry' },
-          React.createElement('div', { 'data-role': 'entry' }, React.createElement(MarkdownResponse, { text: texts.entry, streaming: false })),
-          React.createElement('div', { 'data-role': 'body' }, React.createElement(StreamingMarkdownBody, { text: texts.body, copyControl }))
+          React.createElement(
+            'div',
+            { 'data-role': 'entry' },
+            React.createElement(MarkdownResponse, { text: texts.entry, streaming: false })
+          ),
+          React.createElement(
+            'div',
+            { 'data-role': 'body' },
+            React.createElement(StreamingMarkdownBody, { text: texts.body, copyControl })
+          )
         ),
         React.createElement(
           MarkdownParseOffscreenContext.Provider,
           { value: false },
-          React.createElement('div', { 'data-role': 'ended' }, React.createElement(MarkdownResponse, { text: texts.ended, streaming: false }))
+          React.createElement(
+            'div',
+            { 'data-role': 'ended' },
+            React.createElement(MarkdownResponse, { text: texts.ended, streaming: false })
+          )
         )
       )
     );

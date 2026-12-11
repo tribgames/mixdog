@@ -186,7 +186,10 @@ test('the chat text size changed while away, the reader above the end: the retur
   t.diagnostic(
     frames
       .slice(arrived)
-      .map((view, at) => `frame ${arrived + at + 1}: rows ${view.height}, top ${view.top}, ${view.first.key}@${view.first.offset}`)
+      .map(
+        (view, at) =>
+          `frame ${arrived + at + 1}: rows ${view.height}, top ${view.top}, ${view.first.key}@${view.first.offset}`
+      )
       .join('; ')
   );
   for (const [at, view] of frames.slice(arrived).entries()) {
@@ -224,7 +227,10 @@ test('a kept session whose pane narrowed while away: every frame of the return s
   t.diagnostic(
     `left ${anchor}@${left.offsets[anchor]}; ${frames
       .slice(arrived)
-      .map((view, at) => `frame ${arrived + at + 1}: ${anchor}@${view.offsets[anchor]} ${describe(view)} following ${view.following}`)
+      .map(
+        (view, at) =>
+          `frame ${arrived + at + 1}: ${anchor}@${view.offsets[anchor]} ${describe(view)} following ${view.following}`
+      )
       .join('; ')}`
   );
   assert.ok(arrived >= 0, 'A is shown');

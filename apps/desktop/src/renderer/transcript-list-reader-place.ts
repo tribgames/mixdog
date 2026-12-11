@@ -491,7 +491,7 @@ export function useFlowReaderPlace({
     const rows = rowsRef.current;
     const index = placeRow(place);
     // Only rows that paint nothing stand at or after the place's row: its reader is at the end.
-    if (index >= 0 && index >= rows.length) {
+    if (index >= rows.length) {
       voidReaderPlace(pane, sessionKey);
       return false;
     }

@@ -171,7 +171,8 @@ function readTargets(args) {
 function batchSpec(tool, args, forcedField = null) {
   if (!args || typeof args !== 'object') return null;
   if (tool === 'code_graph') {
-    if (![...CODE_GRAPH_OUTLINE_MODES, ...CODE_GRAPH_SYMBOL_MODES, ...CODE_GRAPH_FILE_MODES].includes(args.mode)) return null;
+    if (![...CODE_GRAPH_OUTLINE_MODES, ...CODE_GRAPH_SYMBOL_MODES, ...CODE_GRAPH_FILE_MODES].includes(args.mode))
+      return null;
     const fileMode = CODE_GRAPH_FILE_MODES.includes(args.mode);
     const symbolMode = CODE_GRAPH_SYMBOL_MODES.includes(args.mode);
     if (symbolMode && (args.files != null || args.file != null)) return null;

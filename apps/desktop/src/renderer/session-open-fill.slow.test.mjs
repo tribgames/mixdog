@@ -47,7 +47,8 @@ function assertEntered(views, label, from = null) {
   assert.ok(shownAt >= 0, `${label}: W is shown (${describe(entered.at(-1))})`);
   entered.forEach((view, index) => {
     const frame = `${label}: frame ${left + index + 1}`;
-    if (view.composerUsable) assert.equal(view.session, 'W', `${frame}: the composer shown is W's own (${describe(view)})`);
+    if (view.composerUsable)
+      assert.equal(view.session, 'W', `${frame}: the composer shown is W's own (${describe(view)})`);
     if (index < shownAt) {
       assert.equal(view.shown, null, `${frame}: covered (${describe(view)})`);
       return;
@@ -74,7 +75,10 @@ test("a working agent's session opened in a pane: covered, then shown filling th
 
 test("a working agent's session opened in the side dock: covered, then shown filling the view in one commit, under its own composer", async (t) => {
   const p = await worker(t);
-  const frames = paneFrames(await p.frames((rig) => rig.agentPanel('W'), { count: COUNT, at: STEPS, rest: false }), 'agent');
+  const frames = paneFrames(
+    await p.frames((rig) => rig.agentPanel('W'), { count: COUNT, at: STEPS, rest: false }),
+    'agent'
+  );
   t.diagnostic(trace(frames.slice(0, 60)));
   const shown = assertEntered(frames, 'dock');
   t.diagnostic(`W shown in frame ${shown + 1}: ${describe(frames[shown])}`);
@@ -84,7 +88,10 @@ test("a working agent's session opened in the side dock: covered, then shown fil
 // The cover is the entry's: a session shown in this visit that then leaves the store's live set keeps what it showed, rows
 // and composer, until a newer frame comes.
 for (const [what, drop] of [
-  ['a lane update with no snapshot', ({ store }) => store.apply({ sessionId: 'B', snapshot: null, frameSource: 'live' })],
+  [
+    'a lane update with no snapshot',
+    ({ store }) => store.apply({ sessionId: 'B', snapshot: null, frameSource: 'live' }),
+  ],
   ['the store cleared, as on a reconnect', ({ store }) => store.clear()],
 ]) {
   test(`a session shown, then dropped from the live set by ${what}: its rows and composer stay shown`, async (t) => {
