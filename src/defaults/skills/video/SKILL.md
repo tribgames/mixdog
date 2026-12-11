@@ -54,7 +54,7 @@ Write an active shot in labeled lines, never keywords or JSON. Normalize detaile
 
 ## 5. Failure and cost
 
-Pre-start errors return `lanes`/`available`: report them and ask, or stop. A rate limit, billing or quota failure is reported with what the lane said; only the user moves the work to another lane or model. Post-start failures return `job`, `code`, and optional `resetsAt`/`imageRefusal` (`MEDIA_USAGE_LIMIT`: report `resetsAt`; `MEDIA_PROMPT_TOO_LONG`: >8,000 chars). Video is expensive: one call per job, low-res drafts, no speculative variants; `price` quotes a run's credits before it starts where the lane names them.
+Pre-start errors return `lanes`/`available`: report them and ask, or stop. A rate limit, billing or quota failure is reported with what the lane said; moving the work to another lane or model needs the user's approval. Post-start failures return `job`, `code`, and optional `resetsAt`/`imageRefusal` (`MEDIA_USAGE_LIMIT`: report `resetsAt`; `MEDIA_PROMPT_TOO_LONG`: >8,000 chars). Video is expensive: one call per job, low-res drafts, no speculative variants; `price` quotes a run's credits before it starts where the lane names them.
 
 ## Resources
 

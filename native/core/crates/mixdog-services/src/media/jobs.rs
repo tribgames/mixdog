@@ -12,6 +12,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine as _;
 use indexmap::IndexMap;
+use mixdog_rt::time::Instant;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
@@ -19,9 +20,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::dreamina;
 use super::edits::{self, EditRequest};
+use super::hold::{self, Gates, Held, HeldJob, HeldRefusal, Hold, MAX_HOLD};
 use super::ledger::{MediaUsageCall, MediaUsageLedger};
 use super::renditions::StillRenditions;
 use super::store::MediaStore;
+use super::upstream::ProviderWait;
 use super::variants;
 
 /// Finished jobs stay readable so a slow poller still sees the terminal state.
@@ -32,6 +35,8 @@ const DEFAULT_MAX_ACTIVE_JOBS: usize = 4;
 const JOBS_FILE: &str = "jobs.json";
 const PENDING_DIR: &str = "pending";
 pub(super) const MAX_REFERENCE_BYTES: usize = 12 * 1024 * 1024;
+/// The pictures a video run takes when its model names no limit of its own.
+pub(super) const DEFAULT_VIDEO_REFERENCES: usize = 7;
 /// Per-phase timeout for `MediaJobs::price`'s `resolve` step (cold catalog load), matching
 /// `dreamina::PRICE_BUDGET` (25s) so `resolve` + `Dreamina::price` totals at most 50s.
 pub(super) const PRICE_RESOLVE_TIMEOUT: Duration = dreamina::PRICE_BUDGET;
@@ -47,11 +52,13 @@ pub struct MediaFailure {
     pub resets_at: Option<String>,
     /// Nothing was sent because of the reference images: every blocker, which the job's snapshot names one by one.
     pub refusal: Option<Box<mixdog_image_egress::NotSent>>,
+    /// The provider refused for a limit that clears: when the same request can be sent again.
+    pub wait: Option<ProviderWait>,
 }
 
 impl MediaFailure {
     pub fn new(message: impl Into<String>, code: &str) -> Self {
-        Self { message: message.into(), code: Some(code.to_owned()), usage: None, resets_at: None, refusal: None }
+        Self { message: message.into(), code: Some(code.to_owned()), usage: None, resets_at: None, refusal: None, wait: None }
     }
 }
 
@@ -388,6 +395,12 @@ pub trait MediaGenerator: Send + Sync {
         let _ = request;
         Ok(None)
     }
+    /// What a rework can be asked for on its source before it runs, read without charge (the languages a video
+    /// translates into); `None` for anything else.
+    async fn inspect(&self, request: PriceRequest) -> Result<Option<Value>, MediaFailure> {
+        let _ = request;
+        Ok(None)
+    }
     /// The lane catalog (providers, models, controls) as the provider layer describes it.
     async fn lanes(&self) -> Value;
     /// [`lanes`](Self::lanes) bounded by an optional per-lane catalog wait budget.
@@ -521,6 +534,21 @@ fn mutate_persisted_jobs(media_dir: &Path, change: impl FnOnce(&mut Map<String, 
     super::store::write_atomic(&path, &bytes, true)
 }
 
+/// Adds to `assets` what `earlier` collections of the same batch saved, each result once, and puts all of them in
+/// source order. An earlier result's warning was about its own collection.
+fn with_earlier(assets: &mut Vec<Value>, earlier: Vec<Value>) {
+    for mut asset in earlier {
+        if assets.iter().any(|saved| saved["id"] == asset["id"]) {
+            continue;
+        }
+        if let Some(entry) = asset.as_object_mut() {
+            entry.remove("warning");
+        }
+        assets.push(asset);
+    }
+    assets.sort_by_key(|asset| (asset["sourceIndex"].as_u64(), asset["outputIndex"].as_u64()));
+}
+
 fn strip_internal_options(options: &mut Value) {
     if let Some(map) = options.as_object_mut() {
         map.shift_remove(dreamina::JOB_ID_OPTION);
@@ -559,6 +587,34 @@ struct Job {
     launch: Option<Launch>,
 }
 
+/// What starts a job held for its provider's limit again after a restart, kept until it is sent for the last time.
+struct Restartable {
+    input: Arc<Value>,
+    allow_record: bool,
+    /// The last time the job may be sent, from its first send; a restored job keeps its own.
+    send_by: Option<Instant>,
+    /// The refusal a restored job was held for.
+    refusal: Option<MediaFailure>,
+    /// Its held record, written and removed under this lock so that a cancel never misses one being written.
+    record: Arc<Mutex<HeldRecord>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeldRecord {
+    Absent,
+    Written,
+    /// Canceled: nothing is written for the job again.
+    Closed,
+}
+
+/// A held job started again under its own id after a restart.
+struct Restored {
+    id: String,
+    started_at: i64,
+    send_by: Option<Instant>,
+    refusal: Option<MediaFailure>,
+}
+
 /// What the `mediaJobs` section follows: a job's snapshot changed, or the job left the table (its
 /// terminal TTL passed and a start or a list swept it, as in Node), after which `getMediaJob`
 /// answers null for it.
@@ -580,6 +636,12 @@ pub struct MediaJobs {
     renditions: Option<StillRenditions>,
     /// One ledger row per generation; none: nothing is recorded.
     ledger: Option<Arc<dyn MediaUsageLedger>>,
+    /// Per lane and account: the provider limit its jobs wait behind.
+    gates: Gates,
+    /// Per job of a lane that can hold it: what starts it again.
+    restartable: Mutex<std::collections::HashMap<String, Restartable>>,
+    /// Where held records are kept: a cancel removes one before it answers.
+    media_dir: PathBuf,
 }
 
 impl MediaJobs {
@@ -612,7 +674,7 @@ impl MediaJobs {
     ) -> Arc<Self> {
         let dir = media_dir_of(&store);
         let persisted = read_persisted_jobs(&dir);
-        let submissions = if persisted.is_empty() { std::collections::HashMap::new() } else { dreamina::read_submissions(&dir) };
+        let journal = if persisted.is_empty() { Ok(std::collections::HashMap::new()) } else { dreamina::read_journal(&dir) };
         let mut initial_jobs = IndexMap::new();
         let mut to_resume = Vec::new();
         let mut stale_jobs = Vec::new();
@@ -620,13 +682,24 @@ impl MediaJobs {
         for record in persisted {
             let expected =
                 record.expected_count.or_else(|| record.options.get("count").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok())).unwrap_or(1).max(1);
-            let already_saved = store.assets_of_job(&record.id).is_ok_and(|assets| assets.len() >= expected);
+            let run = match &journal {
+                Ok(runs) => runs.get(&record.id).cloned().map(|run| run.map_err(|unreadable| unreadable.why)),
+                Err(error) => Some(Err(format!("Mixdog's record of charged Dreamina runs could not be read ({error})"))),
+            };
+            // A batch saved in part counts as saved only once none of its runs is open; a run that cannot be read
+            // may be one still open.
+            let open = match &run {
+                Some(Ok(sub)) => sub.kind == "batch" && dreamina::unresolved(sub),
+                Some(Err(_)) => true,
+                None => false,
+            };
+            let already_saved = !open && store.assets_of_job(&record.id).is_ok_and(|assets| assets.len() >= expected);
             if already_saved {
                 stale_jobs.push(record.id.clone());
                 saved_submissions.push(record.id);
                 continue;
             }
-            let Some(submission) = submissions.get(&record.id).cloned() else {
+            let Some(run) = run else {
                 // Crashed before submission reached Dreamina: nothing was charged.
                 stale_jobs.push(record.id);
                 continue;
@@ -641,8 +714,28 @@ impl MediaJobs {
             if let Some(edit_name) = &record.edit_name {
                 snapshot["edit"] = json!(edit_name);
             }
-            initial_jobs.insert(record.id.clone(), Job { snapshot, cancel: cancel.clone(), launch: None });
-            to_resume.push((record, submission, cancel));
+            match run {
+                Ok(submission) => {
+                    initial_jobs.insert(record.id.clone(), Job { snapshot, cancel: cancel.clone(), launch: None });
+                    to_resume.push((record, submission, cancel));
+                }
+                // Neither resumed nor taken for a run never charged: the job and its record stay for the next start.
+                Err(why) => {
+                    let message = format!("Mixdog cannot collect this charged Dreamina run: {why}. It is kept and tried again at the next start.");
+                    snapshot["status"] = json!("failed");
+                    snapshot["error"] = json!(mixdog_js::slice_utf16(&message, dreamina::MAX_ERROR_CHARS));
+                    snapshot["errorCode"] = json!("MEDIA_STORAGE_ERROR");
+                    snapshot["endedAt"] = json!((store.marks().now)());
+                    initial_jobs.insert(record.id.clone(), Job { snapshot, cancel, launch: None });
+                }
+            }
+        }
+        // A held job was never sent since its record was written: it starts again, once.
+        let held_jobs = hold::read_held(&dir);
+        for held in &held_jobs {
+            let mut snapshot = held.snapshot.clone();
+            snapshot["recovered"] = json!(true);
+            initial_jobs.insert(held.id.clone(), Job { snapshot, cancel: CancellationToken::new(), launch: None });
         }
         let this = Arc::new(Self {
             store,
@@ -652,8 +745,22 @@ impl MediaJobs {
             max_active: max_active.filter(|n| *n > 0).unwrap_or(DEFAULT_MAX_ACTIVE_JOBS),
             renditions,
             ledger,
+            gates: Gates::default(),
+            restartable: Mutex::default(),
+            media_dir: dir,
         });
+        let now = (this.store.marks().now)();
+        for held in &held_jobs {
+            if let Some(until) = held.until {
+                let refusal = held.refusal.as_ref().map(hold::HeldRefusal::failure);
+                this.gates.hold_until(&hold::gate_key(&held.lane, &held.account), hold::instant_of(until, now), refusal);
+            }
+        }
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            for held in held_jobs {
+                let jobs = this.clone();
+                handle.spawn(async move { jobs.restore_held(held).await });
+            }
             if !stale_jobs.is_empty() || !saved_submissions.is_empty() {
                 let store = this.store.clone();
                 handle.spawn(async move {
@@ -719,7 +826,8 @@ impl MediaJobs {
     }
 
     /// What one generation of a start request would cost, its references checked as a start checks them:
-    /// `{ credits }`, null when the lane names no price before it runs.
+    /// `{ credits }`, null when the lane names no price before it runs; a Dreamina translation also answers
+    /// `translation: { languages, maxLanguages, maxSourceSeconds? }` for its video.
     ///
     /// Bounded in two sequential phases: `PRICE_RESOLVE_TIMEOUT` (25s, cold catalog) followed by
     /// `dreamina::PRICE_BUDGET` (25s, provider quote), for a 50s core maximum.
@@ -736,6 +844,11 @@ impl MediaJobs {
         let clips = clips_of(&self.store, input.get("mediaReferences")).await?;
         check_clips(&clips, &resolved, &options)?;
         let prompt = mixdog_js::js_trim(text("prompt")).to_owned();
+        if resolved.lane == dreamina::DREAMINA_LANE && resolved.model == dreamina::EDIT_TRANSLATE {
+            // A translation names no price before it runs; what it can be asked for is read from its source.
+            let translation = self.generator.inspect(PriceRequest { resolved, prompt, options, references, clips }).await?;
+            return Ok(json!({ "credits": null, "translation": translation }));
+        }
         let credits =
             match mixdog_rt::time::timeout(dreamina::PRICE_BUDGET, self.generator.price(PriceRequest { resolved, prompt, options, references, clips })).await {
                 Ok(Ok(credits)) => credits,
@@ -748,17 +861,17 @@ impl MediaJobs {
 
     /// Validates and starts one Studio generation; returns the initial snapshot at once.
     pub async fn start(self: &Arc<Self>, input: &Value) -> Result<Value, MediaFailure> {
-        self.start_inner(input, true).await
+        self.start_inner(input, true, None).await
     }
 
     /// Validates and starts one generation for the agent `media` tool; attended generations update
     /// the per-kind last-used model (`defaults.json`), while unattended runs pass `recordLastUsed: false`.
     pub async fn start_for_tool(self: &Arc<Self>, input: &Value) -> Result<Value, MediaFailure> {
         let allow_record = input.get("recordLastUsed").and_then(Value::as_bool).unwrap_or(true);
-        self.start_inner(input, allow_record).await
+        self.start_inner(input, allow_record, None).await
     }
 
-    async fn start_inner(self: &Arc<Self>, input: &Value, allow_record: bool) -> Result<Value, MediaFailure> {
+    async fn start_inner(self: &Arc<Self>, input: &Value, allow_record: bool, restored: Option<Restored>) -> Result<Value, MediaFailure> {
         let text = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
         let prompt = mixdog_js::js_trim(text("prompt")).to_owned();
         if prompt.is_empty() {
@@ -789,14 +902,34 @@ impl MediaJobs {
             check_choices(&resolved, &work.options)?;
         }
         let board_id = mixdog_js::slice_utf16(text("boardId"), 64);
-        let id = (self.store.marks().id)();
-        let cancel = CancellationToken::new();
-        let started_at = (self.store.marks().now)();
+        // A restored job keeps its id, its start, and the cancel its placeholder may already have had.
+        let (id, cancel, started_at) = match &restored {
+            Some(restored) => {
+                let cancel = self.jobs.lock().unwrap().get(&restored.id).map(|job| job.cancel.clone()).unwrap_or_default();
+                (restored.id.clone(), cancel, restored.started_at)
+            }
+            None => ((self.store.marks().id)(), CancellationToken::new(), (self.store.marks().now)()),
+        };
         let mut snapshot = json!({
             "id": id, "status": "running", "kind": resolved.kind, "lane": resolved.lane, "model": resolved.model,
             "prompt": prompt, "options": work.options, "boardId": board_id, "progress": 0,
             "assetId": null, "error": null, "errorCode": null, "startedAt": started_at, "endedAt": null,
         });
+        if restored.is_some() {
+            snapshot["recovered"] = json!(true);
+        }
+        if resolved.lane != dreamina::DREAMINA_LANE {
+            let (send_by, refusal) = restored.as_ref().map_or((None, None), |restored| (restored.send_by, restored.refusal.clone()));
+            // Looked at under the table's lock, which a cancel takes before it cancels.
+            let mut restartable = self.restartable.lock().unwrap();
+            let record = match &restored {
+                _ if cancel.is_cancelled() => HeldRecord::Closed,
+                Some(_) => HeldRecord::Written,
+                None => HeldRecord::Absent,
+            };
+            let entry = Restartable { input: Arc::new(input.clone()), allow_record, send_by, refusal, record: Arc::new(Mutex::new(record)) };
+            restartable.insert(id.clone(), entry);
+        }
         let edit_name = edit.as_ref().map(|e| e.id.name().to_owned());
         let area_mask = edit.as_ref().filter(|e| e.id == edits::EditId::Area).map(|e| e.mask.clone());
         if let Some(name) = &edit_name {
@@ -817,7 +950,13 @@ impl MediaJobs {
             // updates always publish in table-mutation order (a stale `queued` never follows `running`).
             let mut jobs = self.jobs.lock().unwrap();
             self.sweep(&mut jobs);
-            let running = jobs.values().filter(|j| j.snapshot["lane"] == lane && j.snapshot["status"] == "running").count();
+            // A job held for its provider's limit keeps its slot.
+            let running = jobs
+                .iter()
+                .filter(|(other, j)| {
+                    **other != id && j.launch.is_none() && j.snapshot["lane"] == lane && matches!(j.snapshot["status"].as_str(), Some("running" | "queued"))
+                })
+                .count();
             let queued = running >= self.max_active;
             if queued {
                 snapshot["status"] = json!("queued");
@@ -971,9 +1110,13 @@ impl MediaJobs {
             .map_err(|e| MediaFailure::new(format!("Could not update job recovery count before saving: {e}"), "MEDIA_STORAGE_ERROR"))
     }
 
+    /// The job's journaled run, `None` when it has none; an error when its record or the journal cannot be read.
     async fn read_submission(&self, id: &str) -> Result<Option<dreamina::DreaminaSubmission>, String> {
         let id = id.to_owned();
-        self.store.run(move |store| dreamina::read_submissions_checked(&media_dir_of(store)).map(|mut map| map.remove(&id))).await.map_err(|e| e.to_string())?
+        self.store
+            .run(move |store| dreamina::read_journal(&media_dir_of(store)).and_then(|mut map| map.remove(&id).transpose().map_err(|unreadable| unreadable.why)))
+            .await
+            .map_err(|e| e.to_string())?
     }
 
     async fn clear_persisted_job(&self, id: &str) {
@@ -1226,21 +1369,23 @@ impl MediaJobs {
                 Err(MediaFailure::new("canceled", "MEDIA_CANCELED"))
             }
         } else {
-            self.generator
-                .generate(GenerationRequest {
-                    resolved: resolved.clone(),
-                    prompt: ask,
-                    options: gen_options,
-                    references,
-                    clips,
-                    cancel: cancel.clone(),
-                    account: who.account.clone(),
-                    session_id: who.session_id.clone(),
-                    source_type: who.source_type.clone(),
-                    progress,
-                })
-                .await
+            let request = || GenerationRequest {
+                resolved: resolved.clone(),
+                prompt: ask.clone(),
+                options: gen_options.clone(),
+                references: references.clone(),
+                clips: clips.clone(),
+                cancel: cancel.clone(),
+                account: who.account.clone(),
+                session_id: who.session_id.clone(),
+                source_type: who.source_type.clone(),
+                progress: progress.clone(),
+            };
+            if tracked { self.generator.generate(request()).await } else { self.send_held(&id, &resolved.lane, &who.account, request, &cancel).await }
         };
+        if !tracked {
+            self.release_restartable(&id).await;
+        }
         // Billed once the provider returned a result, whatever happens to the bytes next; a failure is
         // recorded only when the provider reported usage for it.
         match &result {
@@ -1295,6 +1440,9 @@ impl MediaJobs {
                     meta.insert("credits".into(), mixdog_js::json_number(credits as f64 / media.outputs.len() as f64));
                 }
                 let bundle = media.outputs.len();
+                // Results that name their own place (a batch collected over several recoveries) are matched by it.
+                let placed = |output: &MediaOutput| output.meta.get("outputIndex").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+                let keyed = media.outputs.iter().any(|output| placed(output).is_some());
                 let mut existing_by_index = std::collections::HashMap::new();
                 let mut assets = Vec::with_capacity(bundle);
                 let mut failure = None;
@@ -1312,7 +1460,7 @@ impl MediaJobs {
                             .map_err(|e| MediaFailure::new(e.to_string(), e.code()))
                         {
                             Ok(existing_assets) => {
-                                if bundle == 1 {
+                                if bundle == 1 && !keyed {
                                     if let Some(first) = existing_assets.into_iter().next() {
                                         existing_by_index.insert(0usize, first);
                                     }
@@ -1333,7 +1481,7 @@ impl MediaJobs {
                 }
                 if failure.is_none() {
                     for (index, output) in media.outputs.into_iter().enumerate() {
-                        if let Some(existing) = existing_by_index.remove(&index) {
+                        if let Some(existing) = existing_by_index.remove(&placed(&output).unwrap_or(index)) {
                             assets.push(existing);
                             continue;
                         }
@@ -1380,11 +1528,21 @@ impl MediaJobs {
                 }
             }
         };
+        // A recovered batch collects only the runs still open: its job also reports what the collections before saved.
+        if resume.as_ref().is_some_and(|sub| sub.kind == "batch") {
+            let job_id = id.clone();
+            if let Ok(Ok(earlier)) = self.store.run(move |store| store.assets_of_job(&job_id)).await {
+                let (RunOutcome::Saved(assets) | RunOutcome::Failed { saved: assets, .. }) = &mut outcome;
+                with_earlier(assets, earlier);
+            }
+        }
         if tracked {
             match &mut outcome {
                 RunOutcome::Saved(_) => {
-                    dreamina::finalize_saved(&id).await;
-                    self.clear_persisted_job_record(&id).await;
+                    // A batch with runs still open keeps its job, so a restart collects them.
+                    if dreamina::finalize_saved(&id).await {
+                        self.clear_persisted_job_record(&id).await;
+                    }
                 }
                 RunOutcome::Failed { failure, .. } => {
                     dreamina::drop_pending_cleanup(&id);
@@ -1394,8 +1552,9 @@ impl MediaJobs {
                                 if let Some(sub) = &existing_sub {
                                     failure.message = dreamina::append_submission_location(sub, std::mem::take(&mut failure.message));
                                 }
-                            } else if !cancel.is_cancelled() && resume.is_none() && existing_sub.is_some() {
-                                // Preserve recovery records so restart can resume after a live post-submit observe/download failure.
+                            } else if existing_sub.as_ref().is_some_and(dreamina::unresolved) {
+                                // Charged and not saved: a cancel stops only the waiting, and a recovery that could not
+                                // reach the result tries again at the next start.
                             } else {
                                 self.clear_persisted_job(&id).await;
                             }
@@ -1463,6 +1622,201 @@ impl MediaJobs {
         });
     }
 
+    /// Sends a generation through its lane and account's gate. A refusal naming a wait that ends by the job's last
+    /// time to send keeps the job and sends it again then; any other answer is the job's. So is a refusal that
+    /// reports usage: the provider may bill it, and sending it again would repeat that.
+    async fn send_held(
+        &self,
+        id: &str,
+        lane: &str,
+        account: &str,
+        request: impl Fn() -> GenerationRequest,
+        cancel: &CancellationToken,
+    ) -> Result<GeneratedMedia, MediaFailure> {
+        let key = hold::gate_key(lane, account);
+        let (send_by, mut refusal) = match self.restartable.lock().unwrap().get_mut(id) {
+            Some(entry) => (*entry.send_by.get_or_insert_with(|| Instant::now() + MAX_HOLD), entry.refusal.take()),
+            None => (Instant::now() + MAX_HOLD, None),
+        };
+        let canceled = || MediaFailure::new("canceled", "MEDIA_CANCELED");
+        let not_cleared = || MediaFailure::new(format!("{lane}: the provider's limit did not clear in time"), "MEDIA_RATE_LIMITED");
+        loop {
+            let mut waited = false;
+            while let Some(Held { hold, refusal: holding, mut settled }) = self.gates.claim(&key) {
+                let reason = refusal.clone().or(holding);
+                let answer = || reason.clone().unwrap_or_else(not_cleared);
+                let now = Instant::now();
+                let wait = match hold {
+                    Hold::Until(at) if at >= send_by => return Err(answer()),
+                    Hold::Until(at) => Some(at.saturating_duration_since(now)),
+                    Hold::Settle if now >= send_by => return Err(answer()),
+                    Hold::Settle => None,
+                };
+                self.mark_held(id, lane, account, wait, reason.as_ref(), send_by).await;
+                waited = true;
+                let until = wait.map_or(send_by, |wait| now + wait);
+                tokio::select! {
+                    () = cancel.cancelled() => return Err(canceled()),
+                    _ = settled.changed(), if wait.is_none() => {}
+                    () = mixdog_rt::time::sleep_until(until) => {}
+                }
+            }
+            // A restored job may come back past its last time to send: it is not sent.
+            if Instant::now() >= send_by {
+                self.gates.withdrawn(&key);
+                return Err(refusal.unwrap_or_else(not_cleared));
+            }
+            if let Err(failure) = self.forget_held(id).await {
+                self.gates.withdrawn(&key);
+                return Err(failure);
+            }
+            if cancel.is_cancelled() {
+                self.gates.withdrawn(&key);
+                return Err(canceled());
+            }
+            if waited {
+                self.update(id, |s| {
+                    s.insert("status".into(), json!("running"));
+                    for key in ["waitingFor", "waitUntil", "waitReason"] {
+                        s.shift_remove(key);
+                    }
+                });
+            }
+            let result = self.generator.generate(request()).await;
+            let refused = match &result {
+                Err(failure) if failure.wait.is_some() && !cancel.is_cancelled() => Some(failure),
+                _ => None,
+            };
+            let waitable = refused.is_some();
+            let others_in_flight = self.gates.answered(&key, refused);
+            let now = Instant::now();
+            let clears_in_time = |wait: Option<ProviderWait>| match wait {
+                Some(ProviderWait::For(wait)) => now.checked_add(wait).is_some_and(|at| at <= send_by),
+                Some(ProviderWait::InFlight) => others_in_flight && now < send_by,
+                None => false,
+            };
+            match result {
+                Err(failure) if waitable && failure.usage.is_none() && clears_in_time(failure.wait) => refusal = Some(failure),
+                result => return result,
+            }
+        }
+    }
+
+    /// The job waits for its provider's limit: its snapshot says so and until when, and its record is written so a
+    /// restart sends it once.
+    async fn mark_held(&self, id: &str, lane: &str, account: &str, wait: Option<Duration>, refusal: Option<&MediaFailure>, send_by: Instant) {
+        let now = (self.store.marks().now)();
+        let after = |wait: Duration| now + i64::try_from(wait.as_millis()).unwrap_or(i64::MAX / 2);
+        let until = wait.map(after);
+        self.update(id, |s| {
+            s.insert("status".into(), json!("queued"));
+            s.insert("waitingFor".into(), json!(if until.is_some() { "providerLimit" } else { "providerInFlight" }));
+            let at = until.and_then(chrono::DateTime::from_timestamp_millis).map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            s.insert("waitUntil".into(), json!(at));
+            if let Some(failure) = refusal {
+                let message = mixdog_js::slice_utf16(&dreamina::redact_cli_text(&failure.message), dreamina::MAX_ERROR_CHARS);
+                s.insert("waitReason".into(), json!(message));
+            }
+        });
+        let Some(snapshot) = self.get(id) else { return };
+        let (record, state) = {
+            let restartable = self.restartable.lock().unwrap();
+            let Some(entry) = restartable.get(id) else { return };
+            let record = HeldJob {
+                id: id.to_owned(),
+                snapshot,
+                input: (*entry.input).clone(),
+                allow_record: entry.allow_record,
+                lane: lane.to_owned(),
+                account: account.to_owned(),
+                until,
+                send_by: Some(after(send_by.saturating_duration_since(Instant::now()))),
+                refusal: refusal.map(HeldRefusal::of),
+            };
+            (record, entry.record.clone())
+        };
+        let written = self
+            .store
+            .run(move |store| {
+                let mut state = state.lock().unwrap();
+                if *state != HeldRecord::Closed {
+                    hold::write_held(&media_dir_of(store), &record)?;
+                    *state = HeldRecord::Written;
+                }
+                Ok::<_, std::io::Error>(())
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|w| w.map_err(|e| e.to_string()));
+        if let Err(error) = written {
+            mixdog_rt::node_console_error!("[media] held job {id} is not kept across a restart: {error}");
+        }
+    }
+
+    /// Removes the job's held record before it is sent or once it settles; a record that stays fails the send.
+    async fn forget_held(&self, id: &str) -> Result<(), MediaFailure> {
+        let Some(state) = self.restartable.lock().unwrap().get(id).map(|entry| entry.record.clone()) else { return Ok(()) };
+        if *state.lock().unwrap() != HeldRecord::Written {
+            return Ok(());
+        }
+        let id = id.to_owned();
+        self.store
+            .run(move |store| {
+                let mut state = state.lock().unwrap();
+                if *state == HeldRecord::Written {
+                    hold::remove_held(&media_dir_of(store), &id)?;
+                    *state = HeldRecord::Absent;
+                }
+                Ok::<_, std::io::Error>(())
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()))
+            .map_err(|e| MediaFailure::new(format!("Could not clear the held job's restart record before sending it: {e}"), "MEDIA_STORAGE_ERROR"))
+    }
+
+    async fn release_restartable(&self, id: &str) {
+        if let Err(failure) = self.forget_held(id).await {
+            mixdog_rt::node_console_error!("[media] held job {id}: {}", failure.message);
+        }
+        self.restartable.lock().unwrap().remove(id);
+    }
+
+    /// Closes the job's held record so nothing is written or sent for it again, then cancels it; a cancel answers
+    /// only after this, so a restart right after it finds no record. Err: the record stays and the job runs on.
+    fn close_held(&self, id: &str, cancel: &CancellationToken) -> std::io::Result<()> {
+        // Under the lock a restored job's start takes to read its cancel.
+        let restartable = self.restartable.lock().unwrap();
+        let state = restartable.get(id).map(|entry| entry.record.clone());
+        let mut state = state.as_ref().map(|state| state.lock().unwrap());
+        hold::remove_held(&self.media_dir, id)?;
+        if let Some(state) = state.as_mut() {
+            **state = HeldRecord::Closed;
+        }
+        cancel.cancel();
+        Ok(())
+    }
+
+    /// Starts a held job again under its own id after a restart; one that can no longer start fails.
+    async fn restore_held(self: Arc<Self>, held: HeldJob) {
+        let now = (self.store.marks().now)();
+        let started_at = held.snapshot["startedAt"].as_i64().unwrap_or(now);
+        let restored = Restored {
+            id: held.id.clone(),
+            started_at,
+            send_by: held.send_by.map(|at| hold::instant_of(at, now)),
+            refusal: held.refusal.as_ref().map(HeldRefusal::failure),
+        };
+        if let Err(failure) = self.start_inner(&held.input, held.allow_record, Some(restored)).await {
+            let id = held.id.clone();
+            let _ = self.store.run(move |store| hold::remove_held(&media_dir_of(store), &id)).await;
+            let text = |key: &str| held.snapshot[key].as_str().unwrap_or_default().to_owned();
+            let resolved =
+                ResolvedMedia { kind: text("kind"), lane: text("lane"), model: text("model"), max_references: 0, request_model: None, controls: Value::Null };
+            self.fail_before_run(&held.id, &resolved, failure);
+        }
+    }
+
     /// One ledger row for the generation (`record` in `jobs.mjs`): the ChatGPT lane bills the
     /// orchestrator model that ran the hosted tool, not the "auto" image route.
     async fn bill(&self, resolved: &ResolvedMedia, usage: Option<&Value>, who: &Who) {
@@ -1503,6 +1857,13 @@ impl MediaJobs {
     pub fn cancel(&self, id: &str) -> Value {
         let mut jobs = self.jobs.lock().unwrap();
         let Some(job) = jobs.get_mut(id) else { return json!({"id": id, "canceled": false}) };
+        let open = matches!(job.snapshot["status"].as_str(), Some("queued" | "running"));
+        if open
+            && job.snapshot["lane"] != dreamina::DREAMINA_LANE
+            && let Err(error) = self.close_held(id, &job.cancel)
+        {
+            return json!({"id": id, "canceled": false, "error": format!("the job's restart record could not be removed: {error}")});
+        }
         if job.launch.take().is_some() {
             // A queued job never ran: it leaves the line settled.
             let s = job.snapshot.as_object_mut().expect("snapshot is an object");
@@ -1511,9 +1872,11 @@ impl MediaJobs {
             s.insert("errorCode".into(), json!("MEDIA_CANCELED"));
             s.insert("endedAt".into(), json!((self.store.marks().now)()));
             let _ = self.updates.send(JobEvent::Changed(job.snapshot.clone()));
+            self.restartable.lock().unwrap().remove(id);
             return json!({"id": id, "canceled": true});
         }
-        let running = job.snapshot["status"] == "running";
+        // A job held for its provider's limit is queued but already has its worker: the cancel reaches it there.
+        let running = job.snapshot["status"] == "running" || (job.snapshot["status"] == "queued" && job.snapshot.get("waitingFor").is_some());
         let submitted = job.snapshot.get("submitted").and_then(Value::as_bool).unwrap_or(false);
         let already_submitted_err = job.snapshot.get("errorCode").and_then(Value::as_str) == Some(dreamina::MEDIA_ALREADY_SUBMITTED);
         if running {
@@ -2623,5 +2986,346 @@ mod tests {
         *generator.price_delay.lock().unwrap() = Duration::ZERO;
         let err = jobs.price(&req).await.unwrap_err();
         assert_eq!(err.code.as_deref(), Some(dreamina::MEDIA_PRICE_TIMEOUT));
+    }
+
+    /// What the provider answers a send, call by call; past the script every send is accepted.
+    enum Answer {
+        Refuse(&'static str, Option<ProviderWait>),
+        /// Refused after the provider reported usage for the request.
+        Billed(&'static str, ProviderWait),
+        /// Accepted, answered once the semaphore gives a permit: a request in flight until then.
+        After(Arc<tokio::sync::Semaphore>),
+    }
+
+    struct Limited {
+        script: Mutex<std::collections::VecDeque<Answer>>,
+        calls: Mutex<Vec<Instant>>,
+    }
+
+    impl Limited {
+        fn new(script: Vec<Answer>) -> Arc<Self> {
+            Arc::new(Self { script: Mutex::new(script.into()), calls: Mutex::default() })
+        }
+
+        fn calls(&self) -> Vec<Instant> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    const RESETS: &str = "2026-12-11T02:00:30.000Z";
+    const SAID: Duration = Duration::from_secs(30);
+
+    #[async_trait]
+    impl MediaGenerator for Limited {
+        async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+            Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 1, request_model: None, controls: Value::Null })
+        }
+        async fn lanes(&self) -> Value {
+            json!([])
+        }
+        async fn generate(&self, _request: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+            self.calls.lock().unwrap().push(Instant::now());
+            let answer = self.script.lock().unwrap().pop_front();
+            match answer {
+                Some(Answer::Refuse(code, wait)) => {
+                    let mut failure = MediaFailure::new(format!("refused by the provider ({code})"), code);
+                    failure.wait = wait;
+                    failure.resets_at = Some(RESETS.into());
+                    Err(failure)
+                }
+                Some(Answer::Billed(code, wait)) => {
+                    let mut failure = MediaFailure::new(format!("refused by the provider ({code})"), code);
+                    failure.wait = Some(wait);
+                    failure.usage = Some(Box::new(json!({ "promptTokenCount": 12 })));
+                    Err(failure)
+                }
+                Some(Answer::After(running)) => {
+                    let _ = running.acquire().await;
+                    Ok(image(None))
+                }
+                None => Ok(image(None)),
+            }
+        }
+    }
+
+    fn limited(script: Vec<Answer>) -> (tempfile::TempDir, Arc<MediaStore>, Arc<MediaJobs>, Arc<Limited>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let provider = Limited::new(script);
+        let jobs = MediaJobs::new(store.clone(), provider.clone(), Some(4));
+        (dir, store, jobs, provider)
+    }
+
+    async fn start_id(jobs: &Arc<MediaJobs>, input: &Value) -> String {
+        jobs.start(input).await.unwrap()["id"].as_str().unwrap().to_owned()
+    }
+
+    /// The job's snapshot once it waits for its provider's limit.
+    async fn held(jobs: &MediaJobs, id: &str) -> Value {
+        loop {
+            let s = jobs.get(id).unwrap();
+            if s.get("waitingFor").is_some() {
+                return s;
+            }
+            assert!(matches!(s["status"].as_str(), Some("running" | "queued")), "settled instead of waiting: {s}");
+            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_stating_a_short_wait_holds_the_job_and_sends_it_when_the_wait_ends() {
+        let (_d, _s, jobs, provider) = limited(vec![Answer::Refuse("MEDIA_RATE_LIMITED", Some(ProviderWait::For(SAID)))]);
+        let id = start_id(&jobs, &request()).await;
+        let waiting = held(&jobs, &id).await;
+        assert_eq!((waiting["status"].as_str(), waiting["waitingFor"].as_str()), (Some("queued"), Some("providerLimit")));
+        let until = chrono::DateTime::parse_from_rfc3339(waiting["waitUntil"].as_str().unwrap()).unwrap().timestamp_millis();
+        let ahead = until - super::super::store::now_ms();
+        assert!((29_000..=30_000).contains(&ahead), "waits until the time the provider said: {ahead}ms ahead");
+        assert!(waiting["waitReason"].as_str().unwrap().contains("MEDIA_RATE_LIMITED"), "{waiting}");
+
+        let done = settled(&jobs, &id).await;
+        assert_eq!(done["status"], "done", "{done}");
+        assert!(done.get("waitingFor").is_none(), "{done}");
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1] - calls[0] >= SAID, "sent again only once the wait ended: {:?}", calls[1] - calls[0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn later_jobs_of_the_same_lane_and_account_wait_behind_a_limit_it_already_knows() {
+        let (_d, _s, jobs, provider) = limited(vec![Answer::Refuse("MEDIA_RATE_LIMITED", Some(ProviderWait::For(SAID)))]);
+        let first = start_id(&jobs, &request()).await;
+        held(&jobs, &first).await;
+        let second = start_id(&jobs, &request()).await;
+        let mut other_account = request();
+        other_account["account"] = json!("second-key");
+        let elsewhere = start_id(&jobs, &other_account).await;
+
+        let waiting = held(&jobs, &second).await;
+        assert_eq!(waiting["waitingFor"], "providerLimit");
+        assert_eq!(settled(&jobs, &elsewhere).await["status"], "done", "another account's limit is its own");
+        for id in [&first, &second] {
+            assert_eq!(settled(&jobs, id).await["status"], "done");
+        }
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 4, "the second job never met the limit: {calls:?}");
+        assert_eq!(calls.iter().filter(|at| **at - calls[0] >= SAID).count(), 2, "both waited for the stated time: {calls:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_in_flight_budget_refusal_waits_for_a_running_request_to_settle() {
+        let running = Arc::new(tokio::sync::Semaphore::new(0));
+        let (_d, _s, jobs, provider) = limited(vec![Answer::After(running.clone()), Answer::Refuse("MEDIA_BILLING_BLOCKED", Some(ProviderWait::InFlight))]);
+        let in_flight = start_id(&jobs, &request()).await;
+        while provider.calls().is_empty() {
+            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+        }
+        let refused = start_id(&jobs, &request()).await;
+        let waiting = held(&jobs, &refused).await;
+        assert_eq!((waiting["waitingFor"].as_str(), &waiting["waitUntil"]), (Some("providerInFlight"), &Value::Null));
+        let later = start_id(&jobs, &request()).await;
+        assert_eq!(held(&jobs, &later).await["waitingFor"], "providerInFlight");
+
+        mixdog_rt::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(provider.calls().len(), 2, "nothing is sent while the budget is held");
+        running.add_permits(1);
+        for id in [&in_flight, &refused, &later] {
+            assert_eq!(settled(&jobs, id).await["status"], "done");
+        }
+        assert_eq!(provider.calls().len(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_that_cannot_clear_within_the_hold_fails_at_once_with_its_code_and_reset() {
+        for (answer, code) in [
+            (Answer::Refuse("MEDIA_RATE_LIMITED", Some(ProviderWait::For(MAX_HOLD + Duration::from_secs(1)))), "MEDIA_RATE_LIMITED"),
+            (Answer::Refuse("MEDIA_RATE_LIMITED", None), "MEDIA_RATE_LIMITED"),
+            (Answer::Refuse("MEDIA_BILLING_BLOCKED", Some(ProviderWait::InFlight)), "MEDIA_BILLING_BLOCKED"),
+        ] {
+            let (_d, _s, jobs, provider) = limited(vec![answer]);
+            let started = Instant::now();
+            let failed = settled(&jobs, &start_id(&jobs, &request()).await).await;
+            assert_eq!((failed["status"].as_str(), failed["errorCode"].as_str(), failed["resetsAt"].as_str()), (Some("failed"), Some(code), Some(RESETS)));
+            assert!(started.elapsed() < Duration::from_secs(1), "{code} failed at once");
+            assert_eq!(provider.calls().len(), 1);
+        }
+
+        // Waits that add up past the hold: the second refusal is the job's answer.
+        let (_d, _s, jobs, provider) = limited(vec![
+            Answer::Refuse("MEDIA_RATE_LIMITED", Some(ProviderWait::For(Duration::from_secs(100)))),
+            Answer::Refuse("MEDIA_RATE_LIMITED", Some(ProviderWait::For(Duration::from_secs(100)))),
+        ]);
+        let failed = settled(&jobs, &start_id(&jobs, &request()).await).await;
+        assert_eq!(failed["errorCode"], "MEDIA_RATE_LIMITED");
+        assert_eq!(provider.calls().len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_that_reports_usage_is_not_sent_again() {
+        let (_d, _s, jobs, provider) = limited(vec![Answer::Billed("MEDIA_RATE_LIMITED", ProviderWait::For(SAID))]);
+        let failed = settled(&jobs, &start_id(&jobs, &request()).await).await;
+        assert_eq!((failed["status"].as_str(), failed["errorCode"].as_str()), (Some("failed"), Some("MEDIA_RATE_LIMITED")));
+        mixdog_rt::time::sleep(SAID * 2).await;
+        assert_eq!(provider.calls().len(), 1, "a refusal the provider may bill is the job's answer");
+    }
+
+    /// Waits for the job's held record, then answers where it is.
+    async fn written(store: &MediaStore, id: &str) -> PathBuf {
+        let record = hold::held_path(&media_dir_of(store), id);
+        while !record.exists() {
+            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+        }
+        record
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_canceled_waiting_job_is_never_sent_or_restored() {
+        let (_d, store, jobs, provider) = limited(vec![Answer::Refuse("MEDIA_RATE_LIMITED", Some(ProviderWait::For(SAID)))]);
+        let id = start_id(&jobs, &request()).await;
+        held(&jobs, &id).await;
+        let record = written(&store, &id).await;
+        assert_eq!(jobs.cancel(&id)["canceled"], true);
+        assert!(!record.exists(), "the record is gone when the cancel answers: a restart then cannot send the job");
+        let canceled = settled(&jobs, &id).await;
+        assert_eq!((canceled["status"].as_str(), canceled["errorCode"].as_str()), (Some("canceled"), Some("MEDIA_CANCELED")));
+        mixdog_rt::time::sleep(SAID * 2).await;
+        assert_eq!(provider.calls().len(), 1, "nothing is sent for a canceled job");
+        assert!(!record.exists(), "a canceled job is not restored");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_job_whose_record_cannot_be_removed_is_not_sent() {
+        let (_d, store, jobs, provider) = limited(vec![Answer::Refuse("MEDIA_RATE_LIMITED", Some(ProviderWait::For(SAID)))]);
+        let id = start_id(&jobs, &request()).await;
+        held(&jobs, &id).await;
+        let record = written(&store, &id).await;
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        std::fs::write(record.join("kept"), b"").unwrap();
+        let failed = settled(&jobs, &id).await;
+        assert_eq!((failed["status"].as_str(), failed["errorCode"].as_str()), (Some("failed"), Some("MEDIA_STORAGE_ERROR")), "{failed}");
+        assert_eq!(provider.calls().len(), 1, "a send a restart could repeat is not made");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn jobs_released_from_one_gate_go_one_by_one_until_the_provider_answers() {
+        let probe = Arc::new(tokio::sync::Semaphore::new(0));
+        let (_d, _s, jobs, provider) = limited(vec![Answer::Refuse("MEDIA_RATE_LIMITED", Some(ProviderWait::For(SAID))), Answer::After(probe.clone())]);
+        let mut ids = vec![start_id(&jobs, &request()).await];
+        held(&jobs, &ids[0]).await;
+        // As many as the lane runs at once: each is held, none waits for a slot.
+        for _ in 1..4 {
+            ids.push(start_id(&jobs, &request()).await);
+        }
+        for id in &ids {
+            held(&jobs, id).await;
+        }
+        mixdog_rt::time::sleep(SAID * 2).await;
+        assert_eq!(provider.calls().len(), 2, "one job tries the limit when it opens; the others wait for its answer");
+        probe.add_permits(1);
+        for id in &ids {
+            assert_eq!(settled(&jobs, id).await["status"], "done");
+        }
+        assert_eq!(provider.calls().len(), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_gate_held_past_a_jobs_last_send_fails_it_at_once() {
+        let wait = Duration::from_secs(150);
+        let (_d, _s, jobs, provider) = limited(vec![
+            Answer::Refuse("MEDIA_RATE_LIMITED", Some(ProviderWait::For(wait))),
+            Answer::Refuse("MEDIA_RATE_LIMITED", Some(ProviderWait::For(wait))),
+        ]);
+        let first = start_id(&jobs, &request()).await;
+        held(&jobs, &first).await;
+        mixdog_rt::time::sleep(Duration::from_secs(100)).await;
+        let later = start_id(&jobs, &request()).await;
+        held(&jobs, &later).await;
+        let opened = Instant::now() + Duration::from_secs(50);
+        for id in [&first, &later] {
+            let failed = settled(&jobs, id).await;
+            assert_eq!((failed["status"].as_str(), failed["errorCode"].as_str()), (Some("failed"), Some("MEDIA_RATE_LIMITED")), "{failed}");
+        }
+        assert!(Instant::now() < opened + Duration::from_secs(5), "neither waits for a limit that outlasts its own last send");
+        assert_eq!(provider.calls().len(), 2, "one try when the gate opened, none past it");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restart_keeps_the_time_a_held_job_already_spent() {
+        let (_d, store, jobs, provider) = limited(vec![Answer::Refuse("MEDIA_RATE_LIMITED", Some(ProviderWait::For(SAID)))]);
+        let id = start_id(&jobs, &request()).await;
+        held(&jobs, &id).await;
+        let record = written(&store, &id).await;
+        // The process ends here and the next one starts after most of the job's time is gone.
+        let next_dir = tempfile::tempdir().unwrap();
+        let next_store = Arc::new(MediaStore::new(next_dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let copied = hold::held_path(&media_dir_of(&next_store), &id);
+        std::fs::create_dir_all(copied.parent().unwrap()).unwrap();
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        kept["sendBy"] = json!(super::super::store::now_ms() + 10_000);
+        std::fs::write(&copied, serde_json::to_vec(&kept).unwrap()).unwrap();
+
+        let next = MediaJobs::new(next_store, provider.clone(), Some(4));
+        let started = Instant::now();
+        let failed = settled(&next, &id).await;
+        assert_eq!((failed["status"].as_str(), failed["errorCode"].as_str(), failed["resetsAt"].as_str()), (Some("failed"), Some("MEDIA_RATE_LIMITED"), Some(RESETS)));
+        assert!(started.elapsed() < Duration::from_secs(1), "a wait past the job's remaining time fails it at once");
+        assert_eq!(provider.calls().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_job_restored_past_its_last_send_fails_without_being_sent() {
+        let (_d, store, jobs, provider) = limited(vec![Answer::Refuse("MEDIA_RATE_LIMITED", Some(ProviderWait::For(SAID)))]);
+        let id = start_id(&jobs, &request()).await;
+        held(&jobs, &id).await;
+        let record = written(&store, &id).await;
+        // The app was quit during the hold and opened again the next day: its wait and its last send are long gone.
+        let next_dir = tempfile::tempdir().unwrap();
+        let next_store = Arc::new(MediaStore::new(next_dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let copied = hold::held_path(&media_dir_of(&next_store), &id);
+        std::fs::create_dir_all(copied.parent().unwrap()).unwrap();
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        let day_ago = super::super::store::now_ms() - 24 * 3_600_000;
+        (kept["until"], kept["sendBy"]) = (json!(day_ago), json!(day_ago + 150_000));
+        std::fs::write(&copied, serde_json::to_vec(&kept).unwrap()).unwrap();
+
+        let next = MediaJobs::new(next_store, provider.clone(), Some(4));
+        let failed = settled(&next, &id).await;
+        assert_eq!((failed["status"].as_str(), failed["errorCode"].as_str(), failed["resetsAt"].as_str()), (Some("failed"), Some("MEDIA_RATE_LIMITED"), Some(RESETS)));
+        assert_eq!(provider.calls().len(), 1, "nothing is sent for a job no one waits for any more");
+        assert!(!copied.exists(), "its record is gone, so the next start does not try again");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restart_sends_a_waiting_job_once_when_its_wait_ends() {
+        let (_d, store, jobs, _provider) = limited(vec![Answer::Refuse("MEDIA_RATE_LIMITED", Some(ProviderWait::For(SAID)))]);
+        let id = start_id(&jobs, &request()).await;
+        held(&jobs, &id).await;
+        let record = hold::held_path(&media_dir_of(&store), &id);
+        while !record.exists() {
+            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The process ends here: the next one starts on a copy of its data.
+        let next_dir = tempfile::tempdir().unwrap();
+        let next_store = Arc::new(MediaStore::new(next_dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let copied = hold::held_path(&media_dir_of(&next_store), &id);
+        std::fs::create_dir_all(copied.parent().unwrap()).unwrap();
+        std::fs::copy(&record, &copied).unwrap();
+
+        let restarted = Instant::now();
+        let provider = Limited::new(Vec::new());
+        let next = MediaJobs::new(next_store.clone(), provider.clone(), Some(4));
+        let restored = next.get(&id).expect("the waiting job is kept");
+        assert_eq!(
+            (restored["status"].as_str(), restored["waitingFor"].as_str(), &restored["recovered"]),
+            (Some("queued"), Some("providerLimit"), &json!(true))
+        );
+        assert_eq!(settled(&next, &id).await["status"], "done");
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0] - restarted >= SAID - Duration::from_secs(1), "still waits out the provider's time: {:?}", calls[0] - restarted);
+        assert!(!copied.exists(), "a sent job leaves no record");
+        let again = MediaJobs::new(next_store, Limited::new(Vec::new()), Some(4));
+        assert!(again.get(&id).is_none(), "a sent job is not sent again");
     }
 }

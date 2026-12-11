@@ -59,7 +59,7 @@ Read `references/prompt-forms.md` for templates, edit briefs, anti-patterns, and
 
 ## 6. Failure
 
-Pre-start errors return `lanes`/`available`: report them and ask, or continue without. A rate limit, billing or quota failure is reported with what the lane said; only the user moves the work to another lane or model. Post-start failures return `job`, `code`, and optional `resetsAt`/`imageRefusal`. `MEDIA_USAGE_LIMIT`: report `resetsAt`. `MEDIA_PARTIAL_ONLY`: nothing saved. `MEDIA_PROMPT_TOO_LONG`: >8,000 chars.
+Pre-start errors return `lanes`/`available`: report them and ask, or continue without. A rate limit, billing or quota failure is reported with what the lane said; moving the work to another lane or model needs the user's approval. Post-start failures return `job`, `code`, and optional `resetsAt`/`imageRefusal`. `MEDIA_USAGE_LIMIT`: report `resetsAt`. `MEDIA_PARTIAL_ONLY`: nothing saved. `MEDIA_PROMPT_TOO_LONG`: >8,000 chars.
 
 ## Resources
 

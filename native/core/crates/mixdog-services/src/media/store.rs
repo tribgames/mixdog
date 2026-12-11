@@ -238,9 +238,19 @@ pub(crate) fn read_state(path: &Path, valid: impl Fn(&Value) -> bool) -> Result<
     read_state_at(path, valid, now_ms())
 }
 
+/// [`read_state`] for a record whose loss must not pass for its absence: damaged with no good backup, it stays where
+/// it is and is an error, so it is neither read as missing nor written over.
+pub(crate) fn read_state_kept(path: &Path, valid: impl Fn(&Value) -> bool) -> Result<Option<Value>, MediaError> {
+    read_state_or_damaged(path, valid, now_ms(), true)
+}
+
 /// [`read_state`] whose set-aside copy is stamped `now` (`.corrupt-<Date.now()>`).
-#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 fn read_state_at(path: &Path, valid: impl Fn(&Value) -> bool, now: i64) -> Result<Option<Value>, MediaError> {
+    read_state_or_damaged(path, valid, now, false)
+}
+
+#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+fn read_state_or_damaged(path: &Path, valid: impl Fn(&Value) -> bool, now: i64, damaged_is_error: bool) -> Result<Option<Value>, MediaError> {
     let parse = |p: &Path| -> std::io::Result<Option<Value>> {
         match fs::read(p) {
             // Node cuts a prompt (4000 units) and a board name (120) inside an emoji: half of one is U+FFFD here.
@@ -255,10 +265,13 @@ fn read_state_at(path: &Path, valid: impl Fn(&Value) -> bool, now: i64) -> Resul
     if let Some(value) = parse(path)? {
         return Ok(Some(value));
     }
+    let restored = parse(&backup_path(path))?;
+    if damaged_is_error && restored.is_none() {
+        return Err(MediaError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} is damaged and has no good backup", path.display()))));
+    }
     let mut aside = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     aside.push(format!(".corrupt-{now}"));
     let _ = fs::rename(path, path.with_file_name(aside));
-    let restored = parse(&backup_path(path))?;
     if let Some(value) = &restored {
         write_atomic(path, &serde_json::to_vec(value)?, false)?;
     }

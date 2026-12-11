@@ -37,7 +37,7 @@
       },
       "lane": {
         "type": "string",
-        "description": "From list, only when the user selected this generator; else omit for the user's default (if none is set, generate says so and lists available generators). A failed lane is reported, changed only at the user's request."
+        "description": "From list, only when the user selected this generator; else omit for the user's default (if none is set, generate says so and lists available generators). A failed lane is reported, changed only with the user's approval."
       },
       "model": {
         "type": "string",

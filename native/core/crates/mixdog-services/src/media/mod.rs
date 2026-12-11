@@ -25,6 +25,7 @@ pub mod gemini_video;
 pub mod generator;
 #[cfg(test)]
 mod generator_tests;
+mod hold;
 pub mod image_api;
 pub mod jobs;
 pub mod lanes;

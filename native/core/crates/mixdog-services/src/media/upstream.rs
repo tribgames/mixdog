@@ -5,6 +5,7 @@
 //! from Google's file host.
 
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::alphabet;
@@ -18,6 +19,17 @@ use super::lanes::LaneError;
 
 pub const MAX_GENERATED_MEDIA_BYTES: usize = 256 * 1024 * 1024;
 const MAX_GENERATED_MEDIA_BASE64_CHARS: usize = MAX_GENERATED_MEDIA_BYTES.div_ceil(3) * 4 + 4;
+/// Google meters per-minute quotas over one minute: a refusal naming one but no time clears within it.
+const MINUTE_WINDOW: Duration = Duration::from_secs(60);
+
+/// When a refused request can be sent again, as the provider's answer says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderWait {
+    /// After this long: the provider's stated wait, or the window of the quota it named.
+    For(Duration),
+    /// Once one of the account's requests already in flight settles (OpenRouter's in-flight credit budget).
+    InFlight,
+}
 
 fn media_error(message: String, code: &'static str, status: u16) -> LaneError {
     LaneError { message, code, status }
@@ -68,6 +80,9 @@ pub(super) struct GoogleErrorMeta {
     pub(super) has_retry_info: bool,
     pub(super) billing_disabled: bool,
     pub(super) quota_hint: bool,
+    /// A `QuotaFailure` violation names a per-day or a per-minute quota.
+    pub(super) daily: bool,
+    pub(super) per_minute: bool,
     pub(super) delay: Option<String>,
     pub(super) reset_at_ts: Option<i64>,
     pub(super) reset_at_iso: Option<String>,
@@ -130,6 +145,31 @@ fn delay_label(value: &Value) -> Option<String> {
     }
 }
 
+/// The milliseconds a [`delay_label`] names.
+fn label_ms(label: &str) -> Option<u64> {
+    static PART: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)(\d+(?:\.\d+)?)(ms|h|m|s)"));
+    let ms: f64 = PART
+        .captures_iter(label)
+        .map(|cap| {
+            let unit = match cap[2].to_ascii_lowercase().as_str() {
+                "ms" => 1.0,
+                "s" => 1_000.0,
+                "m" => 60_000.0,
+                _ => 3_600_000.0,
+            };
+            mixdog_js::string_to_number(&cap[1]) * unit
+        })
+        .sum();
+    (ms.is_finite() && ms > 0.0).then(|| ms.ceil() as u64)
+}
+
+/// OpenRouter's 402 for credits its own running requests hold: `error.metadata.reason`.
+fn in_flight_budget(text: &str) -> bool {
+    let Ok(parsed) = serde_json::from_str::<Value>(text) else { return false };
+    let metadata = unwrap_json_root(&parsed).pointer("/error/metadata");
+    metadata.and_then(|m| m.get("reason")).and_then(Value::as_str) == Some("in_flight_budget_exhausted")
+}
+
 fn parse_http_date(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     let trimmed = js_trim(raw);
     if trimmed.is_empty() {
@@ -187,6 +227,8 @@ fn parse_google_error_meta(text: &str, detail: &str, headers: &Headers<'_>) -> G
     static G1_CREDITS_TEXT: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)insufficient_g1_credits_balance"));
     static QUOTA_TEXT: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)\bquota\b"));
     static MESSAGE_DELAY: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)(?:please retry in|reset after)\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s))+)\b"));
+    static PER_DAY: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)per_?day|daily"));
+    static PER_MINUTE: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)per_?minute"));
 
     let g1_credits = G1_CREDITS_TEXT.is_match(detail) || G1_CREDITS_TEXT.is_match(text);
     let mut meta = GoogleErrorMeta {
@@ -218,6 +260,12 @@ fn parse_google_error_meta(text: &str, detail: &str, headers: &Headers<'_>) -> G
             if kind.ends_with(".QuotaFailure") || entry.get("violations").is_some_and(Value::is_array) {
                 meta.quota_hint = true;
                 meta.has_structured_quota = true;
+            }
+            for violation in entry.get("violations").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
+                let named: Vec<&str> = ["quotaId", "quotaMetric"].into_iter().filter_map(|key| violation.get(key).and_then(Value::as_str)).collect();
+                let named = named.join(" ");
+                meta.daily |= PER_DAY.is_match(&named);
+                meta.per_minute |= PER_MINUTE.is_match(&named);
             }
             let typed_reason = entry.get("reason").and_then(Value::as_str).map(js_trim).unwrap_or("");
             if typed_reason.eq_ignore_ascii_case("MODEL_CAPACITY_EXHAUSTED") || typed_reason.eq_ignore_ascii_case("MODEL_CAPACITY_EXCEEDED") {
@@ -281,7 +329,14 @@ pub(super) fn google_error_meta(text: &str) -> GoogleErrorMeta {
     parse_google_error_meta(text, &detail, &Headers(&[]))
 }
 
-fn upstream_error_inner(label: &str, status: u16, headers: &Headers<'_>, text: &str) -> (LaneError, Option<String>) {
+/// `window`: the lane's documented quota window, used when a 429 names no time and no per-day quota.
+fn upstream_error_inner(
+    label: &str,
+    status: u16,
+    headers: &Headers<'_>,
+    text: &str,
+    window: Option<Duration>,
+) -> (LaneError, Option<String>, Option<ProviderWait>) {
     static CREDIT_HINTS: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)credit|spending limit|billing|quota|insufficient|payment|account suspended"));
     static BILLING_429_HINTS: LazyLock<Regex> =
         LazyLock::new(|| rx(r"(?i)credit|spending limit|billing|insufficient_quota|payment|usable balance|account suspended"));
@@ -295,10 +350,11 @@ fn upstream_error_inner(label: &str, status: u16, headers: &Headers<'_>, text: &
     let credit = CREDIT_HINTS.is_match(&detail);
     if status == 401 || status == 403 {
         if !meta.is_google_quota_or_retry() && (meta.billing_disabled || credit) {
-            return (media_error(format!("{label}: account has no usable balance — {detail}"), "MEDIA_BILLING_BLOCKED", status), None);
+            return (media_error(format!("{label}: account has no usable balance — {detail}"), "MEDIA_BILLING_BLOCKED", status), None, None);
         }
-        return (media_error(format!("{label}: authentication rejected — sign in again in Settings → Providers"), "MEDIA_AUTH_REJECTED", status), None);
+        return (media_error(format!("{label}: authentication rejected — sign in again in Settings → Providers"), "MEDIA_AUTH_REJECTED", status), None, None);
     }
+    let stated_ms = meta.delay.as_deref().and_then(label_ms);
     let capacity_overload = (matches!(status, 429 | 503 | 529) && meta.capacity_exhausted)
         || status == 529
         || (status == 503 && (meta.is_unavailable || OVERLOAD_TEXT.is_match(&detail) || OVERLOAD_TEXT.is_match(text) || detail.is_empty()));
@@ -314,13 +370,28 @@ fn upstream_error_inner(label: &str, status: u16, headers: &Headers<'_>, text: &
         } else {
             "model capacity exhausted"
         };
-        return (media_error(format!("{label}: {subject} — {when}"), "MEDIA_CAPACITY_EXHAUSTED", status), meta.reset_at_iso);
+        return (media_error(format!("{label}: {subject} — {when}"), "MEDIA_CAPACITY_EXHAUSTED", status), meta.reset_at_iso, None);
     }
     if status == 429 {
         if !meta.is_google_quota_or_retry() && (meta.billing_disabled || BILLING_429_HINTS.is_match(&detail) || BILLING_429_HINTS.is_match(text)) {
-            return (media_error(format!("{label}: account has no usable balance — {detail}"), "MEDIA_BILLING_BLOCKED", 429), None);
+            return (media_error(format!("{label}: account has no usable balance — {detail}"), "MEDIA_BILLING_BLOCKED", 429), None, None);
         }
-        let reset = match (meta.delay.as_deref(), meta.reset_at_ts) {
+        let now = chrono::Utc::now();
+        let reset_ms = meta.reset_at_ts.and_then(|ts| u64::try_from(ts * 1_000 - now.timestamp_millis()).ok()).filter(|ms| *ms > 0);
+        // A short retry hint does not undo a later reset the same answer names.
+        let clears_ms = stated_ms.max(reset_ms);
+        let wait = match clears_ms {
+            _ if meta.daily => None,
+            Some(ms) => Some(ProviderWait::For(Duration::from_millis(ms))),
+            None if meta.per_minute => Some(ProviderWait::For(MINUTE_WINDOW)),
+            None => window.map(ProviderWait::For),
+        };
+        let resets_at = meta
+            .reset_at_iso
+            .clone()
+            .or_else(|| clears_ms.map(|ms| (now + chrono::Duration::milliseconds(ms as i64)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)));
+        let delay = meta.delay.as_deref().filter(|_| !(meta.daily && meta.reset_at_ts.is_some()));
+        let reset = match (delay, meta.reset_at_ts) {
             (Some(delay), Some(ts)) => Some(format!("resets in {delay} ({})", format_reset_at(ts))),
             (None, Some(ts)) => Some(format!("resets {}", format_reset_at(ts))),
             (Some(delay), None) => Some(if meta.quota_hint { format!("resets in {delay}") } else { format!("retry in {delay}") }),
@@ -338,28 +409,40 @@ fn upstream_error_inner(label: &str, status: u16, headers: &Headers<'_>, text: &
                 None => format!("{label}: rate limited — retry in a moment"),
             }
         };
-        return (media_error(message, "MEDIA_RATE_LIMITED", 429), meta.reset_at_iso);
+        return (media_error(message, "MEDIA_RATE_LIMITED", 429), resets_at, wait);
+    }
+    if status == 402 && in_flight_budget(text) {
+        let wait = stated_ms.map_or(ProviderWait::InFlight, |ms| ProviderWait::For(Duration::from_millis(ms)));
+        return (media_error(format!("{label}: credits are held by requests in flight — {detail}"), "MEDIA_BILLING_BLOCKED", 402), None, Some(wait));
     }
     if status == 402 || (!meta.is_google_quota_or_retry() && (meta.billing_disabled || credit)) {
         return (
             media_error(format!("{label}: account has no usable balance — {detail}"), "MEDIA_BILLING_BLOCKED", if status == 0 { 402 } else { status }),
             None,
+            None,
         );
     }
     let tail = if detail.is_empty() { String::new() } else { format!(": {detail}") };
-    (media_error(format!("{label} failed ({status}){tail}"), "MEDIA_UPSTREAM_FAILED", status), None)
+    (media_error(format!("{label} failed ({status}){tail}"), "MEDIA_UPSTREAM_FAILED", status), None, None)
 }
 
 /// `upstreamError(label, status, text)`: the error a lane throws for a non-OK upstream response.
 pub fn upstream_error(label: &str, status: u16, text: &str) -> LaneError {
-    upstream_error_inner(label, status, &Headers(&[]), text).0
+    upstream_error_inner(label, status, &Headers(&[]), text, None).0
 }
 
-/// Header-aware upstream error, preserving any parsed `resets_at` timestamp on [`AdapterError`].
+/// Header-aware upstream error, preserving any parsed `resets_at` timestamp and the wait the refusal names on [`AdapterError`].
 pub fn upstream_error_with_headers(label: &str, status: u16, headers: &Headers<'_>, text: &str) -> AdapterError {
-    let (lane, resets_at) = upstream_error_inner(label, status, headers, text);
+    upstream_error_in_window(label, status, headers, text, None)
+}
+
+/// [`upstream_error_with_headers`] for a lane whose rate limits are documented per `window`: a 429 naming no time
+/// and no per-day quota clears within it.
+pub fn upstream_error_in_window(label: &str, status: u16, headers: &Headers<'_>, text: &str, window: Option<Duration>) -> AdapterError {
+    let (lane, resets_at, wait) = upstream_error_inner(label, status, headers, text, window);
     let mut error: AdapterError = lane.into();
     error.resets_at = resets_at;
+    error.wait = wait;
     error
 }
 
@@ -526,7 +609,12 @@ mod tests {
     use chrono::TimeZone as _;
     use serde_json::json;
 
-    use super::{Headers, delay_label, header_delay_label, header_retry_after_at, parse_google_error_meta, reason};
+    use std::time::Duration;
+
+    use super::{
+        Headers, MINUTE_WINDOW, ProviderWait, delay_label, header_delay_label, header_retry_after_at, parse_google_error_meta, reason,
+        upstream_error_in_window, upstream_error_with_headers,
+    };
 
     #[test]
     fn delay_label_handles_case_insensitive_durations_and_message_word_boundaries() {
@@ -592,5 +680,89 @@ mod tests {
         assert!(meta.has_structured_quota);
         assert_eq!(meta.delay.as_deref(), Some("12m"));
         assert_eq!(meta.reset_at_iso.as_deref(), Some("2026-11-26T06:00:00.000Z"));
+    }
+
+    fn google_429(quota_id: &str, retry_delay: Option<&str>) -> String {
+        let mut details = vec![json!({
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            "violations": [{ "quotaMetric": "generativelanguage.googleapis.com/generate_content_requests", "quotaId": quota_id }]
+        })];
+        if let Some(delay) = retry_delay {
+            details.push(json!({ "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay }));
+        }
+        json!({ "error": { "code": 429, "status": "RESOURCE_EXHAUSTED", "message": "You exceeded your current quota.", "details": details } }).to_string()
+    }
+
+    #[test]
+    fn a_per_minute_refusal_waits_for_its_retry_delay_or_its_minute() {
+        let stated = upstream_error_with_headers("Gemini image", 429, &Headers(&[]), &google_429("GenerateRequestsPerMinutePerProjectPerModel", Some("27s")));
+        assert_eq!(stated.wait, Some(ProviderWait::For(Duration::from_secs(27))));
+        assert_eq!(stated.code.as_deref(), Some("MEDIA_RATE_LIMITED"));
+        assert!(stated.resets_at.is_some(), "the reset the delay names is told");
+
+        let unstated = upstream_error_with_headers("Gemini image", 429, &Headers(&[]), &google_429("GenerateRequestsPerMinutePerProjectPerModel", None));
+        assert_eq!(unstated.wait, Some(ProviderWait::For(MINUTE_WINDOW)), "a per-minute quota clears within its minute");
+
+        let header = [("Retry-After".to_owned(), "12".to_owned())];
+        let openrouter = upstream_error_with_headers("OpenRouter image", 429, &Headers(&header), r#"{"error":{"message":"Rate limit exceeded","code":429}}"#);
+        assert_eq!(openrouter.wait, Some(ProviderWait::For(Duration::from_secs(12))));
+    }
+
+    #[test]
+    fn a_refusal_naming_no_time_waits_only_for_the_lane_window_and_never_for_a_daily_quota() {
+        let bare = r#"{"error":{"code":429,"message":"Resource exhausted. Please try again later.","status":"RESOURCE_EXHAUSTED"}}"#;
+        assert_eq!(upstream_error_with_headers("Gemini image", 429, &Headers(&[]), bare).wait, None, "no time and no window: nothing to wait for");
+        let window = Some(Duration::from_secs(60));
+        assert_eq!(upstream_error_in_window("Gemini image", 429, &Headers(&[]), bare, window).wait, Some(ProviderWait::For(Duration::from_secs(60))));
+
+        let daily = upstream_error_in_window("Gemini image", 429, &Headers(&[]), &google_429("GenerateRequestsPerDayPerProjectPerModel", None), window);
+        assert_eq!((daily.wait, daily.code.as_deref()), (None, Some("MEDIA_RATE_LIMITED")));
+
+        let daily_reset =
+            upstream_error_in_window("Gemini image", 429, &Headers(&[]), &google_429("GenerateRequestsPerDayPerProjectPerModel", Some("18000s")), window);
+        assert_eq!(daily_reset.wait, None, "a per-day quota is never held");
+        assert!(daily_reset.message.contains("resets in 18000s"), "{}", daily_reset.message);
+        let resets = chrono::DateTime::parse_from_rfc3339(daily_reset.resets_at.as_deref().unwrap()).unwrap();
+        let ahead = resets.signed_duration_since(chrono::Utc::now()).num_seconds();
+        assert!((17_990..=18_000).contains(&ahead), "resets five hours on: {ahead}s");
+    }
+
+    /// `google_429` with an `ErrorInfo` naming when the quota resets.
+    fn with_reset(body: &str, at: &str) -> String {
+        let mut body: serde_json::Value = serde_json::from_str(body).unwrap();
+        let reset = json!({ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "RATE_LIMIT_EXCEEDED", "metadata": { "quotaResetTimeStamp": at } });
+        body["error"]["details"].as_array_mut().unwrap().push(reset);
+        body.to_string()
+    }
+
+    #[test]
+    fn a_short_retry_hint_never_holds_past_a_later_reset_or_a_daily_quota() {
+        let later = (chrono::Utc::now() + chrono::Duration::hours(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let daily = with_reset(&google_429("GenerateRequestsPerDayPerProjectPerModel", Some("20s")), &later);
+        let failed = upstream_error_in_window("Gemini image", 429, &Headers(&[]), &daily, Some(Duration::from_secs(60)));
+        assert_eq!((failed.wait, failed.code.as_deref()), (None, Some("MEDIA_RATE_LIMITED")), "a per-day violation is not held for its 20s hint");
+        assert_eq!(failed.resets_at.as_deref(), Some(later.as_str()), "the failure names the day's reset");
+        assert!(!failed.message.contains("20s"), "the hint is not told as the reset: {}", failed.message);
+
+        let minute = with_reset(&google_429("GenerateRequestsPerMinutePerProjectPerModel", Some("20s")), &later);
+        let wait = upstream_error_in_window("Gemini image", 429, &Headers(&[]), &minute, None).wait;
+        let Some(ProviderWait::For(wait)) = wait else { panic!("{wait:?}") };
+        assert!(wait > Duration::from_secs(4 * 3600), "the later reset wins over the hint: {wait:?}");
+    }
+
+    #[test]
+    fn openrouter_in_flight_budget_waits_for_requests_in_flight_and_no_balance_does_not() {
+        let in_flight = json!({ "error": {
+            "message": "This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.",
+            "code": 402,
+            "metadata": { "reason": "in_flight_budget_exhausted", "limit_source": "openrouter_in_flight_budget", "remedy_hint": "Retry after your in-flight requests settle." }
+        }})
+        .to_string();
+        let held = upstream_error_with_headers("OpenRouter image", 402, &Headers(&[]), &in_flight);
+        assert_eq!((held.wait, held.code.as_deref()), (Some(ProviderWait::InFlight), Some("MEDIA_BILLING_BLOCKED")));
+        assert!(held.message.contains("in-flight requests settle"), "{}", held.message);
+
+        let broke = upstream_error_with_headers("OpenRouter image", 402, &Headers(&[]), r#"{"error":{"message":"Insufficient credits","code":402}}"#);
+        assert_eq!((broke.wait, broke.code.as_deref()), (None, Some("MEDIA_BILLING_BLOCKED")));
     }
 }

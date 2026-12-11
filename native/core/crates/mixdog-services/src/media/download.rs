@@ -26,26 +26,36 @@ pub struct AdapterError {
     pub resets_at: Option<String>,
     /// Nothing was sent because of the reference images: every blocker, as the job reports it.
     pub refusal: Option<Box<mixdog_image_egress::NotSent>>,
+    /// The provider refused for a limit that clears: when the same request can be sent again.
+    pub wait: Option<super::upstream::ProviderWait>,
 }
 
 impl AdapterError {
     pub fn plain(message: impl Into<String>) -> Self {
-        Self { message: message.into(), code: None, status: None, usage: None, resets_at: None, refusal: None }
+        Self { message: message.into(), code: None, status: None, usage: None, resets_at: None, refusal: None, wait: None }
     }
 
     pub fn from_http(failure: super::catalog_fetch::HttpFailure) -> Self {
         let code = failure.code.or_else(|| failure.timed_out.then(|| "MEDIA_TIMEOUT".to_owned()));
-        Self { message: failure.message, code, status: None, usage: None, resets_at: None, refusal: None }
+        Self { message: failure.message, code, status: None, usage: None, resets_at: None, refusal: None, wait: None }
     }
 
     fn invalid_url() -> Self {
-        Self { message: "Invalid URL".to_owned(), code: Some("ERR_INVALID_URL".to_owned()), status: None, usage: None, resets_at: None, refusal: None }
+        Self {
+            message: "Invalid URL".to_owned(),
+            code: Some("ERR_INVALID_URL".to_owned()),
+            status: None,
+            usage: None,
+            resets_at: None,
+            refusal: None,
+            wait: None,
+        }
     }
 }
 
 impl From<LaneError> for AdapterError {
     fn from(error: LaneError) -> Self {
-        Self { message: error.message, code: Some(error.code.to_owned()), status: Some(error.status), usage: None, resets_at: None, refusal: None }
+        Self { message: error.message, code: Some(error.code.to_owned()), status: Some(error.status), usage: None, resets_at: None, refusal: None, wait: None }
     }
 }
 

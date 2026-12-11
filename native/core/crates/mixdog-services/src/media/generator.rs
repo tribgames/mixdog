@@ -24,7 +24,7 @@ use super::gemini_audio;
 use super::gemini_image;
 use super::gemini_video;
 use super::image_api;
-use super::jobs::{GeneratedMedia, GenerationRequest, MediaFailure, MediaGenerator, MediaOutput, PriceRequest, ResolvedMedia};
+use super::jobs::{DEFAULT_VIDEO_REFERENCES, GeneratedMedia, GenerationRequest, MediaFailure, MediaGenerator, MediaOutput, PriceRequest, ResolvedMedia};
 use super::lanes::{LaneError, MediaLanes};
 use super::ledger::LedgerAccounts;
 use super::probe::{FileAccountProbe, ProviderAuth};
@@ -86,7 +86,14 @@ impl StudioGenerator {
         if provider.is_empty() {
             return Ok(base);
         }
-        base.with(&self.parts.data_dir, provider, account).map_err(|message| MediaFailure { message, code: None, usage: None, resets_at: None, refusal: None })
+        base.with(&self.parts.data_dir, provider, account).map_err(|message| MediaFailure {
+            message,
+            code: None,
+            usage: None,
+            resets_at: None,
+            refusal: None,
+            wait: None,
+        })
     }
 
     fn dreamina(&self) -> Result<&Arc<Dreamina>, MediaFailure> {
@@ -116,11 +123,11 @@ fn lane_failure(error: LaneError) -> MediaFailure {
 }
 
 fn fetch_failure(error: FetchError) -> MediaFailure {
-    MediaFailure { message: error.message, code: error.code, usage: None, resets_at: None, refusal: None }
+    MediaFailure { message: error.message, code: error.code, usage: None, resets_at: None, refusal: None, wait: None }
 }
 
 fn adapter_failure(error: AdapterError) -> MediaFailure {
-    MediaFailure { message: error.message, code: error.code, usage: error.usage, resets_at: error.resets_at, refusal: error.refusal }
+    MediaFailure { message: error.message, code: error.code, usage: error.usage, resets_at: error.resets_at, refusal: error.refusal, wait: error.wait }
 }
 
 /// How many reference images the model takes: an explicit `0` stays `0`; only an omitted or
@@ -134,7 +141,7 @@ fn max_references(entry: Option<&Value>, spec: &Value, video: bool) -> usize {
         Some(count) => count.max(0.0) as usize,
         None => {
             if video {
-                7
+                DEFAULT_VIDEO_REFERENCES
             } else {
                 5
             }
@@ -152,10 +159,17 @@ impl MediaGenerator for StudioGenerator {
         // A Dreamina rework is no model of the catalog: it reworks its one source (a reference image, or a
         // video clip) into the same kind.
         if lane.trim() == DREAMINA_LANE && dreamina::is_edit(model) {
-            self.dreamina()?;
+            let dreamina = self.dreamina()?;
             let made = dreamina::edit_kind(model, kind)
                 .ok_or_else(|| MediaFailure::new(format!("Dreamina cannot rework a {kind} that way."), "MEDIA_OPTION_UNSUPPORTED"))?;
-            let (max_references, controls) = if made == "video" { (0, json!({ "maxVideoReferences": 1 })) } else { (1, json!({})) };
+            // A batch reworks as many sources as the installed CLI takes at once; a video edit names pictures, which the
+            // CLI states no limit for, as many as any video run takes without a limit of its own.
+            let sources = dreamina.rework_sources(model, made).await;
+            let (max_references, controls) = match (made, model) {
+                ("video", dreamina::EDIT_VIDEO_EDIT) => (DEFAULT_VIDEO_REFERENCES, json!({ "maxVideoReferences": 1 })),
+                ("video", _) => (0, json!({ "maxVideoReferences": sources })),
+                _ => (sources, json!({})),
+            };
             return Ok(ResolvedMedia {
                 kind: made.to_owned(),
                 lane: DREAMINA_LANE.to_owned(),
@@ -351,6 +365,16 @@ impl MediaGenerator for StudioGenerator {
         let dreamina = self.dreamina()?;
         let references = dreamina_references(&References::new(references, resolved.max_references), &resolved).await?;
         dreamina.price((&resolved.kind, &resolved.model, &prompt), &options, references, &clips).await.map(Some)
+    }
+
+    async fn inspect(&self, request: PriceRequest) -> Result<Option<Value>, MediaFailure> {
+        if request.resolved.lane != DREAMINA_LANE || request.resolved.model != dreamina::EDIT_TRANSLATE {
+            return Ok(None);
+        }
+        let [clip] = request.clips.as_slice() else {
+            return Err(MediaFailure::new("A translation works on exactly one video.", "MEDIA_TOO_MANY_REFERENCES"));
+        };
+        self.dreamina()?.translation_languages(clip).await.map(Some)
     }
 }
 

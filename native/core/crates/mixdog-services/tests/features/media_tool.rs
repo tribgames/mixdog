@@ -702,7 +702,7 @@ async fn an_option_the_model_does_not_take_is_refused_with_the_ones_it_does() {
         (run("video", "xai", json!({"duration": 20})), "duration 20s is outside 1-15s"),
         (
             run("image", "xai", json!({"aspect": "16:9"})),
-            "\"aspect\" is not a media option; use aspectRatio, resolution, size, quality, background, thinking, audio, format, search, referenceMode, videoOperation, voice, voices, count, frames, duration, fps, mode, detail, upscaleModel",
+            "\"aspect\" is not a media option; use aspectRatio, resolution, size, quality, background, thinking, audio, format, search, referenceMode, videoOperation, voice, voices, count, frames, duration, fps, mode, detail, upscaleModel, targetLanguages, subtitles",
         ),
         (run("image", "xai", json!("16:9")), "options must be an object of the model's settings"),
     ] {
@@ -1273,11 +1273,14 @@ async fn jobs_dreamina_and_a_saved_asset_read_back_what_a_rerun_needs() {
     assert_eq!((jobs["total"].clone(), jobs["jobs"][0]["job"].clone(), jobs["jobs"][0]["progress"].clone()), (json!(1), json!("j7"), json!(40)));
     assert!(jobs["jobs"][0]["prompt"].as_str().unwrap().len() < long.len());
     assert_eq!(failed(&r, json!({"action": "dreamina"})).await["error"], "Dreamina is not available on this host.");
+    let unreadable = "Mixdog cannot collect these charged runs: the record of job j3's charged Dreamina run could not be read.";
     *r.graph.dreamina.lock().unwrap() = Some(json!({"installed": true, "signedIn": true, "connected": true, "account": {"name": "J", "credits": "58734"},
-        "creditLimit": 300, "signIn": {"url": "https://example.test/device"}, "update": null}));
+        "creditLimit": 300, "signIn": {"url": "https://example.test/device"}, "update": null,
+        "recovering": [{"job": "j3", "location": "your Dreamina canvas"}], "recoveryError": unreadable}));
     let (status, _) = r.run(json!({"action": "dreamina"})).await;
     assert_eq!((status["creditLimit"].clone(), status["account"]["credits"].clone()), (json!(300), json!("58734")));
     assert!(status.get("signIn").is_none(), "the sign-in flow is the user's");
+    assert_eq!((status["recovering"][0]["job"].clone(), status["recoveryError"].clone()), (json!("j3"), json!(unreadable)), "{status}");
     r.graph.assets.lock().unwrap().insert(
         "v-9".into(),
         json!({"id": "v-9", "kind": "video", "lane": "dreamina", "model": "seedance", "prompt": long, "options": {"duration": 5}, "boardId": "b1",

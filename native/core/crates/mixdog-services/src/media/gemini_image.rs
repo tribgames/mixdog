@@ -14,11 +14,14 @@ use super::download::{AdapterError, parse_json_body};
 use super::image_api::{GeneratedImage, truthy};
 use super::lanes::LaneError;
 use super::references::{ImageReference, References, Target, key_account};
-use super::upstream::{Headers, decode_base64_media, upstream_error_with_headers};
+use super::upstream::{Headers, decode_base64_media, upstream_error_in_window};
 use super::usage::{gemini_usage, reported_usage};
 
 const BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+/// The Gemini API's request limits are per minute or per day: a 429 naming neither a time nor a daily quota clears
+/// within a minute.
+const RATE_WINDOW: Duration = Duration::from_secs(60);
 
 const SAFETY_FINISH_REASONS: [&str; 8] =
     ["IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION"];
@@ -172,7 +175,7 @@ pub async fn generate_image(
     let body = gemini_image_request_body(prompt, options, &references);
     let reply = http.post(&url, &headers, &body, REQUEST_TIMEOUT, cancel).await.map_err(AdapterError::from_http)?;
     if !(200..300).contains(&reply.status) {
-        return Err(upstream_error_with_headers("Gemini image", reply.status, &Headers(&reply.headers), &reply.body));
+        return Err(upstream_error_in_window("Gemini image", reply.status, &Headers(&reply.headers), &reply.body, Some(RATE_WINDOW)));
     }
     let data = parse_json_body(&reply.body)?;
     let candidate = data.get("candidates").and_then(|c| c.get(0));

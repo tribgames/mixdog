@@ -41,6 +41,7 @@ fn adapter_error(error: PublicError) -> AdapterError {
             usage: None,
             resets_at: None,
             refusal: None,
+            wait: None,
         },
         PublicError::Refused(words) => AdapterError::plain(words),
         PublicError::Client(_) => AdapterError {
@@ -50,6 +51,7 @@ fn adapter_error(error: PublicError) -> AdapterError {
             usage: None,
             resets_at: None,
             refusal: None,
+            wait: None,
         },
         PublicError::Lookup { code, host } => AdapterError {
             message: format!("getaddrinfo {code} {host}"),
@@ -58,6 +60,7 @@ fn adapter_error(error: PublicError) -> AdapterError {
             usage: None,
             resets_at: None,
             refusal: None,
+            wait: None,
         },
         PublicError::FetchFailed(diagnosis) | PublicError::Terminated(diagnosis) => AdapterError::from_http(http_failure_from_diagnosis(diagnosis)),
     }
@@ -95,6 +98,7 @@ impl PublicFetch for RoutedPublicFetch {
                 usage: None,
                 resets_at: None,
                 refusal: None,
+                wait: None,
             }),
             reply = self.get.get(url, headers) => reply.map_err(adapter_error)?,
         };

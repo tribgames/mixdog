@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::dreamina::{self, DREAMINA_LANE, Dreamina};
-use super::jobs::{CHOICES, MAX_GENERATED_MEDIA_BYTES, MAX_REFERENCE_BYTES, MediaFailure, MediaJobs};
+use super::jobs::{CHOICES, DEFAULT_VIDEO_REFERENCES, MAX_GENERATED_MEDIA_BYTES, MAX_REFERENCE_BYTES, MediaFailure, MediaJobs};
 use super::lanes::MEDIA_KINDS;
 use super::store::MediaStore;
 use crate::lane::{in_lane, io_in_lane, on_lane};
@@ -906,8 +906,8 @@ fn validate_choice(controls: &Value, key: &str, value: &str, label: &str) -> Don
 }
 
 /// The options beside the choices: speech's voice or a video's voices, how many results, a GIF's frames, the seconds,
-/// and a rework's own: the frame rate and an upscale's mode, detail and model.
-const SETTINGS: [&str; 9] = ["voice", "voices", "count", "frames", "duration", "fps", "mode", "detail", "upscaleModel"];
+/// and a rework's own: the frame rate, an upscale's mode, detail and model, and a translation's languages and subtitles.
+const SETTINGS: [&str; 11] = ["voice", "voices", "count", "frames", "duration", "fps", "mode", "detail", "upscaleModel", "targetLanguages", "subtitles"];
 
 fn whole_within(value: f64, low: f64, high: f64) -> bool {
     value.fract() == 0.0 && value >= low && value <= high
@@ -969,7 +969,7 @@ impl Room {
 
 fn room(kind: &str, controls: &Value, way: &str) -> Room {
     // A model that names no picture limit takes the generator's own: seven for a video, five otherwise.
-    let pictures = control_count(controls, "maxReferences").unwrap_or(if kind == "video" { 7 } else { 5 });
+    let pictures = control_count(controls, "maxReferences").unwrap_or(if kind == "video" { DEFAULT_VIDEO_REFERENCES } else { 5 });
     let videos = control_count(controls, "maxVideoReferences").unwrap_or(0);
     let takes = Room { pictures, videos, audios: control_count(controls, "maxAudioReferences").unwrap_or(0), total: None };
     match way {
@@ -1230,8 +1230,8 @@ fn next_action(verb: &str, job: &str, path: &str) -> String {
     }
 }
 
-/// A Dreamina rework's options as given (`resolution`, `fps`, an upscale's `mode`, `detail` and `upscaleModel`): the
-/// rework checks them against what the installed CLI accepts.
+/// A Dreamina rework's options as given (`resolution`, `fps`, an upscale's `mode`, `detail` and `upscaleModel`, a
+/// translation's `targetLanguages` and `subtitles`): the rework checks them against what the installed CLI accepts.
 fn rework_options(model: &str, settings: &Value) -> Done<Value> {
     let mut options = Map::new();
     check_count(model, None, settings, &mut options)?;
@@ -1241,7 +1241,30 @@ fn rework_options(model: &str, settings: &Value) -> Done<Value> {
             options.insert(key.into(), json!(value));
         }
     }
+    if let Some(languages) = settings.get("targetLanguages").filter(|languages| !languages.is_null()) {
+        options.insert("targetLanguages".into(), languages.clone());
+    }
+    match settings.get("subtitles") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(wanted)) => {
+            options.insert("subtitles".into(), json!(wanted));
+        }
+        Some(_) => return Err(ToolFailure::new("subtitles is true or false")),
+    }
     Ok(Value::Object(options))
+}
+
+/// What a Dreamina rework takes in: as many of its kind as the CLI reworks at once (`sources` of its offer), and for
+/// a video edit one video with the pictures it names, which the CLI states no limit for: as many as any video run
+/// takes without a limit of its own.
+fn rework_room(lane: &Value, kind: &str, model: &str) -> Room {
+    if model == dreamina::EDIT_VIDEO_EDIT {
+        return Room { pictures: DEFAULT_VIDEO_REFERENCES, videos: 1, ..NO_ROOM };
+    }
+    let controls = models_of(lane, kind).first().map_or(&Value::Null, |row| &row["controls"]);
+    let offer = dreamina::edit_offers(kind, controls).into_iter().find(|offer| offer["model"] == model);
+    let sources = offer.and_then(|offer| offer["sources"].as_u64()).map_or(1, |most| most as usize);
+    if kind == "image" { Room { pictures: sources, ..NO_ROOM } } else { Room { videos: sources, ..NO_ROOM } }
 }
 
 /// `jobView`.
@@ -1261,6 +1284,9 @@ fn job_view(job: &Value, now: i64) -> Map<String, Value> {
         ("progress", "progress"),
         ("assetId", "assetId"),
         ("error", "error"),
+        ("waitingFor", "waitingFor"),
+        ("waitUntil", "waitUntil"),
+        ("waitReason", "waitReason"),
     ] {
         if let Some(value) = job.get(key) {
             view.insert(name.into(), value.clone());
@@ -1305,7 +1331,21 @@ fn asset_view(asset: &Value, requested_job: &str) -> Map<String, Value> {
         view.insert("assetId".into(), id.clone());
     }
     // What a poll or reuse needs: state, metadata, credits, and the edit/board it came from (not the input prompt).
-    for key in ["edit", "boardId", "mime", "createdAt", "credits", "bytes", "durationSeconds", "outputIndex", "referenceCount", "clipCount"] {
+    for key in [
+        "edit",
+        "boardId",
+        "mime",
+        "createdAt",
+        "credits",
+        "bytes",
+        "durationSeconds",
+        "outputIndex",
+        "referenceCount",
+        "clipCount",
+        "sourceIndex",
+        "language",
+        "subtitle",
+    ] {
         if let Some(value) = asset.get(key).filter(|value| !value.is_null()) {
             view.insert(key.into(), value.clone());
         }
@@ -1655,6 +1695,9 @@ impl MediaToolService {
                     drop(waiting);
                     return Ok(WaitOutcome::TimedOut { job, timeout_s: timeout_ms / 1000 });
                 }
+            } else {
+                // A job held for its provider's limit is queued again; each send after the hold is one more request.
+                running_since = None;
             }
             mixdog_rt::time::sleep(self.poll).await;
             job = self.graph.get(&job_id).unwrap_or(job);
@@ -1769,6 +1812,22 @@ impl MediaToolService {
         if assets.len() > 1 {
             out.insert("assetIds".into(), json!(assets));
         }
+        // A rework of several sources or languages says which result came of which; what made nothing is in warning.
+        if is_rework(&lane_id, &model_id) {
+            let mut results = Vec::new();
+            for id in &assets {
+                if let Some(asset) = self.graph.asset_for(id).await.filter(|asset| asset.get("sourceIndex").is_some()) {
+                    let mut result = json!({ "assetId": id, "sourceIndex": asset["sourceIndex"] });
+                    if let Some(language) = asset.get("language").filter(|language| !language.is_null()) {
+                        result["language"] = language.clone();
+                    }
+                    results.push(result);
+                }
+            }
+            if !results.is_empty() {
+                out.insert("results".into(), Value::Array(results));
+            }
+        }
         out.insert("elapsedMs".into(), elapsed);
         Ok(Value::Object(out))
     }
@@ -1820,6 +1879,9 @@ impl MediaToolService {
             ("credits", quote.get("credits").cloned().unwrap_or(Value::Null)),
         ] {
             out.insert(key.into(), value);
+        }
+        if let Some(translation) = quote.get("translation").filter(|translation| !translation.is_null()) {
+            out.insert("translation".into(), translation.clone());
         }
         Ok(Value::Object(out))
     }
@@ -2026,8 +2088,8 @@ impl MediaToolService {
             }
             (json!({}), NO_ROOM)
         } else if is_rework(&lane_id, &route.model) {
-            // A rework takes its one picture as a reference and its one video as a clip.
-            (rework_options(&route.model, &settings)?, if kind == "image" { Room { pictures: 1, ..NO_ROOM } } else { Room { videos: 1, ..NO_ROOM } })
+            // A rework takes its pictures as references and its videos as clips.
+            (rework_options(&route.model, &settings)?, rework_room(lane, kind, &route.model))
         } else {
             let Some(model) = model_controls(lane, kind, &route.model) else {
                 let available: Vec<Value> = models_of(lane, kind).iter().map(|entry| entry["id"].clone()).collect();
@@ -2160,7 +2222,8 @@ impl MediaToolService {
         Ok(Value::Object(out))
     }
 
-    /// The prompt, else the title Studio gives an edit or a rework: its source's prompt, else the edit's name.
+    /// The prompt, else the title Studio gives an edit or a rework: its source's prompt, else the edit's name. A video
+    /// edit's prompt is what to change, which only the call can say.
     async fn prompt_of(&self, args: &Value, inputs: &Inputs) -> String {
         let prompt = clean(args.get("prompt"));
         if !prompt.is_empty() {
@@ -2169,7 +2232,9 @@ impl MediaToolService {
         let model = clean(args.get("model"));
         let (source, name) = match args.get("edit").filter(|edit| edit.is_object()) {
             Some(edit) => (clean(edit.get("assetId")), clean(edit.get("id"))),
-            None if is_rework(&clean(args.get("lane")), &model) => (inputs.first_asset().unwrap_or_default().to_owned(), model),
+            None if is_rework(&clean(args.get("lane")), &model) && model != dreamina::EDIT_VIDEO_EDIT => {
+                (inputs.first_asset().unwrap_or_default().to_owned(), model)
+            }
             None => return prompt,
         };
         let asset = if source.is_empty() { None } else { self.graph.asset_for(&source).await };
@@ -2313,7 +2378,24 @@ impl MediaToolService {
         };
         let mut out = Map::new();
         out.insert("ok".into(), json!(true));
-        for key in ["installed", "version", "signedIn", "connected", "needsReconnect", "account", "accountError", "creditLimit", "error", "update"] {
+        for key in [
+            "installed",
+            "version",
+            "signedIn",
+            "connected",
+            "needsReconnect",
+            "account",
+            "space",
+            "chosenSpace",
+            "spaceMismatch",
+            "teams",
+            "recovering",
+            "recoveryError",
+            "accountError",
+            "creditLimit",
+            "error",
+            "update",
+        ] {
             if let Some(value) = status.get(key) {
                 out.insert(key.into(), value.clone());
             }
@@ -2498,6 +2580,8 @@ mod tests {
         struct QueuedGraph {
             polls: AtomicUsize,
             clock: Arc<AtomicI64>,
+            /// Per poll: the time it advances the clock by, and the job's status then; past it the job is done.
+            script: Vec<(i64, Value)>,
         }
         #[async_trait]
         impl MediaGraph for QueuedGraph {
@@ -2512,22 +2596,11 @@ mod tests {
             }
             fn get(&self, id: &str) -> Option<Value> {
                 let n = self.polls.fetch_add(1, Ordering::SeqCst);
-                // Spend 250s queued (past the 180s image budget), then 100s running, then finish.
-                match n {
-                    0 => {
-                        self.clock.fetch_add(250_000, Ordering::SeqCst);
-                        Some(json!({ "id": id, "status": "queued" }))
-                    }
-                    1 => {
-                        self.clock.fetch_add(1_000, Ordering::SeqCst);
-                        Some(json!({ "id": id, "status": "running", "startedAt": self.clock.load(Ordering::SeqCst) }))
-                    }
-                    2 => {
-                        self.clock.fetch_add(100_000, Ordering::SeqCst);
-                        Some(json!({ "id": id, "status": "running" }))
-                    }
-                    _ => Some(json!({ "id": id, "status": "done", "assetId": "a-1" })),
-                }
+                let Some((advance, job)) = self.script.get(n) else { return Some(json!({ "id": id, "status": "done", "assetId": "a-1" })) };
+                self.clock.fetch_add(*advance, Ordering::SeqCst);
+                let mut job = job.clone();
+                job["id"] = json!(id);
+                Some(job)
             }
             fn cancel(&self, id: &str) -> Value {
                 json!({ "id": id, "canceled": true })
@@ -2557,15 +2630,34 @@ mod tests {
                 None
             }
         }
-        let clock = Arc::new(AtomicI64::new(1_000_000));
-        let graph = Arc::new(QueuedGraph { polls: AtomicUsize::new(0), clock: clock.clone() });
-        let now = clock.clone();
-        let service = MediaToolService::new(graph, mixdog_rt::testing::tokens().durability_io, Arc::new(|_| String::new()))
-            .with_timing(Arc::new(move || now.load(Ordering::SeqCst)), Duration::from_millis(1));
-        let outcome = service.wait_for_job(json!({ "id": "j-q", "status": "queued" }), "image", &CancellationToken::new()).await.unwrap();
-        match outcome {
-            WaitOutcome::Finished(job) => assert_eq!(job["status"], "done"),
-            WaitOutcome::TimedOut { .. } => panic!("queued time must not count against the 180s image wait"),
+        let running = json!({ "status": "running" });
+        let held = json!({ "status": "queued", "waitingFor": "providerLimit", "waitUntil": "2026-12-11T02:01:00.000Z" });
+        for (script, why) in [
+            // 250s queued (past the 180s image budget), then 100s running.
+            (vec![(250_000, json!({ "status": "queued" })), (1_000, running.clone()), (100_000, running.clone())], "queued time must not count"),
+            // 171s running until the provider refused, 60s held for its limit, then 100s for the send after it.
+            (
+                vec![(1_000, running.clone()), (170_000, running.clone()), (60_000, held), (1_000, running.clone()), (100_000, running.clone())],
+                "the send after a hold has its own wait",
+            ),
+        ] {
+            let clock = Arc::new(AtomicI64::new(1_000_000));
+            let graph = Arc::new(QueuedGraph { polls: AtomicUsize::new(0), clock: clock.clone(), script });
+            let now = clock.clone();
+            let service = MediaToolService::new(graph, mixdog_rt::testing::tokens().durability_io, Arc::new(|_| String::new()))
+                .with_timing(Arc::new(move || now.load(Ordering::SeqCst)), Duration::from_millis(1));
+            let outcome = service.wait_for_job(json!({ "id": "j-q", "status": "queued" }), "image", &CancellationToken::new()).await.unwrap();
+            match outcome {
+                WaitOutcome::Finished(job) => assert_eq!(job["status"], "done"),
+                WaitOutcome::TimedOut { .. } => panic!("{why} against the 180s image wait"),
+            }
         }
+    }
+
+    #[test]
+    fn a_held_job_says_what_it_waits_for_and_until_when() {
+        let job = json!({ "id": "j", "status": "queued", "waitingFor": "providerLimit", "waitUntil": "2026-12-11T02:01:00.000Z", "waitReason": "rate limited" });
+        let view = job_view(&job, 0);
+        assert_eq!((&view["waitingFor"], &view["waitUntil"], &view["waitReason"]), (&job["waitingFor"], &job["waitUntil"], &job["waitReason"]));
     }
 }
