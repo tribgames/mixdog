@@ -504,6 +504,9 @@ async fn a_command_that_finds_nothing_or_fails_reports_its_exit_and_a_non_reposi
     let p = plain();
     assert_eq!(p.run(json!({"command": "git grep nomatch"})).await, "exit 1\n[outcome: no-match]");
     assert!(p.run(json!({"command": "git diff --exit-code"})).await.starts_with("exit 1\n[outcome: no-match]\ndiff --git a/f.txt b/f.txt\n"));
+    // Two files that differ: the patch is the answer, not a failure.
+    let differs = p.run(json!({"command": "git diff --no-index f.txt u.txt"})).await;
+    assert!(differs.starts_with("diff --git "), "{differs}");
     assert_eq!(p.run(json!({"command": "git config user.name"})).await, "error: git config failed (exit 1)");
     let capped = p.run(json!({"command": "git status", "output_limit": 1})).await;
     assert!(capped.starts_with("## main\n[output capped at 1 lines; 2 more lines omitted;"), "{capped}");
@@ -817,7 +820,7 @@ fn git_specs_document_quoting_timeout_caps_status_rewrite_and_worker_snapshots()
     for spec in [lead, agent] {
         let props = &spec.input_schema["properties"];
         assert_eq!(props["output_limit"]["minimum"], json!(1));
-        assert_eq!(props["output_limit"]["maximum"], json!(1000));
+        assert_eq!(props["output_limit"]["maximum"], json!(2000));
         for key in ["command", "worktree_action"] {
             assert!(props.get(key).is_some(), "missing {key}");
         }

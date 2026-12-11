@@ -23,7 +23,6 @@ export function usePaneConversationRenderer(options: RendererOptions) {
       options.setHeaderTitleDraft,
       options.commitHeaderTitleEditor,
       options.closeHeaderTitleEditor,
-      options.paneTranscriptRendererPending,
       options.requestedSessionId,
       options.invokeResult,
       options.errors,

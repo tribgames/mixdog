@@ -143,7 +143,6 @@ function setupPaneRenderer() {
     setHeaderTitleDraft: () => {},
     commitHeaderTitleEditor: () => {},
     closeHeaderTitleEditor: () => {},
-    paneTranscriptRendererPending: false,
     requestedSessionId: '',
     invokeResult: async () => undefined,
     errors: [],

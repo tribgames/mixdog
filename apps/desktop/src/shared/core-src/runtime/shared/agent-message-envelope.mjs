@@ -3,7 +3,7 @@
 // is escaped so it can never close or reopen the tag; displays strip it again.
 const TAG = /<(\/?)agent-message/gi;
 const ESCAPED = /&lt;(\/?)agent-message/gi;
-const ENVELOPE = /^<agent-message [^>]*>\n?([\s\S]*?)\n?<\/agent-message>\s*$/;
+const ENVELOPE = /^<agent-message [^>]*>\n?([\s\S]*?)\n?<\/agent-message>/;
 
 const attr = (value) =>
   String(value ?? '')
@@ -33,12 +33,14 @@ export function wrapAgentMessage(content, sender) {
   ];
 }
 
-/** The message inside an envelope; any other text unchanged. */
+/** The message inside an envelope, followed by whatever the shown text adds after it (the `[Image: …]` line or file
+ *  token of each attachment that travelled with it); any other text unchanged. */
 export function stripAgentMessageEnvelope(text) {
-  const match = ENVELOPE.exec(String(text ?? ''));
-  if (!match) return String(text ?? '');
+  const source = String(text ?? '');
+  const match = ENVELOPE.exec(source);
+  if (!match) return source;
   const inner = match[1].startsWith(`${AGENT_MESSAGE_NOTE}\n`)
     ? match[1].slice(AGENT_MESSAGE_NOTE.length + 1)
     : match[1];
-  return inner.replace(ESCAPED, '<$1agent-message');
+  return inner.replace(ESCAPED, '<$1agent-message') + source.slice(match[0].length).trimEnd();
 }

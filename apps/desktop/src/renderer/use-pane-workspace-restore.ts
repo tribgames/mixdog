@@ -18,7 +18,7 @@ import type { DesktopSessionRecord, DesktopSessionSummary } from '../shared/cont
 import { beginSessionRecordRead, setOpenSessionViews, takeSessionRecord } from './app-session-catalog';
 import { isPartialCatalog } from '../shared/session-catalog';
 import { isAgentHomeSessionId } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
-import { logViewChange, viewLabel } from './view-change-log';
+import { logViewChange, logViewObserved, viewLabel } from './view-change-log';
 
 /** Session ids a persisted tab may address at startup. The session catalog is
  *  authoritative: a pool row never revives a Lead tab (stale rows outlive a
@@ -90,6 +90,7 @@ export function usePaneWorkspaceState(initialSelection: WorkspaceSelection | nul
   const setState = useCallback((transition: (prev: PaneWorkspaceState) => PaneWorkspaceState) => {
     const next = transition(current.current);
     if (next === current.current) return;
+    logViewObserved(shownLabel(current.current), shownLabel(next));
     current.current = next;
     render(next);
   }, []);

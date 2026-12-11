@@ -215,7 +215,7 @@ export class DesktopServiceClient implements DesktopService {
   projectEntryPath(projectPath: string, relPath: string): Promise<string> {
     return this.invokeRead('projectEntryPath', [projectPath, relPath]);
   }
-  codeGraphQuery(projectPath: string, mode: 'find_symbol' | 'references' | 'symbols', query: string): Promise<unknown> {
+  codeGraphQuery(projectPath: string, mode: 'definition' | 'references' | 'outline', query: string): Promise<unknown> {
     return this.invokeRead('codeGraphQuery', [projectPath, mode, query]);
   }
   listSessions(): Promise<DesktopSessionSummary[]> {

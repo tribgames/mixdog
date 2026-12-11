@@ -1,5 +1,5 @@
 //! The real [`OutlineSource`]: spans come from `mixdog_graph::outline::outline_files`, the same
-//! walk `code_graph mode:"symbols"` prints, so function lengths match what the graph reports.
+//! walk `code_graph mode:"outline"` prints, so function lengths match what the graph reports.
 //!
 //! Each item and each of its members becomes one symbol `{kind, name, startLine, endLine}`; the
 //! kind is the outline `symbolType` in the unified vocabulary (lower camel case, `typeParameter`

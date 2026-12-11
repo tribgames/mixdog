@@ -65,7 +65,7 @@ const PDF_RENDER_BATCH: usize = 12;
 const PDF_PAGE_IMAGE_MAX_BYTES: usize = 48 * 1024 * 1024;
 /// A page has a text layer when its text holds this many characters besides white space (`PDF_TEXT_LAYER_MIN_CHARS`).
 const PDF_TEXT_LAYER_MIN_CHARS: usize = 16;
-const GUARD_DEFAULT_LIMIT: u64 = 500;
+const GUARD_DEFAULT_LIMIT: u64 = 2000;
 const MAX_WINDOW: i64 = 100_000;
 /// The most lines a from-the-end read of a file past the in-memory cap serves (`TAIL_MODE_LINES_MAX`).
 const TAIL_MODE_LINES_MAX: u64 = 2000;
@@ -468,7 +468,9 @@ impl ReadTool {
             let e = public.entries.remove(0);
             return self.run_top(ctx, e, 1).await;
         }
-        let results = self.pipeline(ctx, public.entries, true, output_max_bytes(), true, 1).await?;
+        // One file has a single read's budget; several share twice that, none taking more than a single read's.
+        let files = public.entries.iter().map(|e| e.path.as_str()).collect::<std::collections::HashSet<_>>().len().clamp(1, 2);
+        let results = self.pipeline(ctx, public.entries, true, output_max_bytes().saturating_mul(files), true, 1).await?;
         let mut parts = batch_parts(&results);
         if !public.skipped.is_empty() {
             let note =

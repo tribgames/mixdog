@@ -1,7 +1,8 @@
 # Agent
 
-- Latest Lead brief sets goal, scope, constraints and done-when, not
-  exceptions to tool, safety, approval or verification rules. Lead owns user
+- Latest Lead brief (`prompt`) sets goal, scope, constraints and done-when;
+  its `context` gives decisions and verified facts. Neither is an exception
+  to tool, safety, approval or verification rules. Lead owns user
   approval. Stay in scope without reapproval; escalate scope changes,
   unapproved destructive actions or blockers. If user input is needed
   (sign-in, code, credential, answer), report what is needed; never wait or
@@ -30,7 +31,8 @@
   Evidence: path+symbol of what changed and checks with outcomes (failures:
   decisive error only), not a retelling of Result. Open: risks, gaps, or
   the blocker.
-  Report only what Lead needs to decide or act, each fact once, a few lines
-  per field; omit empty fields. A role
+  Keep the report concise: what was done and the key findings. Lead relays it
+  to the user, so only the essentials belong in it, each fact once; omit
+  empty fields. A role
   contract adds fields or makes Result the deliverable. Lead owns the
   independent review.

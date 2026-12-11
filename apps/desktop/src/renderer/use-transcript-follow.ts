@@ -27,7 +27,7 @@ import {
 } from './transcript-follow-rules';
 import { TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT, type TranscriptDisclosureToggle } from './transcript-disclosure-toggle';
 import { useSurfaceActive } from './surface-activity';
-import { pendingReaderPlace, useReaderPane } from './transcript-list-reader-place';
+import { owedReaderPlace, pendingReaderPlace, useReaderPane } from './transcript-list-reader-place';
 import { useFollowContentObserver } from './use-follow-content-observer';
 import { useJumpButtonState, useJumpPin } from './use-follow-jump';
 import { useProgrammaticWrites } from './use-follow-programmatic';
@@ -670,7 +670,8 @@ export function useTranscriptFollow({
   }, [cancelJumpPin, clearReaderGesture, rearm, scheduleScrollState, viewport]);
 
   // Standing at the end is following: with nothing of the reader's in flight (a gesture, a press, a place the pane is
-  // being opened at), a view with follow off that stands at the end takes follow back. A surface off screen waits.
+  // being opened at or still owes), a view with follow off that stands at the end takes follow back. A surface off
+  // screen waits.
   const pane = useReaderPane();
   const active = useSurfaceActive();
   const activeRef = useRef(active);
@@ -681,7 +682,8 @@ export function useTranscriptFollow({
       hasReaderScroll() ||
       pressHeld() ||
       togglesLanding.current.size > 0 ||
-      pendingReaderPlace(pane, sessionKeyRef.current)
+      pendingReaderPlace(pane, sessionKeyRef.current) ||
+      owedReaderPlace(pane, sessionKeyRef.current)
     ) {
       return true;
     }

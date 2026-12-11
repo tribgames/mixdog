@@ -232,7 +232,7 @@ impl ImportRecord for Spec {
 
 /// The files each specifier of `node`'s re-exports names, in the order given, using the
 /// generation's cached [`GraphIndex`] instead of re-reading manifests from disk.
-fn resolve_specs(graph: &Graph, node: &Node, specs: &[&str]) -> Vec<Vec<String>> {
+pub(super) fn resolve_specs(graph: &Graph, node: &Node, specs: &[&str]) -> Vec<Vec<String>> {
     if specs.is_empty() {
         return Vec::new();
     }

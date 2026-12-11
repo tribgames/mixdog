@@ -361,6 +361,16 @@ impl ThreadState for LateThreads {
         self.threads()?.patch_header_if(thread, expect, set, unset).await
     }
 
+    async fn patch_header_if_durable(
+        &self,
+        thread: &ThreadId,
+        expect: Map<String, Value>,
+        set: Map<String, Value>,
+        unset: Vec<String>,
+    ) -> Result<Option<Map<String, Value>>, PortError> {
+        self.threads()?.patch_header_if_durable(thread, expect, set, unset).await
+    }
+
     async fn patch_header_at(
         &self,
         thread: &ThreadId,

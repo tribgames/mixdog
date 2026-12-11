@@ -218,6 +218,20 @@ async fn batch_windows_whose_shared_read_emitted_no_row_are_not_delivered_or_rec
     assert!(has_row(&alone, &wide(1)) && has_row(&alone, &wide(2)), "the separate read delivers the range");
 }
 
+/// Files listed in one call share twice a single read's budget: three that together pass a single read's are delivered
+/// whole.
+#[tokio::test]
+async fn files_listed_together_share_twice_a_single_reads_budget() {
+    let row = |i: u64| format!("r{i:04}-{}", "y".repeat(65));
+    let (_dir, ctx) = workspace(vec![("a.txt", lines(400, row)), ("b.txt", lines(400, row)), ("c.txt", lines(400, row))]).await;
+    let out = ReadTool::new(None, None).call(&ctx, serde_json::json!({ "file_path": ["a.txt", "b.txt", "c.txt"] })).await.unwrap();
+    assert!(out.meta.is_none(), "every file was delivered whole");
+    let text = text_of(Ok(out)).1;
+    assert!(text.len() > super::super::common::output_max_bytes(), "the files together pass one read's budget");
+    assert_eq!(text.matches("r0400-").count(), 3, "the last row of each file");
+    assert!(!text.contains("NOT returned"), "nothing is left for another call");
+}
+
 /// A glob in a string batch (the executor's `path` spelling, which has no file cap) is rendered again inside a smaller share
 /// when the batch overflows; what the session records for the files it matched comes from the rendering that is delivered,
 /// which here holds no row.
@@ -345,15 +359,16 @@ async fn a_batch_with_a_missing_target_keeps_the_successful_window_and_is_incomp
     assert!(text.lines().any(|line| line.starts_with("missing.txt [absent]") || line.starts_with("missing.txt [error]")), "{text}");
 }
 
+/// The windows of one file share that file's budget: two that together pass it are cut, and the answer is incomplete.
 #[tokio::test]
-async fn a_batch_shares_one_50_kib_budget_and_caps_when_exceeded() {
+async fn the_windows_of_one_file_share_its_50_kib_budget_and_cap_when_exceeded() {
     let tool = ReadTool::new(None, None);
-    let seeds = vec![("p1.txt", lines(180, |i| format!("a{i:04}-{}", "x".repeat(190)))), ("p2.txt", lines(180, |i| format!("b{i:04}-{}", "y".repeat(190))))];
+    let seeds = vec![("p1.txt", lines(400, |i| format!("a{i:04}-{}", "x".repeat(190))))];
     let (_dir, ctx) = workspace(seeds).await;
-    let out = tool.call(&ctx, serde_json::json!({ "file_path": [win("p1.txt", 1, 180), win("p2.txt", 1, 180)] })).await.unwrap();
-    assert_eq!(out.meta.as_ref().unwrap()["complete"], false, "batch exceeding 50 KiB shared budget must be incomplete");
+    let out = tool.call(&ctx, serde_json::json!({ "file_path": [win("p1.txt", 1, 180), win("p1.txt", 201, 180)] })).await.unwrap();
+    assert_eq!(out.meta.as_ref().unwrap()["complete"], false, "windows exceeding their file's 50 KiB budget must be incomplete");
     let text = text_of(Ok(out)).1;
-    assert!(text.len() <= 50 * 1024 + 2048, "batch exceeded shared 50 KiB budget: {} bytes", text.len());
+    assert!(text.len() <= 50 * 1024 + 2048, "the windows exceeded their file's 50 KiB budget: {} bytes", text.len());
     assert!(text.contains("NOT returned") || text.contains("output capped"), "{text}");
 }
 
@@ -683,7 +698,8 @@ async fn batch_read_runs_concurrently_and_does_not_reread_over_budget_files() {
     let seeds = (1..=4).map(|i| (format!("f{i}.txt"), body.clone())).collect();
     let ctx = context_seeded_local(&root, files, seeds);
     let tool = ReadTool::new(None, None);
-    let out = run(&tool, &ctx, serde_json::json!({ "file_path": ["f1.txt", "f2.txt", "f3.txt", "f4.txt"] })).await;
+    // The executor's `path` list shares one read's budget over its files.
+    let out = run(&tool, &ctx, serde_json::json!({ "path": ["f1.txt", "f2.txt", "f3.txt", "f4.txt"] })).await;
     let p1 = out.find("f1.txt [ok]").expect("f1");
     let p2 = out.find("f2.txt [ok]").expect("f2");
     let p3 = out.find("f3.txt [ok]").expect("f3");

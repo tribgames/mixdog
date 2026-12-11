@@ -542,7 +542,7 @@ impl ViewStore {
         Some(if r.raw == raw { Ok(r.view(cur)) } else { Err(tag_of(&r.key)) })
     }
 
-    /// A session that ends keeps no views.
+    /// A deleted session keeps no views.
     pub fn forget_scope(&self, scope: &str) {
         let mut inner = self.lock();
         let gone: usize = inner.files.iter().filter(|((s, _), _)| s == scope).map(|(_, f)| f.bytes()).sum();

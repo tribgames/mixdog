@@ -16,8 +16,8 @@ use super::argv::Plan;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_CAPTURE_BYTES: u64 = 128 * 1024 * 1024;
-pub(super) const OUTPUT_LIMIT_MAX: usize = 1000;
-pub(super) const OUTPUT_LINES_DEFAULT: usize = 500;
+pub(super) const OUTPUT_LIMIT_MAX: usize = 2000;
+pub(super) const OUTPUT_LINES_DEFAULT: usize = 2000;
 pub(super) const LOG_LINES_DEFAULT: usize = 100;
 pub(super) const COMMAND_CHAR_BUDGET: usize = 40_000;
 pub(super) const ARRAY_CHAR_BUDGET: usize = 60_000;
@@ -292,7 +292,8 @@ pub(super) fn present_stdout(plan: &Plan, stdout: &str) -> String {
 }
 
 /// `git grep` exits 1 for no match, `git diff --exit-code/--quiet/--check` exits 1 to report a
-/// difference, and a conflicted `git merge-tree` exits 1 with its report on stdout.
+/// difference, `git diff --no-index` exits 1 when the files differ (its patch is the answer), and a
+/// conflicted `git merge-tree` exits 1 with its report on stdout.
 fn exit_signal(plan: &Plan, run: &GitRun) -> Option<&'static str> {
     if run.code != Some(1) || !visible_stderr(&run.err()).trim().is_empty() {
         return None;
@@ -302,7 +303,11 @@ fn exit_signal(plan: &Plan, run: &GitRun) -> Option<&'static str> {
         "merge-tree" => (!run.out().trim().is_empty()).then_some("conflicts"),
         "diff" => {
             let end = plan.args.iter().position(|a| a == "--").unwrap_or(plan.args.len());
-            plan.args[..end].iter().any(|a| DIFF_EXIT_SIGNAL_FLAGS.contains(&a.as_str())).then_some("no-match")
+            let flags = &plan.args[..end];
+            if flags.iter().any(|a| a == "--no-index") && !run.out().trim().is_empty() {
+                return Some("differs");
+            }
+            flags.iter().any(|a| DIFF_EXIT_SIGNAL_FLAGS.contains(&a.as_str())).then_some("no-match")
         }
         _ => None,
     }
@@ -344,10 +349,15 @@ pub(super) fn command_result(plan: &Plan, run: &GitRun, cap: Cap) -> Rendered {
             failed: false,
         };
     }
+    if signal == Some("differs") {
+        return Rendered { text: output, failed: false };
+    }
     if let Some("no-match") = signal {
         return Rendered { text: append_text(&format!("exit {code}\n[outcome: no-match]"), &output), failed: false };
     }
-    Rendered { text: append_text(&fail(&format!("git {} failed (exit {code})", plan.operation)), &output), failed: true }
+    // A `%` placeholder read as a revision is a format value split at its spaces.
+    let hint = if output.contains("fatal: bad revision '%") { "\nhint: quote a value that holds spaces, e.g. --format=\"%h %ad %s\"" } else { "" };
+    Rendered { text: format!("{}{hint}", append_text(&fail(&format!("git {} failed (exit {code})", plan.operation)), &output)), failed: true }
 }
 
 #[cfg(test)]

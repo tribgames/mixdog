@@ -34,6 +34,58 @@ export function shownView(): string {
   return shown;
 }
 
+const INPUTS_KEPT = 3;
+const inputs: Array<{ what: string; at: number }> = [];
+
+function noteInput(what: string): void {
+  inputs.unshift({ what, at: performance.now() });
+  inputs.length = Math.min(inputs.length, INPUTS_KEPT);
+}
+
+/** The pressed element by tag and first class: enough to tell a session row from a tab or the transcript. */
+function elementName(target: EventTarget | null): string {
+  const element = target as Partial<Element> | null;
+  const tag = String(element?.tagName || '').toLowerCase();
+  const named = element?.closest?.('[class]');
+  return `${tag}.${String(named?.classList?.[0] || '')}`;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (event.isTrusted) noteInput(`pointer${event.button}:${elementName(event.target)}`);
+    },
+    true
+  );
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (!event.isTrusted) return;
+      const chord = event.ctrlKey || event.altKey || event.metaKey;
+      // A typed character is text, not a command: only its being typed is kept.
+      const key = event.key.length > 1 || chord ? event.key : 'char';
+      noteInput(`key:${event.ctrlKey ? 'C-' : ''}${event.altKey ? 'A-' : ''}${event.metaKey ? 'M-' : ''}${key}`);
+    },
+    true
+  );
+}
+
+/** One line (`renderer-view-observed`) for every change of the focused pane's shown tab, written where the panes change:
+ *  what was pressed before it and the code that changed it, so a change nobody asked for names its source. */
+export function logViewObserved(from: string, to: string): void {
+  if (!to || from === to) return;
+  const now = performance.now();
+  window.mixdogDesktop?.rendererDiagnostic?.({
+    kind: 'view-observed',
+    from,
+    to,
+    input: inputs.map((entry) => `${entry.what}@${Math.round(now - entry.at)}`).join('|'),
+    windowFocused: document.hasFocus(),
+    stack: String(new Error('view').stack || ''),
+  });
+}
+
 /** Code about to move the shown tab to `to` with no gesture in the page behind it logs the move as it makes it. */
 export function logViewChange(cause: DesktopViewChangeCause, to: string, from = shown): void {
   if (!to || from === to) return;

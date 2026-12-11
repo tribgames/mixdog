@@ -43,7 +43,7 @@
       "limit": {
         "type": "integer",
         "minimum": 0,
-        "description": "Default 100; 0=all up to built-in caps."
+        "description": "Default 250; 0=all up to built-in caps."
       },
       "offset": {
         "type": "integer",

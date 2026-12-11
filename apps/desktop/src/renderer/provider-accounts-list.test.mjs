@@ -917,7 +917,7 @@ test('the switching policy menu shows the current policy, survives a programmati
       ['headroom', 'false'],
     ]
   );
-  assert.match(menu.querySelector('[role="menuitem"]').textContent, /^Refresh usage/);
+  assert.equal(menu.querySelector('[role="menuitem"]'), null, 'the menu chooses a policy and nothing else');
   // A streaming turn pins the transcript on every token: a programmatic scroll
   // elsewhere must not close the open menu.
   await act(async () => document.body.dispatchEvent(new window.Event('scroll')));
@@ -949,7 +949,6 @@ test('refreshing usage re-measures through the dashboard; a single account keeps
   await render(React.createElement(ProviderAccountsList, { api, provider: 'openai-oauth', title: 'OpenAI' }));
   const button = document.querySelector('.provider-accounts-refresh');
   assert.ok(button, 'one account has a refresh action');
-  assert.equal(button.classList.contains('is-in-menu'), false, 'not hidden by the narrow-card rule');
   dashboardArgs.length = 0;
   await act(async () => button.click());
   assert.deepEqual(dashboardArgs, [{ refresh: true, refreshSetup: false, refreshProviders: ['openai-oauth'] }]);

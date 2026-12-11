@@ -18,6 +18,13 @@ pub struct WalkedItem<'t> {
     pub(super) declared: Option<DeclaredKind>,
     /// Parallel to `item.members`.
     pub(super) member_declared: Vec<Option<DeclaredKind>>,
+    /// The item whose member scope this one sits in without being one of its
+    /// members (a `fn` of an `impl` inside a function body, which the member
+    /// rule leaves out), unless it lies inside such a member.
+    pub(super) container: Option<usize>,
+    /// The type path a Rust `impl` item is for (`impl_owner`); empty for
+    /// every other item.
+    pub(super) owner: String,
 }
 
 /// Member rule indices by node kind id, one map per member scope.
@@ -276,11 +283,13 @@ impl LangExtractors {
         let mut meta = FileMeta::default();
         let has_calls = !self.calls.is_empty();
         // Explicit stack: source files nest deeply enough that recursion is a
-        // stack-overflow risk on generated code.
-        let mut stack: Vec<(Node<'t, StrDoc<ScanLang>>, Option<(usize, usize)>)> = vec![(root, None)];
-        while let Some((node, scope)) = stack.pop() {
+        // stack-overflow risk on generated code. The flag marks nodes inside a
+        // matched member, whose items belong to that member, not to its scope.
+        let mut stack: Vec<(Node<'t, StrDoc<ScanLang>>, Option<(usize, usize)>, bool)> = vec![(root, None, false)];
+        while let Some((node, scope, in_member)) = stack.pop() {
             let kind = node.kind_id();
             let mut next_scope = scope;
+            let mut next_in_member = in_member;
             let mut matched_member = false;
             if let Some((scope_index, owner)) = scope {
                 if let Some(indices) = self.member_scopes[scope_index].get(&kind) {
@@ -290,6 +299,7 @@ impl LangExtractors {
                             owner_item.item.members.push(self.members[index].extract(&node_match));
                             owner_item.member_declared.push(self.member_kinds[index]);
                             matched_member = true;
+                            next_in_member = true;
                             break;
                         }
                     }
@@ -303,8 +313,11 @@ impl LangExtractors {
                                 item: self.items[index].extract(&node_match, Vec::new()),
                                 declared: self.item_kinds[index],
                                 member_declared: Vec::new(),
+                                container: scope.filter(|_| !in_member).map(|(_, owner)| owner),
+                                owner: impl_owner(&node),
                             });
                             next_scope = self.item_scope[index].map(|scope| (scope, items.len() - 1));
+                            next_in_member = false;
                             break;
                         }
                     }
@@ -322,9 +335,9 @@ impl LangExtractors {
             for child in node.children() {
                 if child.is_named() {
                     has_named_child = true;
-                    stack.push((child, next_scope));
+                    stack.push((child, next_scope, next_in_member));
                 } else if self.has_anon_rules {
-                    stack.push((child, next_scope));
+                    stack.push((child, next_scope, next_in_member));
                 }
             }
             if !self.has_anon_rules || node.is_named() {
@@ -332,6 +345,37 @@ impl LangExtractors {
             }
         }
         Walked { items, calls, tokens, ident_counts, ident_starts, meta }
+    }
+}
+
+/// The type a Rust `impl` block is for, from its `type` node: the path as
+/// written (`crate::a::B`, `r#type::B`), without generic arguments,
+/// references, pointers or `dyn`; empty when that type is no path (a tuple, a
+/// slice) and for any other node.
+fn impl_owner(node: &Node<'_, StrDoc<ScanLang>>) -> String {
+    if node.kind() != "impl_item" {
+        return String::new();
+    }
+    node.field("type").and_then(|ty| type_path(&ty)).unwrap_or_default()
+}
+
+/// `a::b::C` of a type or path node, segment by segment from the tree, so
+/// neither whitespace nor comments between segments reach the path.
+fn type_path(node: &Node<'_, StrDoc<ScanLang>>) -> Option<String> {
+    match &*node.kind() {
+        "type_identifier" | "identifier" | "primitive_type" | "crate" | "self" | "super" => Some(node.text().into_owned()),
+        "scoped_type_identifier" | "scoped_identifier" => {
+            let name = type_path(&node.field("name")?)?;
+            // No path is a global one: `::a::B`.
+            let path = match node.field("path") {
+                Some(path) => type_path(&path)?,
+                None => String::new(),
+            };
+            Some(format!("{path}::{name}"))
+        }
+        "generic_type" | "reference_type" | "pointer_type" => type_path(&node.field("type")?),
+        "dynamic_type" => type_path(&node.field("trait")?),
+        _ => None,
     }
 }
 

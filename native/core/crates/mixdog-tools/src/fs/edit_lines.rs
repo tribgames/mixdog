@@ -261,9 +261,9 @@ pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, c
                     "without view the line numbers are taken only from a read an earlier response delivered, and this caller does not number its responses: name the view they come from ({path}'s newest read view is #{read}), or take them from the rows below"
                 ),
                 NoView::NotATag(raw) => format!("view {raw:?} is not a tag: give the eight hex digits of a [path#TAG] line"),
-                NoView::Unknown(tag) => format!(
-                    "#{tag} is not a view of {path} this session holds (no result of this session showed it, or it was forgotten: views do not outlive the session or a restart)"
-                ),
+                NoView::Unknown(tag) => {
+                    format!("#{tag} is not a view of {path} this session holds: no result of this session showed it, or it is no longer kept")
+                }
                 NoView::Changed(tag) => {
                     format!(
                         "#{tag} was evicted for later views of {path}, and the file has changed since it showed that text; its line numbers cannot be placed"

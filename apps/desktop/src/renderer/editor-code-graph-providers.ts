@@ -39,7 +39,7 @@ export function registerCodeGraphProviders(languageId: string): void {
           if (locations.length) return preparePeekModels(context, model, locations);
         }
         if (!context.codeGraph) return [];
-        const rows = parseCodeGraphLocations(await context.codeGraph('find_symbol', word));
+        const rows = parseCodeGraphLocations(await context.codeGraph('definition', word));
         if (token.isCancellationRequested) return [];
         return preparePeekModels(
           context,
@@ -99,7 +99,7 @@ export function registerCodeGraphProviders(languageId: string): void {
           }
         }
         if (!context.codeGraph) return [];
-        const rows = parseCodeGraphSymbols(await context.codeGraph('symbols', context.relPath));
+        const rows = parseCodeGraphSymbols(await context.codeGraph('outline', context.relPath));
         if (token.isCancellationRequested) return [];
         const symbols = codeGraphDocumentSymbols(
           model,

@@ -270,6 +270,11 @@ button {
   flex-direction: column;
   gap: 0;
 }
+/* Rows that do not fill the pane while older ones are still to come sit at its foot (use-conversation-timeline.ts
+   `rowsAtFoot`): a page landing above them grows the list upward. */
+.thread[data-rows-at-foot='true'] > .transcript-virtual-space {
+  margin-top: auto;
+}
 .thread-welcome {
   margin: auto;
   text-align: center;

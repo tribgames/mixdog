@@ -68,14 +68,7 @@ export function AppShellLayout({
   } = nav;
   const { taskLifecycle, updaterState, openDesktopUpdate } = lifecycle;
   const { openSettings } = commands;
-  const {
-    sessionTitle,
-    navigationSelection,
-    activeProjectLabel,
-    transcriptRendererPending,
-    submit,
-    activeProjectPath,
-  } = context;
+  const { sessionTitle, navigationSelection, activeProjectLabel, submit, activeProjectPath } = context;
   const { openFileTab, openDroppedPaths } = tabWorkflow;
   const {
     sideViewDescriptors,
@@ -130,7 +123,6 @@ export function AppShellLayout({
               {...sessionTitle}
               navigationSelection={navigationSelection}
               activeProjectLabel={activeProjectLabel}
-              transcriptRendererPending={transcriptRendererPending}
               invokeResult={invokeResult}
               errors={errors}
               submit={submit}

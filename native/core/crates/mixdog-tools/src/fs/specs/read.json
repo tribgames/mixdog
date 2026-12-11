@@ -9,7 +9,7 @@
     "openWorldHint": false,
     "compressible": false
   },
-  "description": "Read file windows/images (never whole large files). ~50 KB budget shared across batch entries. Missing paths reported, never substituted. Dirs: list. Binaries: bounded hex (offset=bytes). Text lines are `N<TAB>text`; the prefix is not file content.",
+  "description": "Read file windows/images (never whole large files). ~50 KB per file, ~100 KB per call. Missing paths reported, never substituted. Dirs: list. Binaries: bounded hex (offset=bytes). Text lines are `N<TAB>text`; the prefix is not file content.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -71,7 +71,7 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 100000,
-        "description": "Max lines; default 500 (<=25/file on glob). PDFs use pages."
+        "description": "Max lines; default 2000 (<=25/file on glob). PDFs use pages."
       },
       "tail": {
         "type": "integer",

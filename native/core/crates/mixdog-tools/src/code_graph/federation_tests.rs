@@ -69,9 +69,9 @@ fn a_folder_that_holds_several_projects_answers_one_section_per_project() {
 }
 
 #[test]
-fn a_symbol_search_over_several_projects_says_which_project_has_no_match() {
+fn a_definition_over_several_projects_says_which_project_has_no_match() {
     let (_tmp, root) = tree();
-    let text = ask(&root.join("multi"), json!({ "mode": "find_symbol", "symbol": "onlyBeta" })).unwrap().text;
+    let text = ask(&root.join("multi"), json!({ "mode": "definition", "symbol": "onlyBeta" })).unwrap().text;
     let (alpha, beta) = text.split_once("# project beta [").expect("a section for beta");
     assert!(alpha.starts_with("# project alpha [") && alpha.contains("(no symbol matches in cwd="), "{text}");
     assert!(beta.contains("lib/b.mjs:5-7") && beta.contains("export function onlyBeta() {"), "{text}");
@@ -150,17 +150,150 @@ fn a_file_anchor_routes_the_call_to_the_project_that_owns_it() {
 fn file_anchors_in_two_projects_are_refused_with_the_projects_to_choose_from() {
     let (_tmp, root) = tree();
     let refusal = ask(&root.join("multi"), json!({ "mode": "overview", "files": ["alpha/src/a.mjs", "beta/lib/b.mjs"] })).err().expect("the call is refused");
-    assert!(refusal.contains("aggregate file anchors do not all exist under exactly one detectable project root"), "{refusal}");
+    assert!(refusal.starts_with("code_graph: cwd '") && refusal.contains("is not inside a project, and the files share no one project root ('"), "{refusal}");
+    assert!(refusal.contains("); pass `cwd` set to the root folder of the repository that holds them, one call per repository."), "{refusal}");
     assert!(refusal.ends_with("Project roots under this cwd: \"alpha\", \"beta\" — anchor the call inside one of them."), "{refusal}");
+}
+
+#[test]
+fn file_anchors_in_packages_of_one_repository_root_at_the_repository() {
+    let (_tmp, root) = tree();
+    write(&root, "mono/package.json", SENTINEL);
+    write(&root, "mono/packages/core/package.json", SENTINEL);
+    write(&root, "mono/packages/core/src/a.mjs", "export function coreFn() {\n  return 1;\n}\n");
+    write(&root, "mono/packages/schema/package.json", SENTINEL);
+    write(&root, "mono/packages/schema/src/b.mjs", "export function schemaFn() {\n  return 2;\n}\n");
+    let files = [root.join("mono/packages/core/src/a.mjs"), root.join("mono/packages/schema/src/b.mjs")].map(|p| p.to_string_lossy().into_owned());
+    let answer = ask(&root.join("proj"), json!({ "mode": "outline", "files": files })).unwrap();
+    assert!(answer.text.contains("coreFn (L1-3)") && answer.text.contains("schemaFn (L1-3)"), "{}", answer.text);
+    assert!(answer.dependency_roots.unwrap_or_default().contains(&root.join("mono")));
+}
+
+#[test]
+fn file_anchors_in_a_tree_no_project_claims_root_at_the_folder_that_holds_them() {
+    let (_tmp, root) = tree();
+    write(&root, "loose/src/constants/prompts.ts", "export function prompts(): string {\n  return '';\n}\n");
+    write(&root, "loose/src/context.ts", "export function context(): number {\n  return 1;\n}\n");
+    let files = [root.join("loose/src/constants/prompts.ts"), root.join("loose/src/context.ts")].map(|p| p.to_string_lossy().into_owned());
+    let answer = ask(&root.join("proj"), json!({ "mode": "outline", "files": files })).unwrap();
+    assert!(answer.text.contains("prompts (L1-3)") && answer.text.contains("context (L1-3)"), "{}", answer.text);
+    assert!(answer.dependency_roots.unwrap_or_default().contains(&root.join("loose/src")));
+}
+
+#[test]
+fn file_anchors_in_sibling_folders_no_project_claims_are_refused_not_rooted_above_them() {
+    let (_tmp, root) = tree();
+    write(&root, "archive/team-a/x.ts", "export function x(): number {\n  return 1;\n}\n");
+    write(&root, "archive/team-b/y.ts", "export function y(): number {\n  return 2;\n}\n");
+    let files = [root.join("archive/team-a/x.ts"), root.join("archive/team-b/y.ts")].map(|p| p.to_string_lossy().into_owned());
+    let refusal = ask(&root.join("proj"), json!({ "mode": "references", "symbols": "x", "files": files })).err().expect("`archive` is no anchor's folder");
+    assert!(refusal.contains("no project root above '") && refusal.ends_with("one call per repository."), "{refusal}");
+}
+
+#[test]
+fn file_anchors_in_two_checkouts_under_one_marker_are_refused() {
+    let (_tmp, root) = tree();
+    write(&root, "checkouts/package.json", SENTINEL);
+    for name in ["a", "b"] {
+        write(&root, &format!("checkouts/{name}/.git/HEAD"), "ref: refs/heads/main\n");
+        write(&root, &format!("checkouts/{name}/package.json"), SENTINEL);
+        write(&root, &format!("checkouts/{name}/src/m.mjs"), "export function m() {\n  return 1;\n}\n");
+    }
+    let files = [root.join("checkouts/a/src/m.mjs"), root.join("checkouts/b/src/m.mjs")].map(|p| p.to_string_lossy().into_owned());
+    let refusal = ask(&root.join("proj"), json!({ "mode": "outline", "files": files })).err().expect("two repositories are not one project");
+    assert!(refusal.contains(&format!("'{}'", root.join("checkouts/a").display())) && refusal.ends_with("one call per repository."), "{refusal}");
+}
+
+/// From a folder no project claims, the next fallback (the folder itself, which holds no project at its own level) would
+/// combine the two checkouts the project rule refused.
+#[test]
+fn file_anchors_in_two_checkouts_are_refused_from_a_folder_no_project_claims() {
+    let (_tmp, root) = tree();
+    write(&root, "ws/group/repos/package.json", SENTINEL);
+    for name in ["a", "b"] {
+        write(&root, &format!("ws/group/repos/{name}/.git/HEAD"), "ref: refs/heads/main\n");
+        write(&root, &format!("ws/group/repos/{name}/src/m.mjs"), "export function m() {\n  return 1;\n}\n");
+    }
+    let files = ["group/repos/a/src/m.mjs", "group/repos/b/src/m.mjs"];
+    let refusal = ask(&root.join("ws"), json!({ "mode": "outline", "files": files })).err().expect("two repositories are never one tree");
+    assert!(refusal.contains("is not inside a project") && refusal.ends_with("one call per repository."), "{refusal}");
+}
+
+/// Home and temp (and a drive root, or a folder above one of them) are never the indexed tree, whichever rule picks it:
+/// files lying directly in one, or a working folder that is one or holds one.
+#[test]
+fn home_and_temp_are_never_a_selected_root() {
+    let (_tmp, root) = tree();
+    let (home, temp) = (root.join("users/me"), root.join("users/me/temp"));
+    super::roots::LAYOUT.with(|l| *l.borrow_mut() = Some(super::roots::Layout { root: root.clone(), boundaries: Some(vec![home.clone(), temp.clone()]) }));
+    for dir in [&home, &temp] {
+        write(dir, "a.mjs", "export function a() {\n  return 1;\n}\n");
+        write(dir, "b.mjs", "export function b() {\n  return 2;\n}\n");
+        let both = [dir.join("a.mjs"), dir.join("b.mjs")].map(|p| p.to_string_lossy().into_owned());
+        let refusal = ask(&root.join("proj"), json!({ "mode": "references", "symbols": "a", "files": both })).err().expect("two files");
+        assert!(refusal.ends_with("one call per repository."), "{refusal}");
+        let one = dir.join("a.mjs").to_string_lossy().into_owned();
+        let refusal = ask(&root.join("proj"), json!({ "mode": "outline", "files": [one] })).err().expect("one file");
+        assert!(refusal.ends_with("; pass `cwd` set to the root folder of the repository that holds it."), "{refusal}");
+        let refusal = ask(dir, json!({ "mode": "references", "symbols": "a", "file": "a.mjs" })).err().expect("a file in the working folder");
+        assert!(refusal.ends_with("; pass `cwd` set to the root folder of the repository that holds it."), "{refusal}");
+    }
+    for cwd in [temp.clone(), root.join("users")] {
+        let refusal = ask(&cwd, json!({ "mode": "overview" })).err().expect("the working folder is no root");
+        assert!(refusal.contains("Refusing to index an arbitrary tree."), "{refusal}");
+    }
+}
+
+/// A checkout whose temp folder lies inside it (`TMPDIR=$WORKSPACE/.tmp`) stays the project of its files outside that
+/// folder: a marker above temp is a project, not a guess.
+#[test]
+fn a_marked_project_holding_the_temp_folder_stays_the_project_of_its_files() {
+    let (_tmp, root) = tree();
+    let repo = root.join("repo");
+    write(&repo, "package.json", SENTINEL);
+    write(&repo, "src/a.mjs", "export function a() {\n  return 1;\n}\n");
+    write(&repo, "lib/b.mjs", "export function b() {\n  return 2;\n}\n");
+    write(&repo, ".tmp/scratch.txt", "x\n");
+    super::roots::LAYOUT.with(|l| {
+        *l.borrow_mut() = Some(super::roots::Layout { root: root.clone(), boundaries: Some(vec![root.join("users/me"), repo.join(".tmp")]) });
+    });
+    let (a, b) = (repo.join("src/a.mjs").to_string_lossy().into_owned(), repo.join("lib/b.mjs").to_string_lossy().into_owned());
+    for files in [vec![a.clone()], vec![a, b]] {
+        let answer = ask(&root.join("proj"), json!({ "mode": "outline", "files": &files })).unwrap();
+        assert!(answer.dependency_roots.unwrap_or_default().contains(&repo), "{files:?}");
+    }
+    let answer = ask(&repo, json!({ "mode": "outline", "file": "src/a.mjs" })).unwrap();
+    assert!(answer.dependency_roots.unwrap_or_default().contains(&repo), "a file inside the working folder");
+}
+
+/// `canonicalize` spells Windows paths `\\?\C:\…`: that `?` is part of the path, not a glob.
+#[test]
+fn a_windows_verbatim_prefix_is_no_wildcard() {
+    assert!(!super::roots::is_wildcard(r"\\?\C:\work\proj\src\a.ts"));
+    assert!(!super::roots::is_wildcard("//?/C:/work/proj/src/a.ts"));
+    assert!(super::roots::is_wildcard(r"\\?\C:\work\proj\src\*.ts"));
+    assert!(super::roots::is_wildcard("src/a?.ts"));
+}
+
+#[test]
+fn file_anchors_in_separate_repositories_are_refused_with_the_cwd_remedy() {
+    let (_tmp, root) = tree();
+    write(&root, "loose/src/context.ts", "export function context(): number {\n  return 1;\n}\n");
+    let files = [root.join("multi/alpha/src/a.mjs"), root.join("loose/src/context.ts")].map(|p| p.to_string_lossy().into_owned());
+    let refusal = ask(&root.join("proj"), json!({ "mode": "outline", "files": files })).err().expect("the call is refused");
+    assert!(refusal.contains("the files lie outside the cwd's project '"), "the session cwd is a project: {refusal}");
+    assert!(!refusal.contains("is not inside a project"), "{refusal}");
+    assert!(refusal.contains(&format!("'{}'", root.join("multi/alpha").display())) && refusal.contains("no project root above '"), "{refusal}");
+    assert!(refusal.ends_with("); pass `cwd` set to the root folder of the repository that holds them, one call per repository."), "{refusal}");
 }
 
 #[test]
 fn an_anchor_that_is_the_working_folder_means_search_here_for_symbol_modes() {
     let (_tmp, root) = tree();
     let proj = root.join("proj");
-    let found = ask(&proj, json!({ "mode": "find_symbol", "symbol": "alpha", "file": "." })).unwrap();
+    let found = ask(&proj, json!({ "mode": "definition", "symbol": "alpha", "file": "." })).unwrap();
     assert!(found.text.contains("src/a.mjs:1-3") && found.text.contains("export function alpha() {"), "{}", found.text);
     assert_eq!(found.dependency_roots, Some(vec![proj.clone()]), "the dropped anchor adds no root");
-    let also = ask(&proj, json!({ "mode": "find_symbol", "symbol": "alpha", "files": [".", "./"] })).unwrap();
+    let also = ask(&proj, json!({ "mode": "definition", "symbol": "alpha", "files": [".", "./"] })).unwrap();
     assert_eq!(also.text, found.text);
 }

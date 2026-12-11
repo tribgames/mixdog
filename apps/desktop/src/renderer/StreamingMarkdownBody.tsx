@@ -5,6 +5,7 @@ import type { MarkdownCopyControl } from './markdown-components';
 import {
   canSyncParseMarkdown,
   LatestMarkdownAstQueue,
+  parseEntryMarkdownAstNow,
   parseLiveMarkdownAst,
   parseSettledMarkdownAstNow,
   readCachedStreamingMarkdownAst,
@@ -13,6 +14,7 @@ import {
   syncMarkdownParser,
 } from './markdown-worker-client';
 import MarkdownAstBody from './MarkdownAstBody';
+import { MarkdownParseOffscreenContext } from './markdown-parse-offscreen';
 import { containsFencedCodeMarkdown, MarkdownSourceFallback } from './MarkdownSourceFallback';
 import { noteStreamSyncParse, noteStreamWorkerParse } from './transcript-stream-metrics';
 
@@ -65,6 +67,7 @@ const ParsedMarkdownBody = memo(function ParsedMarkdownBody({
 }) {
   const slowAt = useRef(Number.POSITIVE_INFINITY);
   const lastSync = useRef<RenderedMarkdownAst | null>(null);
+  const entry = useContext(MarkdownParseOffscreenContext) === 'entry';
   const parser =
     sync &&
     parse &&
@@ -76,7 +79,12 @@ const ParsedMarkdownBody = memo(function ParsedMarkdownBody({
   const syncRoot = useMemo(() => {
     // Settled text (history, a reply that arrived whole) commits its final
     // structure in the render that mounts it whenever the parser is loaded.
-    if (!sync) return parse ? parseSettledMarkdownAstNow(parseText, SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS) : null;
+    if (!sync) {
+      if (!parse) return null;
+      return entry
+        ? parseEntryMarkdownAstNow(parseText)
+        : parseSettledMarkdownAstNow(parseText, SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS);
+    }
     if (!parser) return null;
     const cached = readCachedStreamingMarkdownAst(parseText);
     if (cached) return cached;
@@ -86,7 +94,7 @@ const ParsedMarkdownBody = memo(function ParsedMarkdownBody({
     noteStreamSyncParse(duration, parseText.length);
     if (duration > SYNC_MARKDOWN_PARSE_BUDGET_MS) slowAt.current = parseText.length;
     return root;
-  }, [parser, parseText, sync, parse]);
+  }, [parser, parseText, sync, parse, entry]);
   if (syncRoot) lastSync.current = { text: parseText, source: text, root: syncRoot };
   const [rendered, setRendered] = useState<RenderedMarkdownAst | null>(() => {
     // A cache read is free, so even a tail past the parse cap opens styled
@@ -127,7 +135,8 @@ const ParsedMarkdownBody = memo(function ParsedMarkdownBody({
   useEffect(() => {
     // A cached AST was already promoted during render; a main-thread parse
     // already painted this text.
-    if (!parse || syncRoot || readCachedStreamingMarkdownAst(parseText)) return;
+    // A text past the parse cache's bound that the page parsed already is not parsed again when its row's entry ends.
+    if (!parse || syncRoot || lastSync.current?.text === parseText || readCachedStreamingMarkdownAst(parseText)) return;
     // The source snapshot that produced this request: the render right before
     // this effect published it, so later growth can be recognised as append.
     const source = requestedSource.current;

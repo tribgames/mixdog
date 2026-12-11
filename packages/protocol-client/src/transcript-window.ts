@@ -11,7 +11,18 @@ import {
   type HeldWindow,
   type WindowRun,
 } from './positioned.ts';
+import { TRANSCRIPT_WINDOW_TIMEOUT_MS } from './request-limits.ts';
+import { isTranscriptHiddenToolRow } from './rows.ts';
 import type { SessionFold } from './session-state.ts';
+
+/** A move whose request, or the change it brings, went unanswered for `TRANSCRIPT_WINDOW_TIMEOUT_MS`: the window is as it
+ *  was, and asking again is asking anew. */
+export class TranscriptWindowUnanswered extends Error {
+  constructor() {
+    super('The transcript window request was not answered.');
+    this.name = 'TranscriptWindowUnanswered';
+  }
+}
 
 /** Where the reader is: on the live tail (`follow`), reading the rows `first`..`last` of the stretch that shows them
  *  (`read`: the ids of the first and last rows in the reader's view; a row no record holds stands at the newest end;
@@ -324,7 +335,7 @@ export function windowWant(
 type Step = TranscriptMove | { readonly kind: 'keep' };
 interface Asked {
   move: Step;
-  readonly settle: ((served: boolean) => void)[];
+  readonly settle: { resolve(served: boolean): void; reject(error: unknown): void }[];
 }
 interface Driving {
   readonly queue: Asked[];
@@ -406,11 +417,25 @@ const refused = (error: unknown): boolean => {
   return reason === 'preconditionFailed';
 };
 
+/** Whether `held` draws a row for the record at `position` or for one after it in the stretch that holds it: a reader
+ *  put at the record stands on that row. A record the transcript draws nothing for (`isTranscriptHiddenToolRow`) with
+ *  nothing drawn after it stands at no row. */
+export function windowDrawsFrom(held: HeldWindow, position: string): boolean {
+  const run = windowRuns(held).find((candidate) => candidate.positions.includes(position));
+  if (!run) return false;
+  for (let at = run.positions.indexOf(position); at < run.positions.length; at += 1) {
+    const unit = held.units.get(run.positions[at] ?? '');
+    if (unit?.rows.some((row) => !(row.kind === 'tool' && isTranscriptHiddenToolRow(row)))) return true;
+  }
+  return false;
+}
+
 /** Whether the move is served by the window the fold holds now: a record asked for (`at`) is, only while the window
- *  holds rows of it, however the request for it ended. */
+ *  draws a row at or after it (`windowDrawsFrom`), however the request for it ended. */
 function servedBy(client: ProtocolClient<SessionFold>, threadId: string, move: Step): boolean {
   if (move.kind !== 'at') return true;
-  return (client.store.thread(threadId)?.state.held?.units.get(move.position)?.rows.length ?? 0) > 0;
+  const held = client.store.thread(threadId)?.state.held;
+  return held !== undefined && windowDrawsFrom(held, move.position);
 }
 
 function mapFor<V>(store: WeakMap<object, Map<string, V>>, client: object): Map<string, V> {
@@ -422,7 +447,20 @@ function mapFor<V>(store: WeakMap<object, Map<string, V>>, client: object): Map<
   return map;
 }
 
-/** One move asked of the core, from the window the fold holds now. */
+/** Rejects with `TranscriptWindowUnanswered` once `ms` pass, unless stopped first. */
+function unansweredAfter(ms: number): { expired: Promise<never>; stop(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new TranscriptWindowUnanswered()), ms);
+    // A Node host is not kept running for a move no one may wait for any longer.
+    (timer as { unref?: () => void }).unref?.();
+  });
+  expired.catch(() => undefined);
+  return { expired, stop: () => clearTimeout(timer) };
+}
+
+/** One move asked of the core, from the window the fold holds now. Rejects when its request failed other than by the
+ *  core's refusal, or went unanswered (`TranscriptWindowUnanswered`). */
 async function step(client: ProtocolClient<SessionFold>, threadId: string, move: Step): Promise<boolean> {
   // What the window owes is read before a reader's move is decided from it.
   const owing = client.store.thread(threadId)?.state.held;
@@ -448,29 +486,40 @@ async function step(client: ProtocolClient<SessionFold>, threadId: string, move:
     const now = attempt === 0 ? want : wantOf(current);
     if (!now) return servedBy(client, threadId, move);
     const moved = windowMoved(client, threadId, base);
+    // The request and the change it brings are bounded together.
+    const bound = unansweredAfter(TRANSCRIPT_WINDOW_TIMEOUT_MS);
+    let again = false;
     try {
-      await client.call('thread/window/set', {
-        threadId,
-        subscriptionId,
-        baseWindowVersion: base,
-        requestId: `w${Date.now().toString(36)}.${++requests}`,
-        want: now,
-      } as never);
-    } catch (error) {
-      // Another window stood when the call arrived (the core rebased it, or a recovery's snapshot replaced it): the move is
-      // asked again from the window held once that one is folded.
-      if (!refused(error) || attempt >= 1) {
-        moved.stop();
-        const latest = client.store.thread(threadId)?.state.held;
-        if (owed && latest) {
-          mapFor(keepFailed, client).set(threadId, { version: base, rows: rangeRows(latest, TAIL_RANGE) });
-        }
-        return false;
+      try {
+        const sent = client.call('thread/window/set', {
+          threadId,
+          subscriptionId,
+          baseWindowVersion: base,
+          requestId: `w${Date.now().toString(36)}.${++requests}`,
+          want: now,
+        } as never);
+        // Answered past its bound, the call is no one's to wait for: the change it brings is folded as any.
+        sent.catch(() => undefined);
+        await Promise.race([sent, bound.expired]);
+      } catch (error) {
+        // Another window stood when the call arrived (the core rebased it, or a recovery's snapshot replaced it): the move
+        // is asked again from the window held once that one is folded.
+        if (!refused(error) || attempt >= 1) throw error;
+        again = true;
       }
-      await moved.landed;
-      continue;
+      await Promise.race([moved.landed, bound.expired]);
+    } catch (error) {
+      moved.stop();
+      const latest = client.store.thread(threadId)?.state.held;
+      if (owed && latest) {
+        mapFor(keepFailed, client).set(threadId, { version: base, rows: rangeRows(latest, TAIL_RANGE) });
+      }
+      if (refused(error)) return false;
+      throw error;
+    } finally {
+      bound.stop();
     }
-    await moved.landed;
+    if (again) continue;
     const read = owed ? client.store.thread(threadId)?.state.held : undefined;
     if (read) mapFor(freshTail, client).set(threadId, rangeRows(read, TAIL_RANGE));
     return servedBy(client, threadId, move);
@@ -481,7 +530,8 @@ async function step(client: ProtocolClient<SessionFold>, threadId: string, move:
  *  move asked meanwhile replaces the one of the same reader still waiting, unless that one opens a record (`at`: a
  *  place asked for is always read), and is decided from the window the request before it left. Resolves with whether the
  *  move, or the one that replaced it, was served (false: the thread is not followed positioned, the core refused it, or
- *  the window it left holds no row of the record asked for). */
+ *  the window it left holds no row of the record asked for). Rejects when its request failed otherwise, or went unanswered
+ *  (`TranscriptWindowUnanswered`): the window is as it was, and the thread's next move goes out. */
 export function moveTranscriptWindow(
   client: ProtocolClient<SessionFold>,
   threadId: string,
@@ -523,7 +573,8 @@ function drive(client: ProtocolClient<SessionFold>, threadId: string, move: Step
   }
   const lane = d;
   const owner = threads;
-  return new Promise<boolean>((resolve) => {
+  return new Promise<boolean>((resolve, reject) => {
+    const settle = { resolve, reject };
     // A move still waiting gives way to a later one of the same reader, and to no other's: each reader's move is
     // decided for it and answered with its own result.
     const reader = move.kind === 'keep' ? undefined : (move.reader ?? '');
@@ -538,18 +589,29 @@ function drive(client: ProtocolClient<SessionFold>, threadId: string, move: Step
       const asked = waiting.move;
       const olderAsked = asked.kind === 'read' && asked.older === true && move.kind === 'read' && move.older !== true;
       waiting.move = olderAsked ? { ...move, older: true } : move;
-      waiting.settle.push(resolve);
+      waiting.settle.push(settle);
     } else {
-      lane.queue.push({ move, settle: [resolve] });
+      lane.queue.push({ move, settle: [settle] });
     }
     if (lane.running) return;
     lane.running = true;
     void (async () => {
       for (let next = lane.queue.shift(); next; next = lane.queue.shift()) {
-        lane.keeping = next.move.kind === 'keep';
-        const served = await step(client, threadId, next.move).catch(() => false);
+        const keeping = next.move.kind === 'keep';
+        lane.keeping = keeping;
+        let served = false;
+        let failure: { error: unknown } | null = null;
+        try {
+          served = await step(client, threadId, next.move);
+        } catch (error) {
+          // What the window owes is asked again by its one rule (`owedNow`); a reader's move fails to its reader.
+          if (!keeping) failure = { error };
+        }
         lane.keeping = false;
-        for (const settle of next.settle) settle(served);
+        for (const asked of next.settle) {
+          if (failure) asked.reject(failure.error);
+          else asked.resolve(served);
+        }
       }
       lane.running = false;
       if (owner.get(threadId) === lane) owner.delete(threadId);

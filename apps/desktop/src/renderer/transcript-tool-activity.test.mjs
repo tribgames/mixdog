@@ -1341,6 +1341,12 @@ test('desktop labels keep the code_graph direction and the overview file', () =>
     desktopToolActivityItemPresentation(item('code_graph', { mode: 'symbol_search', symbols: 'run' })).category,
     'Search'
   );
+  for (const mode of ['name_search', 'definition']) {
+    assert.equal(desktopToolActivityItemPresentation(item('code_graph', { mode, symbols: 'run' })).category, 'Search', mode);
+  }
+  const outline = desktopToolActivityItemPresentation(item('code_graph', { mode: 'outline', files: 'src/a.ts' }));
+  assert.equal(outline.title, 'Code structure');
+  assert.equal(outline.subject, 'src/a.ts');
 });
 
 test('desktop group summaries use the canonical work-unit counts and categories', async () => {

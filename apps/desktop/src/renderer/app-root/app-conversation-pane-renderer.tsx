@@ -38,7 +38,6 @@ interface PaneConversationRendererOptions {
   commitHeaderTitleEditor: () => void;
   closeHeaderTitleEditor: () => void;
 
-  paneTranscriptRendererPending: boolean;
   requestedSessionId: string;
   invokeResult: <T>(action: () => T | Promise<T>) => Promise<T | undefined>;
   errors: string[];
@@ -256,7 +255,6 @@ export function createPaneConversationRenderer(options: PaneConversationRenderer
           sessionId: paneSessionId,
           hidden: false,
           surfaceVisible: visible,
-          transcriptPending: Boolean(paneSessionId) && options.paneTranscriptRendererPending,
           reconcileOnMount: paneSessionId !== options.requestedSessionId,
           invokeResult: options.invokeResult,
           errors: options.errors,

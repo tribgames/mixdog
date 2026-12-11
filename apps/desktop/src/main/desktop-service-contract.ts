@@ -66,7 +66,7 @@ export interface DesktopService {
   moveProjectEntry(projectPath: string, relPath: string, targetDirRel: string): unknown;
   copyProjectEntry(projectPath: string, relPath: string, targetDirRel: string): unknown;
   projectEntryPath(projectPath: string, relPath: string): Promise<string>;
-  codeGraphQuery(projectPath: string, mode: 'find_symbol' | 'references' | 'symbols', query: string): unknown;
+  codeGraphQuery(projectPath: string, mode: 'definition' | 'references' | 'outline', query: string): unknown;
   listSessions(): Promise<DesktopSessionSummary[]>;
   /** `signal` stops the read when aborted (rejects with the signal's reason);
    *  it is local to the caller and never travels over the service IPC. */

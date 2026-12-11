@@ -169,6 +169,14 @@ const HARNESS = `
           tag: node.firstElementChild?.getAttribute('data-tag') || 'TurnGap',
           // A turn's end drawn as the footer of a reply.
           footer: Boolean(node.querySelector('.response-footer .turn-status, .response-footer-trailing .turn-status')),
+          // The turn's changes card is drawn on the row, and the room it takes there (its box and margins).
+          card: Boolean(node.querySelector('.turn-changes-card')),
+          cardHeight: (() => {
+            const card = node.querySelector('.turn-changes-card');
+            if (!card) return 0;
+            const style = getComputedStyle(card);
+            return card.getBoundingClientRect().height + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
+          })(),
           text: (node.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80) }];
       }),
     };
@@ -596,13 +604,16 @@ async function playCase(
       assert.ok(samples.length > 0, `${label}: the pane is shown`);
       if (index === remountAt) {
         // Shown again (or read again, every row under its stored id): each row on screen, counted from the bottom, lands
-        // where the one it stands for was left, and stays.
+        // where the one it stands for was left, and stays. A turn's changes card the first visit held back (its read
+        // landed after that visit was shown, and would have moved the rows in view) is drawn by the return from its
+        // first frame: the rows above it stand higher by it.
         const left = all.at(-1);
         if (mode === 'pinned') {
           assertPinned(samples, label, under);
+          let grown = 0;
           // Whole rows: a sliver at the top edge leaves with the least growth below.
           for (const [back, row] of [...left.rows].reverse().entries()) {
-            if (row.top < left.viewTop) continue;
+            if (row.top - grown < left.viewTop) continue;
             const missing = samples.findIndex((sample) => !sample.rows.at(-1 - back));
             assert.equal(
               missing,
@@ -610,10 +621,13 @@ async function playCase(
               `${label}: shown again, the row in ${row.key}'s place (${row.top.toFixed(0)}..${(row.top + row.height).toFixed(0)}) is missing at frame ${missing}, back at frame ${samples.findIndex((sample, at) => at > missing && sample.rows.at(-1 - back))}; view from ${samples[missing]?.viewTop}`
             );
             const now = samples[0].rows.at(-1 - back);
+            // Only the card's own room is taken out of the row's growth: any other growth of the row fails.
+            const card = now?.card && !row.card ? now.cardHeight : 0;
             assert.ok(
-              now && Math.abs(now.top - row.top) <= 1 && Math.abs(now.height - row.height) <= 1,
-              `${label}: shown again, ${row.key} lands as ${now?.key} ${now ? `${(now.top - row.top).toFixed(1)}px away, ${(now.height - row.height).toFixed(1)}px taller` : 'off screen'}; left ${left.rows.map((r) => `${r.key}@${r.top.toFixed(0)}/${r.height.toFixed(0)}`).join(' ')}; shown ${samples[0].rows.map((r) => `${r.key}@${r.top.toFixed(0)}/${r.height.toFixed(0)}`).join(' ')}`
+              now && Math.abs(now.top + card - (row.top - grown)) <= 1 && Math.abs(now.height - card - row.height) <= 1,
+              `${label}: shown again, ${row.key} lands as ${now?.key} ${now ? `${(now.top - row.top).toFixed(1)}px away, ${(now.height - row.height).toFixed(1)}px taller` : 'off screen'}${card ? ` (its changes card ${card.toFixed(0)}px)` : ''}; left ${left.rows.map((r) => `${r.key}@${r.top.toFixed(0)}/${r.height.toFixed(0)}`).join(' ')}; shown ${samples[0].rows.map((r) => `${r.key}@${r.top.toFixed(0)}/${r.height.toFixed(0)}`).join(' ')}`
             );
+            grown += card;
           }
         }
         all.length = 0;

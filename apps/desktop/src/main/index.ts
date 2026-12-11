@@ -198,6 +198,7 @@ import {
   normalizeRendererLongTaskDiagnostic,
   normalizeRendererWhatsNewDiagnostic,
   normalizeRendererViewChangeDiagnostic,
+  normalizeRendererViewObservedDiagnostic,
   normalizeRendererCoreLinkDiagnostic,
   rendererRecoveryDecision,
 } from './renderer-recovery';
@@ -2394,6 +2395,11 @@ function rendererDiagnosticListener(
     const viewChange = normalizeRendererViewChangeDiagnostic(payload);
     if (viewChange) {
       diagnostics?.write('renderer-view-change', viewChange);
+      return;
+    }
+    const viewObserved = normalizeRendererViewObservedDiagnostic(payload);
+    if (viewObserved) {
+      diagnostics?.write('renderer-view-observed', viewObserved);
       return;
     }
     const composerAction = normalizeRendererComposerActionDiagnostic(payload);

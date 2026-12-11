@@ -92,6 +92,17 @@ export class MarkdownWorkerHost {
     }
   }
 
+  /** Answers the queued requests of `text` with `root`, parsed elsewhere: they are not sent. One already on the worker
+   *  runs to its end. */
+  settle(text: string, root: MarkdownAstRoot): void {
+    for (let at = this.queued.length - 1; at >= 0; at -= 1) {
+      const item = this.queued[at];
+      if (item?.text !== text) continue;
+      this.queued.splice(at, 1);
+      item.resolve(root);
+    }
+  }
+
   /** Updates the idle timeout and re-arms the single idle timer when idle. */
   setIdleTimeoutMs(ms: number): void {
     this.idleTimeoutMs = ms;

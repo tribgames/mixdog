@@ -12,7 +12,7 @@ import {
 import { createPortal } from 'react-dom';
 import type { DesktopCapability } from '../shared/contract';
 import { caughtNotice, ErrorNotice, type ScreenNotice, screenNoticeProps, WordedError } from './ErrorNotice';
-import { t, uiFormatLocale } from './i18n';
+import { t } from './i18n';
 import { closeOnUserScroll } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
@@ -71,21 +71,6 @@ export interface ProviderAccountSource {
 }
 
 const poolPolicy = (pool: Pool): AccountPolicy => pool.policy ?? (pool.auto === false ? 'manual' : 'limit');
-const lastCheckedAt = (pool: Pool): number | null => {
-  const times = pool.accounts.map((row) => Number(row.usage?.checkedAt) || 0).filter((at) => at > 0);
-  return times.length ? Math.max(...times) : null;
-};
-
-function checkedAge(at: number | null): string {
-  if (!at) return '';
-  const seconds = Math.max(0, (Date.now() - at) / 1000);
-  if (seconds < 60) return t('Just now');
-  const format = new Intl.RelativeTimeFormat(uiFormatLocale(), { numeric: 'auto' });
-  if (seconds < 3600) return format.format(-Math.floor(seconds / 60), 'minute');
-  if (seconds < 86_400) return format.format(-Math.floor(seconds / 3600), 'hour');
-  return format.format(-Math.floor(seconds / 86_400), 'day');
-}
-
 const USAGE_ROWS_KEY = 'mixdog.providerAccountUsageRows';
 const USAGE_ROWS_FALLBACK = 2;
 const USAGE_ROWS_LIMIT = 64;
@@ -271,23 +256,17 @@ function AccountUsage({
   );
 }
 
-const POLICY_ITEMS = "[role='menuitemradio']:not(:disabled), [role='menuitem']:not(:disabled)";
+const POLICY_ITEMS = "[role='menuitemradio']:not(:disabled)";
 
-/** Header control: which account the roster sends from, plus a usage refresh. */
+/** Header control: which account the roster sends from. */
 function AccountPolicyMenu({
   policy,
   disabled,
-  refreshing,
-  checkedAt,
   onPolicy,
-  onRefresh,
 }: {
   policy: AccountPolicy;
   disabled: boolean;
-  refreshing: boolean;
-  checkedAt: number | null;
   onPolicy(policy: AccountPolicy): void;
-  onRefresh(): void;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -416,20 +395,6 @@ function AccountPolicyMenu({
                 </span>
               </button>
             ))}
-            <div className="usage-menu-separator" aria-hidden="true" />
-            <button
-              type="button"
-              role="menuitem"
-              className="provider-accounts-policy-refresh"
-              disabled={refreshing}
-              onClick={() => {
-                setOpen(false);
-                onRefresh();
-              }}
-            >
-              <span className="row-overflow-label">{t('Refresh usage')}</span>
-              {checkedAt && <small>{checkedAge(checkedAt)}</small>}
-            </button>
           </div>,
           document.body
         )}
@@ -884,19 +849,12 @@ export function ProviderAccountsList({
           )}
           <span className="provider-accounts-heading-actions">
             {!listOnly && pool && pool.accounts.length > 1 && (
-              <AccountPolicyMenu
-                policy={poolPolicy(pool)}
-                disabled={pending}
-                refreshing={refreshing}
-                checkedAt={lastCheckedAt(pool)}
-                onPolicy={(policy) => void change({ policy })}
-                onRefresh={() => void refreshUsage()}
-              />
+              <AccountPolicyMenu policy={poolPolicy(pool)} disabled={pending} onPolicy={(policy) => void change({ policy })} />
             )}
             {!listOnly && pool && pool.accounts.length > 0 && (
               <button
                 type="button"
-                className={`provider-account-add-button provider-accounts-refresh ${pool.accounts.length > 1 ? 'is-in-menu' : ''}`.trim()}
+                className="provider-account-add-button provider-accounts-refresh"
                 disabled={refreshing}
                 aria-label={t('Refresh usage')}
                 title={t('Refresh usage')}

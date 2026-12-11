@@ -36,7 +36,7 @@ async fn the_registered_helper_answers_a_query_and_exits_on_close() {
 
     let query = Query {
         session_cwd: project.clone(),
-        args: serde_json::json!({ "mode": "find_symbol", "symbols": "add" }),
+        args: serde_json::json!({ "mode": "definition", "symbols": "add" }),
         registered: Vec::new(),
         selected: Vec::new(),
     };

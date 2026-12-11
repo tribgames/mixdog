@@ -21,6 +21,7 @@ pub(super) struct Sym<'a> {
     pub exported: bool,
     pub sig: &'a str,
     pub parent: &'a str,
+    pub owner: &'a str,
 }
 
 impl<'a> From<&'a SymbolInfo> for Sym<'a> {
@@ -36,6 +37,7 @@ impl<'a> From<&'a SymbolInfo> for Sym<'a> {
             exported: symbol.exported,
             sig: &symbol.sig,
             parent: &symbol.parent,
+            owner: &symbol.owner,
         }
     }
 }
@@ -51,6 +53,7 @@ struct Row {
     name: Span,
     sig: Span,
     parent: Span,
+    owner: Span,
     start_line: u32,
     end_line: u32,
     start_col: u32,
@@ -102,6 +105,7 @@ impl Symbols {
                     name: place(s.name),
                     sig: place(s.sig),
                     parent: place(s.parent),
+                    owner: place(s.owner),
                     start_line: s.start_line,
                     end_line: s.end_line,
                     start_col: s.start_col,
@@ -132,6 +136,7 @@ impl Symbols {
             exported: row.exported,
             sig: self.text_of(row.sig),
             parent: self.text_of(row.parent),
+            owner: self.text_of(row.owner),
         }
     }
 
@@ -161,6 +166,8 @@ impl Symbols {
             write_varint(u64::from(row.sig.len), out);
             write_varint(u64::from(row.parent.at), out);
             write_varint(u64::from(row.parent.len), out);
+            write_varint(u64::from(row.owner.at), out);
+            write_varint(u64::from(row.owner.len), out);
             write_varint(u64::from(row.start_line), out);
             write_varint(u64::from(row.end_line), out);
             write_varint(u64::from(row.start_col), out);
@@ -190,8 +197,8 @@ impl Symbols {
         *cursor += text_len;
         let text: Box<str> = text_str.into();
         let rows_len = usize::try_from(read_varint(bytes, cursor)?).ok()?;
-        // Each row encodes 12 varints (>= 1 byte each) + 1 exported flag byte = at least 13 bytes.
-        if rows_len > bytes.len().saturating_sub(*cursor) / 13 {
+        // Each row encodes 14 varints (>= 1 byte each) + 1 exported flag byte = at least 15 bytes.
+        if rows_len > bytes.len().saturating_sub(*cursor) / 15 {
             return None;
         }
         let mut rows = Vec::with_capacity(rows_len);
@@ -204,6 +211,7 @@ impl Symbols {
             let name = Span { at: u32::try_from(read_varint(bytes, cursor)?).ok()?, len: u32::try_from(read_varint(bytes, cursor)?).ok()? };
             let sig = Span { at: u32::try_from(read_varint(bytes, cursor)?).ok()?, len: u32::try_from(read_varint(bytes, cursor)?).ok()? };
             let parent = Span { at: u32::try_from(read_varint(bytes, cursor)?).ok()?, len: u32::try_from(read_varint(bytes, cursor)?).ok()? };
+            let owner = Span { at: u32::try_from(read_varint(bytes, cursor)?).ok()?, len: u32::try_from(read_varint(bytes, cursor)?).ok()? };
             let start_line = u32::try_from(read_varint(bytes, cursor)?).ok()?;
             let end_line = u32::try_from(read_varint(bytes, cursor)?).ok()?;
             let start_col = u32::try_from(read_varint(bytes, cursor)?).ok()?;
@@ -212,10 +220,10 @@ impl Symbols {
             let kind = u16::try_from(read_varint(bytes, cursor)?).ok()?;
             let exported = *bytes.get(*cursor)? != 0;
             *cursor += 1;
-            if !valid_span(name) || !valid_span(sig) || !valid_span(parent) || usize::from(kind) >= kinds.len() {
+            if !valid_span(name) || !valid_span(sig) || !valid_span(parent) || !valid_span(owner) || usize::from(kind) >= kinds.len() {
                 return None;
             }
-            rows.push(Row { name, sig, parent, start_line, end_line, start_col, end_col, decl_col, kind, exported });
+            rows.push(Row { name, sig, parent, owner, start_line, end_line, start_col, end_col, decl_col, kind, exported });
         }
         Some(Self { rows: rows.into_boxed_slice(), kinds: kinds.into_boxed_slice(), text })
     }
@@ -768,6 +776,7 @@ mod tests {
             exported: line % 2 == 0,
             sig: sig.into(),
             parent: parent.into(),
+            owner: if parent.is_empty() { String::new() } else { format!("crate::{parent}") },
         };
         let given = vec![
             symbol("Store", "class", "pub struct Store", "", 1),
@@ -780,8 +789,8 @@ mod tests {
         for (at, (back, want)) in packed.iter().zip(&given).enumerate() {
             let want = Sym::from(want);
             assert_eq!(
-                (back.name, back.kind, back.sig, back.parent, back.start_line, back.end_line, back.start_col, back.end_col, back.exported),
-                (want.name, want.kind, want.sig, want.parent, want.start_line, want.end_line, want.start_col, want.end_col, want.exported),
+                (back.name, back.kind, back.sig, back.parent, back.owner, back.start_line, back.end_line, back.start_col, back.end_col, back.exported),
+                (want.name, want.kind, want.sig, want.parent, want.owner, want.start_line, want.end_line, want.start_col, want.end_col, want.exported),
                 "symbol {at}"
             );
         }

@@ -30,6 +30,7 @@ import {
   REMOTE_SECURE_CHANNEL_READY_EVENT,
   type RemoteShimContext,
 } from '../../desktop/src/renderer/remote-shim-state.ts';
+import { OFFLINE_LIST_MARK } from './open-host.ts';
 import { connectPhone, type PhoneClient } from './phone-client.ts';
 import { peerFlagsOf } from './phone-capabilities.ts';
 import { createLaneFeeds, type LaneFeeds } from './phone-lanes.ts';
@@ -228,8 +229,22 @@ function createWakeVerifier(
   return { wakeView, checking: () => wakeCheck !== undefined };
 }
 
+/** Whether the app opened this page with {@link OFFLINE_LIST_MARK}; the mark is taken off the address so a reload is a plain open. */
+function takeOfflineListMark(): boolean {
+  if (typeof location === 'undefined' || location.hash !== OFFLINE_LIST_MARK) return false;
+  try {
+    history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+  } catch {
+    /* the mark is already held */
+  }
+  return true;
+}
+
 export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   const random = env.random ?? Math.random;
+  // The app's launch opened this PC by itself with others saved: the relay's word that it is not connected, before any
+  // connection, shows the app's PC list instead of a wait for it.
+  let listIfOffline = takeOfflineListMark();
   // The connection's one fault boundary toward whichever recorder it is given: nothing a recorder does reaches the connection.
   const note = (event: (timeline: ConnectionTimeline) => void): void => {
     try {
@@ -469,7 +484,13 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         wakeView();
       },
       desktopOffline: () => {
-        if (generation === pairingGeneration) markRemoteDesktopOffline();
+        if (generation !== pairingGeneration) return;
+        markRemoteDesktopOffline();
+        if (!listIfOffline || ctx.everConnected) return;
+        listIfOffline = false;
+        void nativeAppInfo()
+          ?.call?.('openHostPicker')
+          .catch(() => undefined);
       },
       resyncHint: (word) => {
         if (generation !== pairingGeneration) return;

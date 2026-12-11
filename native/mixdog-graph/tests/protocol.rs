@@ -238,7 +238,7 @@ fn walk_symbol_records_keep_the_v2_shape() {
         let keys = object.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>();
         let required: std::collections::BTreeSet<&str> = ["endCol", "endLine", "kind", "name", "startCol", "startLine"].into_iter().collect();
         assert!(required.is_subset(&keys), "{symbol}");
-        let optional: std::collections::BTreeSet<&str> = ["exported", "sig", "parent"].into_iter().collect();
+        let optional: std::collections::BTreeSet<&str> = ["exported", "sig", "parent", "owner"].into_iter().collect();
         assert!(keys.difference(&required).all(|key| optional.contains(key)), "unknown symbol field: {symbol}");
         assert!(symbol["name"].is_string() && symbol["kind"].is_string());
         for field in ["endLine", "startLine", "startCol", "endCol"] {
@@ -248,7 +248,7 @@ fn walk_symbol_records_keep_the_v2_shape() {
         if let Some(exported) = symbol.get("exported") {
             assert_eq!(exported, true, "exported is omitted when false: {symbol}");
         }
-        for field in ["sig", "parent"] {
+        for field in ["sig", "parent", "owner"] {
             if let Some(value) = symbol.get(field) {
                 assert!(value.as_str().is_some_and(|text| !text.is_empty()), "{field} is omitted when empty: {symbol}");
             }

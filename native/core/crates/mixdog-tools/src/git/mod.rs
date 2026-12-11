@@ -147,7 +147,7 @@ fn rejected(message: &str) -> Rendered {
     Rendered { text: fail(message), failed: true }
 }
 
-/// `Number(value) || fallback`, clamped to 1..=1000.
+/// `Number(value) || fallback`, clamped to 1..=`OUTPUT_LIMIT_MAX`.
 fn output_limit(value: Option<&JsonValue>, fallback: usize) -> usize {
     let number = match value {
         Some(JsonValue::Number(n)) => n.as_f64().unwrap_or(0.0),

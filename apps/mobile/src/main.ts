@@ -124,13 +124,15 @@ async function readPresence(): Promise<Map<string, boolean>> {
 }
 
 /** Open the saved PC the launch rule picks; when it picks none (the last PC
- *  is offline and others are saved), the saved-PC list is the first screen. */
+ *  is offline and others are saved), the saved-PC list is the first screen.
+ *  With others saved, a PC the relay then reports not connected brings the
+ *  list back too. */
 async function launch(): Promise<void> {
   const attempt = ++openGeneration;
   launching = true;
   try {
     const target = await launchTarget(book, readPresence);
-    if (target && attempt === openGeneration) await openHost(target, undefined, attempt);
+    if (target && attempt === openGeneration) await openHost(target, undefined, attempt, book.hosts.length > 1);
   } catch {
     // Opening the saved PC failed: fall through to the picker.
   }
@@ -227,7 +229,8 @@ async function syncOrigins(): Promise<void> {
 async function openHost(
   url: string,
   redeemed: { name: string; ticket: string } | undefined,
-  attempt: number
+  attempt: number,
+  listIfOffline = false
 ): Promise<void> {
   await openHostFlow(
     {
@@ -257,7 +260,8 @@ async function openHost(
       now: Date.now,
     },
     url,
-    redeemed
+    redeemed,
+    listIfOffline
   );
 }
 

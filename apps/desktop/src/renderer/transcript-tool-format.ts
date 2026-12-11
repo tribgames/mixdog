@@ -429,14 +429,19 @@ const TOOL_ACTION_LABELS: Record<string, () => string> = {
   windows: () => t('Windows'),
   apps: () => t('Apps'),
   history: () => t('History'),
-  // code_graph modes
+  // code_graph modes; the replaced names (dependents, related, symbols, find_symbol, symbol_search) read calls recorded
+  // before the rename
   overview: () => t('Overview'),
   imports: () => t('Imports'),
+  importers: () => t('Importers'),
   dependents: () => t('Dependents'),
   impact: () => t('Impact'),
   related: () => t('Related files'),
+  outline: () => t('Outline'),
   symbols: () => t('Symbols'),
+  definition: () => t('Definition'),
   find_symbol: () => t('Find symbol'),
+  name_search: () => t('Name search'),
   symbol_search: () => t('Symbol search'),
   references: () => t('References'),
   // visualize

@@ -1525,6 +1525,8 @@ function positionedFields(fold: SessionFold, held: HeldWindow): Obj {
     transcriptWindowVersion: held.version,
     transcriptHistory: history,
     ...(tail ? { transcriptWindowStart: tail.positions[0]! } : {}),
+    // The stored records the window holds, whatever rows they draw (a tail of waits draws none).
+    transcriptHeldRecords: held.units.size,
     transcriptViewItems: view ? shown.at(-1)! : null,
     transcriptHistoryBefore: view ? view.older !== null : false,
     transcriptHistoryAfter: view ? view.newer !== null : false,

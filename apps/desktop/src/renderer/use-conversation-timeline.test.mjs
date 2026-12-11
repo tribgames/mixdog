@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { useConversationTimeline } from './use-conversation-timeline';
+import { TRANSCRIPT_ENTRY_REPORT_MS, useConversationTimeline } from './use-conversation-timeline';
 import { NOTIFICATION_JUMP_LATEST_EVENT } from './use-push-notification-navigation';
 import { forgetTranscriptVirtualSnapshot, rememberTranscriptVirtualMeasurements } from './transcript-virtual-cache';
 import { PaneKeyContext } from './pane-key-context';
@@ -32,7 +32,10 @@ const ITEMS = [
 ];
 
 /** `submit`: the rows are also rendered, as Conversation.tsx renders them, and a row's retry submits through it. */
-function mount(t, { showTimeline = true, items = ITEMS, pane = '', live = items, snapshot = {}, submit } = {}) {
+function mount(
+  t,
+  { showTimeline = true, items = ITEMS, pane = '', live = items, snapshot = {}, submit, source = {} } = {}
+) {
   let now = 0;
   let frameId = 0;
   const frames = new Map();
@@ -89,6 +92,7 @@ function mount(t, { showTimeline = true, items = ITEMS, pane = '', live = items,
       showTranscriptTimeline: showTimeline,
       requestEarlierTranscript() {},
       resetTranscriptToLive() {},
+      ...source,
     },
     sessionKey: 'session-a',
     draftMode: false,
@@ -147,18 +151,25 @@ function mount(t, { showTimeline = true, items = ITEMS, pane = '', live = items,
   };
 }
 
-for (const [name, options] of [
-  ['a disabled reveal (timeline unavailable)', { showTimeline: false }],
-  ['empty rows', { items: [] }],
-]) {
-  test(`${name} is not an entry and hides nothing`, (t) => {
-    const entry = mount(t, options);
-    entry.tick(16);
-    entry.tick(32);
-    assert.deepEqual(entry.calls.revealed, []);
-    assert.equal(entry.hidden(), false);
-  });
-}
+test('a disabled reveal (timeline unavailable) is not an entry and hides nothing', (t) => {
+  const entry = mount(t, { showTimeline: false });
+  entry.tick(16);
+  entry.tick(32);
+  assert.deepEqual(entry.calls.revealed, []);
+  assert.equal(entry.hidden(), false);
+});
+
+test('no rows and no read out is entered as empty in its first commit, hiding nothing', (t) => {
+  const entry = mount(t, { items: [] });
+  assert.deepEqual(entry.calls.revealed, ['session-a']);
+  assert.equal(entry.hidden(), false);
+});
+
+test('no rows while a read of older rows is out is not entered until the read ends', (t) => {
+  const entry = mount(t, { items: [], source: { transcriptOlderReading: true } });
+  entry.tick(16);
+  assert.deepEqual(entry.calls.revealed, []);
+});
 
 test('populated rows report hidden until revealed, and are recorded only then', (t) => {
   const entry = mount(t);
@@ -169,6 +180,49 @@ test('populated rows report hidden until revealed, and are recorded only then', 
   entry.tick(32);
   assert.equal(entry.hidden(), false);
   assert.deepEqual(entry.calls.revealed, ['session-a']);
+});
+
+// A place whose record is not held waits on the read around it: the timeline's own inputs stand for that read.
+test('a visit whose place is read around writes what it waits on at its deadline, once', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const records = [];
+  const entry = mount(t, {
+    items: [],
+    live: ITEMS,
+    pane: 'pane-1',
+    source: { transcriptAroundReading: true },
+  });
+  t.after(() => voidReaderPlace('pane-1', 'session-a'));
+  entry.window.mixdogDesktop = { rendererDiagnostic: (record) => records.push(record) };
+  act(() => openReaderPlace('pane-1', 'session-a', { position: 'p:r40', top: 0 }));
+  act(() => t.mock.timers.tick(TRANSCRIPT_ENTRY_REPORT_MS - 1));
+  assert.deepEqual(records, [], 'nothing before the deadline');
+  act(() => t.mock.timers.tick(1));
+  assert.equal(records.length, 1, 'one line at the deadline');
+  assert.equal(records[0].stage, 'entry-waiting');
+  assert.equal(records[0].sessionId, 'session-a');
+  assert.equal(records[0].itemCount, 2, 'the records in hand are counted');
+  assert.deepEqual(records[0].waits, ['reader-place', 'read-around']);
+  act(() => t.mock.timers.tick(TRANSCRIPT_ENTRY_REPORT_MS * 2));
+  assert.equal(records.length, 1, 'and no second');
+  assert.deepEqual(entry.calls.revealed, [], 'nothing is entered by it');
+});
+
+// A tail of only waits draws no row and projects no item: the window's held records are what is in hand.
+test('a visit whose tail holds only records that draw no row, its page above out, writes what it waits on with them counted', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const records = [];
+  const entry = mount(t, {
+    items: [],
+    snapshot: { transcriptHeldRecords: 48 },
+    source: { transcriptOlderReading: true },
+  });
+  entry.window.mixdogDesktop = { rendererDiagnostic: (record) => records.push(record) };
+  act(() => t.mock.timers.tick(TRANSCRIPT_ENTRY_REPORT_MS));
+  assert.equal(records.length, 1, 'one line at the deadline');
+  assert.equal(records[0].itemCount, 48, 'the held records are counted');
+  assert.ok(records[0].waits.includes('read-older'), `it names the page above (${records[0].waits})`);
+  assert.deepEqual(entry.calls.revealed, [], 'nothing is entered by it');
 });
 
 test('a revisit hides the transcript again and reports it until it reveals', (t) => {
@@ -264,15 +318,10 @@ test('a tapped notification for this session returns the pane to its latest row;
   assert.equal(entry.calls.resumed, 1);
 });
 
-test('a slow dock chrome holds the hidden report until it answers, however long that takes', (t) => {
+test('a dock chrome still undecided holds nothing: the entry is revealed in its first frame', (t) => {
   const entry = mount(t);
   entry.tick(16);
-  entry.tick(60_000);
-  assert.equal(entry.hidden(), true);
-  assert.deepEqual(entry.calls.revealed, []);
-  for (const marker of entry.window.document.querySelectorAll('[data-entry-pending]')) marker.remove();
-  entry.tick(60_016);
-  entry.tick(60_032);
+  assert.ok(entry.window.document.querySelector('[data-entry-pending]'), 'the chrome is still undecided');
   assert.equal(entry.hidden(), false);
   assert.deepEqual(entry.calls.revealed, ['session-a']);
 });
@@ -538,7 +587,7 @@ test('a bot room entered mid-turn pages past 32+ hidden tool rows until earlier 
   );
 });
 
-test('a bot room whose initial tail already exceeds 96 raw tool rows before a trailing reply still fills the unfilled viewport before reveal', async () => {
+test('a bot room whose initial tail already exceeds 96 raw tool rows before a trailing reply still fills the unfilled viewport', async () => {
   const pos = (id) => `pos:${id}`;
   const cont = (position) => ({ kind: 'continuation', position });
   const end = { kind: 'end' };
@@ -741,7 +790,7 @@ test('a bot room whose initial tail already exceeds 96 raw tool rows before a tr
   }
 });
 
-test('a coding session whose tool runs fold into rows that do not fill the pane is revealed only after the page above them lands', async () => {
+test('a coding session whose tool runs fold into rows that do not fill the pane is revealed once the pages above fill it, its last row on the pane foot', async () => {
   const pos = (id) => `pos:${id}`;
   const cont = (position) => ({ kind: 'continuation', position });
   const end = { kind: 'end' };
@@ -920,10 +969,16 @@ test('a coding session whose tool runs fold into rows that do not fill the pane 
     return null;
   }
   const render = () => act(async () => root.render(React.createElement(Harness, { snapshot: currentSnapshot })));
-  // What the pane held in the commit that first showed it.
+  // What the pane held in the commit that first showed it, and where its last row's bottom edge stood in each commit since
+  // (the stylesheet's layout: rows at the pane's foot while they do not fill it, `.thread[data-rows-at-foot]`; else from
+  // its top, the end pinned once they overflow).
   let shown = null;
+  const bottoms = [];
   const look = () => {
     if (!shown && latestTimeline?.transcriptRevealed) shown = { height: measuredContentHeight };
+    if (!shown) return;
+    const atFoot = latestTimeline.rowsAtFoot === true && measuredContentHeight < 600;
+    bottoms.push(atFoot || measuredContentHeight >= 600 ? 600 : measuredContentHeight);
   };
   const frame = async () => {
     const scheduled = [...frames.values()];
@@ -994,8 +1049,13 @@ test('a coding session whose tool runs fold into rows that do not fill the pane 
       if (pendingMoves.length > 0) await answer();
     }
     assert.ok(shown, 'the pane is revealed');
-    // A page that lands under a pane its rows fill grows the rows above the view, not the rows shown.
-    assert.ok(shown.height >= 600, `the rows shown fill the pane (${shown.height}px)`);
+    // The rows that fill the view are shown together: the pages above the tail are waited for, under the cover.
+    assert.ok(shown.height >= 600, `revealed once the rows fill the pane (${shown.height}px)`);
+    assert.deepEqual(
+      [...new Set(bottoms)],
+      [600],
+      'the last row stands on the pane foot from the reveal on, as the pages land above it'
+    );
   } finally {
     unregister();
     await act(async () => root.unmount());

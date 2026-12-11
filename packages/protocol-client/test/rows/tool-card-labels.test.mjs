@@ -179,6 +179,13 @@ test('code_graph recognises symbol_search and keeps scalar or array targets', ()
   assert.equal(formatToolSurface('code_graph', { mode: 'callers', symbols: ['a', 'b'] }).summary, 'callers · a, b');
 });
 
+test('code_graph reads the renamed modes as the ones they replaced', () => {
+  assert.equal(formatToolSurface('code_graph', { mode: 'name_search', symbols: 'run' }).label, 'Search');
+  assert.equal(formatToolSurface('code_graph', { mode: 'definition', symbols: 'run' }).label, 'Search');
+  assert.equal(formatToolSurface('code_graph', { mode: 'outline', files: 'src/a.ts' }).label, 'Read');
+  assert.equal(formatToolSurface('code_graph', { mode: 'importers', files: 'src/a.ts', symbols: 'S' }).summary, 'importers · a.ts, S');
+});
+
 test('a shell is never "Verified" without explicit provenance', () => {
   assert.equal(C('shell', { command: 'npm test' }, '[exit 0]').labelText, 'Ran 1 command');
 });

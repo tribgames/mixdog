@@ -30,7 +30,7 @@ use super::not_found::missing_code;
 use crate::orch::util::spec_from_def;
 
 const LIST_SPEC: &str = include_str!("specs/list.json");
-const DEFAULT_PAGE: u64 = 100;
+const DEFAULT_PAGE: u64 = 250;
 const ABSOLUTE_CAP: usize = 50_000;
 const LINE_COUNT_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -1424,15 +1424,15 @@ mod list_audit_tests {
     }
 
     #[tokio::test]
-    async fn list_pages_at_hundred_entries_by_default_and_supports_unlimited_limit_zero() {
+    async fn list_pages_at_its_default_entries_and_supports_unlimited_limit_zero() {
         let (_dir, root) = small_dir();
         let seeds: Vec<(String, Vec<u8>)> = (0..300).map(|i| (format!("f{i:03}.txt"), b"x\n".to_vec())).collect();
         let ctx = context_seeded_local(&root, Arc::new(LocalFileService::new()), seeds);
         let (is_error, paged) = text_of(ListTool::new().call(&ctx, json!({})).await);
         assert!(!is_error, "{paged}");
         let paged_lines: Vec<&str> = paged.lines().collect();
-        assert_eq!(paged_lines.len(), 101, "{paged}");
-        assert!(paged.contains("[entries 1-100 of 300; offset:100 for more]"), "{paged}");
+        assert_eq!(paged_lines.len(), 251, "{paged}");
+        assert!(paged.contains("[entries 1-250 of 300; offset:250 for more]"), "{paged}");
 
         let (is_error, all) = text_of(ListTool::new().call(&ctx, json!({ "limit": 0 })).await);
         assert!(!is_error, "{all}");
@@ -1645,7 +1645,7 @@ mod list_audit_tests {
         let stat_calls = state.stat_for_locator.load(AtomicOrdering::Relaxed);
         let lstat_calls = state.lstat_for_locator.load(AtomicOrdering::Relaxed);
         assert!(!is_error, "{text}");
-        assert!(text.contains("[entries 1-100 of 2000; offset:100 for more]"), "{text}");
+        assert!(text.contains("[entries 1-250 of 2000; offset:250 for more]"), "{text}");
         // Only the root directory probe should use following stat_for_locator; regular files use non-following lstat.
         assert_eq!(stat_calls, 1, "walked regular files must not reach following stat_for_locator (got {stat_calls})");
         assert_eq!(lstat_calls, dirs * per_dir, "walked regular files must be stamped via lstat_for_locator (got {lstat_calls})");
@@ -1655,7 +1655,7 @@ mod list_audit_tests {
         state.lstat_for_locator.store(0, AtomicOrdering::Relaxed);
         let (is_error, glob_text) = text_of(ListTool::new().call(&ctx, json!({ "path": "**/*.txt" })).await);
         assert!(!is_error, "{glob_text}");
-        assert!(glob_text.contains("[entries 1-100 of 2000; offset:100 for more]"), "{glob_text}");
+        assert!(glob_text.contains("[entries 1-250 of 2000; offset:250 for more]"), "{glob_text}");
         // 1 failed stat_for_locator on the glob string `**/*.txt` (to check if it's a literal dir) + 1 on root `.`.
         assert_eq!(state.stat_for_locator.load(AtomicOrdering::Relaxed), 2);
         assert_eq!(state.lstat_for_locator.load(AtomicOrdering::Relaxed), dirs * per_dir);

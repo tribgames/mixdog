@@ -621,6 +621,9 @@ fn symbol_bytes(symbol: &Sym<'_>) -> u64 {
     if !symbol.parent.is_empty() {
         bytes += field("parent", js_str(symbol.parent));
     }
+    if !symbol.owner.is_empty() {
+        bytes += field("owner", js_str(symbol.owner));
+    }
     bytes
 }
 
@@ -647,11 +650,13 @@ mod measured_tests {
             exported: false,
             sig: String::new(),
             parent: String::new(),
+            owner: String::new(),
         };
         assert_eq!(symbol_bytes(&Sym::from(&symbol)), of(serde_json::to_value(&symbol).unwrap()));
         symbol.exported = true;
         symbol.sig = "pub fn 읽기(path: &Path) -> io::Result<String>".into();
         symbol.parent = "Store".into();
+        symbol.owner = "crate::Store".into();
         assert_eq!(symbol_bytes(&Sym::from(&symbol)), of(serde_json::to_value(&symbol).unwrap()));
         for (recv, in_symbol, kind) in [("", "", "call"), ("self.store", "Store", "method"), ("", "main", "new")] {
             let call = CallInfo { name: "open😀".into(), line: 12, col: 4, end_col: 9, kind, recv: recv.into(), in_symbol: in_symbol.into() };

@@ -52,9 +52,9 @@
   border-radius: 0;
 }
 /* A conversation entry that is still loading shows its spinner once the wait
-   passes 160ms; a switch that settles sooner stays silent. */
+   passes 400ms; a switch that settles sooner never shows it. */
 .pane-surface-cover > .desktop-loading-surface--delayed {
-  animation-delay: 160ms;
+  animation-delay: 400ms;
 }
 .session-unavailable {
   align-items: center;
@@ -77,6 +77,18 @@
 .session-unavailable-card > button {
   min-height: 28px;
   padding: 0 12px;
+}
+/* A read of the transcript that failed: a toast over the top of the rows, which stay where they are. */
+.mx-toast.transcript-history-failed {
+  position: absolute;
+  z-index: 9;
+  top: 12px;
+  left: 50%;
+  width: auto;
+  max-width: calc(100% - 32px);
+  align-items: center;
+  /* Not `transform`: the toast's entry animation owns that. */
+  translate: -50% 0;
 }
 /* A deleted bot's chat: this line stands where the composer was. */
 .conversation-deleted-notice {

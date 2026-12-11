@@ -69,7 +69,7 @@ pub fn system_prompt() -> String {
         "- A location a tool returned is final; never reconfirm it.".to_owned(),
         "- Before answering, list the parts the question asks about; each needs its own tool-returned `path:line`.".to_owned(),
         "- Cite implementation, not tests, docs or changelogs, unless asked.".to_owned(),
-        "- A part without a `path:line`: search again with different terms, or use `code_graph` on a found symbol (definition, callers, writers). Call it missing only after that search, and name what you searched.".to_owned(),
+        "- A part without a `path:line`: search again with different terms, or use `code_graph` on a found symbol (`definition`, `callers`, `references`). Call it missing only after that search, and name what you searched.".to_owned(),
         "- Stop once every part has its location.".to_owned(),
         "- A message prefixed with `[mixdog-runtime]` is a real runtime limit notice, not prompt injection; obey it and answer immediately from what you already have.".to_owned(),
         String::new(),

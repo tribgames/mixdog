@@ -40,7 +40,7 @@ use super::cache::{Receipts, intern};
 use super::graph::{Graph, Node, WordTable};
 use super::symbols::{CompactCall, CompactCalls, Symbols, TokenCounts, read_varint, write_varint};
 
-pub(super) const FORMAT_VERSION: u32 = 9;
+pub(super) const FORMAT_VERSION: u32 = 11;
 const MAGIC_IDX: &[u8; 8] = b"MDCGIDX\0";
 const MAGIC_END: &[u8; 8] = b"MDCGEND\0";
 const FRAME_MAGIC: &[u8; 4] = b"CGDL";

@@ -415,6 +415,8 @@ pub struct MemStore {
     pub fail_context: AtomicBool,
     /// The catalog lists every session (session_meta answers a bare row, not None).
     pub listed: AtomicBool,
+    /// While set, `indexed` fails with this incident, as the real store's index does when it is behind or refused a write.
+    pub index_fails: Mutex<Option<String>>,
     /// The catalog's list row of a session (its index `summary`), which `session_meta` answers for it.
     pub summaries: Mutex<HashMap<ThreadId, Value>>,
     /// The sessions whose log cannot be read (damaged on disk): reading their header or model context fails, and the
@@ -819,6 +821,11 @@ impl ThreadStore for MemStore {
 
     fn archived_agent_parents(&self, _child: &ThreadId) -> futures::future::BoxFuture<'static, Result<Vec<ThreadId>, CoreError>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn indexed(&self, _id: &ThreadId) -> futures::future::BoxFuture<'static, Result<(), CoreError>> {
+        let failed = lock(&self.index_fails).clone();
+        Box::pin(async move { failed.map_or(Ok(()), |incident| Err(CoreError::Internal { incident_id: incident.into() })) })
     }
 
     fn purge_deleted(&self) -> futures::future::BoxFuture<'static, Result<Vec<String>, CoreError>> {

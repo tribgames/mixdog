@@ -329,10 +329,14 @@ export function patchFileCount(args = {}) {
   return collectionCount(args.path, args.file, args.file_path, args.base_path);
 }
 
+// The replaced mode names (`search`, `symbol_search`, `find_symbol`, `dependents`, `related`) stay for calls recorded
+// before the rename.
 export function codeGraphLabel(args) {
   const mode = String(args.mode || args.action || '').toLowerCase();
   if (mode === 'prewarm' || mode === 'index' || mode === 'build' || mode === 'refresh') return 'Setup';
   if (
+    mode === 'name_search' ||
+    mode === 'definition' ||
     mode === 'search' ||
     mode === 'symbol_search' ||
     mode === 'find_symbol' ||
@@ -344,7 +348,7 @@ export function codeGraphLabel(args) {
   return 'Read';
 }
 
-const CODE_GRAPH_FILE_MODES = new Set(['overview', 'imports', 'dependents', 'related', 'impact']);
+const CODE_GRAPH_FILE_MODES = new Set(['overview', 'imports', 'importers', 'impact', 'dependents', 'related']);
 
 /** A scalar-or-array argument as its non-empty entries. */
 function listOf(value) {

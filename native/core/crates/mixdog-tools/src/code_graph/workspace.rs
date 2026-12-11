@@ -120,14 +120,14 @@ mod tests {
         let cancel = mixdog_rt::CancellationToken::new();
         // A declaration search reads the whole graph, so the files it left out qualify the answer. Seven are unindexed: the
         // warning counts all seven and shows five.
-        let found = graph.query(&root, json!({ "mode": "find_symbol", "symbols": "good" }), &cancel).await.unwrap();
+        let found = graph.query(&root, json!({ "mode": "definition", "symbols": "good" }), &cancel).await.unwrap();
         let header = "[warning] 7 source file(s) could not be indexed; graph results are partial:\n";
         let warned = found.split_once(header).unwrap_or_else(|| panic!("{found}")).1;
         let listed: Vec<&str> = warned.lines().take_while(|line| line.starts_with("src/bad")).collect();
         assert_eq!(listed.len(), 5, "{found}");
         assert!(found.contains("src/ok.mjs"), "{found}");
         // An outline of one verified file does not depend on the files that failed to index.
-        let outline = graph.query(&root, json!({ "mode": "symbols", "files": "src/ok.mjs" }), &cancel).await.unwrap();
+        let outline = graph.query(&root, json!({ "mode": "outline", "files": "src/ok.mjs" }), &cancel).await.unwrap();
         assert!(!outline.contains("could not be indexed") && outline.contains("good"), "{outline}");
     }
 
@@ -138,9 +138,9 @@ mod tests {
         let graph = adapter(&cache_dir);
         let cancel = mixdog_rt::CancellationToken::new();
         let ask = |args: Value| graph.query(&root, args, &cancel);
-        let found = ask(json!({ "mode": "find_symbol", "symbols": "add" })).await.unwrap();
+        let found = ask(json!({ "mode": "definition", "symbols": "add" })).await.unwrap();
         assert!(found.contains("src/lib/math.mjs:1-3") && found.contains("export function add(a, b) {"), "{found}");
-        let outline = ask(json!({ "mode": "symbols", "files": "src/lib/math.mjs" })).await.unwrap();
+        let outline = ask(json!({ "mode": "outline", "files": "src/lib/math.mjs" })).await.unwrap();
         assert!(outline.contains("add") && outline.contains("sub"), "{outline}");
         let references = ask(json!({ "mode": "references", "symbols": "add" })).await.unwrap();
         assert!(references.contains("src/main.mjs") && references.contains("src/lib/util.mjs"), "{references}");

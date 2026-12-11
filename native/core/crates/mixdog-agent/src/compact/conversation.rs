@@ -1175,7 +1175,7 @@ mod tests {
                 "<system-reminder>\n<compacted-exploration-index>\n- `a.rs`\n</compacted-exploration-index>\n</system-reminder>",
             ),
         ];
-        push_tool(&mut raw, "code_graph", "cg1", serde_json::json!({ "mode": "symbols", "files": "a.rs" }), &big, false);
+        push_tool(&mut raw, "code_graph", "cg1", serde_json::json!({ "mode": "outline", "files": "a.rs" }), &big, false);
         push_tool(&mut raw, "glob", "gl1", serde_json::json!({ "pattern": "**/*.rs" }), &big, false);
         push_tool(&mut raw, "find", "fn1", serde_json::json!({ "query": "compact" }), &big, false);
         push_tool(&mut raw, "list", "ls1", serde_json::json!({ "path": "src" }), &big, false);

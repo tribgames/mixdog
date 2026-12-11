@@ -4,6 +4,7 @@ import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { parseMarkdownToHast } from './markdown-ast';
 import {
+  _failMarkdownParsersForTest,
   parseStreamingMarkdownAst,
   preloadSyncMarkdownParser,
   readCachedStreamingMarkdownAst,
@@ -13,6 +14,7 @@ import {
 } from './markdown-worker-client';
 import { _runIdleReclaimForTest } from './idle-reclaim';
 import { MarkdownParseOffscreenContext, MarkdownResponse } from './MarkdownResponse';
+import StreamingMarkdownBody from './StreamingMarkdownBody';
 import { MarkdownSessionContext } from './MarkdownLink';
 import { TranscriptRow } from './transcript-row';
 
@@ -546,12 +548,12 @@ test('offscreen MarkdownResponse rows preserve the main-thread sync parse budget
   await act(async () => root.render(null));
 });
 
-test('blocking offscreen rows keep sync parse budget for visible rows but run at high worker priority ahead of normal offscreen work', async (t) => {
+test('a row its entry mounts parses in that commit whatever its length, outside the frame budget; offscreen rows still go to the worker', async (t) => {
   const { root, document } = installTestDom(t, { rootId: 'root' });
   const worker = installFakeMarkdownWorker(t);
   await preloadSyncMarkdownParser();
-  const blockingText = `**blocking-above** ${'b'.repeat(SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS + 64)}`;
-  const visibleLongText = `**visible-long** ${'v'.repeat(SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS + 64)}`;
+  const entryText = `**entry-long** ${'e'.repeat(5 * SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS)}`;
+  const visibleText = '**visible-short** after the entry row';
   const normalOffscreenText = `**normal-below** ${'n'.repeat(SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS + 64)}`;
 
   await act(async () => {
@@ -561,8 +563,8 @@ test('blocking offscreen rows keep sync parse budget for visible rows but run at
         null,
         React.createElement(
           MarkdownParseOffscreenContext.Provider,
-          { value: 'blocking' },
-          React.createElement('div', { 'data-role': 'blocking' }, React.createElement(MarkdownResponse, { text: blockingText, streaming: false }))
+          { value: 'entry' },
+          React.createElement('div', { 'data-role': 'entry' }, React.createElement(MarkdownResponse, { text: entryText, streaming: false }))
         ),
         React.createElement(
           MarkdownParseOffscreenContext.Provider,
@@ -572,20 +574,124 @@ test('blocking offscreen rows keep sync parse budget for visible rows but run at
         React.createElement(
           MarkdownParseOffscreenContext.Provider,
           { value: false },
-          React.createElement('div', { 'data-role': 'visible' }, React.createElement(MarkdownResponse, { text: visibleLongText, streaming: false }))
+          React.createElement('div', { 'data-role': 'visible' }, React.createElement(MarkdownResponse, { text: visibleText, streaming: false }))
         )
       )
     );
   });
 
-  // Visible row dispatched first synchronously; blocking row queues at 'high' ahead of 'normal'.
-  assert.equal(worker.sent.length, 1);
-  assert.equal(worker.sent[0].text, visibleLongText, 'visible row starts first on the worker');
-  await worker.flushNext();
-  assert.equal(worker.sent[1]?.text, blockingText, 'reveal-blocking above-viewport row runs ahead of normal offscreen row');
-  await worker.flushNext();
-  assert.equal(worker.sent[2]?.text, normalOffscreenText, 'normal offscreen row runs after high-priority work');
+  const entryNode = document.querySelector('[data-role="entry"]');
+  assert.equal(entryNode.querySelector('[data-transcript-pending]'), null, 'the entry row is parsed in the commit');
+  assert.equal(entryNode.querySelector('strong')?.textContent, 'entry-long');
+  const visibleNode = document.querySelector('[data-role="visible"]');
+  assert.equal(visibleNode.querySelector('[data-transcript-pending]'), null, 'the frame budget is left to visible rows');
+  assert.deepEqual(
+    worker.sent.map((message) => message.text),
+    [normalOffscreenText],
+    'only the offscreen row goes to the worker'
+  );
   await worker.flushNext();
   assert.equal(document.querySelectorAll('[data-transcript-pending]').length, 0);
+  await act(async () => root.render(null));
+});
+
+test('a reply whose page parser throws in the commit that shows it renders its text instead of failing the render', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root' });
+  installFakeMarkdownWorker(t);
+  await preloadSyncMarkdownParser();
+  _failMarkdownParsersForTest(true);
+  t.after(() => _failMarkdownParsersForTest(false));
+  const texts = { entry: '**entry** reply', ended: '**ended** reply', body: '**body** reply' };
+  const copyControl = () => null;
+  await act(async () => {
+    root.render(
+      React.createElement(
+        'div',
+        null,
+        React.createElement(
+          MarkdownParseOffscreenContext.Provider,
+          { value: 'entry' },
+          React.createElement('div', { 'data-role': 'entry' }, React.createElement(MarkdownResponse, { text: texts.entry, streaming: false })),
+          React.createElement('div', { 'data-role': 'body' }, React.createElement(StreamingMarkdownBody, { text: texts.body, copyControl }))
+        ),
+        React.createElement(
+          MarkdownParseOffscreenContext.Provider,
+          { value: false },
+          React.createElement('div', { 'data-role': 'ended' }, React.createElement(MarkdownResponse, { text: texts.ended, streaming: false }))
+        )
+      )
+    );
+  });
+  // The page's parse threw: each reply waits on the parse off the commit, which ends as the plain text.
+  await act(async () => {
+    for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+  });
+  for (const [role, text] of Object.entries(texts)) {
+    const node = document.querySelector(`[data-role="${role}"]`);
+    assert.equal(node.querySelector('[data-transcript-pending]'), null, `${role}: nothing left pending`);
+    assert.equal(node.textContent, text, `${role}: its text shows as it is`);
+  }
+  await act(async () => root.render(null));
+});
+
+test('an entry parse of a text whose worker parse is still queued answers it: the worker never runs it', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root' });
+  const worker = installFakeMarkdownWorker(t);
+  await preloadSyncMarkdownParser();
+  const busy = `**busy** ${'b'.repeat(SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS + 8)}`;
+  const queued = `**queued** ${'q'.repeat(SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS + 8)}`;
+  const first = parseStreamingMarkdownAst(busy, true, 'high');
+  const waiting = parseStreamingMarkdownAst(queued, true, 'normal');
+  assert.deepEqual(
+    worker.sent.map((message) => message.text),
+    [busy],
+    'one parse runs on the worker, the other waits'
+  );
+  await act(async () =>
+    root.render(
+      React.createElement(
+        MarkdownParseOffscreenContext.Provider,
+        { value: 'entry' },
+        React.createElement(MarkdownResponse, { text: queued, streaming: false })
+      )
+    )
+  );
+  assert.equal(document.querySelector('strong')?.textContent, 'queued', 'the entry row is parsed in its commit');
+  assert.equal((await waiting).children.length > 0, true, 'the queued parse is answered by the entry parse');
+  await worker.flushNext();
+  await first;
+  assert.deepEqual(
+    worker.sent.map((message) => message.text),
+    [busy],
+    'the text the entry parsed is never sent to the worker'
+  );
+  await act(async () => root.render(null));
+});
+
+test('a body past the parse cache bound that its entry parsed is not parsed again when the entry ends', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root' });
+  const worker = installFakeMarkdownWorker(t);
+  await preloadSyncMarkdownParser();
+  const text = `## Past the cache\n\n${'word '.repeat(30_000)}`;
+  assert.ok(text.length > 128 * 1024, 'past what the parse cache keeps of one text');
+  const copyControl = () => null;
+  const renderIn = (mode) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          MarkdownParseOffscreenContext.Provider,
+          { value: mode },
+          React.createElement(StreamingMarkdownBody, { text, copyControl })
+        )
+      )
+    );
+  await renderIn('entry');
+  assert.equal(document.querySelector('h2')?.textContent, 'Past the cache', 'parsed in the entry commit');
+  await renderIn(false);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  assert.equal(document.querySelector('h2')?.textContent, 'Past the cache', 'the parse stays');
+  assert.deepEqual(worker.sent, [], 'no second parse goes to the worker');
   await act(async () => root.render(null));
 });

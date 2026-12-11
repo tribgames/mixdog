@@ -61,15 +61,7 @@ export function useAppPaneSurfaces(
   } = nav;
   const { taskLifecycle, updaterStateReady } = lifecycle;
   const { openSettings, moveSessionToProject } = commands;
-  const {
-    sessionTitle,
-    projectChromeLabel,
-    paneTranscriptRendererPending,
-    paneSubmitFor,
-    paneDraftSubmitFor,
-    submit,
-    workbenchWorkspace,
-  } = context;
+  const { sessionTitle, projectChromeLabel, paneSubmitFor, paneDraftSubmitFor, submit, workbenchWorkspace } = context;
   const { openFileTab, openFileInSideDock, openPreviewToSide, dockPeekAgentSession, fileReveal, latestEditorLocation } =
     tabWorkflow;
   const { selectWorkbenchSideView, openProjectAdd } = hubs;
@@ -100,7 +92,6 @@ export function useAppPaneSurfaces(
     sessions,
     registeredProjectPath,
     projectChromeLabel,
-    paneTranscriptRendererPending,
     requestedSessionId,
     invokeResult,
     errors,

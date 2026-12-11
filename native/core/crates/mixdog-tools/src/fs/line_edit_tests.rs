@@ -11,6 +11,7 @@ struct Session {
     ctx: std::cell::Cell<Option<ToolContext>>,
     same: std::cell::Cell<bool>,
     read: ReadTool,
+    state: Arc<ReadState>,
     edit: EditTool,
     grep: GrepTool,
 }
@@ -29,7 +30,8 @@ fn session(files: &[(&str, &str)], on: bool) -> Session {
         same: std::cell::Cell::default(),
         read: ReadTool::new(None, None).with_state(Arc::clone(&state)),
         grep: GrepTool::new(),
-        edit: EditTool::new().with_state(state),
+        edit: EditTool::new().with_state(Arc::clone(&state)),
+        state,
     }
 }
 
@@ -125,6 +127,23 @@ async fn an_unchanged_file_takes_the_lines_its_read_showed_and_the_result_names_
     let (failed, out) = s.lines("a.txt", &tag(&read), json!([{ "lines": [9, 9], "text": "nine" }])).await;
     assert!(!failed, "{out}");
     assert_eq!(s.disk("a.txt"), "l1\ntwo\nthree\nthree-b\nl4\nl5\nl6\nl7\nl8\nnine\nl10\n");
+}
+
+#[tokio::test]
+async fn a_view_printed_in_one_turn_takes_line_numbers_after_the_sessions_runtime_was_released() {
+    let s = session(&[("a.txt", numbered(10).as_str())], true);
+    let read = s.read("a.txt").await;
+    // The turn ends: the session's runtime is released, and its next turn loads it again.
+    s.state.release_session("lines");
+    let (failed, out) = s.lines("a.txt", &tag(&read), json!([{ "lines": [2, 2], "text": "two" }])).await;
+    assert!(!failed, "{out}");
+    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [4, 4], "text": "four" }] })).await;
+    assert!(failed && out.contains("newest read view"), "without view, the read's numbers no longer fit the changed file: {out}");
+    s.read("a.txt").await;
+    s.state.release_session("lines");
+    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [4, 4], "text": "four" }] })).await;
+    assert!(!failed, "without view, the rows an earlier response delivered: {out}");
+    assert_eq!(s.disk("a.txt"), "l1\ntwo\nl3\nfour\nl5\nl6\nl7\nl8\nl9\nl10\n");
 }
 
 #[tokio::test]

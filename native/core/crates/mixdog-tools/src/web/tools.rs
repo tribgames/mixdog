@@ -781,7 +781,7 @@ fn fetch_schema(url_description: &str) -> JsonValue {
                 "description": url_description,
             },
             "startIndex": { "type": "integer", "minimum": 0, "description": "Character offset." },
-            "maxLength": { "type": "integer", "minimum": 0, "description": "Default 20000; 0 unlimited." },
+            "maxLength": { "type": "integer", "minimum": 0, "description": "Default 50000; 0 unlimited." },
         },
         "required": ["url"],
         "additionalProperties": false,

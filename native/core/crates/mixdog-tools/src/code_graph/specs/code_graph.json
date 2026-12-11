@@ -10,27 +10,25 @@
     "compressible": false,
     "compressibleLossless": true
   },
-  "description": "Name-matched graph, not type-checked. One call: an outline (symbols) or body (find_symbol), not a read-through, or callers/references of many symbols. Before editing shared code: references/impact. Confirming candidate usages: grep.",
+  "description": "Who calls it: callers. What it calls: callees. Where it is mentioned: references. What a file change reaches: impact. A file's declarations: outline; a named body: definition. Results are name-matched candidates in indexed code, not type-checked bindings.",
   "inputSchema": {
     "type": "object",
     "properties": {
       "mode": {
         "type": "string",
         "enum": [
-          "overview",
-          "imports",
-          "dependents",
-          "related",
-          "impact",
-          "symbols",
-          "find_symbol",
-          "symbol_search",
-          "search",
-          "references",
+          "outline",
+          "definition",
+          "name_search",
           "callers",
-          "callees"
+          "callees",
+          "references",
+          "imports",
+          "importers",
+          "impact",
+          "overview"
         ],
-        "description": "files modes: imports/dependents/related/impact/symbols, or scoped overview (omit files for project; overview takes no symbols). symbols modes: find_symbol/references/callers/callees (exact names), symbol_search/search (keywords)."
+        "description": "outline: a file's declarations. definition: an exact name's declaration and body. name_search: declarations matching part of a name. callers/callees: incoming/outgoing calls. references: every mention. imports/importers: what a file imports / who imports it. impact: importers and their matches. overview: project or directory counts, or one file's summary."
       },
       "files": {
         "anyOf": [
@@ -44,7 +42,7 @@
             }
           }
         ],
-        "description": "Project-relative or absolute paths (external paths re-root). references: restricts search; callers: selects decls, not caller scope."
+        "description": "Paths, relative to cwd or absolute. Required for outline, imports, importers, impact. definition/callers/callees: the file that declares the symbol. references: limits where mentions are searched; omit for the whole project."
       },
       "symbols": {
         "anyOf": [
@@ -58,41 +56,41 @@
             }
           }
         ],
-        "description": "symbols mode: substring filter; `Type/method` for declarations; callers/references take the bare name, narrowed by files (several declarations: candidates only). Plain string splits on commas/space; array for multi-word. Cross-multiplies with files."
-      },
-      "language": {
-        "type": "string",
-        "description": "For symbol queries (e.g. rust, typescript)."
+        "description": "Exact names for definition, callers, callees, references (`Type/method` for a method); a name fragment for name_search; an optional filter for outline. An array keeps spaces; a string splits on commas and spaces."
       },
       "body": {
         "type": "boolean",
-        "description": "true: body, false: locations (find_symbol default true; references opt-in). mode:\"symbols\" with `symbols` and body:true runs find_symbol."
+        "description": "definition: source on by default. references: also show the declaration's source, off by default."
       },
       "limit": {
         "type": "integer",
         "minimum": 1,
         "maximum": 500,
-        "description": "Max rows; page size when paging."
+        "description": "Rows per page. Defaults: definition 20, name_search 30, outline/references/callers 200, caller chains 100."
       },
       "depth": {
         "type": "integer",
         "minimum": 1,
         "maximum": 5,
-        "description": "Single-file overview depth or callers depth (2–5 transitive); default 1."
+        "description": "callers: hops up the call chain, 1 by default, up to 5."
       },
       "page": {
         "type": "integer",
         "minimum": 1,
-        "description": "symbols/references/transitive callers; default 1. Keep other args unchanged."
+        "description": "Next page of outline, references or a caller chain; keep the other arguments."
       },
       "node_offset": {
         "type": "integer",
         "minimum": 0,
-        "description": "Chunk offset for oversized transitive caller (1 symbol, <=1 file, limit:1, same page); start 0."
+        "description": "Continue one oversized caller entry; use the value the result gives."
+      },
+      "language": {
+        "type": "string",
+        "description": "Limit symbol modes to one language, e.g. rust."
       },
       "cwd": {
         "type": "string",
-        "description": "External root; omit for project."
+        "description": "Another project's root folder; omit for the session project."
       }
     },
     "required": [

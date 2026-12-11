@@ -61,6 +61,7 @@ syncWorkerIdlePolicy();
 registerIdleReclaim(() => {
   prefetchQueue = [];
   astCache.clear();
+  pageParseFailed.clear();
   workerHost.terminateIdle();
 });
 
@@ -72,7 +73,7 @@ export function terminateIdleMarkdownWorker(): boolean {
   return workerHost.terminateIdle();
 }
 
-let rendererParser: ((text: string) => MarkdownAstRoot) | null = null;
+let rendererParser: ((text: string) => MarkdownAstRoot | null) | null = null;
 const rendererParserListeners = new Set<() => void>();
 type ParserLoad = 'idle' | 'pending' | 'ready' | { error: unknown };
 let parserLoad: ParserLoad = 'idle';
@@ -97,7 +98,7 @@ function loadRendererParser(speculative = false): Promise<typeof import('./markd
     rendererParserPromise = import('./markdown-ast').then(
       (module) => {
         rendererParserModule = module;
-        rendererParser = module.parseMarkdownToHast;
+        rendererParser = (text) => parseOnPage(module, text);
         publishParserLoad('ready');
         return module;
       },
@@ -130,7 +131,7 @@ export function preloadSyncMarkdownParser(): Promise<void> {
   );
 }
 
-export function syncMarkdownParser(): ((text: string) => MarkdownAstRoot) | null {
+export function syncMarkdownParser(): ((text: string) => MarkdownAstRoot | null) | null {
   return rendererParser;
 }
 
@@ -138,7 +139,7 @@ export { containsMarkdownMath };
 
 /** True when `text` can parse synchronously without skipping unloaded math plugins. */
 export function canSyncParseMarkdown(text: string): boolean {
-  if (!rendererParser) return false;
+  if (!rendererParser || pageParseFailed.has(text)) return false;
   if (!containsMarkdownMath(text)) return true;
   return rendererParserModule?.isMarkdownMathLoaded() === true;
 }
@@ -193,8 +194,27 @@ export function parseSettledMarkdownAstNow(text: string, maxUtf16Units: number):
   if (settledParseSpent + value.length > SETTLED_PARSE_FRAME_UTF16_UNITS) return null;
   settledParseSpent += value.length;
   renewSettledParseAllowanceNextFrame();
-  const root = rendererParser(value);
+  return parsedOnPage(value);
+}
+
+/** A settled block's AST for a row its transcript's entry shows: the cached tree, or a main-thread parse of any length
+ *  outside the frame's allowance (the rows the entry shows bound it). Null when the main-thread parser cannot parse
+ *  `text` (not loaded, its math plugins not loaded yet, or it threw on this text). */
+export function parseEntryMarkdownAstNow(text: string): MarkdownAstRoot | null {
+  const value = String(text ?? '');
+  const cached = readCachedStreamingMarkdownAst(value);
+  if (cached) return cached;
+  if (!rendererParser || !value || !canSyncParseMarkdown(value)) return null;
+  return parsedOnPage(value);
+}
+
+/** The page's parse of `text`, kept as any parse is; a parse of it still queued for the worker takes it instead of
+ *  running. */
+function parsedOnPage(value: string): MarkdownAstRoot | null {
+  const root = rendererParser?.(value) ?? null;
+  if (!root) return null;
   rememberStreamingMarkdownAst(value, root);
+  if (inFlight.has(value)) workerHost.settle(value, root);
   return root;
 }
 
@@ -207,9 +227,26 @@ function plainMarkdownAst(text: string): MarkdownAstRoot {
 }
 
 let parsersFail = false;
-/** Test seam: the parser fails, as when the script chunk cannot be loaded. */
+/** Test seam: every parser throws, as when its script chunk cannot be loaded or its processor fails on a text. */
 export function _failMarkdownParsersForTest(fail: boolean): void {
   parsersFail = fail;
+  pageParseFailed.clear();
+}
+
+/** Texts the page's parser threw on: they parse off the commit (worker, then page, then plain text), never in it again. */
+const pageParseFailed = new Set<string>();
+const PAGE_PARSE_FAILED_MAX = 64;
+
+/** The page's parse of `text` in the commit that shows it; null when its processor throws. */
+function parseOnPage(module: typeof import('./markdown-ast'), text: string): MarkdownAstRoot | null {
+  try {
+    if (parsersFail) throw new Error('no parser');
+    return module.parseMarkdownToHast(text);
+  } catch {
+    if (pageParseFailed.size >= PAGE_PARSE_FAILED_MAX) pageParseFailed.clear();
+    pageParseFailed.add(text);
+    return null;
+  }
 }
 
 /** `remember: false` is for a live tail: each snapshot is a transient prefix

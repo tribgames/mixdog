@@ -231,12 +231,14 @@ test('a revisit paints only rows at their final boxes, from its first frame when
   const firstShown = firstVisible(firstB);
   expect(firstShown === 0 || firstShown === 1, 'a first visit with its data present paints settled rows by frame 2');
   assertNoWrongFrame(firstB, 'first visit');
-  // Fonts still loading is a genuine wait: the cover holds frame 1.
+  // Fonts still loading hold nothing: the rows a font load resizes are the list's to keep in place.
   await page.evaluate(() =>
     Object.defineProperty(document.fonts, 'status', { configurable: true, get: () => 'loading' })
   );
   const pendingFonts = await visit('C');
-  expect(!pendingFonts[0].visible, 'a first visit with fonts pending stays covered in frame 1');
+  const fontsShown = firstVisible(pendingFonts);
+  expect(fontsShown === 0 || fontsShown === 1, 'a first visit with fonts loading is not held for them');
+  assertNoWrongFrame(pendingFonts, 'first visit, fonts loading');
   await page.evaluate(() => delete document.fonts.status);
 
   // Unchanged revisit: rows at the end in frame 1, nothing moves afterwards.

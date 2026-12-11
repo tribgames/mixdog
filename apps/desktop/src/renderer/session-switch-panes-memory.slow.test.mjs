@@ -4,6 +4,7 @@ import { paneFrames } from './test-support/session-switch-rig.mjs';
 import {
   COLD,
   assertAtEnd,
+  assertCovered,
   assertHandover,
   assertMountedWithinMargin,
   assertPainted,
@@ -233,7 +234,7 @@ test('what is held: a long session by the window around its reader, many session
   assertAtEnd(frames.slice(arrived), 'A:A-r3000', 'after forty sessions');
 });
 
-test('a cold return after forty sessions whose rows parse late, a minute and more on every clock: the session shown stays, and the first frame of the return is its end, final', async (t) => {
+test('a cold return after forty sessions whose rows parse late, a minute and more on every clock: the session shown stays, and the return is shown at its end as its rows land, kept at its end as they parse', async (t) => {
   const p = await rig(t);
   await p.act(() => {
     window.rig.core.seed('A', 300, { tools: 1, long: true });
@@ -281,11 +282,17 @@ test('a cold return after forty sessions whose rows parse late, a minute and mor
   assert.ok(heldAt > 0, 'replies of the return were waiting to be parsed');
   const all = [...frames, rested];
   const arrived = all.findIndex((view) => view.session === 'A' && view.shown !== null);
+  // Its rows are shown as they land: those its entry mounts are parsed in that commit, the worker's parses wait for the
+  // rig and move nothing on screen when they land.
   assert.ok(
-    arrived >= 24,
-    `the return is presented once its rows are parsed (frame ${arrived}, ${heldAt} parses held)`
+    arrived >= 0 && arrived < 24,
+    `the return is shown without waiting for the worker's parses (frame ${arrived + 1}, ${heldAt} parses held)`
   );
-  assertHandover(all, before, 'A', 'after forty sessions, parsed late');
+  const covered = all.findIndex((view) => view.shown === null);
+  const left = covered >= 0 && covered < arrived ? covered : arrived;
+  assertStill(all.slice(0, left), before, 'after forty sessions, parsed late, before the handover');
+  for (const view of all.slice(left, arrived)) assertCovered(view, 'after forty sessions, parsed late');
+  assertStill(all.slice(arrived), all.at(-1), 'after forty sessions, parsed late, from the handover on');
   assertAtEnd(all.slice(arrived), 'A:A-r300', 'after forty sessions, parsed late');
 });
 

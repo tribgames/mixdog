@@ -10,8 +10,9 @@ use mixdog_js::JsRegex;
 use mixdog_js::js_to_lowercase;
 use mixdog_js::js_trim_start;
 
-/// Exact zero-result prefixes of the documented tool formatters.
-const ZERO_MATCH_PREFIXES: [&str; 11] = [
+/// Exact zero-result prefixes of the documented tool formatters; `(no dependents)` is the one `code_graph` gave before its
+/// `importers` mode was renamed, for results recorded then.
+const ZERO_MATCH_PREFIXES: [&str; 12] = [
     "(no matches)",
     "(no files found)",
     "(no symbol matches",
@@ -20,6 +21,7 @@ const ZERO_MATCH_PREFIXES: [&str; 11] = [
     "(no callers)",
     "(no call sites)",
     "(no imports)",
+    "(no importers)",
     "(no dependents)",
     "(no entries match filter)",
     "(no lines in range",
@@ -132,6 +134,9 @@ mod tests {
         assert_eq!(classify_result_kind("ENOENT: no such file", false, "shell"), ResultKind::Normal);
         assert_eq!(classify_result_kind("EACCES: permission denied, ENOENT", false, "read"), ResultKind::Normal);
         assert_eq!(ResultKind::ZeroMatch.as_str(), "zero-match");
+        // `code_graph importers`, and the `dependents` answer recorded before that mode was renamed.
+        assert_eq!(classify_result_kind("(no importers)", false, "code_graph"), ResultKind::ZeroMatch);
+        assert_eq!(classify_result_kind("(no dependents)", false, "code_graph"), ResultKind::ZeroMatch);
     }
 
     #[test]

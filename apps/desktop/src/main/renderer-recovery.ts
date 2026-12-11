@@ -215,6 +215,36 @@ export function normalizeRendererViewChangeDiagnostic(input: unknown): Record<st
   return { from: viewLabel(record.from), to: viewLabel(record.to), cause };
 }
 
+/** Every change of the focused pane's shown tab (renderer/view-change-log.ts `logViewObserved`). The stack keeps each
+ *  frame's function and bundle position, without the install path. */
+export function normalizeRendererViewObservedDiagnostic(input: unknown): Record<string, unknown> | null {
+  const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  if (record.kind !== 'view-observed') return null;
+  const stack = String(record.stack || '')
+    .split('\n')
+    .slice(1)
+    .map((frame) =>
+      frame
+        .trim()
+        .replace(/^at /, '')
+        .replace(/\(?[a-z-]+:\/\/[^\s)]*\/([^/\s)]+)\)?/gi, '$1')
+        .replace(/[^A-Za-z0-9_.:<>$ -]/g, '')
+    )
+    .filter(Boolean)
+    .slice(0, 14)
+    .join(' < ')
+    .slice(0, 1200);
+  return {
+    from: viewLabel(record.from),
+    to: viewLabel(record.to),
+    input: String(record.input || '')
+      .replace(/[^A-Za-z0-9_.:@|-]/g, '')
+      .slice(0, 240),
+    windowFocused: record.windowFocused === true,
+    stack,
+  };
+}
+
 export function normalizeRendererComposerActionDiagnostic(input: unknown): Record<string, unknown> | null {
   const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
   if (record.kind !== 'composer-action') return null;

@@ -1,4 +1,5 @@
-// Literal openings of the tool formatters' empty results (grep, glob, find_symbol, code_graph, list, read).
+// Literal openings of the tool formatters' empty results (grep, glob, find_symbol, code_graph, list, read);
+// `(no dependents)` is the one code_graph gave before its `importers` mode was renamed, for results recorded then.
 const ZERO_MATCH_PREFIXES = [
   '(no matches)',
   '(no files found)',
@@ -8,6 +9,7 @@ const ZERO_MATCH_PREFIXES = [
   '(no callers)',
   '(no call sites)',
   '(no imports)',
+  '(no importers)',
   '(no dependents)',
   '(no entries match filter)',
   '(no lines in range',

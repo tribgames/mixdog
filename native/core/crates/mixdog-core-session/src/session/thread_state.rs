@@ -300,6 +300,19 @@ impl ThreadState for SessionThreads {
         Ok(reply.get("conflict").and_then(Value::as_object).cloned())
     }
 
+    async fn patch_header_if_durable(
+        &self,
+        thread: &ThreadId,
+        expect: Map<String, Value>,
+        set: Map<String, Value>,
+        unset: Vec<String>,
+    ) -> Result<Option<Map<String, Value>>, PortError> {
+        let (reply, hold) =
+            self.call_record(thread, "thread/header/patch", json!({ "threadId": thread, "expect": expect, "set": set, "unset": unset })).await?;
+        hold.finish(&self.directory).await;
+        Ok(reply.get("conflict").and_then(Value::as_object).cloned())
+    }
+
     /// Decided by the thread's actor, where its turns start and end too (`whileIdle`, `whileTurn`).
     async fn patch_header_at(
         &self,

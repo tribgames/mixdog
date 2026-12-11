@@ -9,7 +9,7 @@
     "openWorldHint": false,
     "compressible": true
   },
-  "description": "Ripgrep search (single-line default; multiline:true for cross-line); patch-ready path:line blocks. Broad: mode:files; to locate lines: context:0. A named symbol's body or usages: code_graph.",
+  "description": "Ripgrep search (single-line default; multiline:true for cross-line); patch-ready path:line blocks. Broad: mode:files; to locate lines: context:0. A declaration, incoming calls or symbol mentions: code_graph first.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -42,7 +42,7 @@
             }
           }
         ],
-        "description": "File/dir scopes; omit for project root. Cross-multiplies with pattern."
+        "description": "One file/dir scope, or an array of them (a JSON array, never a list inside one string); omit for project root. Each path x pattern is its own section; they share the call's ~48 KB evenly."
       },
       "glob": {
         "type": "string",
@@ -69,7 +69,7 @@
       "section": {
         "type": "integer",
         "minimum": 0,
-        "description": "Resume multi-path/pattern section (paths then patterns); offset counts that section. Pass both with same call."
+        "description": "Continue one cut section of a multi-path/pattern call (paths then patterns): returns that section alone from offset. Pass both with same call."
       },
       "context": {
         "type": "integer",

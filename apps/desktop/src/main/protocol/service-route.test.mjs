@@ -95,10 +95,10 @@ const CASES = [
   ['getTaskWorkspace', [], [['project/taskWorkspace', {}]]],
   [
     'codeGraphQuery',
-    ['/p', 'symbols', 'q'],
+    ['/p', 'outline', 'q'],
     [
       ['project/directory', { path: '/p' }],
-      ['project/codeGraph', { path: '/resolved', mode: 'symbols', query: 'q' }],
+      ['project/codeGraph', { path: '/resolved', mode: 'outline', query: 'q' }],
     ],
   ],
   [

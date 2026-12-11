@@ -252,6 +252,8 @@ fn string_args(args: &JsonValue) -> Result<(&str, &str), ToolError> {
     }
     match chosen {
         [Some(JsonValue::String(old)), Some(JsonValue::String(new))] => Ok((old, new)),
+        // No `old_string` is an empty one: the call creates the file or fills an empty one, and overwrites nothing.
+        [None, Some(JsonValue::String(new))] => Ok(("", new)),
         _ => {
             let keys = args.as_object().map(|m| js_object_keys(m).into_iter().map(String::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
             Err(invalid("old_string", "required", format!("Error: edit requires string old_string and new_string (got keys: {keys})")))

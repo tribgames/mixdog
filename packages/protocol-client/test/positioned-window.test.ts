@@ -56,6 +56,33 @@ test('a positioned snapshot shows the tail records it carries, then the rows no 
   assert.equal(shown.transcriptViewItems, null);
 });
 
+test('a positioned window states the records it holds, also those that draw no row', () => {
+  const wait = (id: string) => ({
+    type: 'toolCall',
+    id,
+    name: 'task',
+    input: { action: 'wait', task_id: 't1' },
+    output: 'done',
+    meta: { status: 'completed', ext: { historyPosition: pos(id) } },
+  });
+  const s = sessionReducer.initial({
+    thread: { id: 't' },
+    state: {},
+    items: [],
+    hasOlder: true,
+    window: {
+      windowVersion: 10,
+      lineage: 1,
+      ranges: [{ id: 'tail', older: cont(pos('w1')), newer: end }],
+      added: [{ range: 'tail', units: ['w1', 'w2', 'w3'].map((id) => unit(wait(id))) }],
+      followTail: true,
+    },
+  } as unknown as Json);
+  const shown = state(s);
+  assert.equal(shown.transcriptHeldRecords, 3);
+  assert.equal(shown.transcriptHistory, 'older');
+});
+
 test('a stored record joins the followed tail and takes the place of the rows shown for it', () => {
   let s = snapshot(['r1', 'r2']);
   s = at(s, 'item/started', {

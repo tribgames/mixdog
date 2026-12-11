@@ -48,7 +48,6 @@ test('AppWorkspaceMain renders PaneWorkspace with conversation header and contro
     commitHeaderTitleEditor: () => {},
     closeHeaderTitleEditor: () => {},
     activeProjectLabel: 'demo-app',
-    transcriptRendererPending: false,
     invokeResult: async () => undefined,
     errors: [],
     submit: async () => {},

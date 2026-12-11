@@ -49,10 +49,11 @@ export function assertStill(frames, expected, label) {
   });
 }
 
-/** A frame of a conversation whose transcript is covered while it is read: its composer is painted and usable. */
+/** A frame of a conversation whose transcript is covered while it is read: its composer is painted and usable, or, while
+ *  its session's lane is still read, the conversation is covered whole (no composer is drawn for another session). */
 export function assertCovered(view, label) {
   assert.ok(view.cover && view.shown === null, `${label}: the transcript is covered (${describe(view)})`);
-  assert.equal(view.composerUsable, true, `${label}: the composer is usable (${describe(view)})`);
+  assert.ok(view.composerUsable || view.laneCover, `${label}: the composer is usable (${describe(view)})`);
 }
 
 /** The frames of a switch from the view `from` to the session `to`: the pane shows `from` as it was until it shows

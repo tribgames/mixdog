@@ -400,10 +400,10 @@ async fn a_files_grep_cut_by_the_byte_cap_stats_each_file_as_one_that_fits_does(
         let (_dir, root) = small_dir();
         let control = Arc::new(StatControl::record_locator_io());
         let service = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
-        let seeds = (0..files).map(|i| (format!("folder_named_at_length_{i:03}/file_named_at_length_{i:03}.txt"), b"needle\n".to_vec())).collect();
+        let seeds = (0..files).map(|i| (format!("folder_named_at_length_{i:04}/file_named_at_length_{i:04}.txt"), b"needle\n".to_vec())).collect();
         let ctx = context_seeded_local(&root, service, seeds);
         control.stats.as_ref().unwrap().lock().unwrap().clear();
-        let (_, text) = text_of(GrepTool::new().call(&ctx, serde_json::json!({ "pattern": "needle", "mode": "files" })).await);
+        let (_, text) = text_of(GrepTool::new().call(&ctx, serde_json::json!({ "pattern": "needle", "mode": "files", "limit": 0 })).await);
         let mut counts = std::collections::BTreeMap::<std::path::PathBuf, usize>::new();
         for path in control.stats.as_ref().unwrap().lock().unwrap().iter().filter(|p| p.as_path().extension().is_some_and(|e| e == "txt")) {
             *counts.entry(path.as_path().to_path_buf()).or_default() += 1;
@@ -415,9 +415,9 @@ async fn a_files_grep_cut_by_the_byte_cap_stats_each_file_as_one_that_fits_does(
     assert_eq!(fitting.len(), 3, "{fitting:?}");
     let once = *fitting.values().next().unwrap();
     assert!(fitting.values().all(|&n| n == once), "{fitting:?}");
-    let (capped, counts) = stats_per_file(400).await;
+    let (capped, counts) = stats_per_file(1200).await;
     assert!(capped.contains("response limit"), "{capped}");
-    assert_eq!(counts.len(), 400);
+    assert_eq!(counts.len(), 1200);
     assert!(counts.values().all(|&n| n == once), "{once} stat(s) per file expected: {counts:?}");
 }
 
@@ -1644,6 +1644,10 @@ async fn edit_records_a_replacement_and_a_created_file_in_the_turn_review() {
     assert_eq!(card_of(&output), Some("card:c"));
     let create = serde_json::json!({ "file_path": "fresh.txt", "old_string": "", "new_string": "hi\n" });
     EditTool::new().call(&ctx, create).await.unwrap();
+    // No `old_string` creates a file as an empty one does, and overwrites nothing.
+    let bare = serde_json::json!({ "file_path": "bare.txt", "new_string": "hi\n" });
+    EditTool::new().call(&ctx, bare.clone()).await.unwrap();
+    assert!(text_of(EditTool::new().call(&ctx, bare).await).0, "a file that holds text is not overwritten");
     let calls = review.calls.lock().unwrap();
     assert_eq!(calls[0].3[0].before, ReviewContent::bytes(&b"keep\nme\n"[..]));
     assert_eq!(calls[0].3[0].after, ReviewContent::bytes(&b"keep\nyou\n"[..]));
@@ -2804,7 +2808,7 @@ async fn glob_and_find_see_files_past_fifty_thousand_entries() {
     seeds.push(("zz/last-one.txt".to_owned(), Vec::new()));
     let ctx = context_seeded(&root, Arc::new(MockFileService::default()), seeds).await;
     let (_, glob) = text_of(GlobTool::new().call(&ctx, serde_json::json!({ "pattern": "**/*.txt" })).await);
-    assert!(glob.ends_with("[entries 1-100 of 50001; offset:100 for more]"), "{}", &glob[glob.len().saturating_sub(200)..]);
+    assert!(glob.ends_with("[entries 1-250 of 50001; offset:250 for more]"), "{}", &glob[glob.len().saturating_sub(200)..]);
     let (_, find) = text_of(FindTool::new().call(&ctx, serde_json::json!({ "query": "last-one" })).await);
     assert_eq!(find, "zz/last-one.txt");
     let walked = super::search::walk_entries_pruned(&ctx, &root, false, |_| true, Vec::new(), Some(super::search::GLOB_ACCUM_CAP), None).await.unwrap();
@@ -2836,7 +2840,7 @@ fn the_output_caps_default_to_the_documented_sizes() {
     for (name, got, default) in [
         ("MIXDOG_TOOL_OUTPUT_MAX_BYTES", super::common::output_max_bytes(), 50 * 1024),
         ("MIXDOG_LOCATOR_OUTPUT_MAX_BYTES", super::common::locator_max_bytes(), 20 * 1024),
-        ("MIXDOG_GREP_OUTPUT_MAX_BYTES", super::common::grep_max_bytes(), 5 * 1024),
+        ("MIXDOG_GREP_OUTPUT_MAX_BYTES", super::common::grep_max_bytes(), 48 * 1024),
     ] {
         if std::env::var(name).is_err() {
             assert_eq!(got, default, "{name}");

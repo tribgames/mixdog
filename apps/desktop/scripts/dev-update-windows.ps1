@@ -9,10 +9,9 @@
                   -> relaunch. The core stop is the point: a dev rebuild keeps
                   the same version, so a fresh install would otherwise attach
                   to the still-running old core. The stop is
-                  `mixdogd ctl stop --when-idle --reason fastDeploy`, sent by
-                  the mixdogd this deploy installs: it waits
-                  for the core to be idle and never kills it; -AbortRunning
-                  lists the running work and aborts it after a typed ABORT.
+                  `mixdogd ctl stop --force --reason fastDeploy`, sent by
+                  the mixdogd this deploy installs: it ends the work the
+                  core runs without waiting, and the user resumes it after.
 
     -ViaUpdater   build a version-bumped artifact, serve dist over 127.0.0.1 and
                   let the app's own updater (check -> download -> ready ->
@@ -56,11 +55,6 @@ param(
     [switch]$BuildOnly,
     [switch]$NoLaunch,
     [switch]$KeepDaemon,
-    # Abort the work a busy core is running, after listing it and a typed
-    # ABORT confirmation. Without it a deploy waits for the core to be idle.
-    [switch]$AbortRunning,
-    # How long the wait for an idle core may last before a core with nothing running is stopped by the confirmed abort.
-    [int]$DrainLimitSeconds = 120,
     [switch]$DryRun,
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\mixdog-desktop'),
     [string]$Version = '',
@@ -298,7 +292,6 @@ function Start-FastDirectWorker {
         + " -CoreBuildRoot $(ConvertTo-PowerShellLiteral $coreBuildRoot)" `
         + $(if ($CoreBinary) { " -CoreBinary $(ConvertTo-PowerShellLiteral $CoreBinary)" } else { '' }) `
         + $(if ($CleanupSnapshotRoot) { " -CleanupSnapshotRoot $(ConvertTo-PowerShellLiteral $CleanupSnapshotRoot)" } else { '' }) `
-        + " -DrainLimitSeconds $DrainLimitSeconds" `
         + " -DeployId $(ConvertTo-PowerShellLiteral $DeployId)" `
         + $(if ($AcceptInterruptedHosts) { ' -AcceptInterruptedHosts' } else { '' }) `
         + $(if ($NoLaunch) { ' -NoLaunch' } else { '' })
@@ -623,30 +616,6 @@ function Stop-MixdogApp {
     }
 }
 
-# A core deploy waits here with the app still open, so what runs and what waits on the user (an approval is running
-# work) stays in front of them. `ctl hold` holds new work only when nothing runs, in one step: once it holds, the core
-# is idle and stays so, and the app can close without its quit aborting anything (an app older than the release request
-# stops its core by force at its quit; there is nothing left to abort). While work runs it is listed in the receipt and
-# the wait goes on, looking again at the drain wait's own interval (Stop-Daemon). Nothing is aborted.
-function Wait-CoreIdleHeld {
-    $record = Get-DaemonRecord
-    if (-not $record -or -not $record.pid -or -not (Get-Process -Id ([int]$record.pid) -ErrorAction SilentlyContinue)) { return }
-    if (-not (Test-Path -LiteralPath $coreExe -PathType Leaf)) { return }
-    $waited = 0
-    while ($true) {
-        & $controlCore ctl hold | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "mixdogd ctl hold exited with $LASTEXITCODE" }
-        $status = Get-CoreRunningWork
-        if ($status.hold -and @($status.running).Count -eq 0) { Write-Host '    the core is idle and holds new work'; return }
-        & $controlCore ctl hold --off | Out-Null
-        $titles = (@($status.running) | ForEach-Object { "$($_.kind): $($_.title)" }) -join '; '
-        Write-Host "    the core is busy after $waited s; the app stays open: $titles"
-        Write-FastDirectReceipt -Status 'waiting-for-idle-core' -Detail "the app stays open until this ends: $titles"
-        Start-Sleep -Seconds 10
-        $waited += 10
-    }
-}
-
 # A renderer-only swap ends what the app hosts in its own process: browser pages, computer-use bridges, Visualize tabs,
 # phone screens and their secure-desktop capture. The running app does not list which sessions hold one, so the swap
 # goes ahead only when the caller accepts that they end (the core fails a host call cut this way with
@@ -673,25 +642,6 @@ function Get-CoreRunningWork {
     return $json | ConvertFrom-Json
 }
 
-# The user's own typed confirmation is the only authorization to abort work
-# (LR section 5.4): the listing they see is the one the token is bound to.
-function Confirm-AbortRunningWork {
-    $status = Get-CoreRunningWork
-    if (-not $status.drain -or @($status.running).Count -eq 0) { return }
-    Write-Host '    running work that would be aborted:'
-    foreach ($work in @($status.running)) { Write-Host "      $($work.kind): $($work.title)" }
-    if ([Console]::IsInputRedirected -or -not [Environment]::UserInteractive) {
-        throw '-AbortRunning needs an interactive terminal for its confirmation; the core keeps draining and exits when idle.'
-    }
-    $typed = Read-Host '    type ABORT to stop the work listed above'
-    if ($typed -ne 'ABORT') {
-        throw 'Abort was not confirmed; the core keeps draining and exits when idle.'
-    }
-    $replacement = Get-ReplacementArguments
-    & $controlCore ctl stop --abort --reason fastDeploy @replacement --confirm-token $status.drain.confirmToken --json | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "mixdogd ctl stop --abort exited with $LASTEXITCODE" }
-}
-
 # A replacement stop names the build that replaces the core (the core refuses one that does not). A deploy has no
 # build id of its own: its version, the one the receipt and the target line carry, stands for the revision too.
 function Get-ReplacementArguments {
@@ -700,10 +650,8 @@ function Get-ReplacementArguments {
 }
 
 function Stop-Daemon {
-    # The one wind-down procedure (LR section 5): ask the core to stop once it
-    # is idle, then wait for its OS process to exit. Nothing here kills the
-    # core or times the wait; running work is listed, and only a typed
-    # confirmation (-AbortRunning) aborts it.
+    # The one wind-down procedure: the core is asked to stop now, which ends the work it runs (listed first; the user
+    # resumes it after the deploy), then its OS process is waited for. Nothing here kills the process.
     $record = Get-DaemonRecord
     if (-not $record -or -not $record.pid) { Write-Host '    no core running'; return }
     if (-not (Test-Path -LiteralPath $coreExe -PathType Leaf)) {
@@ -716,8 +664,10 @@ function Stop-Daemon {
     # process, never with a later one that reused the pid.
     $process = Get-Process -Id ([int]$record.pid) -ErrorAction SilentlyContinue
     if (-not $process) { Write-Host '    core process already gone'; return }
+    # A core that ended by itself between the look above and here has nothing to list.
+    try { foreach ($work in @((Get-CoreRunningWork).running)) { Write-Host "    ended by this deploy: $($work.kind): $($work.title)" } } catch {}
     $replacement = Get-ReplacementArguments
-    & $controlCore ctl stop --when-idle --reason fastDeploy @replacement --json | Out-Null
+    & $controlCore ctl stop --force --reason fastDeploy @replacement --json | Out-Null
     if ($LASTEXITCODE -ne 0) {
         $stopExit = $LASTEXITCODE
         # The core refuses a replacement stop that does not name the build, so a refusal is no longer expected. What
@@ -726,14 +676,8 @@ function Stop-Daemon {
         if ($process.WaitForExit(15000)) { Write-Host '    core ended by itself before the stop was asked'; return }
         throw "mixdogd ctl stop exited with $stopExit"
     }
-    Write-Host "    asked core pid=$($record.pid) to stop when idle"
-    if ($AbortRunning) { Confirm-AbortRunningWork }
-    # The idle wait has a limit: a drain was seen staying `draining` for 15+ minutes with no client and no work.
-    # At the limit a core with nothing running is stopped by the confirmed abort (`stop --abort` with the drain's
-    # token from `ctl status`), which loses nothing; a core that is running work keeps draining (listed) unless
-    # -AbortRunning, which asks for the typed ABORT above.
+    Write-Host "    asked core pid=$($record.pid) to stop"
     $waited = 0
-    $aborted = $false
     while (-not $process.WaitForExit(10000)) {
         $waited += 10
         if (-not (Get-DaemonRecord) -and $waited -ge 30) {
@@ -742,19 +686,8 @@ function Stop-Daemon {
             Write-Host "    the core (pid $($record.pid)) is drained and unpublished but still alive after $waited s; it is ended with the installed processes"
             return
         }
-        $status = Get-CoreRunningWork
-        $titles = (@($status.running) | ForEach-Object { $_.title }) -join '; '
-        Write-Host "    waiting for the core to become idle ($waited s): $titles"
-        Write-FastDirectReceipt -Status 'waiting-for-idle-core' -Detail $titles
-        if (-not $aborted -and $waited -ge $DrainLimitSeconds -and $status.drain -and @($status.running).Count -eq 0) {
-            Write-Host "    the drain did not end within $DrainLimitSeconds s with nothing running; stopping the core by the confirmed abort"
-            $replacement = Get-ReplacementArguments
-            & $controlCore ctl stop --abort --reason fastDeploy @replacement --confirm-token $status.drain.confirmToken --json | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "mixdogd ctl stop --abort exited with $LASTEXITCODE" }
-            $aborted = $true
-        }
-        if ($aborted -and $waited -ge $DrainLimitSeconds + 120) {
-            throw "The core (pid $($record.pid)) is still running 120 s after the confirmed abort. Nothing was killed: end it with `"$controlCore ctl terminate`" (see ctl terminate --help) or by its pid, then rerun."
+        if ($waited -ge 120) {
+            throw "The core (pid $($record.pid)) is still running 120 s after the stop. Nothing was killed: end it with `"$controlCore ctl terminate`" (see ctl terminate --help) or by its pid, then rerun."
         }
     }
 }
@@ -2224,10 +2157,6 @@ $targetRelayDisplay = Format-RelayDisplay (Get-TargetRelayEnv)
 if ($ViaUpdater -and $FastDirect) {
     throw 'ViaUpdater and FastDirect are mutually exclusive.'
 }
-if ($FastDirect -and $AbortRunning) {
-    # The FastDirect worker that stops the core runs hidden and non-interactive: it could never read the typed ABORT.
-    throw '-AbortRunning asks for a typed ABORT, which the hidden FastDirect worker cannot read; use it without -FastDirect.'
-}
 
 Write-Host ''
 Write-Host "mode            : $(if ($ViaUpdater) { 'via updater (local feed)' } elseif ($FastDirect) { 'fast direct' } else { 'reinstall' })"
@@ -2365,7 +2294,7 @@ if ($FastDirect -and -not $FastDirectWorker) {
     if ($StopBeforeSwap) {
         $kind = Get-FastDirectDeployKind -RelayEnvChanged (Test-RelayEnvChanged)
         Write-Step "stopping before the swap (-StopBeforeSwap); the detached worker would run a $kind deploy:"
-        $drain = if ($kind -eq 'renderer-only') { 'leave the core and everything it runs going; the new app attaches to it' } elseif (Test-Path -LiteralPath $coreExe -PathType Leaf) { "ask the running core to stop when idle for $((Get-ReplacementArguments)[-1]) ($controlCore ctl stop --when-idle)" } else { 'nothing to ask: the install has no core binary' }
+        $drain = if ($kind -eq 'renderer-only') { 'leave the core and everything it runs going; the new app attaches to it' } elseif (Test-Path -LiteralPath $coreExe -PathType Leaf) { "stop the running core, ending what it runs, for $((Get-ReplacementArguments)[-1]) ($controlCore ctl stop --force)" } else { 'nothing to ask: the install has no core binary' }
         Write-Host "  1. close the app$(if (Test-AppReleasesCore) { ', leaving its core running' }): $(if ($appBefore.Count) { 'pid ' + ($appBefore.ProcessId -join ', ') } else { '(not running)' })"
         Write-Host "  2. $drain"
         Write-Host "  3. force-stop what still holds files under the install dir (after 10 s)$(if ($kind -eq 'renderer-only') { ', of the app''s own processes only' })"
@@ -2432,18 +2361,12 @@ elseif ($FastDirect) {
         Save-LocalStepTiming 'workerSettleMs' $settleSw
         $deployKind = Get-FastDirectDeployKind -RelayEnvChanged $relayEnvChanged
         # An app that can hand its core over quits leaving it running: a renderer-only deploy keeps it, and a core
-        # replacement drains it below (its running turns, shells and agents end by themselves) instead of the app's own
-        # quit aborting them. An app that cannot (older than the release request) quits as before.
+        # replacement stops it below, ending its running turns, shells and agents. An app that cannot (older than the
+        # release request) quits as before.
         $releaseCore = Test-AppReleasesCore
         if ($deployKind -eq 'renderer-only') {
             # The app hosts browser pages, computer-use bridges, Visualize tabs and phone screens: they end with it.
             Assert-NoInterruptedHosts
-        }
-        else {
-            Write-Step "waiting with the app open until the core is idle ($deployKind deploy)"
-            $idleSw = [Diagnostics.Stopwatch]::StartNew()
-            Wait-CoreIdleHeld
-            Save-LocalStepTiming 'idleWaitMs' $idleSw
         }
         Write-Step "stopping the installed app ($deployKind deploy)"
         $stopAppSw = [Diagnostics.Stopwatch]::StartNew()
@@ -2456,7 +2379,7 @@ elseif ($FastDirect) {
             Install-IncrementalBuild -Plan $fastPlan -AlreadyStopped -KeepCore
         }
         else {
-            Write-Step 'stopping the session daemon once its running work has ended'
+            Write-Step 'stopping the session daemon; its running work ends and is resumed by hand'
             $stopCoreSw = [Diagnostics.Stopwatch]::StartNew()
             Stop-Daemon
             Write-Step 'waiting for every installed Mixdog process to release files'

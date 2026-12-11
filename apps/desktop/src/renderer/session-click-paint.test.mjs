@@ -11,8 +11,7 @@ async function clickScenario(t, { mobile, warm }) {
   const pane = await installPhonePaneDom(t, { mobile });
   const { flushSync } = await import('react-dom');
   const { useAppSessionOpen } = await import('./app-shell-session-open.ts');
-  // The app shows no transcript before its renderer is loaded
-  // (useTranscriptRendererReadiness).
+  // The app loads the renderer once it starts (useTranscriptRendererPreload).
   await (await import('./markdown-body-loader.ts')).preloadMarkdownBody();
   const doc = pane.dom.window.document;
   pane.defaultSessionLaneStore.apply(laneSnapshot('a'));
@@ -211,7 +210,7 @@ test('a reused pane lets the outgoing full snapshot go once its cold handoff end
   assert.equal(outgoing.deref(), undefined, 'the finished handoff no longer holds the outgoing snapshot');
 });
 
-test('PC: cold handover waits for contextStatus into the real rail portal, handles split leases, compaction revisit, cap, and no-wait cases', async (t) => {
+test('PC: a cold handover is not held for contextStatus; the real rail portal paints the prefetched breakdown once it settles, through split leases and compaction retargets, and no handover timer is armed', async (t) => {
   const pane = await installPhonePaneDom(t, { mobile: false });
   const { flushSync } = await import('react-dom');
   const { PanePresentationContext } = await import('./pane-presentation.ts');
@@ -321,7 +320,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
   await act(async () => pane.root.render(renderPortalPane(leafA, sidA, true, () => (readyA += 1))));
   await runFrames();
   assert.equal(contextRequests.filter((id) => id === sidA).length, 1, 'prefetch fired once');
-  assert.equal(readyA, 0, 'handover holds while cold contextStatus prefetch is in flight');
+  assert.equal(readyA, 1, 'handover is not held while the cold contextStatus prefetch is in flight');
   assert.equal(
     win.document.querySelector(`[data-pane="${leafA}"] .session-rail-body [data-category="context"]`),
     null,
@@ -333,7 +332,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     usedSource: 'last_api_request',
     messages: { semantic: { system: { tokens: 10000 }, chat: { tokens: 30000 } } },
   });
-  assert.equal(readyA, 1, 'handover releases as soon as contextStatus settles');
+  assert.equal(readyA, 1, 'its settling hands nothing over again');
 
   // Handover commit flips preparing -> false and incoming -> null in place: inspect immediately after flushSync.
   let firstCommitParts = 0;
@@ -361,7 +360,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
   await act(async () => pane.root.render(renderPortalPane(leafA, sidA, true, () => (compactReady += 1), 2)));
   await runFrames();
   assert.equal(contextRequests.filter((id) => id === sidA).length, 2, 'compaction revisit dispatches fresh prefetch');
-  assert.equal(compactReady, 0, 'handover holds for post-compaction contextStatus');
+  assert.equal(compactReady, 1, 'handover is not held for post-compaction contextStatus');
   await resolveNextContext(sidA, {
     usedTokens: 12000,
     usedSource: 'post_compact',
@@ -395,28 +394,28 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
   let midWaitReady = 0;
   await act(async () => pane.root.render(renderPortalPane(leafA, sidA, true, () => (midWaitReady += 1), 4)));
   await runFrames();
-  assert.equal(midWaitReady, 0, 'compaction revisit initially waits on null-reading prefetch');
+  assert.equal(midWaitReady, 1, 'compaction revisit is not held on the null-reading prefetch');
   // A stats-only live update (no transcript item change!) arrives while waiting: old null prefetch is superseded
   // and handover retargets onto the replacement 25k prefetch instead of releasing prematurely.
   await act(async () => {
     pane.defaultSessionLaneStore.apply(laneOf(sidA, 25000, 'last_api_request'));
   });
   await runFrames();
-  assert.equal(midWaitReady, 0, 'stats-only pending -> 25k update retargets handover without needing item changes');
+  assert.equal(midWaitReady, 1, 'stats-only pending -> 25k update retargets the prefetch without another handover');
   // First pending IPC is the abandoned null-reading prefetch; resolving it late must NOT release handover.
   await resolveNextContext(sidA, {
     usedTokens: 12000,
     usedSource: 'post_compact',
     messages: { semantic: { chat: { tokens: 12000 } } },
   });
-  assert.equal(midWaitReady, 0, 'abandoned null-reading IPC settling late does not release handover');
+  assert.equal(midWaitReady, 1, 'abandoned null-reading IPC settling late hands nothing over again');
   // Second pending IPC is the replacement 25k prefetch; settling it releases handover and paints filled on first commit.
   await resolveNextContext(sidA, {
     usedTokens: 25000,
     usedSource: 'last_api_request',
     messages: { semantic: { system: { tokens: 5000 }, chat: { tokens: 20000 } } },
   });
-  assert.equal(midWaitReady, 1, 'replacement 25k prefetch settling releases handover');
+  assert.equal(midWaitReady, 1, 'replacement 25k prefetch settling hands nothing over again');
   const midWaitRequestsBeforeCommit = contextRequests.filter((id) => id === sidA).length;
   let midWaitFirstParts = -1;
   await act(async () => {
@@ -456,7 +455,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
   let coldNumNullReady = 0;
   await act(async () => pane.root.render(renderPortalPane(leafA, sidColdNumNull, true, () => (coldNumNullReady += 1), 8)));
   await runFrames();
-  assert.equal(coldNumNullReady, 0);
+  assert.equal(coldNumNullReady, 1);
   // Stats-only compaction arrives while preparing: 40k -> null (pending).
   await act(async () => {
     pane.defaultSessionLaneStore.apply(laneOf(sidColdNumNull, null, 'pending'));
@@ -473,14 +472,14 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     usedSource: 'last_api_request',
     messages: { semantic: { system: { tokens: 40000 } } },
   });
-  assert.equal(coldNumNullReady, 0, 'superseded numeric IPC settling does not release null-reading handover');
+  assert.equal(coldNumNullReady, 1, 'superseded numeric IPC settling hands nothing over again');
   // Resolving the new post-compact IPC releases handover and paints post-compact rows.
   await resolveNextContext(sidColdNumNull, {
     usedTokens: 9000,
     usedSource: 'post_compact',
     messages: { semantic: { chat: { tokens: 9000 } } },
   });
-  assert.equal(coldNumNullReady, 1, 'null-reading replacement IPC releases handover');
+  assert.equal(coldNumNullReady, 1, 'null-reading replacement IPC hands nothing over again');
   const coldNullRequestsBeforeCommit = contextRequests.filter((id) => id === sidColdNumNull).length;
   let coldNullKeys = [];
   await act(async () => {
@@ -517,13 +516,13 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
   let epochReady = 0;
   await act(async () => pane.root.render(renderPortalPane(leafA, sidEpochWait, true, () => (epochReady += 1), 7)));
   await runFrames();
-  assert.equal(epochReady, 0, 'cold entry holds handover for epoch-0 prefetch');
+  assert.equal(epochReady, 1, 'cold entry is not held for the epoch-0 prefetch');
   // Catalog advances compactCount while epoch-0 prefetch is still in flight.
   await act(async () => {
     publishSessionGlances([{ id: sidEpochWait, title: 'E', preview: '', working: false, compactCount: 1 }]);
   });
   await runFrames();
-  assert.equal(epochReady, 0, 'catalog epoch invalidation does not release handover before replacement IPC completes');
+  assert.equal(epochReady, 1, 'catalog epoch invalidation hands nothing over again');
   // Resolve abandoned epoch-0 IPC (ignored), then resolve replacement epoch-1 IPC (releases handover).
   await resolveNextContext(sidEpochWait, {
     usedTokens: 40000,
@@ -531,14 +530,14 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     compaction: { compactCount: 0 },
     messages: { semantic: { system: { tokens: 40000 } } },
   });
-  assert.equal(epochReady, 0, 'abandoned epoch-0 IPC does not release retargeted handover');
+  assert.equal(epochReady, 1, 'abandoned epoch-0 IPC hands nothing over again');
   await resolveNextContext(sidEpochWait, {
     usedTokens: 40000,
     usedSource: 'last_api_request',
     compaction: { compactCount: 1 },
     messages: { semantic: { chat: { tokens: 40000 } } },
   });
-  assert.equal(epochReady, 1, 'replacement epoch-1 IPC settling releases handover');
+  assert.equal(epochReady, 1, 'replacement epoch-1 IPC settling hands nothing over again');
   let epochCommitKeys = [];
   await act(async () => {
     flushSync(() => {
@@ -583,7 +582,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     routeRequestsBefore + 1,
     'warm route change dispatches a targeted prefetch for the new route'
   );
-  assert.equal(routeReady, 0, 'handover waits for the new route prefetch instead of releasing on the old route cache');
+  assert.equal(routeReady, 1, 'handover is not held for the new route prefetch');
   await resolveNextContext(sidRoute, {
     sessionId: sidRoute,
     provider: 'anthropic',
@@ -592,7 +591,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     usedSource: 'last_api_request',
     messages: { semantic: { chat: { tokens: 40000 } } },
   });
-  assert.equal(routeReady, 1, 'handover releases once the new route prefetch settles');
+  assert.equal(routeReady, 1, 'the new route prefetch settling hands nothing over again');
   let newRouteParts = 0;
   await act(async () => {
     flushSync(() => {
@@ -627,7 +626,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
   );
   await runFrames();
   assert.equal(contextRequests.filter((id) => id === sidSplit).length, 1, 'two panes share one contextStatus IPC');
-  assert.deepEqual([splitReady1, splitReady2], [0, 0]);
+  assert.deepEqual([splitReady1, splitReady2], [1, 1]);
   // Pane 1 unmounts while pane 2 stays mounted under the same Fragment and key.
   await act(async () =>
     pane.root.render(
@@ -639,14 +638,16 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
       )
     )
   );
-  assert.equal(splitReady2, 0, 'pane 1 leaving must not prematurely release pane 2 handover');
+  // Pane 2 is put up again still preparing (a new presentation): it is handed over again, at once.
+  assert.equal(splitReady2, 2, 'pane 2 is handed over at once, whatever pane 1 does');
+  const split2Handed = splitReady2;
   assert.equal(contextRequests.filter((id) => id === sidSplit).length, 1, 'keeping pane 2 mounted does not re-fire IPC');
   await resolveNextContext(sidSplit, {
     usedTokens: 50000,
     usedSource: 'last_api_request',
     messages: { semantic: { system: { tokens: 10000 }, chat: { tokens: 40000 } } },
   });
-  assert.equal(splitReady2, 1, 'pane 2 releases once shared prefetch resolves');
+  assert.equal(splitReady2, split2Handed, 'the shared prefetch resolving hands pane 2 over no more');
   let split2FirstParts = 0;
   let split2FirstHeld = false;
   await act(async () => {
@@ -686,7 +687,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
   );
   await runFrames();
   assert.equal(contextRequests.filter((id) => id === sidSplitBoth).length, 1);
-  assert.deepEqual([bothReady1, bothReady2], [0, 0]);
+  assert.deepEqual([bothReady1, bothReady2], [1, 1]);
   await resolveNextContext(sidSplitBoth, {
     usedTokens: 55000,
     usedSource: 'last_api_request',
@@ -788,7 +789,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
   win.localStorage.removeItem(SESSION_RAIL_FOLDS_KEY);
   assert.equal(foldedReady, 1, 'folded Context with a known reading does not delay handover');
 
-  // 5. Stalled IPC releases at the 250ms cap, and unmounting while waiting clears timer and waiter without late ready().
+  // 5. A stalled IPC holds nothing and arms no timer, and a pane unmounted while it is out takes no late ready().
   const scheduled = [];
   const origSetTimeout = win.setTimeout;
   const origClearTimeout = win.clearTimeout;
@@ -812,11 +813,12 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
   let capReady = 0;
   await act(async () => pane.root.render(renderPortalPane('pane-cap', capSid, true, () => (capReady += 1))));
   await runFrames();
-  assert.equal(capReady, 0, 'stalled prefetch initially holds handover');
-  const capTimer = scheduled.find((entry) => !entry.cleared && entry.delay === 250);
-  assert.ok(capTimer, '250ms handover cap timer is armed');
-  await act(async () => capTimer.fn());
-  assert.equal(capReady, 1, 'handover releases when the 250ms cap fires');
+  assert.equal(capReady, 1, 'a stalled prefetch does not hold handover');
+  assert.equal(
+    scheduled.some((entry) => entry.delay === 250),
+    false,
+    'no handover cap timer is armed'
+  );
 
   const unmountSid = 'cold-ctx-unmount';
   pane.defaultSessionLaneStore.setShownSessionIds([unmountSid]);
@@ -824,12 +826,9 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
   let unmountReady = 0;
   await act(async () => pane.root.render(renderPortalPane('pane-unmount', unmountSid, true, () => (unmountReady += 1))));
   await runFrames();
-  const unmountTimer = scheduled.findLast((entry) => !entry.cleared && entry.delay === 250);
-  assert.ok(unmountTimer, 'unmount case armed 250ms timer');
   await act(async () => pane.root.render(null));
-  assert.equal(unmountTimer.cleared, true, 'unmounting clears the 250ms handover timer');
   await resolveNextContext(unmountSid, { usedTokens: 40000, usedSource: 'last_api_request' });
-  assert.equal(unmountReady, 0, 'unmounting clears waiter so late settlement never calls ready()');
+  assert.equal(unmountReady, 1, 'a late settlement after unmount calls no ready()');
 
   // 6. Lagging catalog epoch: a prefetch reply carrying a newer compactCount settles handover in 1 IPC without self-evicting.
   const lagSid = 'cold-ctx-lagging-catalog-epoch';
@@ -840,7 +839,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
   await act(async () => pane.root.render(renderPortalPane(leafA, lagSid, true, () => (lagReady += 1), 9)));
   await runFrames();
   assert.equal(contextRequests.filter((id) => id === lagSid).length, 1);
-  assert.equal(lagReady, 0);
+  assert.equal(lagReady, 1);
   await resolveNextContext(lagSid, {
     sessionId: lagSid,
     usedTokens: 40000,
@@ -848,7 +847,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     compaction: { compactCount: 1 },
     messages: { semantic: { chat: { tokens: 40000 } } },
   });
-  assert.equal(lagReady, 1, 'newer-epoch reply releases handover immediately instead of self-cancelling to the 250ms cap');
+  assert.equal(lagReady, 1, 'the newer-epoch reply hands nothing over again');
   let lagKeys = [];
   await act(async () => {
     flushSync(() => {
@@ -883,7 +882,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     usedSource: 'last_api_request',
     messages: { semantic: { system: { tokens: 40000 } } },
   });
-  assert.equal(bounceReady, 0, 'cancelled pre-boundary 40k settling during pending does not release handover');
+  assert.equal(bounceReady, 1, 'cancelled pre-boundary 40k settling during pending hands nothing over again');
   // Post-boundary reading returns to 40k before null IPC finishes: must dispatch a fresh post-boundary 40k IPC.
   await act(async () => {
     pane.defaultSessionLaneStore.apply(laneOf(bounceSid, 40000, 'last_api_request'));
@@ -894,7 +893,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     3,
     'returning to 40k after pending dispatches a fresh post-boundary IPC instead of reusing pre-boundary 40k'
   );
-  assert.equal(bounceReady, 0, 'handover waits for the fresh post-boundary 40k IPC');
+  assert.equal(bounceReady, 1, 'the fresh post-boundary 40k IPC holds nothing');
   // Resolve abandoned pending IPC, then resolve fresh post-boundary 40k IPC.
   await resolveNextContext(bounceSid, {
     sessionId: bounceSid,
@@ -902,14 +901,14 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     usedSource: 'post_compact',
     messages: { semantic: { system: { tokens: 9000 } } },
   });
-  assert.equal(bounceReady, 0);
+  assert.equal(bounceReady, 1);
   await resolveNextContext(bounceSid, {
     sessionId: bounceSid,
     usedTokens: 40000,
     usedSource: 'last_api_request',
     messages: { semantic: { chat: { tokens: 40000 } } },
   });
-  assert.equal(bounceReady, 1, 'fresh post-boundary 40k IPC releases handover');
+  assert.equal(bounceReady, 1, 'fresh post-boundary 40k IPC hands nothing over again');
   let bounceKeys = [];
   await act(async () => {
     flushSync(() => {
@@ -945,7 +944,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     usedSource: 'post_compact',
     messages: { semantic: { system: { tokens: 9000 } } },
   });
-  assert.equal(doublePendingReady, 0);
+  assert.equal(doublePendingReady, 1);
   // Second pending transition: must NOT release handover with the first pending reply and must dispatch IPC #3.
   await act(async () => {
     pane.defaultSessionLaneStore.apply(laneOf(doublePendingSid, null, 'pending'));
@@ -956,7 +955,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     3,
     'second pending transition dispatches a fresh 3rd IPC instead of reusing the 1st pending reply'
   );
-  assert.equal(doublePendingReady, 0, 'second pending transition holds handover until 3rd IPC settles');
+  assert.equal(doublePendingReady, 1, 'second pending transition holds nothing');
   // Resolving superseded 40k IPC #2 does not release handover.
   await resolveNextContext(doublePendingSid, {
     sessionId: doublePendingSid,
@@ -964,7 +963,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     usedSource: 'last_api_request',
     messages: { semantic: { system: { tokens: 40000 } } },
   });
-  assert.equal(doublePendingReady, 0);
+  assert.equal(doublePendingReady, 1);
   // Resolving 3rd IPC releases handover and paints fresh Messages breakdown.
   await resolveNextContext(doublePendingSid, {
     sessionId: doublePendingSid,
@@ -972,7 +971,7 @@ test('PC: cold handover waits for contextStatus into the real rail portal, handl
     usedSource: 'post_compact',
     messages: { semantic: { chat: { tokens: 9000 } } },
   });
-  assert.equal(doublePendingReady, 1, '3rd IPC settling releases second pending handover');
+  assert.equal(doublePendingReady, 1, '3rd IPC settling hands nothing over again');
   let doublePendingFirstKeys = [];
   await act(async () => {
     flushSync(() => {

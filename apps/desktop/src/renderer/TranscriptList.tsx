@@ -32,7 +32,12 @@ import { takeParkedGrowthAbove } from './markdown-block-parking';
 import { TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT } from './transcript-disclosure-toggle';
 import { type HeightMotionHost, HeightMotionHostContext, type HeightMotionStep } from './transcript-height-motion';
 import { useMarkdownPrefetch } from './transcript-list-markdown-prefetch';
-import { type FlowReaderHost, holdsReaderTop, useFlowReaderPlace } from './transcript-list-reader-place';
+import {
+  type FlowReaderHost,
+  holdsReaderTop,
+  type PaintedRows,
+  useFlowReaderPlace,
+} from './transcript-list-reader-place';
 import { registerTranscriptWidthSync } from './transcript-list-resize-patch';
 import { createTranscriptRowNodes, paintsNothing, type TranscriptRowNodes } from './transcript-list-row-nodes';
 import { useSelectionDrag, useSelectionPin } from './transcript-list-selection-pin';
@@ -223,6 +228,8 @@ export function TranscriptList({
   const easingBoxRowsRef = useRef(new Map<HTMLElement, unknown>());
   const easingPaintedRef = useRef(new Map<unknown, number>());
   const domTop = useRef<number | null>(null);
+  /** A reader's place the list put as near as the rows allowed and still owes: its row and the offset asked for. */
+  const owedPlaceRef = useRef<{ key: unknown; index: number; top: number } | null>(null);
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
@@ -670,7 +677,15 @@ export function TranscriptList({
       }
       let changed = false;
       for (const entry of measured) {
-        if (entry.pending) continue;
+        if (entry.pending) {
+          // A body still to parse draws nothing: its row stands as tall as the list holds it (its last measure, else its
+          // estimate), so the rows the list lays out where it counts them are where they paint.
+          const held = `${model.sizeAt(entry.index)}px`;
+          if (entry.el.style.getPropertyValue('--transcript-measured-height') !== held) {
+            entry.el.style.setProperty('--transcript-measured-height', held);
+          }
+          continue;
+        }
         exactRowHeightsRef.current.set(entry.key, entry.rectHeight);
         const height = ceilRowHeight(entry.rectHeight);
         rememberRowHeight(entry.el, height);
@@ -855,6 +870,7 @@ export function TranscriptList({
   const compensateReadingAnchor = useCallback(
     (forceNative = false, preferInner = false) => {
       if (followingRef.current) return;
+      if (landOwedPlaceRef.current()) return;
       const candidates = anchorRef.current;
       const element = viewport.current;
       if (!element?.isConnected) return;
@@ -1008,19 +1024,123 @@ export function TranscriptList({
           edge: 'top',
         },
       ];
+      // An offset the extent cannot reach yet (the rows under it, or the row itself, not grown to it) stays owed: it is
+      // put again as the rows change (`landOwedPlace`), until it is reached.
+      const reached = Math.abs(settledRect.top - viewRect.top - targetViewportOffset) < 0.5;
+      owedPlaceRef.current = reached ? null : { key, index, top };
+      if (reached) settleOwedPlaceRef.current();
       return top;
     },
+    owesReaderPlace: () => owedPlaceRef.current !== null,
   };
+  const letGoOwedPlace = (): void => {
+    owedPlaceRef.current = null;
+    settleOwedPlaceRef.current();
+  };
+  /** Puts the reader at the place it is still owed, when one is: false when there is none, or it lapses (the reader
+   *  moved, follows the end, the row left, or the place lies past the end of its row and the row is done growing: the
+   *  row's top then stays where it landed, as any anchor's). Put again and still out of reach with no mounted row left
+   *  to parse, the rows' sizes are settled: the place is let go where it stands. */
+  const landOwedPlace = (): boolean => {
+    const owed = owedPlaceRef.current;
+    if (!owed) return false;
+    const rowEl = rowElementsRef.current.get(owed.key);
+    const index = model.indexOfKey(owed.key, owed.index);
+    const past =
+      rowEl?.isConnected === true &&
+      -owed.top >= rowEl.getBoundingClientRect().height &&
+      !rowEl.querySelector(BODY_PENDING);
+    if (followingRef.current || hasScrollGestureRef.current() || index < 0 || !rowEl?.isConnected || past) {
+      letGoOwedPlace();
+      return false;
+    }
+    hostRef.current.landReaderPlace(index, owed.key, owed.top);
+    if (owedPlaceRef.current && !spacer.current?.querySelector(BODY_PENDING)) letGoOwedPlace();
+    return true;
+  };
+  const landOwedPlaceRef = useRef(landOwedPlace);
+  landOwedPlaceRef.current = landOwedPlace;
+  const settleOwedPlaceRef = useRef(() => {});
 
-  const { pendingIndex, pendingPlace, landPendingPlace } = useFlowReaderPlace({
+  // biome-ignore lint/correctness/useExhaustiveDependencies: visibility starts a fresh node cache
+  const rowNodes = useMemo(() => createTranscriptRowNodes(rows, renderRow), [rows, renderRow, shown]);
+  // The rows that paint, for the reader's place as for the gaps between rows (`rowSteps`).
+  const paintedRef = useRef<PaintedRows | null>(null);
+  paintedRef.current = {
+    paints: (index) => !paintsNothing(rowNodes.nodeAt(index)),
+    below: (index) => rowNodes.paintedBelow(index),
+  };
+  const { pendingIndex, pendingPlace, landPendingPlace, settleOwedPlace } = useFlowReaderPlace({
     sessionKey,
     viewport,
     rowsRef,
     hostRef,
     deviation,
     syncDockInset,
+    painted: paintedRef,
   });
+  settleOwedPlaceRef.current = settleOwedPlace;
   pendingPlaceRef.current = Boolean(pendingPlace);
+
+  /** The rows whose replies the entry parses in the commit that shows them (MarkdownParseOffscreenContext `entry`):
+   *  those in view at the position the entry put its reader, while the viewport is hidden for the visit. Taken after the
+   *  commit that applied the position has ended (a jump sets its place in a later layout effect of that commit), never
+   *  while a place is still to land, so no row is parsed for a position the reader is not shown at. A reply not parsed
+   *  yet draws no body, so the rows in view are known only as they parse: one row at a time, the nearest the reader's
+   *  anchor first (the end, or the row its place is on), each parsed and placed before the next is looked for. */
+  const entryRowsRef = useRef<Set<unknown> | null>(null);
+  /** Rows were taken for the entry parse: the commit that parses them measures and places them. */
+  const entryRowsDirtyRef = useRef(false);
+  const entryRowsQueuedRef = useRef(false);
+  const [, setEntryRowsVersion] = useState(0);
+  const takeEntryRows = useCallback(() => {
+    if (entryRowsQueuedRef.current) return;
+    entryRowsQueuedRef.current = true;
+    queueMicrotask(() => {
+      try {
+        for (;;) {
+          const element = viewport.current;
+          if (!element?.isConnected || element.style.visibility !== 'hidden' || !shownRef.current) {
+            entryRowsRef.current = null;
+            return;
+          }
+          if (!laidOutRef.current || pendingPlaceRef.current) return;
+          const viewRect = element.getBoundingClientRect();
+          const currentRows = rowsRef.current;
+          const win = windowRef.current;
+          const taken = entryRowsRef.current ?? new Set<unknown>();
+          // A row taken and still unparsed (no parser on the page yet: the worker parses it) holds its estimate, and the
+          // rows in view are not known until it lands.
+          for (const key of taken) if (rowElementsRef.current.get(key)?.querySelector(BODY_PENDING)) return;
+          const held = anchorRef.current[0];
+          const anchor = followingRef.current
+            ? currentRows.length - 1
+            : held
+              ? model.indexOfKey(held.key, held.index)
+              : visibleRangeRef.current.start;
+          let next: { key: unknown; distance: number } | null = null;
+          for (let i = Math.max(0, win.start); win.start >= 0 && i <= win.end && i < currentRows.length; i += 1) {
+            const key = currentRows[i]?.key;
+            const el = key === undefined ? undefined : rowElementsRef.current.get(key);
+            if (!el?.isConnected || taken.has(key) || !el.querySelector(BODY_PENDING)) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.bottom <= viewRect.top || rect.top >= viewRect.bottom) continue;
+            // Below the anchor before above it at the same distance: a place's row reads downward from its top.
+            const distance = Math.abs(i - anchor) * 2 + (i < anchor ? 1 : 0);
+            if (!next || distance < next.distance) next = { key, distance };
+          }
+          if (!next) return;
+          taken.add(next.key);
+          entryRowsRef.current = taken;
+          entryRowsDirtyRef.current = true;
+          // Parsed and placed before the reveal looks at the rows (use-transcript-reveal.ts).
+          flushSync(() => setEntryRowsVersion((version) => version + 1));
+        }
+      } finally {
+        entryRowsQueuedRef.current = false;
+      }
+    });
+  }, [model, viewport]);
 
   // Compute initial / updated contiguous mounted window (pure calculation).
   const computeNextWindow = useCallback(
@@ -1158,7 +1278,9 @@ export function TranscriptList({
         if (!found) {
           baseWin = null;
           tailWasMounted = false;
-        } else if (delta !== 0) {
+        } else if (delta !== 0 || prevWin.end > n - 1) {
+          // Shifted, or clamped to the rows left (a live band let go at a turn's end): the window still holds the rows
+          // it held, so the hysteresis below keeps it, and no row above the view is mounted (and measured) for it.
           const shiftedStart = Math.max(0, Math.min(n - 1, prevWin.start + delta));
           const shiftedEnd = Math.max(shiftedStart, Math.min(n - 1, prevWin.end + delta));
           const shiftedVisStart = Math.max(shiftedStart, Math.min(shiftedEnd, prevWin.visibleStart + delta));
@@ -1334,6 +1456,8 @@ export function TranscriptList({
     const shownChanged = prevShownRef.current !== shown;
     const followingChanged = prevFollowingRef.current !== following;
     const elementsDirty = rowElementsDirtyRef.current;
+    const entryDirty = entryRowsDirtyRef.current;
+    entryRowsDirtyRef.current = false;
     windowRef.current = renderWindow;
     requestedWindowRef.current = renderWindow;
     prevShownRef.current = shown;
@@ -1362,13 +1486,15 @@ export function TranscriptList({
       !shownChanged &&
       !followingChanged &&
       !pendingPlace &&
-      !elementsDirty
+      !elementsDirty &&
+      !entryDirty
     ) {
       return;
     }
     if (!shown) {
       const wasLaidOut = laidOutRef.current;
       laidOutRef.current = false;
+      entryRowsRef.current = null;
       markFlowLayoutPending();
       // Still write spacers in jsdom/non-layout environments or when rows/window changed.
       if (!wasLaidOut || rowsChanged || windowChanged) {
@@ -1417,8 +1543,10 @@ export function TranscriptList({
         clearHeldEstimates();
         model.clearMeasuredExcept();
       }
-      const measuredChanged = measureMountedRows(wasLaidOut && !widthChanged && !rowsChanged);
+      const measuredChanged = measureMountedRows(wasLaidOut && !widthChanged && !rowsChanged && !entryDirty);
       applySpacers(renderWindow);
+      // Rows at the pane's foot begin wherever their height leaves them.
+      if (spacer.current?.parentElement?.dataset.rowsAtFoot === 'true') readScrollInset(true);
       if (followingRef.current) {
         pinEndNow();
       } else if (pendingPlace) {
@@ -1432,6 +1560,8 @@ export function TranscriptList({
       }
       syncLayoutReadiness();
       viewportBindingRef.current?.drainMutations();
+      if (element.style.visibility === 'hidden') takeEntryRows();
+      else entryRowsRef.current = null;
     } else {
       laidOutRef.current = false;
       markFlowLayoutPending();
@@ -1629,6 +1759,7 @@ export function TranscriptList({
     syncStreamingShrinkHold,
     captureLiveAnchor,
     readScrollInset,
+    takeEntryRows,
     pendingIndex,
     pendingPlace,
   });
@@ -1650,6 +1781,7 @@ export function TranscriptList({
     syncStreamingShrinkHold,
     captureLiveAnchor,
     readScrollInset,
+    takeEntryRows,
     pendingIndex,
     pendingPlace,
   };
@@ -1787,6 +1919,11 @@ export function TranscriptList({
       deviation.landAtEdge();
       const top = root.scrollTop + deviation.amount();
       domTop.current = top;
+      // The reader moved: the place the list still owes is theirs to leave.
+      if (hasScrollGestureRef.current() && owedPlaceRef.current) {
+        owedPlaceRef.current = null;
+        settleOwedPlaceRef.current();
+      }
       if (!followingRef.current && !h.pendingPlace) {
         h.captureLiveAnchor();
       }
@@ -1852,6 +1989,7 @@ export function TranscriptList({
               else if (!latest.pendingPlace) latest.compensateReadingAnchor();
               if (changed) latest.commitWindowIfChanged(-1, true);
               latest.syncLayoutReadiness();
+              latest.takeEntryRows();
             });
           }
           return;
@@ -1924,6 +2062,7 @@ export function TranscriptList({
         if (rowsRef.current.length > 0) h.commitWindowIfChanged(h.pendingIndex, false);
         h.syncLayoutReadiness();
         mutationObserver?.takeRecords();
+        if (root.style.visibility === 'hidden') h.takeEntryRows();
       }
     }
 
@@ -2082,9 +2221,6 @@ export function TranscriptList({
     renderWindow.visibleEnd
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: visibility starts a fresh node cache
-  const rowNodes = useMemo(() => createTranscriptRowNodes(rows, renderRow), [rows, renderRow, shown]);
-
   // Single ascending keyed array combining in-flow and pinned-outside rows so active
   // rows never unmount/remount when crossing the overscan boundary.
   const mountedRows: { index: number; pinnedOutside: boolean }[] = [];
@@ -2109,7 +2245,7 @@ export function TranscriptList({
   const topSpacerHeight = model.topSpacerHeight(renderWindow.start);
   const bottomSpacerHeight = model.bottomSpacerHeight(renderWindow.end, bottomInset.current);
 
-  const enteringRender = !laidOutRef.current || viewport.current?.style.visibility === 'hidden';
+  const entryRows = !laidOutRef.current || viewport.current?.style.visibility === 'hidden' ? entryRowsRef.current : null;
   return (
     <div className="transcript-virtual-space" ref={bindSpacer}>
       <div
@@ -2125,14 +2261,9 @@ export function TranscriptList({
               pinnedOutside ||
               (renderWindow.visibleStart >= 0 &&
                 (index < renderWindow.visibleStart || index > renderWindow.visibleEnd));
+            const key = rows[index]?.key;
             const parseMode: MarkdownParseOffscreenMode =
-              isOffscreen &&
-              enteringRender &&
-              !pinnedOutside &&
-              renderWindow.visibleStart >= 0 &&
-              index < renderWindow.visibleStart
-                ? 'blocking'
-                : isOffscreen;
+              !pinnedOutside && key !== undefined && entryRows?.has(key) ? 'entry' : isOffscreen;
             return renderFlowRow(index, rows, bindRowElement, rowNodes, isOffscreen, parseMode, pinnedOutside, waiting);
           })}
         </ReadingPointContext.Provider>

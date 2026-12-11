@@ -6,7 +6,7 @@ pub(super) type Obj = Map<String, JsonValue>;
 const MAX_INT: f64 = 100_000.0;
 /// `Number.MAX_SAFE_INTEGER`: a start line only positions the window, so it is not capped like the limit.
 const READ_OFFSET_MAX: f64 = 9_007_199_254_740_991.0;
-const GUARD_DEFAULT_LIMIT: i64 = 500;
+const GUARD_DEFAULT_LIMIT: i64 = 2000;
 const LINE_SEP: char = '→';
 
 fn regex(cell: &'static std::sync::OnceLock<regex::Regex>, pattern: &str) -> &'static regex::Regex {
@@ -725,10 +725,10 @@ mod tests {
     #[test]
     fn a_plain_read_gets_the_default_limit_and_a_window_or_a_mode_keeps_its_own() {
         use serde_json::json;
-        assert_eq!(guarded(json!({"path": "hello.txt"})), Ok((json!({"path": "hello.txt", "limit": 500}), true)));
+        assert_eq!(guarded(json!({"path": "hello.txt"})), Ok((json!({"path": "hello.txt", "limit": 2000}), true)));
         assert_eq!(
             guarded(json!({"path": ["a.txt", "nope.txt"], "reject_partial": true})),
-            Ok((json!({"path": ["a.txt", "nope.txt"], "reject_partial": true, "limit": 500}), true))
+            Ok((json!({"path": ["a.txt", "nope.txt"], "reject_partial": true, "limit": 2000}), true))
         );
         for input in [
             json!({"path": "lines.txt", "offset": 10, "limit": 5}),

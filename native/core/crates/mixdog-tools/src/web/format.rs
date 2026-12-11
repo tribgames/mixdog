@@ -4,7 +4,7 @@
 use super::pipeline::Attempt;
 use super::pipeline::Failure;
 
-pub const DEFAULT_FETCH_MAX_LENGTH: u64 = 20_000;
+pub const DEFAULT_FETCH_MAX_LENGTH: u64 = 50_000;
 
 /// A page window.
 #[derive(Clone, Debug)]

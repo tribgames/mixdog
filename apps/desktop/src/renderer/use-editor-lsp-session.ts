@@ -228,7 +228,7 @@ export function useEditorLspSession({
       return;
     }
     try {
-      const rows = parseCodeGraphSymbols(await codeGraph('symbols', relPath));
+      const rows = parseCodeGraphSymbols(await codeGraph('outline', relPath));
       publishOutline(model.uri.toString(), codeGraphOutlineItems(model, graphContextRef.current, rows));
     } catch {
       publishOutline(model.uri.toString(), []);

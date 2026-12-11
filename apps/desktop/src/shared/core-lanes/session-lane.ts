@@ -399,7 +399,8 @@ export function createSessionLane({
       const client = held();
       if (client)
         for (const [threadId, readers] of spokenFor)
-          for (const reader of readers) void moveTranscriptWindow(client, threadId, { kind: 'follow', reader });
+          for (const reader of readers)
+            void moveTranscriptWindow(client, threadId, { kind: 'follow', reader }).catch(() => undefined);
       spokenFor.clear();
       shownLive.clear();
       owed.clear();

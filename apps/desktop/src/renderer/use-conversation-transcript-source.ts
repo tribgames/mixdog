@@ -85,6 +85,10 @@ export function useConversationTranscriptSource({
     transcriptAroundReading: history.aroundReading,
     /** Bot room only: older history exists above the window retention bound while no visible rows fill the pane. */
     transcriptOlderCapped: history.olderCapped,
+    /** A read the visit waited on (the rows around a record opened, the page above a tail that shows nothing) failed or
+     *  went unanswered: the rows in hand are shown, and `retryTranscriptHistory` asks again. */
+    transcriptHistoryFailed: history.historyFailed,
+    retryTranscriptHistory: history.retryHistory,
     transcriptHistoryRevision: history.revision,
     ...identity,
   };

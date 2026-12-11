@@ -372,6 +372,8 @@ export interface DesktopSessionState extends Readonly<Record<string, unknown>> {
   /** The id of the oldest core item the tail window holds: a page of older history has made progress only when that start
    *  moved (rows are no measure: a run of tool calls folds to one card). */
   transcriptWindowStart?: string;
+  /** The stored records a positioned window holds, whatever rows they draw (a tail of waits draws none). */
+  transcriptHeldRecords?: number;
   /** The history resets (a rewind, a clear) the window has taken: after one it is another window, wherever it begins. */
   transcriptGeneration?: number;
   /** Monotonic authoritative sync revision: advances on a fresh `thread/snapshot`

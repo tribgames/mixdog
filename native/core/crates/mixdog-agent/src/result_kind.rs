@@ -12,7 +12,7 @@ const ZERO_MATCH_PREFIXES: [&str; 11] = [
     "(no callers)",
     "(no call sites)",
     "(no imports)",
-    "(no dependents)",
+    "(no importers)",
     "(no entries match filter)",
     "(no lines in range",
 ];

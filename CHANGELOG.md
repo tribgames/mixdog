@@ -41,6 +41,7 @@ This release continues an ACP agent's turn on the fallback model when its quota 
 - Adjusted the finish time and elapsed time under a reply to the size of the time on sent messages.
 - Changed agents after a compaction to carry out irreversible work such as a commit or a push only when you asked for it, not on a summary or a to-do list alone.
 - Changed diagnostics (`/doctor`) to judge by the model and account the current conversation actually uses, and to report what it could not check as "not checked" rather than healthy. A diagnostic run fixes no file and starts nothing.
+- Changed a connected Dreamina CLI older than 1.5.2 to be updated with its official installer after Mixdog starts, once no generation is under way. A failed update keeps the old CLI working and is offered on the connector with why it failed.
 
 ### Bug fixes
 

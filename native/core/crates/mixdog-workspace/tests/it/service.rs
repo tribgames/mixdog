@@ -1339,14 +1339,18 @@ impl mixdog_workspace::service::CodeGraph for EchoGraph {
 async fn code_graph_queries_pass_the_tools_arguments_and_return_its_text() {
     let env = env();
     let root = env.root.to_string_lossy().into_owned();
-    let found = call(&env, "project/codeGraph", json!({ "path": root, "mode": "find_symbol", "query": "  main " })).await.unwrap();
-    assert_eq!(found, json!(format!("{root}|{}", json!({ "mode": "find_symbol", "symbols": "main", "limit": 20 }))));
-    let outline = call(&env, "project/codeGraph", json!({ "path": root, "mode": "symbols", "query": "src/main.rs" })).await.unwrap();
-    assert_eq!(outline, json!(format!("{root}|{}", json!({ "mode": "symbols", "files": "src/main.rs", "limit": 200 }))));
+    let found = call(&env, "project/codeGraph", json!({ "path": root, "mode": "definition", "query": "  main " })).await.unwrap();
+    assert_eq!(found, json!(format!("{root}|{}", json!({ "mode": "definition", "symbols": "main", "limit": 20 }))));
+    let outline = call(&env, "project/codeGraph", json!({ "path": root, "mode": "outline", "query": "src/main.rs" })).await.unwrap();
+    assert_eq!(outline, json!(format!("{root}|{}", json!({ "mode": "outline", "files": "src/main.rs", "limit": 200 }))));
+    for replaced in ["find_symbol", "symbols"] {
+        let refused = call(&env, "project/codeGraph", json!({ "path": root, "mode": replaced, "query": "main" })).await;
+        assert!(matches!(&refused, Err(CoreError::InvalidParams { expected, .. }) if &**expected == "mode is invalid."), "{refused:?}");
+    }
     let long = "x".repeat(257);
     let too_long = call(&env, "project/codeGraph", json!({ "path": root, "mode": "references", "query": long })).await;
     assert!(matches!(&too_long, Err(CoreError::InvalidParams { expected, .. }) if &**expected == "Symbol is invalid."), "{too_long:?}");
-    let denied = call(&env, "project/codeGraph", json!({ "path": env.root.parent().unwrap().to_string_lossy(), "mode": "symbols", "query": "a" })).await;
+    let denied = call(&env, "project/codeGraph", json!({ "path": env.root.parent().unwrap().to_string_lossy(), "mode": "outline", "query": "a" })).await;
     // `host.codeGraphQuery` resolves the folder through `projectDirectory` (session-host.ts:776-781).
     assert!(unavailable(&denied), "{denied:?}");
 }

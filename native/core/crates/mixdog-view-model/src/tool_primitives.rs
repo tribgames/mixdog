@@ -621,11 +621,11 @@ pub fn patch_file_count(args: &Value) -> i64 {
     count_of(args, &["path", "file", "file_path", "base_path"])
 }
 
-/// The aggregate category of a `code_graph` call.
+/// The aggregate category of a `code_graph` call. The replaced mode names stay for calls recorded before the rename.
 pub fn code_graph_label(args: &Value) -> &'static str {
     match picked_lower(args, &["mode", "action"]).as_str() {
         "prewarm" | "index" | "build" | "refresh" => "Setup",
-        "search" | "symbol_search" | "find_symbol" | "references" | "callers" | "callees" => "Search",
+        "name_search" | "definition" | "search" | "symbol_search" | "find_symbol" | "references" | "callers" | "callees" => "Search",
         _ => "Read",
     }
 }
@@ -644,7 +644,7 @@ pub fn code_graph_summary(args: &Value, max: usize) -> String {
     let mode = picked_text(args, &["mode", "action"]);
     let symbols = list_of(coalesce(args, &["symbols", "symbol"]));
     let files: Vec<String> = list_of(coalesce(args, &["files", "file", "path"])).iter().map(|file| display_tool_path(file)).collect();
-    let targets: Vec<String> = if matches!(mode.as_str(), "overview" | "imports" | "dependents" | "related" | "impact") {
+    let targets: Vec<String> = if matches!(mode.as_str(), "overview" | "imports" | "importers" | "impact" | "dependents" | "related") {
         files.into_iter().chain(symbols).collect()
     } else {
         symbols.into_iter().chain(files).collect()
@@ -772,6 +772,17 @@ mod tests {
         assert_eq!(code_graph_label(&json!({})), "Read");
         assert_eq!(code_graph_summary(&json!({ "mode": "overview", "files": ["a/b.rs"], "symbols": "S" }), 80), "overview · b.rs, S");
         assert_eq!(code_graph_summary(&json!({ "mode": "search", "symbol": "S", "path": "a/b.rs" }), 80), "search · S, b.rs");
+    }
+
+    /// The renamed modes read as the ones they replaced; a call recorded under a replaced name still reads as it did.
+    #[test]
+    fn renamed_code_graph_modes_keep_their_categories() {
+        for (mode, old) in [("definition", "find_symbol"), ("name_search", "symbol_search"), ("outline", "symbols"), ("importers", "dependents")] {
+            assert_eq!(code_graph_label(&json!({ "mode": mode })), code_graph_label(&json!({ "mode": old })), "{mode}");
+        }
+        assert_eq!(code_graph_label(&json!({ "mode": "definition" })), "Search");
+        assert_eq!(code_graph_summary(&json!({ "mode": "importers", "files": "a/b.rs", "symbols": "S" }), 80), "importers · b.rs, S");
+        assert_eq!(code_graph_summary(&json!({ "mode": "related", "files": "a/b.rs", "symbols": "S" }), 80), "related · b.rs, S");
     }
 
     #[test]

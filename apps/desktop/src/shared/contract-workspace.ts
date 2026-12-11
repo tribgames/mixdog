@@ -554,7 +554,19 @@ export interface DesktopRendererViewChangeDiagnostic {
   cause: DesktopViewChangeCause;
 }
 
+/** Every change of the focused pane's shown tab, gesture or not: the inputs that preceded it (newest first, each with its
+ *  age in ms) and the code that made it. */
+export interface DesktopRendererViewObservedDiagnostic {
+  kind: 'view-observed';
+  from: string;
+  to: string;
+  input: string;
+  windowFocused: boolean;
+  stack: string;
+}
+
 export type DesktopRendererDiagnostic =
+  | DesktopRendererViewObservedDiagnostic
   | DesktopRendererFailureDiagnostic
   | DesktopRendererWhatsNewDiagnostic
   | DesktopRendererFollowReleaseDiagnostic

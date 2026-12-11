@@ -55,48 +55,6 @@ export function nextConversationOriginSessionId(originSessionId: string, session
   return origin || nextId;
 }
 
-/** A loaded lane with no rows and no older history awaiting backfill has no
- *  transcript to reveal, so its entry has nothing to wait for. */
-export function conversationLaneIsEmpty(
-  lane:
-    | {
-        items?: readonly unknown[];
-        streamingTail?: unknown;
-        transcriptPreview?: true;
-        transcriptHasOlder?: boolean;
-        transcriptHistory?: string;
-        transcriptHistoryBefore?: number;
-      }
-    | null
-    | undefined
-): boolean {
-  if (!lane || lane.transcriptPreview === true) return false;
-  if (
-    lane.transcriptHasOlder === true ||
-    lane.transcriptHistory === 'older' ||
-    lane.transcriptHistory === 'both' ||
-    (typeof lane.transcriptHistoryBefore === 'number' && lane.transcriptHistoryBefore > 0)
-  ) {
-    return false;
-  }
-  return !(Array.isArray(lane.items) && lane.items.length > 0) && !lane.streamingTail;
-}
-
-/** First-promoted lanes already painted as New Task. Markdown readiness must
- *  not unmount that timeline or replay the conversation cover. */
-export function conversationMarkdownPending({
-  transcriptPending,
-  coverId,
-  hasMeasurements,
-}: {
-  transcriptPending: boolean;
-  coverId: string;
-  hasMeasurements: boolean;
-}): boolean {
-  if (!transcriptPending || hasMeasurements) return false;
-  return Boolean(coverId) && coverId !== 'draft';
-}
-
 /** Session-to-session pane registration stays covered until the incoming
  *  lane can paint. Draft promotion and New Task never take this hold. */
 export function conversationSwitchPaintGate(

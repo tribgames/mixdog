@@ -434,6 +434,8 @@ function StudioAssetTile({
       <button
         type="button"
         className="studio-tile-open"
+        // No hover tooltip: the label holds the whole prompt, which would cover the neighbouring works.
+        data-tooltip=""
         onClick={(event) => (selecting ? onToggleChecked(asset, event.shiftKey) : onOpen(asset))}
         aria-pressed={selecting ? checked : undefined}
         aria-label={

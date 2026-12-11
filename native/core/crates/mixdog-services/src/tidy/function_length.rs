@@ -1,5 +1,5 @@
 //! Function-length summary for a check/fix run. Spans come from the code-graph engine's outline
-//! records (the rows `code_graph mode:"symbols"` prints as `kind name (Lstart-end)`), so the counts
+//! records (the rows `code_graph mode:"outline"` prints as `kind name (Lstart-end)`), so the counts
 //! match what the graph reports. Reading the graph is behind [`OutlineSource`].
 
 use std::collections::HashMap;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { DEFAULT_RELAY_ORIGIN, emptyHostBook, type HostBook } from './hosts.ts';
-import { openHostFlow, type OpenHostDeps } from './open-host.ts';
+import { OFFLINE_LIST_MARK, openHostFlow, type OpenHostDeps } from './open-host.ts';
 
 const URL_ = `${DEFAULT_RELAY_ORIGIN}/d/0123456789abcdef0123456789abcdef/`;
 
@@ -38,6 +38,14 @@ test('an uncancelled attempt saves the host and navigates', async () => {
   await openHostFlow(h.deps, URL_, { name: 'PC', ticket: 't' });
   assert.equal(h.nav.length, 1);
   assert.ok(h.nav[0].includes('#pair=t'));
+});
+
+test('a launch open carries the offline-list mark; a redeemed pairing keeps its ticket fragment', async () => {
+  const h = harness('never');
+  await openHostFlow(h.deps, URL_, undefined, true);
+  await openHostFlow(h.deps, URL_);
+  await openHostFlow(h.deps, URL_, { name: '', ticket: 't' }, true);
+  assert.deepEqual(h.nav, [`${URL_}${OFFLINE_LIST_MARK}`, URL_, `${URL_}#pair=t`]);
 });
 
 test('a superseded attempt leaves the newer attempt’s book alone', async () => {

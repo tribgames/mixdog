@@ -123,7 +123,7 @@ test('file calls resolve the project folder first', async () => {
   await api.renameProjectEntry('proj', 'a', 'b');
   await api.moveProjectEntry('proj', 'a', 'd');
   await api.copyProjectEntry('proj', 'a', 'd');
-  await api.codeGraphQuery('proj', 'symbols', 'x');
+  await api.codeGraphQuery('proj', 'outline', 'x');
   const calls = sent().filter(([m]) => m !== 'project/directory');
   assert.deepEqual(calls, [
     ['projectFs/listDir', { root: 'F:/proj', rel: 'src' }],
@@ -137,7 +137,7 @@ test('file calls resolve the project folder first', async () => {
     ['projectFs/rename', { root: 'F:/proj', rel: 'a', newName: 'b' }],
     ['projectFs/move', { root: 'F:/proj', rel: 'a', targetDirRel: 'd' }],
     ['projectFs/copy', { root: 'F:/proj', rel: 'a', targetDirRel: 'd' }],
-    ['project/codeGraph', { path: 'F:/proj', mode: 'symbols', query: 'x' }],
+    ['project/codeGraph', { path: 'F:/proj', mode: 'outline', query: 'x' }],
   ]);
 });
 

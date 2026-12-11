@@ -23,7 +23,31 @@ export const TRANSCRIPT_READ_STAGES = [
   'ipc-send',
   'ipc-unchanged',
   'ipc-hidden',
+  // A visit of the session, its records in hand, still not shown a while after it began (use-conversation-timeline.ts).
+  'entry-waiting',
 ] as const;
+
+/** What an `entry-waiting` visit still waits on, by name: each one the visit itself holds. */
+export const TRANSCRIPT_ENTRY_WAITS = [
+  // Only a stored preview is in hand, no live lane.
+  'preview',
+  // The list is held one frame behind the cover.
+  'list-held',
+  // The reader's place is not among the rows yet (a list not mounted before stays unmounted).
+  'reader-place',
+  // No list is mounted for another reason.
+  'list-unmounted',
+  // A read of older rows is out (a pane with no row yet), or the rows around a record.
+  'read-older',
+  'read-around',
+  // The reveal has not looked at the rows yet.
+  'not-sampled',
+  // What the reveal's last look found: its elements missing, the reader not where the visit puts it.
+  'refs',
+  'reader',
+] as const;
+
+export type TranscriptEntryWait = (typeof TRANSCRIPT_ENTRY_WAITS)[number];
 
 export interface TranscriptReadDiagnostic {
   kind: 'transcript-read';
@@ -37,6 +61,7 @@ export interface TranscriptReadDiagnostic {
   attempt?: number;
   accepted?: boolean;
   hasLane?: boolean;
+  waits?: TranscriptEntryWait[];
 }
 
 export function transcriptReadTraceId(value: unknown): string | undefined {
@@ -74,11 +99,14 @@ export function normalizeTranscriptReadDiagnostic(value: unknown): TranscriptRea
   for (const field of ['accepted', 'hasLane'] as const) {
     if (typeof input[field] === 'boolean') result[field] = input[field];
   }
+  if (Array.isArray(input.waits)) {
+    result.waits = TRANSCRIPT_ENTRY_WAITS.filter((wait) => (input.waits as unknown[]).includes(wait));
+  }
   return result;
 }
 
 export type TranscriptReadDetails = Partial<
-  Pick<TranscriptReadDiagnostic, 'elapsedMs' | 'durationMs' | 'itemCount' | 'attempt' | 'accepted' | 'hasLane'>
+  Pick<TranscriptReadDiagnostic, 'elapsedMs' | 'durationMs' | 'itemCount' | 'attempt' | 'accepted' | 'hasLane' | 'waits'>
 >;
 
 let diagnosticSink = (diagnostic: TranscriptReadDiagnostic): void => {

@@ -1,6 +1,6 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "tests build real work trees and inspect bounded walks")]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -40,6 +40,30 @@ struct SpyState {
     newest_path: Option<AbsPath>,
     symlink_paths: Vec<AbsPath>,
     on_walk_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Every text search is a [`StuckSearch`], set to true when it is dropped.
+    stuck_search: Option<Arc<AtomicBool>>,
+}
+
+/// A search whose producer is stuck in a read: it never yields, and its close waits for that read to return.
+struct StuckSearch {
+    dropped: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl EventSource<Result<SearchMatch, FsError>> for StuckSearch {
+    async fn next(&mut self) -> Option<Result<SearchMatch, FsError>> {
+        std::future::pending().await
+    }
+
+    async fn close(&mut self) {
+        std::future::pending::<()>().await;
+    }
+}
+
+impl Drop for StuckSearch {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
 }
 
 struct CloseHookSource<T> {
@@ -232,6 +256,9 @@ impl FileService for SpyFileService {
     }
 
     fn search_text(&self, lane: MaintenanceIo, request: SearchRequest) -> Box<dyn EventSource<Result<SearchMatch, FsError>>> {
+        if let Some(dropped) = &self.state.stuck_search {
+            return Box::new(StuckSearch { dropped: dropped.clone() });
+        }
         self.state.search_text_requests.lock().unwrap().push(request.clone());
         let barrier = (request.class == SearchClass::Interactive).then(|| self.state.search_barrier.clone()).flatten();
         Box::new(BarrierSource { inner: self.inner.search_text(lane, request), barrier, state: self.state.clone(), summary: false })
@@ -965,4 +992,26 @@ async fn audit_synthetic_large_tree_metrics() {
     let extra_allocs = allocs_many.saturating_sub(allocs_one);
     eprintln!("METRIC f5_fuzzy_find: wall={:?} allocs_one={allocs_one} allocs_many={allocs_many} extra_allocs={extra_allocs}", t0.elapsed());
     assert!(extra_allocs <= 60, "990 dropped fuzzy matches must not allocate per dropped match (extra_allocs={extra_allocs})");
+}
+
+/// A search past its hard deadline is answered at that deadline, not after its close: the close of a producer stuck in a
+/// read lasts up to the search's cancel grace, more than the margin the hard deadline leaves before the call's own, and
+/// waiting for it turned the search's timeout into the call's "no result returned". The search is let go of by its drop.
+#[tokio::test]
+async fn grep_answers_its_hard_deadline_without_waiting_for_a_stuck_close() {
+    let (_dir, root) = small_dir();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let state = Arc::new(SpyState { stuck_search: Some(dropped.clone()), ..SpyState::default() });
+    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state });
+    let mut ctx = context_seeded_local(&root, service, vec![("validator.js".to_owned(), b"SUPPLY_RULE\n".to_vec())]);
+    ctx.deadline = Some(std::time::Instant::now() + Duration::from_secs(60));
+    // The hard deadline passes at once; the call's own is a minute away.
+    let grep = GrepTool::with_timer(Arc::new(|_| Box::pin(std::future::ready(()))));
+
+    let call = grep.call(&ctx, json!({ "pattern": "SUPPLY_RULE|REWARD_ROLL", "path": "validator.js", "context": 5 }));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), call).await.expect("the grep waited on the stuck search's close");
+    let (failed, text) = text_of(outcome);
+    assert!(failed, "{text}");
+    assert_eq!(text, "Error: native content search exceeded its 17500ms total deadline.");
+    assert!(dropped.load(Ordering::SeqCst), "the timed-out search must be let go of");
 }

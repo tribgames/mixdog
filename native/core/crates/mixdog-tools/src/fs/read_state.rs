@@ -1434,9 +1434,9 @@ impl ReadState {
 
     /// `releaseReadSnapshotScope(scope)` of a closing session (`session-close.mjs:releaseSessionReadCaches`):
     /// its snapshots leave memory and their last content is written, so a resumed session reads
-    /// them back. (`forget_session` is the deleted session's: the stored copy goes too.)
+    /// them back. (`forget_session` is the deleted session's: the stored copy goes too.) Its line views stay, for the
+    /// session's next turn: the store's own budget bounds them.
     pub fn release_session(&self, scope: &str) {
-        self.views.forget_scope(scope);
         {
             let mut inner = self.shared.lock();
             match inner.scopes.iter().position(|s| s.key == scope) {

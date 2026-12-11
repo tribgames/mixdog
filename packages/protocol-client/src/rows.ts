@@ -46,6 +46,26 @@ const standsAt = <T extends object>(card: T, first: object, last: object): T => 
   cardEdges.set(card, { first, last });
   return card;
 };
+/** The stored records the transcript draws nothing for (a hidden tool call), by the row merged right after them. */
+const hiddenBefore = new WeakMap<object, readonly string[]>();
+/** Those with no row merged after them, by the last row merged before them. */
+const hiddenAfter = new WeakMap<object, readonly string[]>();
+const NO_POSITIONS: readonly string[] = [];
+/** The positions of the stored records the transcript draws nothing for right before `row`, or inside the card `row`
+ *  is: a reader put at one of them stands at `row`. */
+export function hiddenPositionsBefore(row: unknown): readonly string[] {
+  if (!row || typeof row !== 'object') return NO_POSITIONS;
+  const own = hiddenBefore.get(row);
+  if (own) return own;
+  const edges = cardEdges.get(row);
+  return edges ? hiddenPositionsBefore(edges.first) : NO_POSITIONS;
+}
+/** The positions of the stored records the transcript draws nothing for after `row`, the last row of its list: no row
+ *  stands for them, and a reader put at one of them stands at the list's end. */
+export function hiddenPositionsAfter(row: unknown): readonly string[] {
+  if (!row || typeof row !== 'object') return NO_POSITIONS;
+  return hiddenAfter.get(row) ?? NO_POSITIONS;
+}
 export function setHistoryPositions<T extends object>(
   row: T,
   before: string | undefined,
@@ -91,7 +111,8 @@ export function heldInPlace(told: Obj, held: Obj): Obj | null {
 }
 
 /** One `ThreadItem` as its transcript row; `null` for an item that has none (reasoning: today's thinking is the `thinking` state
- * field, never a row; control tools and task waits). */
+ * field, never a row). A control tool's or a task wait's row is one the merge draws nothing for (`isTranscriptHiddenToolRow`), so
+ * the record's position stands with the row merged after it. */
 export function rowOf(item: Obj): Obj | null {
   const m = asObj(item.meta);
   const row = item.type === 'roomRow' ? roomRowItem(item, m) : rowBody(item, m);
@@ -496,9 +517,6 @@ function toolRow(
   output: string | undefined,
   failed: boolean
 ): Obj | null {
-  const target = node.toolCallDisplayIdentity(name, args);
-  if (node.isTranscriptHiddenControlToolName(target.name) || node.isTaskWaitToolCall(String(target.name), target.args))
-    return null;
   const ext = asObj(m.ext);
   const finished = typeof m.status === 'string' && FINISHED.has(m.status);
   // A live turn's card starts when its call shows and completes when its result lands (turn-tool-cards.mjs `startedAt: Date.now()`,
@@ -604,7 +622,16 @@ const sealed = (card: Obj, headerFinalized: boolean): Obj => {
     held[at] = out;
     sealedCards.set(card, held);
   }
+  const hidden = hiddenBefore.get(card);
+  if (hidden) hiddenBefore.set(out, hidden);
+  else hiddenBefore.delete(out);
   return out;
+};
+/** A card stands for the records hidden before any of its rows: the run's first row and those between its rows. */
+const holdHiddenOfRun = (card: Obj, members: NonEmptyRunMembers): void => {
+  const hidden = members.flatMap((member) => hiddenBefore.get(member.item) ?? NO_POSITIONS);
+  if (hidden.length > 0) hiddenBefore.set(card, hidden);
+  else hiddenBefore.delete(card);
 };
 /** Where the merge of a list can go on from, by the merged list: pairs of (rows read, merged rows made) after each row that
  *  ends every run before it and is not itself a tool or live-only row. No run, held row or unsealed card reaches across one. */
@@ -739,6 +766,7 @@ export function* mergeToolRowsSteps(
     if (members.length >= 2 || live) {
       const reused = heldRunCard(members, live);
       if (reused) {
+        holdHiddenOfRun(reused, members);
         merged.push(reused);
         return;
       }
@@ -748,6 +776,7 @@ export function* mergeToolRowsSteps(
       const firstMember = members[0].item;
       const lastMember = members.at(-1)?.item ?? firstMember;
       standsAt(shown, firstMember, lastMember);
+      holdHiddenOfRun(shown, members);
       runCards.set(firstMember, { live, rows: members.map((member) => member.item), card: shown });
       merged.push(shown);
     } else for (const member of members) merged.push(member.item);
@@ -759,11 +788,20 @@ export function* mergeToolRowsSteps(
   let seen = 0;
   const end = resume?.end ?? rows.length;
   if (mergeCount) mergeCount.merged += end - (resume?.from ?? 0);
+  let hidden: string[] = [];
   for (let index = resume?.from ?? 0; index < end; index += 1) {
     const item = rows[index];
     if (!item) continue;
     if (++seen % ROWS_PER_STEP === 0) yield;
-    if (item.kind === 'tool' && isTranscriptHiddenToolRow(item)) continue;
+    if (item.kind === 'tool' && isTranscriptHiddenToolRow(item)) {
+      const position = historyPositionOf(item);
+      if (position !== undefined) hidden.push(position);
+      continue;
+    }
+    if (hidden.length > 0) {
+      hiddenBefore.set(item, hidden);
+      hidden = [];
+    } else hiddenBefore.delete(item);
     // Another session's open this conversation keeps belongs to the launch it names: it joins no run of the calls around it,
     // and ends none.
     if (item.kind === 'tool' && item.openedBy !== undefined) {
@@ -817,6 +855,9 @@ export function* mergeToolRowsSteps(
     const card = merged[at];
     if (card) merged[at] = sealed(card, stopped || at < lastOther);
   }
+  const last = merged.at(-1);
+  if (last && hidden.length > 0) hiddenAfter.set(last, hidden);
+  else if (last) hiddenAfter.delete(last);
   mergeMarks.set(merged, marks);
   return merged;
 }

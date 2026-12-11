@@ -40,8 +40,8 @@
       "output_limit": {
         "type": "integer",
         "minimum": 1,
-        "maximum": 1000,
-        "description": "Body lines. Default 500 (log 100); also capped at 40k chars/cmd (60k/array). Cuts end with [output capped …]."
+        "maximum": 2000,
+        "description": "Body lines. Default 2000 (log 100); also capped at 40k chars/cmd (60k/array). Cuts end with [output capped …]."
       },
       "worktree_action": {
         "type": "string",

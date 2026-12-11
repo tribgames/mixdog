@@ -6,8 +6,11 @@ import React, { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { usePushNotificationNavigation } from './use-push-notification-navigation.ts';
-import { logViewChange, useShownView, viewLabel } from './view-change-log.ts';
-import { normalizeRendererViewChangeDiagnostic } from '../main/renderer-recovery.ts';
+import { logViewChange, logViewObserved, useShownView, viewLabel } from './view-change-log.ts';
+import {
+  normalizeRendererViewChangeDiagnostic,
+  normalizeRendererViewObservedDiagnostic,
+} from '../main/renderer-recovery.ts';
 
 /** The notification navigation over a pane that shows `first`: `focusDesktopSession` reveals an open tab (`open` lists
  *  them), `openSession` opens any other. `notify` is a desktop notification click, `link` an OS-handed session link,
@@ -127,6 +130,32 @@ test('two file tabs are told apart by a digest, and no path or title text reache
     { from: '', to: '', cause: 'link-open' }
   );
   assert.equal(normalizeRendererViewChangeDiagnostic({ kind: 'follow-release' }), null);
+});
+
+test('every change of the shown tab is observed with the inputs before it and the code that made it', (t) => {
+  const { dom } = installTestDom(null, { jsdom: { url: 'https://mixdog.test/' } });
+  const lines = [];
+  window.mixdogDesktop = { rendererDiagnostic: (line) => lines.push(line) };
+  t.after(() => delete window.mixdogDesktop);
+  logViewObserved('session:lead-dev', 'session:lead-dev');
+  assert.deepEqual(lines, [], 'the same tab is no change');
+  logViewObserved('session:room-planning', 'session:lead-dev');
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].kind, 'view-observed');
+  assert.equal(typeof dom.window.document.hasFocus(), 'boolean');
+  const kept = normalizeRendererViewObservedDiagnostic({
+    ...lines[0],
+    input: 'pointer0:div.session-row@120|key:C-[@4000|key:char@9000 C:\\Users\\me',
+    stack: 'Error: view\n    at open (file:///C:/Users/me/app/assets/index-ab12.js:3:456)\n    at file:///C:/x/y.js:1:2',
+  });
+  assert.deepEqual(kept, {
+    from: 'session:room-planning',
+    to: 'session:lead-dev',
+    input: 'pointer0:div.session-row@120|key:C-@4000|key:char@9000C:Usersme',
+    windowFocused: lines[0].windowFocused,
+    stack: 'open index-ab12.js:3:456 < y.js:1:2',
+  });
+  assert.equal(normalizeRendererViewObservedDiagnostic({ kind: 'view-change' }), null);
 });
 
 test('main keeps only real tab kinds and session ids the core accepts, up to their full length', () => {

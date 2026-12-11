@@ -80,7 +80,13 @@ enum Observation {
     Text(Result<[u8; 32], std::io::ErrorKind>),
     IsFile(bool),
     IsDir(bool),
-    Entries(Result<[u8; 32], std::io::ErrorKind>),
+    /// The entries of a directory the manifest walk listed that decide what it finds: the wanted names and, when it
+    /// descends, the subdirectories it would enter. Any other file coming or going there is not read.
+    Listing {
+        names: Vec<String>,
+        descend: bool,
+        digest: Result<[u8; 32], std::io::ErrorKind>,
+    },
 }
 
 fn err_kind_to_u8(kind: std::io::ErrorKind) -> u8 {
@@ -116,13 +122,12 @@ impl ObservedInput {
 
     pub fn is_current(&self) -> bool {
         let path = &self.0;
-        let now = match &self.1 {
-            Observation::Text(_) => Observation::Text(text_digest(&fs::read_to_string(path))),
-            Observation::IsFile(_) => Observation::IsFile(path.is_file()),
-            Observation::IsDir(_) => Observation::IsDir(path.is_dir()),
-            Observation::Entries(_) => Observation::Entries(entries_digest(&dir_entries(path))),
-        };
-        now == self.1
+        match &self.1 {
+            Observation::Text(digest) => text_digest(&fs::read_to_string(path)) == *digest,
+            Observation::IsFile(is_file) => path.is_file() == *is_file,
+            Observation::IsDir(is_dir) => path.is_dir() == *is_dir,
+            Observation::Listing { names, descend, digest } => listing_digest(&dir_entries(path), names, *descend) == *digest,
+        }
     }
 
     /// Compact binary encoding for persisting resolver observations across restarts.
@@ -148,13 +153,18 @@ impl ObservedInput {
                 out.push(3);
                 out.push(u8::from(*v));
             }
-            Observation::Entries(Ok(digest)) => {
-                out.push(4);
-                out.extend_from_slice(digest);
-            }
-            Observation::Entries(Err(kind)) => {
-                out.push(5);
-                out.push(err_kind_to_u8(*kind));
+            Observation::Listing { names, descend, digest } => {
+                out.push(if digest.is_ok() { 6 } else { 7 });
+                out.push(u8::from(*descend));
+                out.extend_from_slice(&(names.len() as u32).to_le_bytes());
+                for name in names {
+                    out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+                    out.extend_from_slice(name.as_bytes());
+                }
+                match digest {
+                    Ok(digest) => out.extend_from_slice(digest),
+                    Err(kind) => out.push(err_kind_to_u8(*kind)),
+                }
             }
         }
     }
@@ -188,15 +198,28 @@ impl ObservedInput {
                 *cursor += 1;
                 Observation::IsDir(v != 0)
             }
-            4 => {
-                let digest: [u8; 32] = bytes.get(*cursor..*cursor + 32)?.try_into().ok()?;
-                *cursor += 32;
-                Observation::Entries(Ok(digest))
-            }
-            5 => {
-                let code = *bytes.get(*cursor)?;
+            6 | 7 => {
+                let descend = *bytes.get(*cursor)? != 0;
                 *cursor += 1;
-                Observation::Entries(Err(u8_to_err_kind(code)))
+                let count = u32::from_le_bytes(bytes.get(*cursor..*cursor + 4)?.try_into().ok()?) as usize;
+                *cursor += 4;
+                let mut names = Vec::new();
+                for _ in 0..count {
+                    let len = u32::from_le_bytes(bytes.get(*cursor..*cursor + 4)?.try_into().ok()?) as usize;
+                    *cursor += 4;
+                    names.push(std::str::from_utf8(bytes.get(*cursor..*cursor + len)?).ok()?.to_owned());
+                    *cursor += len;
+                }
+                let digest = if tag == 6 {
+                    let digest: [u8; 32] = bytes.get(*cursor..*cursor + 32)?.try_into().ok()?;
+                    *cursor += 32;
+                    Ok(digest)
+                } else {
+                    let code = *bytes.get(*cursor)?;
+                    *cursor += 1;
+                    Err(u8_to_err_kind(code))
+                };
+                Observation::Listing { names, descend, digest }
             }
             _ => return None,
         };
@@ -209,16 +232,23 @@ fn text_digest(text: &std::io::Result<String>) -> Result<[u8; 32], std::io::Erro
     text.as_ref().map(|text| Sha256::digest(text.as_bytes()).into()).map_err(std::io::Error::kind)
 }
 
-fn entries_digest(entries: &std::io::Result<Vec<fs::DirEntry>>) -> Result<[u8; 32], std::io::ErrorKind> {
+fn listing_digest(entries: &std::io::Result<Vec<fs::DirEntry>>, names: &[impl AsRef<str>], descend: bool) -> Result<[u8; 32], std::io::ErrorKind> {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
     for entry in entries.as_ref().map_err(std::io::Error::kind)? {
         let name = entry.file_name();
+        let text = name.to_string_lossy();
+        let file_type = entry.file_type().ok();
+        let wanted = names.iter().any(|wanted| wanted.as_ref() == text);
+        let entered = descend && !walk_skips(&text) && file_type.as_ref().is_some_and(|ft| ft.is_dir() || ft.is_symlink());
+        if !wanted && !entered {
+            continue;
+        }
         let bytes = name.as_encoded_bytes();
-        let kind: u8 = match entry.file_type() {
-            Ok(ft) if ft.is_dir() => 1,
-            Ok(ft) if ft.is_file() => 2,
-            Ok(ft) if ft.is_symlink() => 3,
+        let kind: u8 = match file_type {
+            Some(ft) if ft.is_dir() => 1,
+            Some(ft) if ft.is_file() => 2,
+            Some(ft) if ft.is_symlink() => 3,
             _ => 0,
         };
         digest.update([kind]);
@@ -226,6 +256,11 @@ fn entries_digest(entries: &std::io::Result<Vec<fs::DirEntry>>) -> Result<[u8; 3
         digest.update(bytes);
     }
     Ok(digest.finalize().into())
+}
+
+/// Directories the manifest walk never enters.
+fn walk_skips(name: &str) -> bool {
+    name.starts_with('.') || matches!(name, "node_modules" | "target" | "dist" | "vendor")
 }
 
 fn note_input(path: &Path, observe: impl FnOnce() -> Observation) {
@@ -289,10 +324,14 @@ fn is_dir(path: &Path) -> bool {
 /// Child entries in a fixed order. `fs::read_dir` hands back whatever order
 /// the filesystem happens to have, so two manifests competing for the same key
 /// would otherwise win arbitrarily — and differently between runs or machines.
-fn sorted_dir_entries(dir: &Path) -> Vec<fs::DirEntry> {
+fn sorted_dir_entries(dir: &Path, names: &[&str], descend: bool) -> Vec<fs::DirEntry> {
     note_stamp(dir);
     let entries = dir_entries(dir);
-    note_input(dir, || Observation::Entries(entries_digest(&entries)));
+    note_input(dir, || Observation::Listing {
+        names: names.iter().map(|&name| name.to_owned()).collect(),
+        descend,
+        digest: listing_digest(&entries, names, descend),
+    });
     entries.unwrap_or_default()
 }
 
@@ -321,9 +360,9 @@ fn visit_shallow_files_depth(root: &Path, max_depth: usize, names: &[&str], mut 
                 note_stamp(&dir.join(wanted));
             }
         }
-        // One `sorted_dir_entries` observation covers every non-symlink entry's name and file type
-        // in `dir`, so probing absent names or non-symlink subdirectories needs no separate stat.
-        let entries = sorted_dir_entries(dir);
+        // One `sorted_dir_entries` observation covers the wanted names and the subdirectories entered in `dir`, so
+        // probing absent names or non-symlink subdirectories needs no separate stat.
+        let entries = sorted_dir_entries(dir, names, depth > 0);
         let mut subdirs: Vec<(PathBuf, String)> = Vec::new();
         for entry in entries {
             let name_os = entry.file_name();
@@ -346,7 +385,7 @@ fn visit_shallow_files_depth(root: &Path, max_depth: usize, names: &[&str], mut 
                 continue;
             }
             let name_norm = name.replace('\\', "/");
-            if name_norm.starts_with('.') || name_norm == "node_modules" || name_norm == "target" || name_norm == "dist" || name_norm == "vendor" {
+            if walk_skips(&name_norm) {
                 continue;
             }
             let child_rel = if rel.is_empty() { name_norm } else { format!("{rel}/{name_norm}") };

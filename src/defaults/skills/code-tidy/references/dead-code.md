@@ -17,7 +17,7 @@ never route one through `tidy` (they are not tidy engines):
 | `knip` (`node_modules/.bin/knip`)                       | unused files, exports, types, dependencies; imports missing from the manifest (`unlisted`) or resolving to nothing (`unresolved`) | JS/TS; only when the project already depends on it                                                   |
 | `vulture` (in the project's venv)                       | unused functions, classes, imports with confidence                                                                                | Python; only when present                                                                            |
 | `deadcode` (Go, `golang.org/x/tools`) / `cargo machete` | unreachable functions / unused crates                                                                                             | only when on PATH                                                                                    |
-| `code_graph mode:symbols` per selected file             | private helpers with no callers (`callers`)                                                                                       | universal, no install                                                                                |
+| `code_graph mode:outline` per selected file             | private helpers with no callers (`callers`)                                                                                       | universal, no install                                                                                |
 
 Do not add stricter compiler flags for a routine cleanup.
 

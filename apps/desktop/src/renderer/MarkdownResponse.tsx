@@ -8,6 +8,7 @@ import { containsMarkdownMath } from './markdown-math-detect';
 import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import {
   canSyncParseMarkdown,
+  parseEntryMarkdownAstNow,
   parseSettledMarkdownAstNow,
   parseStreamingMarkdownAst,
   preloadMarkdownMath,
@@ -27,9 +28,11 @@ export { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode };
 /** The parse of a finished reply's whole `text`, if it can be had now. One
  *  that `ended` here parses synchronously up to SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS
  *  so short replies finish in the same commit; longer replies keep their
- *  streamed render while resolving off-thread. */
+ *  streamed render while resolving off-thread. A row in view at its transcript's
+ *  entry parses whole, whatever its length. */
 function wholeParse(text: string, ended: boolean, offscreen: MarkdownParseOffscreenMode): MarkdownAstRoot | null {
   if (!text) return EMPTY_AST;
+  if (offscreen === 'entry') return parseEntryMarkdownAstNow(text);
   if (!ended) {
     if (offscreen) return readCachedStreamingMarkdownAst(text);
     return parseSettledMarkdownAstNow(text, SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS);
@@ -137,20 +140,12 @@ export const MarkdownResponse = memo(function MarkdownResponse({
     if (!awaitingWhole) return;
     let current = true;
     const priority = offscreen === true ? 'normal' : 'high';
-    const startParse = () => {
+    // Every parse ends, settled or failed: either way the reply stops waiting and shows what the parse gave.
+    void parseStreamingMarkdownAst(text, true, priority).then((root) => {
       if (!current) return;
-      // Every parse ends, settled or failed: either way the reply stops waiting and shows what the parse gave.
-      void parseStreamingMarkdownAst(text, true, priority).then((root) => {
-        if (!current) return;
-        ended.current = { text, root };
-        landed();
-      });
-    };
-    if (offscreen === 'blocking') {
-      queueMicrotask(startParse);
-    } else {
-      startParse();
-    }
+      ended.current = { text, root };
+      landed();
+    });
     return () => {
       current = false;
     };

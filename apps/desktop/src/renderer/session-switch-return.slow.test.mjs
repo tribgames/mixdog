@@ -160,14 +160,80 @@ test('a conversation the pane keeps mounted: the scroll made just before leaving
   assert.equal(await p.run(() => window.rig.core.resumes('A')), 1, 'a session the pane keeps stays followed');
 });
 
-test('the chat text size changed while away, the reader above the end: no frame is covered, and the return is the end, followed', async (t) => {
+// Rows above the view are measured again at the new size once shown: the end is kept, and the rows on screen move by
+// no more than the scroll offset's whole-pixel rounding of that change (the view reads their offsets to 0.1 px).
+test('the chat text size changed while away, the reader above the end: the return is the end, followed, its rows on screen kept as rows above are measured again', async (t) => {
   const p = await rig(t);
   await leftLongSession(p, { scroll: -3000, after: COLD });
   await p.act(() => window.rig.setTextSize('large'));
   const before = await one(p);
   const frames = await switchTo(p, 'A');
-  const arrived = assertHandover(frames, before, 'A', 'text size');
+  const arrived = frames.findIndex((view) => view.session === 'A' && view.shown !== null);
+  assert.ok(arrived >= 0, 'A is shown');
+  for (const view of frames.slice(0, arrived)) {
+    // Until A's lane is read the conversation is covered whole; then its own composer takes input under the cover.
+    const held =
+      view.shown !== null
+        ? view.session === before.session
+        : view.session === 'A'
+          ? view.composerUsable
+          : view.laneCover || view.session === before.session;
+    assert.ok(held, `before A: ${describe(view)} lane:${view.laneCover} composer:${view.composerUsable}`);
+  }
   assertAtEnd(frames.slice(arrived), 'A:A-r300', 'text size');
+  const shown = frames[arrived];
+  const keys = (view) => view.shown.map((entry) => entry.split('@')[0]);
+  t.diagnostic(
+    frames
+      .slice(arrived)
+      .map((view, at) => `frame ${arrived + at + 1}: rows ${view.height}, top ${view.top}, ${view.first.key}@${view.first.offset}`)
+      .join('; ')
+  );
+  for (const [at, view] of frames.slice(arrived).entries()) {
+    const label = `text size, frame ${arrived + at + 1}`;
+    assert.deepEqual(keys(view), keys(shown), `${label}: the same rows on screen`);
+    for (const [key, offset] of Object.entries(view.offsets)) {
+      assert.ok(
+        Math.abs(offset - shown.offsets[key]) < 0.5,
+        `${label}: ${key} at ${offset}, shown at ${shown.offsets[key]}`
+      );
+    }
+  }
+});
+
+test('a kept session whose pane narrowed while away: every frame of the return shows the reader on the row it left, where it left it', async (t) => {
+  const p = await rig(t, { width: 1456, height: 792 });
+  await p.act(() => {
+    window.rig.panelShown(false);
+    window.rig.dock();
+    window.rig.core.seed('A', 40, { tools: 1, rich: true });
+    window.rig.core.seed('B', 12);
+    window.rig.ws.open(window.rig.ws.session('A'));
+  });
+  // Read a little above the end.
+  await p.run(() => window.rig.wheel('pane-1', -400));
+  const left = await one(p);
+  assert.equal(left.following, false, 'the reader is off the end');
+  await p.act(() => window.rig.ws.open(window.rig.ws.session('B')));
+  // The side dock opens while A is away: A's rows were measured at another width, and are laid out at this one only as
+  // the list shows them again.
+  await p.act(() => window.rig.openDock(true));
+  const frames = await switchTo(p, 'A');
+  const arrived = frames.findIndex((view) => view.session === 'A' && view.shown !== null);
+  const anchor = left.first.key;
+  t.diagnostic(
+    `left ${anchor}@${left.offsets[anchor]}; ${frames
+      .slice(arrived)
+      .map((view, at) => `frame ${arrived + at + 1}: ${anchor}@${view.offsets[anchor]} ${describe(view)} following ${view.following}`)
+      .join('; ')}`
+  );
+  assert.ok(arrived >= 0, 'A is shown');
+  for (const [at, view] of frames.slice(arrived).entries()) {
+    assert.ok(
+      Math.abs(view.offsets[anchor] - left.offsets[anchor]) < 0.5,
+      `frame ${arrived + at + 1}: ${anchor} at ${view.offsets[anchor]}, left at ${left.offsets[anchor]}`
+    );
+  }
 });
 
 test('row sizes learned at another text size, then the size set back: the return is the end, followed, and it stays', async (t) => {

@@ -71,6 +71,36 @@ fn update_command(version: &CliReply) -> Option<(&'static str, &'static str)> {
     Some(if distribution == "global" { UPDATE_COMMANDS[0] } else { UPDATE_COMMANDS[1] })
 }
 
+/// The oldest Dreamina CLI Mixdog keeps: a connected older one is updated on its own once the core starts.
+pub(super) const LOWEST_CLI_VERSION: &str = "1.5.2";
+
+/// The numbers of a dotted version (`1.4.0`, `v1.5.2-beta`), none when it is not one.
+fn version_numbers(text: &str) -> Option<Vec<u64>> {
+    let text = text.trim();
+    let numbers = text.strip_prefix('v').unwrap_or(text).split(['-', '+']).next()?;
+    numbers.split('.').map(|part| part.parse().ok()).collect()
+}
+
+/// Whether the CLI that answered `version` is older than [`LOWEST_CLI_VERSION`]; none when its version cannot be read.
+fn below_lowest(version: &CliReply) -> Option<bool> {
+    let found = version_numbers(version.data()["version"].as_str().filter(|_| version.ok())?)?;
+    Some(found < version_numbers(LOWEST_CLI_VERSION)?)
+}
+
+/// Where this core's own update of an old CLI stands ([`Dreamina::update_old_cli`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum AutoUpdate {
+    /// Not decided yet.
+    Pending,
+    /// Not connected, no CLI, a version that cannot be read or is not old, or an edition without a known installer.
+    LeftAlone,
+    /// Waiting for nothing of this core to use the CLI or hold a charged run open.
+    Waiting,
+    Installed,
+    /// The installer it chose failed, for the reason given: the connector offers the update instead.
+    Failed(String, (&'static str, &'static str)),
+}
+
 /// The CLI's exits for a missing sign-in, for an operation whose outcome is not known yet, and for
 /// the refusals that ran nothing (an invalid request, a missing approval, a policy block).
 pub(super) const EXIT_LOGIN_REQUIRED: i32 = 11;
@@ -633,6 +663,49 @@ impl DreaminaCli for ProcessCli {
     }
 }
 
+/// The CLI as this core uses it: every call and install holds it shared, the automatic update alone; letting go of it,
+/// or of a run, wakes an update waiting for its turn.
+struct SharedCli {
+    inner: Arc<dyn DreaminaCli>,
+    uses: tokio::sync::RwLock<()>,
+    released: tokio::sync::Notify,
+}
+
+impl SharedCli {
+    async fn installed(&self) -> bool {
+        self.inner.installed().await
+    }
+
+    async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+        let _using = Released::new(self.uses.read().await, &self.released);
+        self.inner.run(args, timeout, cancel).await
+    }
+
+    async fn install(&self, terminal: &str, command: &str) -> Result<(), String> {
+        let _using = Released::new(self.uses.read().await, &self.released);
+        self.inner.install(terminal, command).await
+    }
+}
+
+/// A hold that wakes a waiting CLI update once it is let go.
+struct Released<'a, G> {
+    guard: Option<G>,
+    wake: &'a tokio::sync::Notify,
+}
+
+impl<'a, G> Released<'a, G> {
+    fn new(guard: G, wake: &'a tokio::sync::Notify) -> Self {
+        Self { guard: Some(guard), wake }
+    }
+}
+
+impl<G> Drop for Released<'_, G> {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        self.wake.notify_one();
+    }
+}
+
 /// Runs file work as a job on the durability lane.
 async fn on_disk<T: Send + 'static>(io: DurabilityIo, work: impl FnOnce(&InLane<DurabilityIo>) -> std::io::Result<T> + Send + 'static) -> std::io::Result<T> {
     let job = io.submit_wait(&CancellationToken::new(), work).await.map_err(|error| std::io::Error::other(format!("lane job was not queued: {error:?}")))?;
@@ -878,9 +951,12 @@ pub(super) fn read_submissions(media_dir: &Path) -> HashMap<String, DreaminaSubm
     read_journal(media_dir).unwrap_or_default().into_iter().filter_map(|(job, run)| run.ok().map(|sub| (job, sub))).collect()
 }
 
+/// Wakes a CLI update waiting for the journal to empty, whichever Dreamina or start-up cleanup changed it.
+static JOURNAL_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 pub(super) fn mutate_submissions(media_dir: &Path, change: impl FnOnce(&mut Map<String, Value>) -> bool) -> std::io::Result<()> {
     let path = submissions_path(media_dir);
-    let _hold = lock_state_file(&path)?;
+    let hold = lock_state_file(&path)?;
     let mut map = match super::store::read_state_kept(&path, Value::is_object) {
         Ok(Some(Value::Object(map))) => map,
         Ok(_) => Map::new(),
@@ -890,7 +966,10 @@ pub(super) fn mutate_submissions(media_dir: &Path, change: impl FnOnce(&mut Map<
         return Ok(());
     }
     let bytes = serde_json::to_vec(&Value::Object(map)).map_err(std::io::Error::other)?;
-    super::store::write_atomic(&path, &bytes, true)
+    let written = super::store::write_atomic(&path, &bytes, true);
+    drop(hold);
+    JOURNAL_CHANGED.notify_waiters();
+    written
 }
 
 /// Process-wide set of live per-run scratch folders so another `Dreamina` instance on the same data directory
@@ -1270,7 +1349,7 @@ impl PlaceOptions {
 }
 
 pub struct Dreamina {
-    cli: Arc<dyn DreaminaCli>,
+    cli: SharedCli,
     file: PathBuf,
     /// Where references and results pass through, one folder per generation.
     scratch: PathBuf,
@@ -1284,6 +1363,8 @@ pub struct Dreamina {
     sign_in: Mutex<Option<SignIn>>,
     /// The installer of the update the CLI announced on the last status check, when its edition has one.
     update_available: Mutex<Option<(&'static str, &'static str)>>,
+    /// Where this core's own update of an old CLI stands.
+    auto_update: tokio::sync::watch::Sender<AutoUpdate>,
     /// The working canvas being created, so generations started together share it.
     creating: Mutex<Option<(u64, CanvasFlight)>>,
     /// The price Dreamina last named for each kind of generation ([`price_key`]), with expiry.
@@ -1302,12 +1383,15 @@ pub struct Dreamina {
     drafts: Mutex<HashMap<String, Option<Vec<String>>>>,
     /// What the installed CLI takes, as the last catalog read (or rework) found it in its `schema`.
     contract: Mutex<Option<Arc<Contract>>>,
+    /// Counts the times the models were forgotten, so a read begun before is not kept after.
+    models_gen: AtomicU64,
     /// The resource each reference became on a canvas, by canvas, type and content: a picture or clip used
     /// again there is not sent again, and uploads of the same one at once share the first.
     uploads: Mutex<UploadCache>,
     /// Ensures orphaned scratch directories left by a killed process are reaped once per startup.
     swept: OnceCell<()>,
-    /// Held shared by every run from its payer check to its end, and alone by a space switch or a stopped recovery.
+    /// Held shared by every run from its payer check to its end, and alone by a space switch, a stopped recovery or the
+    /// automatic CLI update.
     runs: tokio::sync::RwLock<()>,
     /// One turn to query Dreamina for a run whose job holds no lane slot.
     followers: tokio::sync::Semaphore,
@@ -2276,9 +2360,14 @@ fn refusal(run: &CliReply, item: &Value, what: &str, limit: i64) -> Option<Media
 
 impl Dreamina {
     pub fn new(cli: Arc<dyn DreaminaCli>, data_dir: &Path, io: DurabilityIo) -> Arc<Self> {
+        Self::starting(cli, data_dir, io, true)
+    }
+
+    /// `update_cli`: whether this start updates a connected CLI older than [`LOWEST_CLI_VERSION`].
+    pub(super) fn starting(cli: Arc<dyn DreaminaCli>, data_dir: &Path, io: DurabilityIo, update_cli: bool) -> Arc<Self> {
         let folder = data_dir.join("media");
         let dreamina = Arc::new(Self {
-            cli,
+            cli: SharedCli { inner: cli, uses: tokio::sync::RwLock::new(()), released: tokio::sync::Notify::new() },
             file: folder.join("dreamina.json"),
             scratch: folder.join("dreamina"),
             io,
@@ -2287,6 +2376,7 @@ impl Dreamina {
             catalog: Mutex::default(),
             sign_in: Mutex::default(),
             update_available: Mutex::default(),
+            auto_update: tokio::sync::watch::Sender::new(if update_cli { AutoUpdate::Pending } else { AutoUpdate::LeftAlone }),
             creating: Mutex::default(),
             prices: Mutex::default(),
             pricing: Mutex::default(),
@@ -2296,6 +2386,7 @@ impl Dreamina {
             catalog_retry_cooldown_ms: AtomicU64::new(PARTIAL_CATALOG_RETRY_COOLDOWN.as_millis() as u64),
             drafts: Mutex::default(),
             contract: Mutex::default(),
+            models_gen: AtomicU64::new(0),
             uploads: Mutex::default(),
             swept: OnceCell::new(),
             runs: tokio::sync::RwLock::new(()),
@@ -2306,6 +2397,10 @@ impl Dreamina {
             handle.spawn(async move {
                 this.ensure_scratch_swept().await;
             });
+            if update_cli {
+                let this = dreamina.clone();
+                handle.spawn(async move { this.update_old_cli().await });
+            }
         }
         dreamina
     }
@@ -2448,6 +2543,89 @@ impl Dreamina {
         self.saved().await.connected
     }
 
+    /// Brings a connected CLI older than [`LOWEST_CLI_VERSION`] up to date with its edition's known installer: once, at the
+    /// first moment no call, run or still journaled charged run of this core needs the CLI. A failure keeps the old CLI
+    /// and offers the update on the connector instead.
+    async fn update_old_cli(&self) {
+        let outcome = self.update_if_old().await;
+        self.auto_update.send_replace(outcome);
+    }
+
+    async fn update_if_old(&self) -> AutoUpdate {
+        if self.installer_for_old_cli().await.is_none() {
+            return AutoUpdate::LeftAlone;
+        }
+        loop {
+            let mut journal = std::pin::pin!(JOURNAL_CHANGED.notified());
+            journal.as_mut().enable();
+            if let Some(_alone) = self.alone_with_cli().await {
+                // Decided again now: while it waited the user may have disconnected, updated or changed edition.
+                let Some((terminal, command)) = self.installer_for_old_cli().await else {
+                    return AutoUpdate::LeftAlone;
+                };
+                if let Err(error) = self.cli.inner.install(terminal, command).await {
+                    return AutoUpdate::Failed(error, (terminal, command));
+                }
+                // An installer that delivered nothing can still exit 0 (`curl … | bash`).
+                let version = self.cli.inner.run(vec![arg("version")], DEFAULT_PROCESS_TIMEOUT, None).await;
+                if below_lowest(&version) != Some(false) {
+                    let found =
+                        version.data()["version"].as_str().filter(|_| version.ok()).map_or_else(|| "no version".to_owned(), |found| format!("version {found}"));
+                    let error =
+                        bound_message(format!("The Dreamina CLI installer finished, but the CLI still reports {found}, not {LOWEST_CLI_VERSION} or later."));
+                    return AutoUpdate::Failed(error, (terminal, command));
+                }
+                *held(&self.update_available) = None;
+                self.forget_models();
+                return AutoUpdate::Installed;
+            }
+            self.auto_update.send_replace(AutoUpdate::Waiting);
+            tokio::select! {
+                () = journal => {}
+                () = self.cli.released.notified() => {}
+            }
+        }
+    }
+
+    /// The installer of the edition now answering, when Dreamina is connected and its CLI is installed and reports a
+    /// version below [`LOWEST_CLI_VERSION`]; none leaves it alone. Asked outside the CLI's hold, which is this update's to
+    /// take or already its own.
+    async fn installer_for_old_cli(&self) -> Option<(&'static str, &'static str)> {
+        if !self.connected().await || !self.cli.installed().await {
+            return None;
+        }
+        let version = self.cli.inner.run(vec![arg("version")], DEFAULT_PROCESS_TIMEOUT, None).await;
+        update_command(&version).filter(|_| below_lowest(&version) == Some(true))
+    }
+
+    /// The runs and the CLI held alone while no charged run is journaled; none while anything else holds either, or the
+    /// journal holds a run or cannot be read.
+    async fn alone_with_cli(&self) -> Option<(tokio::sync::RwLockWriteGuard<'_, ()>, tokio::sync::RwLockWriteGuard<'_, ()>)> {
+        // Read once without the runs held, so a space switch or a stopped recovery is not refused while a run is open;
+        // again once held, as saving a job's results journals its open runs outside them.
+        if !self.journal_empty().await {
+            return None;
+        }
+        let runs = self.runs.try_write().ok()?;
+        let calls = self.cli.uses.try_write().ok()?;
+        self.journal_empty().await.then_some((runs, calls))
+    }
+
+    async fn journal_empty(&self) -> bool {
+        let dir = self.media_dir();
+        on_disk(self.io, move |_| Ok(read_journal(&dir))).await.is_ok_and(|journal| journal.is_ok_and(|runs| runs.is_empty()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn auto_update(&self) -> tokio::sync::watch::Receiver<AutoUpdate> {
+        self.auto_update.subscribe()
+    }
+
+    #[cfg(test)]
+    pub(super) fn knows_contract(&self) -> bool {
+        held(&self.contract).is_some()
+    }
+
     fn sign_in_view(&self) -> (Value, Value) {
         match &*held(&self.sign_in) {
             Some(sign_in) if sign_in.failure.is_none() => (json!({ "url": sign_in.url, "code": sign_in.code, "expiresAt": sign_in.expires_at }), Value::Null),
@@ -2510,14 +2688,27 @@ impl Dreamina {
         }
         let installer = update_command(&version);
         let update = recommendation(&version).or_else(|| recommendation(&auth));
+        let failed = match &*self.auto_update.borrow() {
+            AutoUpdate::Failed(error, chosen) => Some((error.clone(), *chosen)),
+            _ => None,
+        };
+        let unupdated = failed.filter(|_| update.is_none() && below_lowest(&version) != Some(false));
+        // After a failed automatic install, the installer it chose stands for an edition the CLI no longer names.
+        let offered = if update.is_some() { installer } else { unupdated.as_ref().map(|(_, chosen)| installer.unwrap_or(*chosen)) };
         if let Some(update) = update {
             view["update"] = json!({
                 "version": update["recommendedVersion"],
                 "summary": update["releaseSummary"],
                 "installable": installer.is_some(),
             });
+        } else if let Some((error, _)) = &unupdated {
+            view["update"] = json!({
+                "version": LOWEST_CLI_VERSION,
+                "summary": bound_message(format!("Mixdog could not install it on its own: {error}")),
+                "installable": offered.is_some(),
+            });
         }
-        *held(&self.update_available) = update.and(installer);
+        *held(&self.update_available) = offered;
         if !auth.ok() {
             view["error"] = json!(auth.error_text());
             if auth.timed_out {
@@ -2717,9 +2908,10 @@ impl Dreamina {
             (None, Some(id)) if !id.is_empty() && !id.starts_with('0') && id.bytes().all(|byte| byte.is_ascii_digit()) => id,
             _ => return Err("space is \"personal\" or { \"team\": \"<team id>\" } with a team id from teams.".to_owned()),
         };
-        let Ok(_switching) = self.runs.try_write() else {
+        let Ok(switching) = self.runs.try_write() else {
             return Err("A Dreamina run is under way; switch spaces once it ends.".to_owned());
         };
+        let _switching = Released::new(switching, &self.cli.released);
         let journaled = self
             .recovering()
             .await
@@ -2790,9 +2982,10 @@ impl Dreamina {
             .filter(|job| !job.is_empty())
             .ok_or_else(|| "stopRecovery is { \"job\": \"<job id>\", \"confirmed\": true }.".to_owned())?
             .to_owned();
-        let Ok(_stopping) = self.runs.try_write() else {
+        let Ok(stopping) = self.runs.try_write() else {
             return Err("A Dreamina run is under way; stop the recovery once it ends.".to_owned());
         };
+        let _stopping = Released::new(stopping, &self.cli.released);
         // A job saving its results now journals its still-open runs again once they are saved.
         if held(&PENDING_CLEANUPS).contains_key(&job) {
             return Err(format!("Job {job} is saving its Dreamina results; stop its recovery once it ends."));
@@ -2897,7 +3090,9 @@ impl Dreamina {
     /// Drops the rows and the read in flight: the next caller reads the list of the connection as it is now.
     fn forget_models(&self) {
         *held(&self.catalog) = Catalog::default();
-        *held(&self.contract) = None;
+        let mut contract = held(&self.contract);
+        self.models_gen.fetch_add(1, Ordering::AcqRel);
+        *contract = None;
     }
 
     /// The model rows of the connection: the ones known, else the one read every caller shares.
@@ -3107,6 +3302,7 @@ impl Dreamina {
     /// specification names where the schema leaves its `--model` open, and keeps it for the reworks that follow
     /// unless a specification failed (`true`): that one is asked again by the next read.
     async fn read_contract(&self) -> Result<(Arc<Contract>, bool), CatalogFailure> {
+        let generation = self.models_gen.load(Ordering::Acquire);
         let schema = self.call(&["schema"]).await;
         if !schema.ok() {
             return Err(CatalogFailure { code: None, timed_out: schema.timed_out, message: Some(schema.error_text()) });
@@ -3131,9 +3327,12 @@ impl Dreamina {
         let models: HashMap<usize, Vec<String>> = open.into_iter().zip(specs).filter_map(|(index, reply)| Some((index, post_edit_models(&reply)?))).collect();
         let contract = Contract::from_schema(tree, &models).map_err(|message| CatalogFailure { code: None, timed_out: false, message: Some(message) })?;
         let contract = Arc::new(contract);
-        if !failed {
-            *held(&self.contract) = Some(contract.clone());
+        let mut known = held(&self.contract);
+        // A CLI updated while this read ran answered part of it as the old one.
+        if !failed && self.models_gen.load(Ordering::Acquire) == generation {
+            *known = Some(contract.clone());
         }
+        drop(known);
         Ok((contract, failed))
     }
 
@@ -3280,7 +3479,7 @@ impl Dreamina {
         let saved = self.saved().await;
         let work = ScratchGuard::new(&self.scratch, self.io);
         // A space switch waits for no run: it is refused while this one holds the gate.
-        let _running = self.runs.read().await;
+        let _running = Released::new(self.runs.read().await, &self.cli.released);
         let outcome = if let Some(submission) = request.options.get(RESUME_OPTION).and_then(|v| serde_json::from_value::<DreaminaSubmission>(v.clone()).ok()) {
             self.resume_submission(&request, submission, &saved, work.path()).await
         } else if !saved.connected {

@@ -66,6 +66,9 @@ let runs = 0;
 async function boot(options: {
   saved?: string;
   search?: string;
+  /** The test page's own address (default the bundled screen's): a host's address makes opening that host a fragment
+   *  navigation jsdom carries out, so `location.hash` shows the fragment it was opened with. */
+  url?: string;
   platform?: string;
   update?: unknown;
   saveFails?: boolean;
@@ -82,7 +85,7 @@ async function boot(options: {
     if (/navigation/iu.test(error.message)) navigations.push(error.message);
   });
   const dom = new JSDOM('<!doctype html><div id="screen"></div>', {
-    url: `https://app.local/${options.search ?? ''}`,
+    url: options.url ?? `https://app.local/${options.search ?? ''}`,
     virtualConsole,
   } as Record<string, unknown>);
   const win = dom.window as unknown as Record<string, unknown>;
@@ -378,4 +381,65 @@ test('a refused navigation ends in the retry screen after the 20 s watchdog', as
   assert.equal(b.timers.at(-1)?.ms, 20_000);
   b.timers.at(-1)?.fn();
   assert.deepEqual(b.actions(), ['retry', 'cancel']);
+});
+
+// Opening a host from the host's own address is a fragment navigation (see `boot`'s `url`): the open shows in the
+// navigation watchdog it arms, and the fragment it carried in `location.hash`.
+const OFFLINE_LIST_MARK = '#mxOfflineList';
+const opened = (b: Boot) => b.timers.some((timer) => timer.ms === 20_000);
+const pcRows = (b: Boot) =>
+  [...b.screen.querySelectorAll<HTMLElement>('.mxp-pc')].map((row) => [
+    row.querySelector('.mxp-pc-name')?.textContent,
+    row.querySelector('.mxp-pc-meta')?.textContent,
+  ]);
+
+for (const [label, presence] of [
+  ['online', { [ID]: true, [ID2]: false }],
+  ['unknown to an unreachable relay', undefined],
+] as const) {
+  test(`with several saved PCs, the last PC (${label}) opened at launch carries the mark that brings the list back`, async () => {
+    const b = await boot({ saved: SAVED_TWO, url: HOST, presence, settle: opened });
+    assert.ok(opened(b));
+    assert.equal(win().location.hash, OFFLINE_LIST_MARK);
+    assert.equal(b.everDrawn(), false);
+  });
+}
+
+test('a single saved PC opens at launch without the mark', async () => {
+  const b = await boot({ saved: SAVED, url: HOST, settle: opened });
+  assert.ok(opened(b));
+  assert.equal(win().location.hash, '');
+});
+
+test('a PC picked from the list opens without the mark, the offline last PC included', async () => {
+  const b = await boot({
+    saved: SAVED_TWO,
+    url: HOST,
+    presence: { [ID]: false, [ID2]: true },
+    settle: (x) => x.actions().includes('open-pc'),
+  });
+  b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')[0].click();
+  await settleUntil(() => opened(b));
+  assert.ok(opened(b));
+  assert.equal(win().location.hash, '');
+  assert.equal(JSON.parse(b.mx.stored ?? '{}').last, HOST);
+});
+
+test('the list a launch is sent back to keeps the last PC, shown offline, and opens it on a tap', async () => {
+  const b = await boot({
+    saved: SAVED_TWO,
+    search: '?manage=1',
+    presence: { [ID]: false, [ID2]: true },
+    settle: (x) => pcRows(x)[0]?.[1] === 'Last used · Offline',
+  });
+  assert.deepEqual(pcRows(b), [
+    ['Desk', 'Last used · Offline'],
+    ['Office', 'Online'],
+  ]);
+  assert.equal(b.navigations.length, 0, 'the list opens nothing by itself');
+  assert.equal(opened(b), false);
+  b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')[0].click();
+  await settleUntil(() => b.navigations.length > 0);
+  assert.equal(b.navigations.length, 1);
+  assert.equal(JSON.parse(b.mx.stored ?? '{}').last, HOST);
 });

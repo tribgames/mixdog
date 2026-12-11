@@ -124,17 +124,6 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.row-overflow-menu.provider-accounts-policy-menu > .provider-accounts-policy-refresh {
-  align-items: center;
-  padding: 7px 10px 7px 34px;
-  font-size: var(--mx-font-meta);
-}
-.provider-accounts-policy-refresh > small {
-  margin-left: auto;
-  flex: none;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-supporting, 12px);
-}
 .provider-account-add-button {
   width: 28px;
   height: 28px;
@@ -546,7 +535,6 @@
 @container (max-width: 380px) {
   .provider-accounts-heading > small,
   .provider-accounts-policy .k,
-  .provider-accounts-refresh.is-in-menu,
   .provider-account-use {
     display: none !important;
   }

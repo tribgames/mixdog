@@ -130,6 +130,65 @@ for (const [dpr, height] of [
   });
 }
 
+test("a place on a row its list paints nothing for puts the reader on the next row that paints, or at the end when none does", (t) => {
+  const { root, document } = installTestDom(t, {
+    html: '<!doctype html><div id="root"></div><div id="viewport"></div>',
+    rootId: 'root',
+  });
+  const viewport = { current: document.getElementById('viewport') };
+  const landed = [];
+  const host = {
+    isFollowing: () => false,
+    getViewportHeight: () => 600,
+    getScrollInset: () => 0,
+    getTotalExtent: () => 500,
+    getRowStart: (index) => index * 100,
+    getRowSize: () => 100,
+    findRowEndingAfter: (y) => Math.max(0, Math.min(4, Math.floor(y / 100))),
+    landReaderPlace: (_index, key, top) => {
+      landed.push(key);
+      return typeof top === 'number' ? top : 0;
+    },
+  };
+  // r2 (a quiet pass, a hidden task report) and r4 paint nothing.
+  const blank = new Set([2, 4]);
+  const painted = {
+    current: {
+      paints: (index) => !blank.has(index),
+      below: (index) => {
+        let at = index + 1;
+        while (at < 5 && blank.has(at)) at += 1;
+        return at;
+      },
+    },
+  };
+  const rowsRef = { current: rows(5).map((item, at) => ({ _tag: 'AssistantPart', key: `r${at}`, item })) };
+  function Harness() {
+    const { pendingPlace, landPendingPlace } = useFlowReaderPlace({
+      sessionKey: 's',
+      viewport,
+      rowsRef,
+      hostRef: { current: host },
+      deviation: { amount: () => 0 },
+      syncDockInset: () => false,
+      painted,
+    });
+    React.useLayoutEffect(() => {
+      if (pendingPlace) landPendingPlace();
+    });
+    return null;
+  }
+  keepReaderPlaces(tabs({ one: ['s'] }));
+  t.after(() => keepReaderPlaces(tabs({})));
+  act(() => root.render(React.createElement(PaneKeyContext.Provider, { value: 'one' }, React.createElement(Harness))));
+  act(() => openReaderPlace('one', 's', { position: 'p:r2', top: 0 }));
+  assert.deepEqual(landed, ['r3'], 'the reader stands on the row under the one that paints nothing');
+  assert.equal(pendingReaderPlace('one', 's'), null);
+  act(() => openReaderPlace('one', 's', { position: 'p:r4', top: 0 }));
+  assert.deepEqual(landed, ['r3'], 'no row is landed on for the last row, which paints nothing');
+  assert.equal(readerPlace('one', 's'), null, 'the reader is at the end');
+});
+
 test('a list that follows its end is read at the end of its rows while the offset still stands where it was before older rows landed above them', (t) => {
   const { root, document } = installTestDom(t, {
     html: '<!doctype html><div id="root"></div><div id="viewport"></div>',

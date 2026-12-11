@@ -180,6 +180,7 @@ const CONVERSATION_FIELDS = [
   'transcriptHasOlder',
   'transcriptHistory',
   'transcriptWindowStart',
+  'transcriptHeldRecords',
   'transcriptGeneration',
   'snapshotRevision',
   'replayPending',

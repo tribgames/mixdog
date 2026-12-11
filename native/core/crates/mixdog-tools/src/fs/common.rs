@@ -43,7 +43,7 @@ pub(crate) fn locator_max_bytes() -> usize {
 /// Model-facing byte cap of grep (`GREP_OUTPUT_MAX_BYTES`, `MIXDOG_GREP_OUTPUT_MAX_BYTES`).
 pub(crate) fn grep_max_bytes() -> usize {
     static MAX: std::sync::LazyLock<usize> =
-        std::sync::LazyLock::new(|| crate::github::positive_env_int(std::env::var("MIXDOG_GREP_OUTPUT_MAX_BYTES").ok().as_deref(), 5 * 1024));
+        std::sync::LazyLock::new(|| crate::github::positive_env_int(std::env::var("MIXDOG_GREP_OUTPUT_MAX_BYTES").ok().as_deref(), 48 * 1024));
     *MAX
 }
 
@@ -579,7 +579,8 @@ pub(crate) enum PullEnd {
     Timer,
 }
 
-/// [`pull_all`], ended also by `timer`.
+/// [`pull_all`], ended also by `timer`. A pull its timer ended is not closed: the caller drops the source, which stops its
+/// producer without waiting for it, as a close the deadline cut short is.
 pub(crate) async fn pull_until<T: Send>(
     ctx: &ToolContext,
     source: &mut dyn EventSource<T>,
@@ -617,7 +618,11 @@ pub(crate) async fn pull_until<T: Send>(
             Err(end) => break end,
         }
     };
-    let _ = guarded(ctx, "close", source.close()).await;
+    // The timer ends the pull before the call's own deadline so the caller still answers in time; a close of a producer
+    // stuck in a read lasts up to the search's cancel grace, longer than what the timer leaves.
+    if !matches!(end, PullEnd::Timer) {
+        let _ = guarded(ctx, "close", source.close()).await;
+    }
     end
 }
 

@@ -345,7 +345,15 @@ test('the reply’s completed and waiting rows take the sent message’s time st
         }),
       };
     };
+    // The live band's text spec, read from the tokens it is written in.
+    const probe = document.createElement('span');
+    probe.style.cssText = 'font-size: var(--mx-font-ui); line-height: var(--mx-line-ui)';
+    document.body.append(probe);
+    const band = { size: getComputedStyle(probe).fontSize, line: getComputedStyle(probe).lineHeight };
+    probe.remove();
     return {
+      band,
+      weight: getComputedStyle(document.querySelector('#waiting .turn-status > span:not(.turn-status-dots)')).fontWeight,
       sent: style('#prompt .message-time'),
       clock: style('#reply .response-time'),
       status: style('#reply .turn-status.complete > span'),
@@ -365,18 +373,24 @@ test('the reply’s completed and waiting rows take the sent message’s time st
   t.diagnostic(JSON.stringify(seen));
   assert.equal(sent.size, '12px', 'the sent message’s time is 12px');
   assert.deepEqual(seen.clock, sent, 'the reply’s clock: same size, line, ink and numerals as the sent time');
-  assert.deepEqual(seen.elapsed, sent, 'the waiting row’s elapsed time: same as the sent time');
-  for (const name of ['status', 'waiting']) {
-    assert.equal(seen[name].size, sent.size, `${name} phrase size`);
-    assert.equal(seen[name].line, sent.line, `${name} phrase line height`);
-    assert.equal(seen[name].numerals, sent.numerals, `${name} phrase numerals`);
+  assert.equal(seen.status.size, sent.size, 'status phrase size');
+  assert.equal(seen.status.line, sent.line, 'status phrase line height');
+  assert.equal(seen.status.numerals, sent.numerals, 'status phrase numerals');
+  // The waiting row is the live band standing still: the band's size and line for its phrase and its clock.
+  assert.notEqual(seen.band.size, sent.size, 'the live band is larger than the sent time');
+  for (const name of ['waiting', 'elapsed']) {
+    assert.equal(seen[name].size, seen.band.size, `${name} size`);
+    assert.equal(seen[name].line, seen.band.line, `${name} line height`);
+    assert.equal(seen[name].numerals, sent.numerals, `${name} numerals`);
   }
+  assert.equal(seen.elapsed.color, seen.status.color, 'the waiting clock is muted like the band’s');
+  assert.equal(seen.weight, '500', 'the waiting phrase carries the band’s medium weight');
   assert.equal(seen.body, '15px', 'message text stays 15px');
   for (const row of ['replyRow', 'waitingRow']) {
     assert.deepEqual(seen[row], { height: 24, inside: true, whole: true, centred: true }, row);
   }
   assert.match(seen.waitingText, /^Waiting on 2 agents\s*1m 2\ds$/, 'one middot, drawn by the style');
-  assert.equal(seen.duration, sent.color, 'the duration in “Work complete in 18s” takes the sent time’s ink');
+  assert.equal(seen.duration, null, 'the duration in “Work complete in 18s” takes its label’s ink; only the end time is a clock');
   assert.equal(seen.dots, 'visible', 'the waiting dots hop out of their line box unclipped');
 });
 

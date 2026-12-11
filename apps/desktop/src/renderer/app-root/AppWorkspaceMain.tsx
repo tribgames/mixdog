@@ -32,7 +32,6 @@ export interface AppWorkspaceMainProps {
   closeHeaderTitleEditor: () => void;
   activeProjectLabel: string;
 
-  transcriptRendererPending: boolean;
   invokeResult: <T>(action: () => T | Promise<T>) => Promise<T | undefined>;
   errors: string[];
   submit: ReturnType<typeof useAppSubmitRouting>['submit'];
@@ -92,7 +91,6 @@ export function AppWorkspaceMain({
   commitHeaderTitleEditor,
   closeHeaderTitleEditor,
   activeProjectLabel,
-  transcriptRendererPending,
   invokeResult,
   errors,
   submit,
@@ -156,7 +154,6 @@ export function AppWorkspaceMain({
         </div>
       </header>
       <DraftConversation
-        transcriptPending={transcriptRendererPending}
         invokeResult={invokeResult}
         errors={errors}
         submit={submit}

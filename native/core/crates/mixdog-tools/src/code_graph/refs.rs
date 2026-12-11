@@ -11,8 +11,8 @@ use regex::Regex;
 
 use super::exports::exposing_files;
 use super::graph::{Graph, Node, Source};
-use super::hits::{Hit, callee_declaration, find_declaration_hits, find_hits, find_hits_in_file, occurrences_in};
-use super::outline::{parent_index, symbol_path};
+use super::hits::{Hit, callee_declaration, find_declaration_hits, find_hits, find_hits_in_file, leaf_of, occurrences_in};
+use super::outline::{ancestors, display_path, impl_members, matching_path, owner_type, parent_index};
 use super::symbols::{CompactCall, ENCLOSING_NONE, ENCLOSING_OVERFLOW};
 use super::util::{head_chars, identifier_occurrences, name_cmp};
 
@@ -149,9 +149,9 @@ fn enclosing_symbol(node: &Node, line: u32, col: Option<u32>) -> Option<usize> {
     candidates.iter().copied().find(|i| FUNCTION_LIKE_KINDS.contains(&node.symbols.get(*i).kind.to_lowercase().as_str())).or(candidates.first().copied())
 }
 
-fn position_path(node: &Node, parents: &OnceCell<Vec<Option<usize>>>, line: u32, col: Option<u32>) -> String {
+fn position_path(graph: &Graph, node: &Node, parents: &OnceCell<Vec<Option<usize>>>, line: u32, col: Option<u32>) -> String {
     match enclosing_symbol(node, line, col) {
-        Some(i) => symbol_path(node, parents.get_or_init(|| parent_index(&node.symbols)), i),
+        Some(i) => display_path(graph, node, parents.get_or_init(|| parent_index(&node.symbols)), i),
         None => String::new(),
     }
 }
@@ -195,25 +195,27 @@ struct Entry {
     line_text: String,
 }
 
-fn call_caller_path(node: &Node, parents: &OnceCell<Vec<Option<usize>>>, call: &CallInfo) -> String {
+/// The innermost symbol named by a call's `in_symbol` that covers its line.
+fn call_enclosing(node: &Node, call: &CallInfo) -> Option<usize> {
     if call.in_symbol.is_empty() {
-        return String::new();
+        return None;
     }
-    let covering: Vec<usize> = node
-        .symbols
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.name == call.in_symbol && s.start_line <= call.line && s.end_line >= call.line)
-        .map(|(i, _)| i)
-        .collect();
     let mut innermost: Option<usize> = None;
-    for i in covering {
-        if innermost.is_none_or(|b| node.symbols.get(i).start_line > node.symbols.get(b).start_line) {
+    for (i, s) in node.symbols.iter().enumerate() {
+        if s.name == call.in_symbol
+            && s.start_line <= call.line
+            && s.end_line >= call.line
+            && innermost.is_none_or(|b| s.start_line > node.symbols.get(b).start_line)
+        {
             innermost = Some(i);
         }
     }
-    match innermost {
-        Some(i) => symbol_path(node, parents.get_or_init(|| parent_index(&node.symbols)), i),
+    innermost
+}
+
+fn call_caller_path(graph: &Graph, node: &Node, parents: &OnceCell<Vec<Option<usize>>>, call: &CallInfo) -> String {
+    match call_enclosing(node, call) {
+        Some(i) => display_path(graph, node, parents.get_or_init(|| parent_index(&node.symbols)), i),
         None => call.in_symbol.clone(),
     }
 }
@@ -221,6 +223,7 @@ fn call_caller_path(node: &Node, parents: &OnceCell<Vec<Option<usize>>>, call: &
 /// Resolves the caller symbol path for a [`CompactCall`] in O(depth) from stored symbol indices;
 /// falls back to full call extraction only on `ENCLOSING_OVERFLOW` (>= 65,534 symbols in one file).
 fn compact_caller_path(
+    graph: &Graph,
     node: &Node,
     parents: &OnceCell<Vec<Option<usize>>>,
     call: CompactCall,
@@ -237,10 +240,10 @@ fn compact_caller_path(
             calls
                 .as_ref()
                 .and_then(|cs| cs.iter().find(|c| c.line == call.line && c.col == call.col))
-                .map(|c| call_caller_path(node, parents, c))
+                .map(|c| call_caller_path(graph, node, parents, c))
                 .unwrap_or_default()
         }
-        idx => symbol_path(node, parents.get_or_init(|| parent_index(&node.symbols)), usize::from(idx)),
+        idx => display_path(graph, node, parents.get_or_init(|| parent_index(&node.symbols)), usize::from(idx)),
     }
 }
 
@@ -345,6 +348,7 @@ impl RawRefHit {
 /// paths and line text) ONLY for hits in `skip..skip + take` (clamped to `max_count`), and
 /// returning `(materialized_entries, total_hits_up_to_max_count)`.
 fn scan_node_page(
+    graph: &Graph,
     node: &Node,
     symbol: &str,
     tok_id: Option<u32>,
@@ -420,7 +424,7 @@ fn scan_node_page(
     for &hit in &raw_hits[slice_start..slice_end] {
         match hit {
             RawRefHit::Call(call) => {
-                let caller = compact_caller_path(node, &parents, call, &mut overflow, Some(&source));
+                let caller = compact_caller_path(graph, node, &parents, call, &mut overflow, Some(&source));
                 let col = call.col + 1;
                 node_entries.push(Entry {
                     file: node.rel.clone(),
@@ -440,7 +444,7 @@ fn scan_node_page(
                     col,
                     kind: "reference",
                     caller: String::new(),
-                    owner: position_path(node, &parents, line, Some(to_byte_column(raw, col))),
+                    owner: position_path(graph, node, &parents, line, Some(to_byte_column(raw, col))),
                     line_text: raw.trim().to_string(),
                 });
             }
@@ -633,6 +637,7 @@ fn format_references_impl(
                         let take = end.saturating_sub(total.max(start));
                         let remaining = scan_cap - total;
                         let (got, exact_c) = scan_node_page(
+                            graph,
                             node,
                             symbol,
                             tok_id,
@@ -690,6 +695,7 @@ fn format_references_impl(
                                 (Vec::new(), 0)
                             } else {
                                 scan_node_page(
+                                    graph,
                                     node,
                                     symbol,
                                     tok_id,
@@ -704,6 +710,7 @@ fn format_references_impl(
                         .collect()
                 } else {
                     vec![scan_node_page(
+                        graph,
                         batch[0],
                         symbol,
                         tok_id,
@@ -736,6 +743,7 @@ fn format_references_impl(
             let skip = start.saturating_sub(total);
             let take = end.saturating_sub(total.max(start));
             let (got, c) = scan_node_page(
+                graph,
                 candidates[cursor],
                 symbol,
                 tok_id,
@@ -801,6 +809,7 @@ fn format_references_impl(
                             )
                         } else {
                             scan_node_page(
+                                graph,
                                 node,
                                 symbol,
                                 tok_id,
@@ -829,6 +838,7 @@ fn format_references_impl(
                     )]
                 } else {
                     vec![scan_node_page(
+                        graph,
                         node,
                         symbol,
                         tok_id,
@@ -939,11 +949,42 @@ pub(super) fn caller_target_rels(graph: &Graph, symbol: &str, language: Option<&
     rels_from_pool(&hits)
 }
 
-fn caller_entries(graph: &Graph, symbol: &str, target_rels: &[String], language: Option<&str>, scope: Scope<'_>) -> Vec<Entry> {
+/// The files exposing the types that the `impl` members `query` names in `target_rels` belong to, each type resolved from
+/// its owner path, with their re-exports: a caller reaches such a method through the type, even when the `impl` sits in
+/// a file the caller never imports. A `Type/method` query counts only the members its path names.
+fn owner_type_files(graph: &Graph, target_rels: &[String], query: &str) -> HashSet<String> {
+    let leaf = leaf_of(query);
+    let name_path = query.trim().trim_matches('/');
+    let absolute = query.trim().starts_with('/');
+    let mut types: Vec<(String, &str)> = Vec::new();
+    for node in target_rels.iter().filter_map(|rel| graph.node(rel)) {
+        if !node.symbols.iter().any(|s| s.name == leaf && !s.owner.is_empty()) {
+            continue;
+        }
+        let parents = parent_index(&node.symbols);
+        for (i, s) in node.symbols.iter().enumerate() {
+            if s.name != leaf || (name_path != leaf && matching_path(graph, node, &parents, i, name_path, absolute).is_none()) {
+                continue;
+            }
+            if let Some(owner) = owner_type(graph, node, &parents, i) {
+                let declared = (owner.node.rel.clone(), owner.node.symbols.get(owner.idx).name);
+                if !types.contains(&declared) {
+                    types.push(declared);
+                }
+            }
+        }
+    }
+    types.into_iter().flat_map(|(rel, name)| exposing_files(graph, &[rel], name).into_keys()).collect()
+}
+
+fn caller_entries(graph: &Graph, query: &str, target_rels: &[String], language: Option<&str>, scope: Scope<'_>) -> Vec<Entry> {
+    // Call sites name the callee alone, so an owner-qualified name matches them by its last segment.
+    let symbol = leaf_of(query);
     if target_rels.is_empty() || symbol.is_empty() {
         return Vec::new();
     }
     let targets = exposing_files(graph, target_rels, symbol);
+    let owner_files = owner_type_files(graph, target_rels, query);
     let mut active_cids: Vec<(&str, u32)> = Vec::new();
     if let Some(id) = graph.token_id(symbol)
         && !graph.calling_postings_by_id(id).is_empty()
@@ -1003,6 +1044,10 @@ fn caller_entries(graph: &Graph, symbol: &str, target_rels: &[String], language:
                 matched_names.extend(exposed.iter().map(String::as_str));
             }
         }
+        if owner_files.contains(&node.rel) || node.resolved_imports.iter().any(|imp| owner_files.contains(imp)) {
+            imports_target = true;
+            matched_names.push(symbol);
+        }
         if node.resolved_imports.is_empty() && !node.raw_imports.is_empty() {
             matched_names.push(symbol);
         }
@@ -1023,7 +1068,7 @@ fn caller_entries(graph: &Graph, symbol: &str, target_rels: &[String], language:
                 if call.is_method() && !call.is_self_recv() && !imports_target && !rust_self_qualified {
                     continue;
                 }
-                let caller = compact_caller_path(node, &parents, call, &mut overflow, None);
+                let caller = compact_caller_path(graph, node, &parents, call, &mut overflow, None);
                 entries.push(Entry {
                     file: node.rel.clone(),
                     line: call.line,
@@ -1166,7 +1211,7 @@ pub(super) fn format_transitive_callers(graph: &Graph, root: &str, opts: Transit
     let has_more = start + slice.len() < total;
     let mut lines = vec![
         format!(
-            "# transitive callers of {root} (depth={depth}) — page {page}, nodes {}-{} of {total}; INDENTED children are ITS callers",
+            "# transitive callers of {root} (depth={depth}) — page {page}, nodes {}-{} of {total}; INDENTED children are ITS caller-name matches (importer-restricted, not binding-resolved; verify with grep/read)",
             start + 1,
             start + slice.len()
         ),
@@ -1181,33 +1226,35 @@ pub(super) fn format_transitive_callers(graph: &Graph, root: &str, opts: Transit
     lines.join("\n")
 }
 
-/// Calls made inside `symbol` of `node` (and, for a container, inside its members).
-fn callee_sites(node: &Node, symbol: &str) -> Option<Vec<CallInfo>> {
+/// Calls made inside the declaration of `node` at `decl_line` named by `symbol` (the first so named when none starts
+/// there): a function's own body, not the functions declared in it; a container's members and all they enclose, with
+/// the `impl` members in the file whose owner resolves to that type. A call counts by the symbol that encloses it, never
+/// by a name it shares with another declaration.
+fn callee_sites(graph: &Graph, node: &Node, symbol: &str, decl_line: u32) -> Option<Vec<CallInfo>> {
     let calls = node.calls()?;
-    let mut owned: HashSet<&str> = HashSet::from([symbol]);
-    let containers: Vec<usize> =
-        node.symbols.iter().enumerate().filter(|(_, s)| s.name == symbol && CONTAINER_KINDS.contains(&s.kind)).map(|(i, _)| i).collect();
-    if !containers.is_empty() {
-        let parents = parent_index(&node.symbols);
-        for (i, s) in node.symbols.iter().enumerate() {
-            if s.name.is_empty() || owned.contains(s.name) {
-                continue;
-            }
-            if super::outline::ancestors(&parents, i).iter().any(|a| containers.contains(a)) {
-                owned.insert(s.name);
-            }
-        }
+    let named = || node.symbols.iter().enumerate().filter(|(_, s)| s.name == symbol);
+    let Some(decl) = named().find(|(_, s)| s.start_line == decl_line).or_else(|| named().next()).map(|(i, _)| i) else {
+        return Some(Vec::new());
+    };
+    if !CONTAINER_KINDS.contains(&node.symbols.get(decl).kind) {
+        return Some(calls.iter().filter(|c| call_enclosing(node, c) == Some(decl)).cloned().collect());
     }
-    Some(calls.iter().filter(|c| owned.contains(c.in_symbol.as_str())).cloned().collect())
+    let parents = parent_index(&node.symbols);
+    let mut roots = impl_members(graph, node, &parents, decl);
+    roots.push(decl);
+    let inside = |i: usize| roots.contains(&i) || ancestors(&parents, i).iter().any(|a| roots.contains(a));
+    Some(calls.iter().filter(|c| call_enclosing(node, c).is_some_and(inside)).cloned().collect())
 }
 
-pub(super) fn format_callees(graph: &Graph, decl_rel: &str, symbol: &str, language: Option<&str>) -> String {
+/// `decl_line` is where the declaration the query resolved to starts: a file may hold other declarations of the same name
+/// under other owners.
+pub(super) fn format_callees(graph: &Graph, decl_rel: &str, symbol: &str, language: Option<&str>, decl_line: u32) -> String {
     const CAP: usize = 200;
     const EXTERNAL_LIST_CAP: usize = 20;
     let Some(node) = graph.node(decl_rel) else {
         return "(no callees)".to_string();
     };
-    let sites = callee_sites(node, symbol).unwrap_or_default();
+    let sites = callee_sites(graph, node, leaf_of(symbol), decl_line).unwrap_or_default();
     let mut seen: HashSet<(&str, &str, &str)> = HashSet::new();
     let unique: Vec<&CallInfo> = sites.iter().filter(|c| seen.insert((c.kind, c.recv.as_str(), c.name.as_str()))).collect();
     if unique.is_empty() {

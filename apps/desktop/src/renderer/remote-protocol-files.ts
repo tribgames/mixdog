@@ -502,7 +502,7 @@ export const adapter: PhoneProtocolAdapter = {
       })();
     },
     codeGraphQuery: ([projectPath, mode, symbol], host) => {
-      if (mode !== 'find_symbol' && mode !== 'references' && mode !== 'symbols')
+      if (mode !== 'definition' && mode !== 'references' && mode !== 'outline')
         throw new TypeError('mode is invalid.');
       const path = requiredString(projectPath, 'projectPath');
       const query = requiredString(symbol, 'symbol');

@@ -663,11 +663,13 @@ html[data-mixdog-mobile-tabs] .studio-tile[data-size="tiny"] .studio-tile-warnin
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 18px 8px 6px;
+  /* A tall, dark foot: over a white picture the short 55% scrim left the text unreadable. */
+  padding: 36px 10px 8px;
   border-radius: 0 0 var(--mx-radius-xl) var(--mx-radius-xl);
   color: var(--mx-grey-100);
-  background: linear-gradient(transparent, var(--mx-media-scrim));
-  font-size: var(--mx-font-micro);
+  background: linear-gradient(transparent, var(--mx-media-scrim) 45%, var(--mx-media-scrim-hover));
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-medium);
   font-variant-numeric: tabular-nums;
   opacity: 0;
   pointer-events: none;

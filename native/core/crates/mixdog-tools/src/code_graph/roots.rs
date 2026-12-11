@@ -92,8 +92,11 @@ pub(super) fn path_within_root(root: &Path, candidate: &Path) -> bool {
     c == r || c.starts_with(&format!("{r}/"))
 }
 
-fn is_wildcard(file: &str) -> bool {
-    file.contains(['*', '?', '[', ']', '{', '}'])
+/// Whether an anchor is a glob. The `?` of a Windows verbatim prefix (`\\?\C:\…`, which `canonicalize` returns) is part
+/// of a path, not a wildcard.
+pub(super) fn is_wildcard(file: &str) -> bool {
+    let path = file.strip_prefix(r"\\?\").or_else(|| file.strip_prefix("//?/")).unwrap_or(file);
+    path.contains(['*', '?', '[', ']', '{', '}'])
 }
 
 fn basename(path: &Path) -> String {
@@ -102,10 +105,7 @@ fn basename(path: &Path) -> String {
 
 /// A sentinel-free cwd that holds no project and contains every anchor is its own root.
 fn bounded_sentinel_free_root(args: &Args, base: &Path) -> Option<PathBuf> {
-    if args.files.is_empty() {
-        return None;
-    }
-    if is_filesystem_root(base) || dirs::home_dir().is_some_and(|h| abs_from(Path::new(""), &h.to_string_lossy()) == *base) {
+    if args.files.is_empty() || forbidden_root(base) {
         return None;
     }
     if !base.is_dir() || !child_project_roots(base, 2).is_empty() {
@@ -126,13 +126,35 @@ fn bounded_sentinel_free_root(args: &Args, base: &Path) -> Option<PathBuf> {
 /// An exact file outside every project is its own directory's bounded root.
 fn bounded_exact_file_root(abs_file: &Path) -> Option<PathBuf> {
     let dir = abs_file.parent()?.to_path_buf();
-    if is_filesystem_root(&dir) || dirs::home_dir().is_some_and(|h| h == dir) || !dir.is_dir() {
-        return None;
-    }
-    Some(dir)
+    (dir.is_dir() && !forbidden_root(&dir)).then_some(dir)
 }
 
-fn bounded_exact_file_aggregate_root(args: &Args, base: &Path) -> Option<PathBuf> {
+/// The deepest folder that holds every one of `paths`.
+fn common_ancestor(paths: &[PathBuf]) -> Option<PathBuf> {
+    let (first, rest) = paths.split_first()?;
+    let mut common: Vec<Component<'_>> = first.components().collect();
+    for path in rest {
+        let shared = common.iter().zip(path.components()).take_while(|(a, b)| **a == *b).count();
+        common.truncate(shared);
+    }
+    (!common.is_empty()).then(|| common.iter().collect())
+}
+
+/// Whether `dir` may never be a root: a filesystem root, home or temp itself, or a folder above home or temp that holds
+/// no project marker (a guess). A marked folder above them stays the project an ancestor walk from outside them finds.
+fn forbidden_root(dir: &Path) -> bool {
+    if is_filesystem_root(dir) {
+        return true;
+    }
+    let key = canonical_key(dir);
+    let boundaries = user_boundaries();
+    boundaries.contains(&key) || (boundaries.iter().any(|b| b.starts_with(&format!("{key}/"))) && !has_sentinel(dir))
+}
+
+/// Exact files no project holds: the folder of one of them that holds them all. The indexed tree is then never above a
+/// folder an anchor sits in, the bound a lone file outside every project has (its own folder); files whose only common
+/// folder is above all of theirs (`/srv/archive` over `team-a/` and `team-b/`) get no root.
+fn bounded_exact_file_aggregate_root(args: &Args, base: &Path, stop: bool) -> Option<PathBuf> {
     if args.files.is_empty() || args.files_is_list_string {
         return None;
     }
@@ -150,7 +172,14 @@ fn bounded_exact_file_aggregate_root(args: &Args, base: &Path) -> Option<PathBuf
             roots.push(root);
         }
     }
-    (roots.len() == 1).then(|| roots.remove(0))
+    if roots.len() == 1 {
+        return roots.pop();
+    }
+    if roots.iter().any(|dir| find_dir_project_root(dir, stop).is_some()) {
+        return None;
+    }
+    let holder = roots.iter().find(|dir| roots.iter().all(|r| within(dir, r)))?;
+    child_project_roots(holder, 2).is_empty().then(|| holder.clone())
 }
 
 /// A relative anchor that exists nowhere under cwd but in exactly one child project.
@@ -168,7 +197,7 @@ fn relocate_under_child_project(args: &Args, base: &Path) -> Option<(PathBuf, Ar
     if holders.len() != 1 {
         return None;
     }
-    let root = holders.into_iter().next()?;
+    let root = holders.into_iter().next().filter(|root| !forbidden_root(root))?;
     let mut next = args.clone();
     next.files = args.files.iter().map(|f| abs_from(&root, f).to_string_lossy().into_owned()).collect();
     Some((root, next))
@@ -239,14 +268,22 @@ fn user_boundaries() -> Vec<String> {
     }
     [dirs::home_dir(), Some(std::env::temp_dir())].into_iter().flatten().map(|p| canonical_key(&p)).collect()
 }
+/// Whether an ancestor walk may look at `dir`: always, except outside a test's own tree.
+#[cfg(test)]
+fn walkable(dir: &Path) -> bool {
+    LAYOUT.with(|l| l.borrow().as_ref().is_none_or(|l| dir.starts_with(&l.root)))
+}
+#[cfg(not(test))]
+fn walkable(_dir: &Path) -> bool {
+    true
+}
 /// The directory itself or its nearest ancestor holding a sentinel. `stop_at_user_boundary`
 /// marks a guessed root: it yields nothing at home/temp instead of adopting a stray sentinel.
 pub(super) fn find_dir_project_root(dir: &Path, stop_at_user_boundary: bool) -> Option<PathBuf> {
     let stops = if stop_at_user_boundary { user_boundaries() } else { Vec::new() };
     let mut current = abs_from(Path::new(""), &dir.to_string_lossy());
     loop {
-        #[cfg(test)]
-        if LAYOUT.with(|l| l.borrow().as_ref().is_some_and(|l| !current.starts_with(&l.root))) {
+        if !walkable(&current) {
             return None;
         }
         let parent = current.parent()?.to_path_buf();
@@ -262,7 +299,8 @@ pub(super) fn find_dir_project_root(dir: &Path, stop_at_user_boundary: bool) -> 
 fn file_project_root(file: &Path, stop: bool) -> Option<PathBuf> {
     find_dir_project_root(file.parent()?, stop)
 }
-/// Every anchor exists and resolves to one detectable project (or one containing the rest).
+/// Every anchor exists and resolves to one detectable project: one containing the rest, or the nearest project that
+/// encloses them all (packages of one monorepo).
 fn aggregate_project_root(args: &Args, base: &Path, stop: bool) -> Option<PathBuf> {
     if args.files.is_empty() || args.files_is_list_string {
         return None;
@@ -273,81 +311,128 @@ fn aggregate_project_root(args: &Args, base: &Path, stop: bool) -> Option<PathBu
             return None;
         }
         let abs = abs_from(base, file);
-        let meta = std::fs::metadata(&abs).ok()?;
-        let root = if meta.is_dir() { find_dir_project_root(&abs, stop) } else { file_project_root(&abs, stop) }?;
+        let root = anchor_project_root(&abs, stop)?;
         if !roots.contains(&root) {
             roots.push(root);
         }
     }
-    match roots.len() {
-        0 => None,
-        1 => roots.pop(),
-        _ => roots.iter().find(|c| roots.iter().all(|r| within(c, r))).cloned(),
-    }
+    let enclosing = if roots.len() == 1 {
+        roots.pop()
+    } else {
+        roots.iter().find(|c| roots.iter().all(|r| within(c, r))).cloned().or_else(|| {
+            let common = common_ancestor(&roots).filter(|c| !is_filesystem_root(c))?;
+            find_dir_project_root(&common, stop)
+        })
+    }?;
+    (!forbidden_root(&enclosing)).then_some(enclosing)
 }
-/// Aggregate anchors outside any project: the root they share, a bounded sentinel-free tree,
-/// or the child project they relocate into.
-pub(super) fn resolve_aggregate_anchor_root(name: &str, args: &Args, base: &Path, explicit: bool) -> Result<(PathBuf, Args), String> {
-    let root = aggregate_project_root(args, base, !explicit)
-        .or_else(|| bounded_sentinel_free_root(args, base))
-        .or_else(|| bounded_exact_file_aggregate_root(args, base));
-    let (effective, mut next) = match root {
-        Some(root) => (root, args.clone()),
-        None => match relocate_under_child_project(args, base) {
-            Some(relocated) => relocated,
-            None => {
-                let candidates: Vec<String> = child_project_roots(base, 5).into_iter().filter(|r| r != base).map(|r| format!("\"{}\"", basename(&r))).collect();
-                return Err(format!(
-                    "{name}: cwd '{}' is not inside a project and aggregate file anchors do not all exist under exactly one detectable project root. Refusing to index an arbitrary tree.{}",
-                    base.display(),
-                    if candidates.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" Project roots under this cwd: {} — anchor the call inside one of them.", candidates.join(", "))
-                    }
-                ));
+
+/// The Git checkout `path` belongs to: the nearest folder at or above it holding `.git`.
+fn nearest_repository(path: &Path) -> Option<&Path> {
+    path.ancestors().take_while(|dir| walkable(dir)).find(|dir| dir.join(".git").exists())
+}
+
+/// Whether every exact anchor belongs to the same Git checkout, or all to none: the files of separate repositories are
+/// never indexed as one tree, whatever folder above them holds them all.
+fn one_repository(files: &[String], base: &Path) -> bool {
+    let mut repositories = files.iter().filter(|f| !is_wildcard(f)).map(|f| nearest_repository(&abs_from(base, f)).map(path_key));
+    let Some(first) = repositories.next() else {
+        return true;
+    };
+    repositories.all(|r| r == first)
+}
+
+/// The project an existing anchor belongs to.
+fn anchor_project_root(abs: &Path, stop: bool) -> Option<PathBuf> {
+    if std::fs::metadata(abs).ok()?.is_dir() { find_dir_project_root(abs, stop) } else { file_project_root(abs, stop) }
+}
+
+/// Where each anchor stands, for a refusal: the distinct project roots found, and the anchors with none or no file.
+fn anchor_roots_summary(args: &Args, base: &Path, stop: bool) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    for file in &args.files {
+        let abs = abs_from(base, file);
+        let entry = if !abs.exists() {
+            format!("no file at '{file}'")
+        } else {
+            match anchor_project_root(&abs, stop) {
+                Some(root) => format!("'{}'", root.display()),
+                None => format!("no project root above '{file}'"),
             }
-        },
+        };
+        if !seen.contains(&entry) {
+            seen.push(entry);
+        }
+    }
+    let more = seen.len().saturating_sub(5);
+    seen.truncate(5);
+    if more > 0 {
+        seen.push(format!("+{more} more"));
+    }
+    seen.join("; ")
+}
+
+/// Aggregate anchors outside any project: the root they share, a bounded sentinel-free tree,
+/// or the child project they relocate into — never one tree for the files of separate Git checkouts.
+pub(super) fn resolve_aggregate_anchor_root(name: &str, args: &Args, base: &Path, explicit: bool) -> Result<(PathBuf, Args), String> {
+    let chosen = aggregate_project_root(args, base, !explicit)
+        .or_else(|| bounded_sentinel_free_root(args, base))
+        .or_else(|| bounded_exact_file_aggregate_root(args, base, !explicit))
+        .map(|root| (root, args.clone()))
+        .or_else(|| relocate_under_child_project(args, base))
+        .filter(|(_, next)| one_repository(&next.files, base));
+    let Some((effective, mut next)) = chosen else {
+        let situation = match find_dir_project_root(base, !explicit) {
+            Some(project) => format!("the files lie outside the cwd's project '{}'", project.display()),
+            None => format!("cwd '{}' is not inside a project", base.display()),
+        };
+        let candidates: Vec<String> = child_project_roots(base, 5).into_iter().filter(|r| r != base).map(|r| format!("\"{}\"", basename(&r))).collect();
+        return Err(format!(
+            "{name}: {situation}, and the files share no one project root ({}); pass `cwd` set to the root folder of the repository that holds them, one call per repository.{}",
+            anchor_roots_summary(args, base, !explicit),
+            if candidates.is_empty() {
+                String::new()
+            } else {
+                format!(" Project roots under this cwd: {} — anchor the call inside one of them.", candidates.join(", "))
+            }
+        ));
     };
     // Relative anchors keep meaning the caller's cwd after the re-root.
     next.files = next.files.iter().map(|f| abs_from(base, f).to_string_lossy().into_owned()).collect();
     Ok((effective, next))
 }
-/// One `file` anchor: an error text when it does not exist, else the root it re-homes to.
+/// One `file` anchor: an error text when it does not exist, else the root it re-homes to. A cwd that may be no root
+/// (`forbidden_root`) is none even for a file inside it.
 pub(super) fn resolve_file_anchor_root(name: &str, file_arg: &str, base: &Path, explicit: bool) -> Result<FileAnchor, String> {
     let abs = abs_from(base, file_arg);
     if !abs.exists() {
         return Ok(FileAnchor::Error(format!("Error: {name}: file not found: {file_arg}")));
     }
-    if path_within_root(base, &abs) || explicit {
+    if explicit || (path_within_root(base, &abs) && !forbidden_root(base)) {
         return Ok(FileAnchor::Root(None));
     }
     let root = if abs.is_dir() {
-        find_dir_project_root(&abs, true).or_else(|| {
-            let is_home = dirs::home_dir().is_some_and(|h| path_key(&abs_from(Path::new(""), &h.to_string_lossy())) == path_key(&abs));
-            (!is_filesystem_root(&abs) && !is_home && child_project_roots(&abs, 2).is_empty()).then(|| abs.clone())
-        })
+        find_dir_project_root(&abs, true).or_else(|| (!forbidden_root(&abs) && child_project_roots(&abs, 2).is_empty()).then(|| abs.clone()))
     } else {
         file_project_root(&abs, true).or_else(|| bounded_exact_file_root(&abs))
     };
     match root {
         Some(root) => Ok(FileAnchor::Root(Some(root))),
         None => Err(format!(
-            "find_symbol: file '{file_arg}' is outside cwd '{}' and has no detectable project root (no package.json/.git ancestor). Provide an explicit cwd.",
+            "{name}: no bounded project holds file '{file_arg}' (cwd '{}'; home, temp and drive roots are never indexed whole); pass `cwd` set to the root folder of the repository that holds it.",
             base.display()
         )),
     }
 }
 /// No anchor and no explicit cwd: the enclosing project root, or the cwd when it is a bounded
-/// sentinel-free tree. A filesystem root, home or a parent of several projects is refused.
+/// sentinel-free tree. A filesystem root, home, temp, an unmarked folder above one of them or a parent of several projects is refused.
 pub(super) fn resolve_directory_root(name: &str, cwd: &Path) -> Result<PathBuf, String> {
     if let Some(root) = find_dir_project_root(cwd, true) {
         return Ok(root);
     }
     let children = child_project_roots(cwd, 32);
     let boundary_root = find_dir_project_root(cwd, false);
-    let unbounded = is_filesystem_root(cwd) || dirs::home_dir().is_some_and(|h| abs_from(Path::new(""), &h.to_string_lossy()) == *cwd);
-    if !unbounded && children.len() <= 1 {
+    if !forbidden_root(cwd) && children.len() <= 1 {
         return Ok(cwd.to_path_buf());
     }
     let listed = children.iter().take(5).map(|r| format!("\"{}\"", basename(r))).collect::<Vec<_>>().join(", ");

@@ -87,17 +87,29 @@ function failed(row) {
   const kind = field(row, 'result_kind');
   return /^(error|failed|failure|command-exit|timeout|permission)$/i.test(String(kind || ''));
 }
+// code_graph modes by what they take; the replaced names read traces recorded before the rename.
+const CODE_GRAPH_FILE_MODES = ['overview', 'imports', 'importers', 'impact', 'dependents', 'related'];
+const CODE_GRAPH_SYMBOL_MODES = [
+  'definition',
+  'name_search',
+  'references',
+  'callers',
+  'callees',
+  'find_symbol',
+  'symbol_search',
+  'search',
+];
+const CODE_GRAPH_OUTLINE_MODES = ['outline', 'symbols'];
 function targetValues(tool, args) {
   if (!args || typeof args !== 'object') return [];
   let key = 'path';
   if (tool === 'code_graph') {
-    const fileMode = ['overview', 'imports', 'dependents', 'related', 'impact'].includes(args.mode);
-    const symbolMode = ['find_symbol', 'symbol_search', 'search', 'references', 'callers', 'callees'].includes(
-      args.mode
-    );
-    if (fileMode || (args.mode === 'symbols' && (args.files != null || args.file != null))) {
+    const fileMode = CODE_GRAPH_FILE_MODES.includes(args.mode);
+    const symbolMode = CODE_GRAPH_SYMBOL_MODES.includes(args.mode);
+    const outlineMode = CODE_GRAPH_OUTLINE_MODES.includes(args.mode);
+    if (fileMode || (outlineMode && (args.files != null || args.file != null))) {
       key = args.files != null ? 'files' : 'file';
-    } else if (symbolMode || args.mode === 'symbols') {
+    } else if (symbolMode || outlineMode) {
       key = args.symbols != null ? 'symbols' : 'symbol';
     }
   } else if (tool === 'grep' || tool === 'glob') key = 'pattern';
@@ -112,13 +124,11 @@ const SINGLE_TARGET_FIELD = { read: 'path', list: 'path', grep: 'pattern', glob:
 function batchFields(tool, args) {
   if (tool === 'grep' || tool === 'glob') return ['pattern', 'path'];
   if (tool === 'code_graph') {
-    const fileMode = ['overview', 'imports', 'dependents', 'related', 'impact'].includes(args?.mode);
-    const symbolMode = ['find_symbol', 'symbol_search', 'search', 'references', 'callers', 'callees'].includes(
-      args?.mode
-    );
+    const fileMode = CODE_GRAPH_FILE_MODES.includes(args?.mode);
+    const symbolMode = CODE_GRAPH_SYMBOL_MODES.includes(args?.mode);
     if (symbolMode && args?.files == null && args?.file == null) return ['symbols', 'symbol'];
     if (symbolMode) return [];
-    if (!fileMode && args?.mode !== 'symbols') return [];
+    if (!fileMode && !CODE_GRAPH_OUTLINE_MODES.includes(args?.mode)) return [];
     if (args?.files != null) return ['files'];
     if (args?.file != null) return ['file'];
     return [args?.symbols != null ? 'symbols' : 'symbol'];
@@ -161,30 +171,12 @@ function readTargets(args) {
 function batchSpec(tool, args, forcedField = null) {
   if (!args || typeof args !== 'object') return null;
   if (tool === 'code_graph') {
-    if (
-      ![
-        'symbols',
-        'find_symbol',
-        'symbol_search',
-        'search',
-        'references',
-        'callers',
-        'callees',
-        'overview',
-        'imports',
-        'dependents',
-        'related',
-        'impact',
-      ].includes(args.mode)
-    )
-      return null;
-    const fileMode = ['overview', 'imports', 'dependents', 'related', 'impact'].includes(args.mode);
-    const symbolMode = ['find_symbol', 'symbol_search', 'search', 'references', 'callers', 'callees'].includes(
-      args.mode
-    );
+    if (![...CODE_GRAPH_OUTLINE_MODES, ...CODE_GRAPH_SYMBOL_MODES, ...CODE_GRAPH_FILE_MODES].includes(args.mode)) return null;
+    const fileMode = CODE_GRAPH_FILE_MODES.includes(args.mode);
+    const symbolMode = CODE_GRAPH_SYMBOL_MODES.includes(args.mode);
     if (symbolMode && (args.files != null || args.file != null)) return null;
     let field = args.symbols != null ? 'symbols' : 'symbol';
-    if (fileMode || (args.mode === 'symbols' && (args.files != null || args.file != null))) {
+    if (fileMode || (CODE_GRAPH_OUTLINE_MODES.includes(args.mode) && (args.files != null || args.file != null))) {
       field = args.files != null ? 'files' : 'file';
     }
     return { field, values: targetValues(tool, args) };
@@ -398,9 +390,14 @@ function buildCase(sid, toolRows) {
   const names = sequence.map((s) => s.tool);
   const flags = [];
   const observations = [];
+  // The flag keeps its name across corpora; it counts the declaration lookup under either name.
   if (
     sequence.some(
-      (s) => s.tool === 'code_graph' && s.rawArgs?.mode === 'find_symbol' && !s.rawArgs?.file && !s.rawArgs?.files
+      (s) =>
+        s.tool === 'code_graph' &&
+        (s.rawArgs?.mode === 'definition' || s.rawArgs?.mode === 'find_symbol') &&
+        !s.rawArgs?.file &&
+        !s.rawArgs?.files
     )
   )
     flags.push('find_symbol_noscope');

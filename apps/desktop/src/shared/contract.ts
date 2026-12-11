@@ -491,7 +491,7 @@ export interface DesktopApi {
   folderUnwatch?(dir: string, recursive?: boolean): Promise<void>;
   subscribeFolderChanges?(listener: (dir: string) => void): () => void;
   /** Monaco definition/reference/document-symbol providers via code_graph. */
-  codeGraphQuery?(projectPath: string, mode: 'find_symbol' | 'references' | 'symbols', query: string): Promise<string>;
+  codeGraphQuery?(projectPath: string, mode: 'definition' | 'references' | 'outline', query: string): Promise<string>;
   /** Dynamic project language servers. Unsupported or missing servers quietly
    *  return unavailable so Monaco/code_graph remain the fallback. */
   lspDocument?(input: DesktopLspDocumentInput): Promise<DesktopLspServerState>;

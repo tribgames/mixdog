@@ -71,7 +71,8 @@ export function launchSwitchBrowser() {
 }
 
 /** A fresh renderer showing one pane with a New Task draft. `run(fn, ...args)` evaluates in the page, where `rig` is
- *  the harness (`core`, `ws`, `view`, `frames`, `settle`, `wheel`). */
+ *  the harness (`core`, `ws`, `view`, `frames`, `settle`, `wheel`). The Markdown body and the page's parser are loaded
+ *  before it returns, as the app has them before it shows a transcript. */
 export async function openSwitchPage(browser, { width = 1180, height = 820 } = {}) {
   const [script, styles] = await bundle();
   // A profile of its own: what the app keeps across windows (the chat text size a case set) is not what an earlier case
@@ -98,6 +99,7 @@ export async function openSwitchPage(browser, { width = 1180, height = 820 } = {
     throw new Error(`the workspace did not mount: ${errors.join('\n') || error.message}`);
   });
   const run = (fn, ...args) => page.evaluate(fn, ...args);
+  await run(() => window.rig.loadParser());
   await run(() => window.rig.settle());
   /** What every pane paints in each of `count` frames, `act(rig)` running in the first and `at[k](rig)` in the k-th,
    *  then once more when the panes have come to rest by their own signals (the last entry; `rest: false` leaves it

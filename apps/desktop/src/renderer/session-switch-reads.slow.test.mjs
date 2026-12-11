@@ -292,7 +292,8 @@ test('a search hit whose read around it is out when the connection drops: the ou
   assertAtEnd(all.slice(arrived), 'A:A-r300', 'connection lost under a hit');
 });
 
-test('a cold switch whose read of older rows is out when the connection drops: covered under a usable composer until then, and in that frame the session is shown at its end with the rows it has', async (t) => {
+// The page above a tail that does not fill the pane is no longer waited for: the tail is shown as it lands.
+test('a cold switch whose read of older rows is out when the connection drops: shown at its end with the rows it has as they land, and still there when the read ends', async (t) => {
   const p = await rig(t);
   await p.act(() => {
     window.rig.core.seed('A', 300, { tools: 1 });
@@ -317,8 +318,7 @@ test('a cold switch whose read of older rows is out when the connection drops: c
   );
   assert.ok(read, 'the page above the tail was asked');
   const arrived = assertHandover(all, away, 'A', 'connection lost under the page above');
-  assert.ok(arrived >= CUT - 1, `covered while the read is out (shown in frame ${arrived + 1})`);
-  assert.ok(arrived <= CUT + 1, `the read's end reveals the session (frame ${arrived + 1}, cut in frame ${CUT})`);
+  assert.ok(arrived < CUT - 1, `shown before the read ends (frame ${arrived + 1}, cut in frame ${CUT})`);
   assertAtEnd(all.slice(arrived), 'A:A-r300', 'connection lost under the page above');
   t.diagnostic(`cut in frame ${CUT}, shown in frame ${arrived + 1}`);
 });

@@ -119,9 +119,8 @@ pub fn changed_files(paths: &[String]) -> wire::Changed {
 
 /// The modes the schema offers (`CODE_GRAPH_MODES`) and the file modes among them (`CODE_GRAPH_FILE_MODES`); `prewarm` is the
 /// hidden one a call may also name.
-const SCHEMA_MODES: [&str; 12] =
-    ["overview", "imports", "dependents", "related", "impact", "symbols", "find_symbol", "symbol_search", "search", "references", "callers", "callees"];
-const FILE_MODES: [&str; 5] = ["overview", "imports", "dependents", "related", "impact"];
+const SCHEMA_MODES: [&str; 10] = ["outline", "definition", "name_search", "callers", "callees", "references", "imports", "importers", "impact", "overview"];
+const FILE_MODES: [&str; 4] = ["overview", "imports", "importers", "impact"];
 
 pub struct CodeGraphTool {
     spec: ToolSpec,

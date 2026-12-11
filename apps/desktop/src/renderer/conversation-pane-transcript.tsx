@@ -31,6 +31,7 @@ import type { ConversationTimeline } from './use-conversation-timeline';
 import type { ConversationTranscriptSource } from './use-conversation-transcript-source';
 import type { ConversationViewport } from './use-conversation-viewport';
 import { transcriptHistoryLead } from './use-transcript-history';
+import { Button } from './ui/primitives';
 import { BrandTile } from './WorkspaceEmptyState';
 
 type OpenFile = (project: string, rel: string, line?: number, accessToken?: string, column?: number) => void;
@@ -216,6 +217,8 @@ export function ConversationTranscript({
     | 'transcriptHistoryActive'
     | 'transcriptIdentity'
     | 'activeStreamingTail'
+    | 'transcriptHistoryFailed'
+    | 'retryTranscriptHistory'
   >;
   timeline: Pick<
     ConversationTimeline,
@@ -225,7 +228,7 @@ export function ConversationTranscript({
     | 'jumpToLatest'
     | 'shouldAnchorTranscriptBottom'
     | 'reportTranscriptReader'
-  > & { olderHistoryCapped?: boolean };
+  > & { olderHistoryCapped?: boolean; rowsAtFoot?: boolean };
   links: { openFile?: OpenFile; openFolder?: OpenFolder; turnChangesSurface: TurnChangesSurface | null };
   sessionKey: string;
   busy: boolean;
@@ -308,7 +311,7 @@ export function ConversationTranscript({
         onClick={follow.handleInteraction}
         onKeyDown={follow.handleKeyDown}
       >
-        <div className="thread">
+        <div className="thread" data-rows-at-foot={timeline.rowsAtFoot ? 'true' : undefined}>
           {showWelcome && welcomeWatermark(visibleWarmPaintHandoff)}
           {agentMode && timeline.olderHistoryCapped && (
             <p className="conversation-deleted-notice transcript-history-cap-notice" role="status">
@@ -365,6 +368,15 @@ export function ConversationTranscript({
         <ReplySelectionMenu key={routeSessionId} viewport={viewport} sessionId={routeSessionId} sideChat={!agentMode} />
       )}
       {itemCount > 0 && <JumpToLatestButton visible={follow.showJump} onJump={timeline.jumpToLatest} />}
+      {/* Over the rows, never above them in flow: the rows in hand stay where they are. */}
+      {source.transcriptHistoryFailed && (
+        <div className="mx-toast transcript-history-failed" role="alert" data-tone="error">
+          <span className="mx-toast-copy">{t('Part of this conversation could not be loaded.')}</span>
+          <Button className="mx-toast-action" onClick={source.retryTranscriptHistory}>
+            {t('Retry')}
+          </Button>
+        </div>
+      )}
       {cover}
     </div>
   );

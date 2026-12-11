@@ -43,8 +43,9 @@ impl TodoStore for ThreadTodos {
             set.insert("todo".into(), todo);
             set.insert("updatedAt".into(), json!(at));
             let expect = Map::from_iter([("todo".to_owned(), seen)]);
-            // A refusal: another edit (or a header read behind the actor's) moved `todo`; compute again from it.
-            match self.threads.patch_header_if(thread, expect, set, Vec::new()).await.map_err(|error| port_message(&error))? {
+            // A refusal: another edit (or a header read behind the actor's) moved `todo`; compute again from it. The list is
+            // read back from the header, so the index's lag or a write it refused does not fail a saved change.
+            match self.threads.patch_header_if_durable(thread, expect, set, Vec::new()).await.map_err(|error| port_message(&error))? {
                 None => return Ok(()),
                 Some(mut current) => match current.shift_remove("todo") {
                     Some(todo) if !todo.is_null() => header.insert("todo".into(), todo),
@@ -234,6 +235,30 @@ mod tests {
             .expect("second");
         assert_eq!(seen, ["first"]);
         assert_eq!(threads.header(&thread).await.expect("header")["todo"]["phases"][0]["tasks"][0]["content"], "second");
+    }
+
+    /// A change durable in the log is saved, though the index is behind or refused a write: the list reads back as
+    /// written. A caller that waits for the index is told why in words, not a debug dump.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_saved_list_is_answered_though_the_index_did_not_take_it() {
+        for incident in [
+            "session-store-index-behind: the index has not taken the writes acknowledged before this read within 10s",
+            "session-store-index-write-failed: the index did not take the change to session sess_todo: it is not listed until the next start re-projects it",
+        ] {
+            let (todos, threads, thread, rig) = store(json!({})).await;
+            *rig.store.index_fails.lock().unwrap() = Some(incident.to_owned());
+            let written = TodoList {
+                phases: vec![TodoPhase { name: "Tasks".into(), tasks: vec![TodoTask { content: "A".into(), status: TodoStatus::InProgress, note: None }] }],
+                updated_at_ms: 777,
+            };
+            let sent = written.clone();
+            assert_eq!(todos.update(&thread, &mut |_| Ok(sent.clone())).await, Ok(()), "{incident}");
+            assert_eq!(todos.read(&thread).await, written, "{incident}");
+
+            let waited = threads.patch_header_if(&thread, Map::new(), Map::from_iter([("note".to_owned(), json!(1))]), Vec::new()).await;
+            let message = port_message(&waited.expect_err("the index-waiting patch reports the index"));
+            assert!(message.contains(incident) && !message.contains("Internal {"), "{message}");
+        }
     }
 
     /// `noteTodoUserWait` / `beginTodoTurn`: the wait lasts until the next turn starts.

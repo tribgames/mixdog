@@ -2,7 +2,11 @@ export * from './api.ts';
 export { ClientFailure, connect, ladderDelay, uuidv7 } from './client.ts';
 export { setClientFailureText } from './failure-text.ts';
 export { MockConn, MockNetwork } from './mock.ts';
-export { DEFAULT_FIRST_CONNECT_DEADLINE_MS, DEFAULT_REQUEST_TIMEOUT_MS } from './request-limits.ts';
+export {
+  DEFAULT_FIRST_CONNECT_DEADLINE_MS,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  TRANSCRIPT_WINDOW_TIMEOUT_MS,
+} from './request-limits.ts';
 export { historyPositionOf, mergeToolRows, rowOf, rowsHeldFrom, rowsOf } from './rows.ts';
 export {
   approvalSurface,
@@ -15,6 +19,7 @@ export type { DesktopSessionState, SessionFold } from './session-state.ts';
 export {
   keepTranscriptWindow,
   moveTranscriptWindow,
+  TranscriptWindowUnanswered,
   windowWant,
   WINDOW_PAGE_ROWS,
   WINDOW_VIEW_MAX_ROWS,

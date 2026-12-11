@@ -98,6 +98,9 @@ test('code_graph categories use the shared mode policy', () => {
   for (const args of [
     { mode: 'search' },
     { action: 'find_symbol' },
+    { mode: 'name_search' },
+    { mode: 'definition' },
+    { mode: 'outline' },
     { mode: 'prewarm' },
     { mode: 'index' },
     { mode: 'build' },

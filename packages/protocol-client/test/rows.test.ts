@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Obj } from '../src/obj.ts';
-import { batchEntries, itemRows, mergeToolRows, rowOf, rowsOf } from '../src/rows.ts';
+import {
+  batchEntries,
+  hiddenPositionsAfter,
+  hiddenPositionsBefore,
+  historyPositionOf,
+  itemRows,
+  mergeToolRows,
+  rowOf,
+  rowsOf,
+} from '../src/rows.ts';
 import { toolCallDisplayIdentity } from '../src/rows/index.mjs';
 import { desktopSessionState, sessionReducer } from '../src/session-state.ts';
+import { windowDrawsFrom } from '../src/transcript-window.ts';
 const project = (items: Obj[]): Obj[] => mergeToolRows(items.map(rowOf).filter((row): row is Obj => row !== null));
 
 test('a tool call still running is its own card, never part of an aggregate; reasoning has no row', () => {
@@ -101,6 +111,109 @@ test('a Skill call hides while pending or unanswered, hides on built-in load, an
   const failed = project([skill('Error: unknown skill', 'failed')]);
   assert.equal(failed.length, 1);
   assert.equal(failed[0]?.isError, true);
+});
+
+test('the records a merge draws nothing for stand at the row merged after them', () => {
+  const at = (id: string): Obj => ({ ext: { historyPosition: `h1:0:${id}` } });
+  const prompt = (id: string): Obj => ({ type: 'userMessage', id, content: [{ type: 'text', text: id }], meta: at(id) });
+  const skill = (id: string): Obj => ({
+    type: 'toolCall',
+    id,
+    name: 'Skill',
+    input: { name: 'pdf' },
+    output: 'Loaded built-in skill: pdf',
+    meta: { status: 'completed', at: 1, ...at(id) },
+    run: { callId: id },
+  });
+  const merged = mergeToolRows([prompt('u1'), skill('s1'), skill('s2'), prompt('u2'), skill('s3')].flatMap(rowsOf));
+  assert.deepEqual(
+    merged.map((row) => historyPositionOf(row)),
+    ['h1:0:u1', 'h1:0:u2'],
+    'the built-in skill loads have no row'
+  );
+  assert.deepEqual(hiddenPositionsBefore(merged[0]), []);
+  assert.deepEqual(hiddenPositionsBefore(merged[1]), ['h1:0:s1', 'h1:0:s2'], 'the row after them stands for them');
+});
+
+test('every record the merge draws nothing for stands at a row: before the next row, inside a card, or after the last row', () => {
+  const at = (id: string): Obj => ({ ext: { historyPosition: `h1:0:${id}` } });
+  const prompt = (id: string): Obj => ({ type: 'userMessage', id, content: [{ type: 'text', text: id }], meta: at(id) });
+  const call = (id: string, name: string, input: Obj, output: string): Obj => ({
+    type: 'toolCall',
+    id,
+    name,
+    input,
+    output,
+    meta: { status: 'completed', at: 1, ...at(id) },
+    run: { callId: id },
+  });
+  const load = (id: string): Obj => call(id, 'Skill', { name: 'pdf' }, 'Loaded built-in skill: pdf');
+  const merged = mergeToolRows(
+    [
+      prompt('u1'),
+      call('todo', 'todo', { op: 'set', items: [] }, 'ok'),
+      call('wait', 'task', { action: 'wait', task_id: 't1' }, 'done'),
+      prompt('u2'),
+      call('read1', 'read', { path: 'a' }, 'one'),
+      load('inside'),
+      call('read2', 'read', { path: 'b' }, 'two'),
+      prompt('u3'),
+      load('last'),
+    ].flatMap(rowsOf)
+  );
+  assert.deepEqual(
+    merged.map((row) => historyPositionOf(row)),
+    ['h1:0:u1', 'h1:0:u2', 'h1:0:read1', 'h1:0:u3'],
+    'the plan update, the wait and the loads have no row; the reads are one card'
+  );
+  assert.equal(merged[2]?.name, '__aggregate__');
+  assert.deepEqual(hiddenPositionsBefore(merged[1]), ['h1:0:todo', 'h1:0:wait'], 'a control tool and a wait stand at the row after them');
+  assert.deepEqual(hiddenPositionsBefore(merged[2]), ['h1:0:inside'], 'a load between two reads stands at their card');
+  assert.deepEqual(hiddenPositionsAfter(merged[3]), ['h1:0:last'], 'a load after the last row stands after it');
+  assert.deepEqual(hiddenPositionsAfter(merged[2]), []);
+});
+
+test('a window draws from a record when a row stands at or after it in its stretch, and from none hidden last', () => {
+  const at = (id: string): Obj => ({ ext: { historyPosition: `h1:0:${id}` } });
+  const records: Obj[] = [
+    { type: 'userMessage', id: 'u1', content: [{ type: 'text', text: 'u1' }], meta: at('u1') },
+    {
+      type: 'toolCall',
+      id: 'mid',
+      name: 'todo',
+      input: { op: 'set', items: [] },
+      output: 'ok',
+      meta: { status: 'completed', ...at('mid') },
+    },
+    { type: 'agentMessage', id: 'r1', text: 'r1', meta: at('r1') },
+    {
+      type: 'toolCall',
+      id: 'last',
+      name: 'Skill',
+      input: { name: 'pdf' },
+      output: 'Loaded built-in skill: pdf',
+      meta: { status: 'completed', ...at('last') },
+    },
+  ];
+  const fold = sessionReducer.initial({
+    thread: { id: 't' },
+    state: {},
+    items: [],
+    hasOlder: false,
+    window: {
+      windowVersion: 1,
+      lineage: 1,
+      ranges: [{ id: 'tail', older: { kind: 'end' }, newer: { kind: 'end' } }],
+      added: [{ range: 'tail', units: records.map((item) => ({ position: `h1:0:${item.id}`, items: [item] })) }],
+      followTail: true,
+    },
+  } as never);
+  const held = (fold as { held?: Parameters<typeof windowDrawsFrom>[0] }).held;
+  assert.ok(held);
+  assert.equal(windowDrawsFrom(held, 'h1:0:mid'), true, 'a control tool with a reply after it');
+  assert.equal(windowDrawsFrom(held, 'h1:0:r1'), true);
+  assert.equal(windowDrawsFrom(held, 'h1:0:last'), false, 'a load with nothing drawn after it');
+  assert.equal(windowDrawsFrom(held, 'h1:0:gone'), false, 'a record the window does not hold');
 });
 
 test('an imported Skill run, finished and counted with no result body, stays shown', () => {

@@ -1,6 +1,6 @@
 import type { EditorOutlineItem } from './editor-language-store';
 
-export type EditorCodeGraphMode = 'find_symbol' | 'references' | 'symbols';
+export type EditorCodeGraphMode = 'definition' | 'references' | 'outline';
 
 export interface EditorGraphLocation {
   rel: string;

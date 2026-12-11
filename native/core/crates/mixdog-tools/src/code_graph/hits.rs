@@ -1,5 +1,5 @@
-//! Symbol hits: where a name is declared or mentioned, ranked, and the `find_symbol` /
-//! `symbol_search` answers built from them. Declarations come from the native symbol record
+//! Symbol hits: where a name is declared or mentioned, ranked, and the `definition` /
+//! `name_search` answers built from them. Declarations come from the native symbol record
 //! only; mentions are identifier nodes of the parse tree.
 
 use std::cmp::Ordering;
@@ -8,7 +8,7 @@ use mixdog_graph::outline::identifier_hits;
 use rayon::prelude::*;
 
 use super::graph::{Graph, Node, Source};
-use super::outline::{parent_index, symbol_path};
+use super::outline::{display_path, matching_path, parent_index};
 use super::symbols::Sym;
 use super::util::{head_chars, name_cmp};
 
@@ -277,14 +277,12 @@ pub(super) fn find_hits_in_file(graph: &Graph, rel: &str, symbol: &str, language
     }
     if clean.contains('/') {
         let absolute = clean.starts_with('/');
-        let suffix = format!("/{name_path}");
         let parents = parent_index(&node.symbols);
         let mut hits = Vec::new();
         for (i, sym) in node.symbols.iter().enumerate().filter(|(_, s)| s.name == leaf) {
-            let path = symbol_path(node, &parents, i);
-            if path != name_path && (absolute || !path.ends_with(&suffix)) {
+            let Some(path) = matching_path(graph, node, &parents, i, name_path, absolute) else {
                 continue;
-            }
+            };
             if let Some(mut hit) = native_hit(node, &sym) {
                 hit.needs_content = hit.sig.is_none();
                 hit.name_path = Some(path);
@@ -336,7 +334,6 @@ pub(super) fn find_hits(graph: &Graph, symbol: &str, language: Option<&str>) -> 
     let leaf = name_path.rsplit('/').next().unwrap_or("");
     if clean.contains('/') {
         let absolute = clean.starts_with('/');
-        let suffix = format!("/{name_path}");
         let tok_id = graph.token_id(leaf);
         let _ = graph.token_candidates(leaf, language).next();
         let Some(tok_id) = tok_id else {
@@ -346,10 +343,9 @@ pub(super) fn find_hits(graph: &Graph, symbol: &str, language: Option<&str>) -> 
         for node in graph.declaring_nodes(leaf, language).filter(|n| n.has_token_id(tok_id)) {
             let parents = parent_index(&node.symbols);
             for (i, sym) in node.symbols.iter().enumerate().filter(|(_, s)| s.name == leaf) {
-                let path = symbol_path(node, &parents, i);
-                if path != name_path && (absolute || !path.ends_with(&suffix)) {
+                let Some(path) = matching_path(graph, node, &parents, i, name_path, absolute) else {
                     continue;
-                }
+                };
                 if let Some(mut hit) = native_hit(node, &sym) {
                     hit.needs_content = hit.sig.is_none();
                     hit.name_path = Some(path);
@@ -568,10 +564,51 @@ fn no_symbol_matches(graph: &Graph, symbol: &str, cwd: &str, opts: &FindOptions<
     if !variants.is_empty() {
         lines.push(format!("hint: indexed under different casing: {}", variants.join(", ")));
     }
+    lines.extend(owner_candidates(graph, symbol, opts.language));
     if !outside_line.is_empty() {
         lines.push(outside_line);
     }
     lines.join("\n")
+}
+
+/// The name a `Type/method` path declares; the name itself when it has no owner.
+pub(super) fn leaf_of(symbol: &str) -> &str {
+    symbol.trim().trim_matches('/').rsplit('/').next().unwrap_or("")
+}
+
+/// For an owner-qualified name (`Type/method`) that no declaration carries: the declarations of its last segment, each with
+/// its owner and place, so the miss names what does exist. Nothing for a plain name, a segment declared nowhere, or a path
+/// that is declared, only outside the requested files.
+fn owner_candidates(graph: &Graph, symbol: &str, language: Option<&str>) -> Option<String> {
+    const SHOWN: usize = 10;
+    let leaf = leaf_of(symbol);
+    let asked = symbol.trim().trim_matches('/');
+    if leaf.is_empty() || leaf == asked {
+        return None;
+    }
+    let mut found: Vec<(String, Hit)> = Vec::new();
+    for node in graph.declaring_nodes(leaf, language) {
+        let parents = parent_index(&node.symbols);
+        for (i, sym) in node.symbols.iter().enumerate().filter(|(_, s)| s.name == leaf) {
+            if matching_path(graph, node, &parents, i, asked, false).is_some() {
+                return None;
+            }
+            if let Some(hit) = native_hit(node, &sym) {
+                found.push((display_path(graph, node, &parents, i), hit));
+            }
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    found.sort_by(|a, b| compare_hits(&a.1, &b.1));
+    let owner_of = |path: &str| path.strip_suffix(leaf).and_then(|p| p.strip_suffix('/')).filter(|o| !o.is_empty()).unwrap_or("(none)").to_owned();
+    let mut lines = vec![format!("# no declaration has the path '{asked}', but '{leaf}' is declared {} time(s); its owners:", found.len())];
+    lines.extend(found.iter().take(SHOWN).map(|(path, hit)| format!("owner={}\t{}:{}", owner_of(path), hit.rel, hit.line)));
+    if found.len() > SHOWN {
+        lines.push(format!("... +{} more", found.len() - SHOWN));
+    }
+    Some(lines.join("\n"))
 }
 
 fn best_declaration_lines(graph: &Graph, primary: &Hit, with_body: bool, lines: &mut Vec<String>) {
@@ -599,7 +636,7 @@ fn best_declaration_lines(graph: &Graph, primary: &Hit, with_body: bool, lines: 
     }
 }
 
-pub(super) fn find_symbol_across_graph(graph: &Graph, symbol: &str, cwd: &str, opts: FindOptions<'_>) -> String {
+pub(super) fn definition_across_graph(graph: &Graph, symbol: &str, cwd: &str, opts: FindOptions<'_>) -> String {
     // Fast path: when scoped to one file, only inspect that file; when unscoped, check declaring
     // files via CSR `SymbolIndex` first so non-declaring mention files are never read or parsed
     // when at least one declaration exists.
@@ -690,7 +727,7 @@ pub(super) fn find_symbol_across_graph(graph: &Graph, symbol: &str, cwd: &str, o
         ));
     }
     if decl_count > 1 && decl_count > candidates.len() {
-        let advice = if opts.fixed_limit { "narrow files or use find_symbol" } else { "narrow file or raise limit" };
+        let advice = if opts.fixed_limit { "pass files, or use mode:\"definition\"" } else { "pass files or raise limit" };
         lines.push(format!("  ... {} more declarations; {advice}", decl_count - candidates.len()));
     }
     for hit in type_faces.iter().take(3) {
@@ -704,7 +741,7 @@ pub(super) fn find_symbol_across_graph(graph: &Graph, symbol: &str, cwd: &str, o
         let outside_line = outside_line();
         lines.push(String::new());
         lines.push(if outside_line.is_empty() {
-            format!("(no user declaration found; likely a global/builtin identifier — all {} hits are references)", hits.len())
+            format!("(mentions only; no indexed declaration — all {} hits are references)", hits.len())
         } else {
             format!("{outside_line}\n(the {} hit(s) in the requested scope are imports/references)", hits.len())
         });
@@ -728,7 +765,7 @@ pub(super) fn augment_no_hit(result: String, empty_token: &str, graph: &Graph, c
             decl.location()
         ),
         None => format!(
-            "{empty_token}\n# '{symbol}' not present in graph rooted at {cwd} ({} files indexed). If it should exist, the target is likely outside this cwd — pass an explicit 'cwd' (repo root) or 'file' anchor, or switch Project with the session tool (set-project).",
+            "{empty_token}\n# '{symbol}' not present in graph rooted at {cwd} ({} files indexed). If it should exist, the target is likely outside this cwd — pass an explicit 'cwd' (repo root) or 'files' anchor, or switch Project with the session tool (set-project).",
             graph.nodes.len()
         ),
     }

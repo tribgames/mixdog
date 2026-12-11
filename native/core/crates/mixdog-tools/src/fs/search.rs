@@ -52,10 +52,10 @@ const GLOB_SPEC: &str = include_str!("specs/glob.json");
 const FIND_SPEC: &str = include_str!("specs/find.json");
 const GREP_SPEC: &str = include_str!("specs/grep.json");
 
-const GLOB_DEFAULT_LIMIT: usize = 100;
+const GLOB_DEFAULT_LIMIT: usize = 250;
 const GLOB_MAX_PATTERNS: usize = 10;
 pub(super) const GLOB_ACCUM_CAP: usize = 50_000;
-const FIND_DEFAULT_LIMIT: usize = 25;
+const FIND_DEFAULT_LIMIT: usize = 100;
 const FIND_UNLIMITED_CAP: usize = 1_000;
 const GREP_DEFAULT_LIMIT: usize = 250;
 /// `GREP_CTX_HEAD_LIMIT_MAX`: the match blocks one content-mode page may hold.
@@ -1275,6 +1275,21 @@ fn unit_location(first: &str) -> Option<(String, u64)> {
 
 /// What an [`oversize_notice`] says of the result, before the cap it passes.
 const OVERSIZE_MARK: &str = "alone is larger than the";
+
+/// What a renderer's paging notice says (`offset:N for the rest`): a section that stopped before its results did.
+const PAGED_MARK: &str = " for the rest";
+
+/// The sections of a call: its paths, each with its patterns when they are searched one by one (content mode).
+fn section_count(args: &JsonValue) -> usize {
+    let (patterns, _) = pattern_list(&arg_strings(args, "pattern"));
+    let per_path = if patterns.len() > 1 && mode_of(args) == Mode::Content { patterns.len() } else { 1 };
+    path_list(args).len().max(1) * per_path
+}
+
+/// Whether a section of an assembled answer (each opens with its `# grep` header) passes its share of the call's cap.
+fn section_over(text: &str, cap: usize) -> bool {
+    text.split("\n\n# grep ").any(|section| section.len() > cap)
+}
 
 /// The answer when the first result after the offset is larger than the cap by itself: it is named, and read directly. A
 /// section of a compound answer goes on after it with its cursor.
@@ -3238,11 +3253,14 @@ impl GrepTool {
                 }
             };
         }
+        // The call's cap is shared evenly by its sections.
+        let cap = (cap / section_count(&args)).max(512);
         let text = self.answer((ctx, &mut sources), args.clone(), cap, Some(cap), &mut complete).await?;
-        // One section is fitted to the cap where it is rendered. Sections assembled past it, or one that names a result too
-        // large for the cap in place of showing it, are re-delivered as whole units from the first section onward, ending at
-        // a (section, offset) cursor ([`Self::fanout_paged`]), so what follows a named result is not lost.
-        if (text.len() > cap || text.contains(OVERSIZE_MARK))
+        // One section is fitted to the cap where it is rendered. A call of several sections has the cap for each of them:
+        // with one past it, or a result too large for the cap named in place of being shown, or context blocks dropped to
+        // fit (each section stops where its own budget ends, so no one offset continues them all), each section is
+        // re-delivered as whole results with its own (section, offset) cursor ([`Self::fanout_paged`]).
+        if (section_over(&text, cap) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)))
             && let Some(paged) = self.fanout_paged((ctx, &mut sources), &args, cap, &mut complete).await?
         {
             return Ok(output(paged, complete));
@@ -3264,7 +3282,15 @@ fn parse_string_array_path(raw: &str) -> Result<Option<Vec<JsonValue>>, String> 
         Ok(_) => Ok(None),
         Err(err) => {
             let inner = mixdog_js::js_trim(&trimmed[1..trimmed.len() - 1]);
-            if inner.starts_with('"') { Err(err.to_string()) } else { Ok(None) }
+            if inner.starts_with('"') {
+                return Err(err.to_string());
+            }
+            // A list written without quotes (`[a/x.rs, b/y.rs]`): its commas separate the paths, as the array would.
+            let parts: Vec<&str> = inner.split(',').map(|part| mixdog_js::js_trim(part).trim_matches('\'')).collect();
+            if parts.len() > 1 && parts.iter().all(|part| !part.is_empty()) {
+                return Ok(Some(parts.into_iter().map(|part| JsonValue::String(part.to_owned())).collect()));
+            }
+            Ok(None)
         }
     }
 }
@@ -3347,13 +3373,12 @@ impl GrepTool {
         let mut args = args;
         guard_scope_args(&mut args)?;
         // search-grep-tool.mjs: two or more distinct paths are independent greps, one `# grep <path>` section each
-        // (lib/grep-path-fanout.mjs); one is that path. Each section's context budget is the call's divided by the
-        // number of paths, at least 512 (grep-path-fanout.mjs:244 and :293, `Math.max(512, Math.floor(budget / n))`);
-        // the assembled text is capped once, by `call`.
+        // (lib/grep-path-fanout.mjs); one is that path. Each section has the call's context budget, as a call of its own
+        // would (a departure from grep-path-fanout.mjs, which divides it by the number of paths).
         if args.get("path").is_some_and(JsonValue::is_array) {
             let mut list = path_list(&args);
             if list.len() > 1 {
-                let per_path = (budget / list.len()).max(512);
+                let per_path = budget;
                 if let Some(bodies) = self.combined_paths((ctx, sources), &args, &list, &patterns, per_path).await? {
                     return Ok(fanout_sections(Fanout::Path, &list, &bodies));
                 }
@@ -3419,8 +3444,8 @@ impl GrepTool {
         // Node `runGrepPatternFanout`: several content patterns are independent greps, one section
         // each; a match line or block an earlier pattern showed is not repeated.
         if patterns.len() > 1 && mode == Mode::Content {
-            // `perPatternCharBudget` (grep-pattern-fanout.mjs).
-            let per_pattern = (budget / patterns.len()).max(512);
+            // Each pattern's section has the call's budget (a departure from `perPatternCharBudget`, which divides it).
+            let per_pattern = budget;
             let (bodies, residual, partial) = match self.combined_patterns((ctx, sources), &args, &patterns, per_pattern).await? {
                 CombinedPatterns::Answered(answer) => answer,
                 // `runPerPatternFanout`: each pattern an independent grep, scanned concurrently.
@@ -3632,11 +3657,11 @@ impl GrepTool {
         }
     }
 
-    /// A call over several paths and/or patterns whose assembled answer passes the byte cap, delivered as whole sections in a
-    /// deterministic order (paths in the order given, each with the patterns in the order given), the last one cut to
-    /// whole results if it alone passes what is left. What is not delivered is named by the compound cursor `section`
-    /// (the index in that order) with `offset` (the first undelivered result of that section; later sections start at their
-    /// first result): the footer gives the exact call that continues. `None` when the call has a single section.
+    /// A call over several paths and/or patterns, delivered as sections in a deterministic order (paths in the order
+    /// given, each with the patterns in the order given), each with the cap a call of its own would have and cut to whole
+    /// results when it passes it. A section that ends before its results do names its own cursor: `section` (the index in
+    /// that order) with `offset` (its first undelivered result), the exact call that continues it; a call given `section`
+    /// delivers that section alone. `None` when the call has a single section.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     async fn fanout_paged(&self, (ctx, sources): GrepIo<'_>, args: &JsonValue, cap: usize, complete: &mut bool) -> Result<Option<String>, ToolError> {
         let (patterns, note) = pattern_list(&arg_strings(args, "pattern"));
@@ -3669,11 +3694,8 @@ impl GrepTool {
             (Some(path), false) => super::patch_guard::normalize_output_path(path),
             (None, _) => format!("pattern:{}", serde_json::to_string(&pats[j]).unwrap_or_default()),
         };
-        let (mut parts, mut missed, mut used) = (Vec::<String>::new(), Vec::<String>::new(), note.len());
-        let (mut cursor, mut delivered_units) = (None::<(usize, usize)>, 0usize);
-        // Whether the byte cap, not the result limit, ended the page: the footer names the one that did.
-        let mut cut_by_cap = true;
-        for section in start..total {
+        let (mut parts, mut missed) = (Vec::<String>::new(), Vec::<String>::new());
+        for section in start..if resumed { start + 1 } else { total } {
             let (i, j) = (section / pats.len(), section % pats.len());
             // `section` given: its offset is the first section's alone; none: Node's, every section's.
             let offset = if resumed { if section == start { given } else { 0 } } else { given };
@@ -3689,11 +3711,7 @@ impl GrepTool {
             let label = label_of(i, j);
             let header = format!("# grep {label}\n");
             let reserve = 180 + label.len();
-            let room = cap.saturating_sub(used + header.len() + reserve + 2);
-            if room == 0 && !parts.is_empty() {
-                cursor = Some((section, offset));
-                break;
-            }
+            let room = cap.saturating_sub(header.len() + reserve + 2);
             let outcome = match &combined {
                 Some((pattern, sections)) => {
                     let (hits, is_file) = &sections[i];
@@ -3734,11 +3752,6 @@ impl GrepTool {
                     Paged::whole(e.message_for_model)
                 }
             };
-            if paged.oversize && !parts.is_empty() {
-                // It starts the next call, which has the whole cap for it and names it.
-                cursor = Some((section, offset));
-                break;
-            }
             // Node drops from a later pattern's section the lines an earlier one showed; a cursor cannot know what an earlier
             // response showed, so here each section is its own complete result and a line two patterns match is in both.
             let body = paged.text.clone();
@@ -3749,16 +3762,19 @@ impl GrepTool {
             if body.trim().is_empty() {
                 continue;
             }
-            used += header.len() + body.len() + 2;
-            parts.push(format!("{header}{body}"));
-            delivered_units += paged.delivered;
-            // The page ends where the section does not: whatever cut it (the byte cap, the result limit, or a result
-            // named instead of shown), the cursor is the first result after what was delivered or named.
+            let mut part = format!("{header}{body}");
+            // The section ends where its results do not: whatever cut it (the byte cap, the result limit, or a result
+            // named instead of shown), its cursor is the first result after what was delivered or named.
             if let Some(next) = paged.next {
-                cursor = Some((section, next));
-                cut_by_cap = paged.by_cap;
-                break;
+                *complete &= !paged.by_cap;
+                let reached =
+                    if paged.by_cap { format!("response limit {}", format_cap_size(cap)) } else { format!("result limit {}", Window::of(args, mode).limit) };
+                part.push_str(&format!(
+                    "\n[{reached} reached after {} result(s); this section goes on at offset {next}. Continue with same grep call + {{\"section\":{section},\"offset\":{next}}}]",
+                    paged.delivered,
+                ));
             }
+            parts.push(part);
         }
         if !missed.is_empty() {
             let kind = match (by_path, by_pattern) {
@@ -3773,17 +3789,7 @@ impl GrepTool {
                 format!("{} {kind}={}", no_matches(true), serde_json::to_string(&missed).unwrap_or_default())
             });
         }
-        let mut text = format!("{note}{}", parts.join("\n\n"));
-        if let Some((section, offset)) = cursor {
-            *complete &= !cut_by_cap;
-            let reached =
-                if cut_by_cap { format!("response limit {}", format_cap_size(cap)) } else { format!("result limit {}", Window::of(args, mode).limit) };
-            text.push_str(&format!(
-                "\n[{reached} reached after {delivered_units} result(s); next is section {section} ({}) offset {offset}. Continue with same grep call + {{\"section\":{section},\"offset\":{offset}}}]",
-                label_of(section / pats.len(), section % pats.len()),
-            ));
-        }
-        Ok(Some(text))
+        Ok(Some(format!("{note}{}", parts.join("\n\n"))))
     }
 
     /// grep-pattern-fanout.mjs `runCombinedFanout`: one scan carrying every pattern over a folder, its lines attributed

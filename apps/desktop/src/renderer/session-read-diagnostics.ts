@@ -23,6 +23,11 @@ export function emitReadDiagnostic(diagnostic: TranscriptReadDiagnostic): void {
   window.mixdogDesktop?.rendererDiagnostic?.(diagnostic);
 }
 
+/** Visit `visit` of `sessionId` not shown yet, its rows in hand: what it waits on, by name, count and time only. */
+export function reportEntryWaiting(sessionId: string, visit: number, details: TranscriptReadDetails): void {
+  reportTranscriptRead(sessionId, `entry-${visit}`, 'entry-waiting', details, emitReadDiagnostic);
+}
+
 export function beginSessionReadTrace(sessionId: string): string {
   const traceId = crypto.randomUUID();
   reads.delete(sessionId);

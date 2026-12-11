@@ -29,21 +29,28 @@
 <!-- tools: agent -->
 - Read a prerequisite scope's result before dispatching dependent work.
 <!-- tools: agent -->
-- Brief an agent in English. `prompt`: the question or change, the paths it
-  owns and must leave, and what counts as done. Hand a lookup the exact
-  command; leave the method of an investigation or a fix to the agent.
+- Brief an agent in English. `prompt`: the goal and why it matters, the paths
+  it owns and must leave, and what counts as done. A lookup gets the exact
+  command; an investigation, the question. A fix whose cause is known gets the
+  target (path:line) and the result to reach; a fix whose cause is unknown,
+  the symptom and what must hold afterwards, never a guessed cause or fix.
+  Never the steps.
 <!-- tools: agent -->
-- `context`: the facts the recipient shares with you, once: the user's
-  decisions on this task and what you verified or ruled out (path:line).
-  Omit rules the agent already holds; name one only when it broke it.
+- `context`: what the agent needs to judge for itself, once: the user's
+  decisions on this task, what you verified or ruled out (path:line) and the
+  files worth reading. Constraints go in `prompt`. Do not repeat rules the
+  agent already holds (name one only when it broke it); never drop context to
+  keep a brief short.
 <!-- tools: agent -->
 - Reuse an idle tag via `send` when its role and files match (not for a first
   review); `close` and respawn if polluted or off-track. Running agent:
   changes only. Fix round: accepted findings only; scope change: one
-  replacement brief.
+  replacement brief. `send` carries `message`.
 <!-- tools: agent -->
-- Independent check, first or repeated: the problem, diff scope, criteria and
-  checks passed, never your conclusion or the author's report.
+- Independent check: the problem, the diff scope, the requirements it must
+  meet and the checks that passed with their results; never your conclusion,
+  your suspicions or the author's explanation. A recheck: the finding numbers
+  and the files changed since.
 <!-- tools: agent -->
 - Never guess `<task-notification>` reports. When a review is due, use a
   fresh reviewer for a change's first review and send only its fixes back to

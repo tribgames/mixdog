@@ -269,7 +269,7 @@ test('an ended sub-agent keeps its final transcript across a host chat switch, u
   assert.equal(shell.surfaces.heldAgentLanes.has('sub-a'), false, 'released with its panel target');
 });
 
-test('a sub-agent the dock covers and shows again is presented anew: its transcript is not painted until its rows hold their boxes', async (t) => {
+test('a sub-agent the dock covers and shows again is drawn at once from the rows it holds: no commit of its return hides them', async (t) => {
   const frames = new Map();
   let frameId = 0;
   const { dom, restore } = installTestDom(null, {
@@ -286,7 +286,6 @@ test('a sub-agent the dock covers and shows again is presented anew: its transcr
   });
   const { document } = dom.window;
   const { AgentSessionPanel } = await import('../AgentSessionPanel.tsx');
-  const { usePanePresentation } = await import('../pane-presentation.ts');
   const { useTranscriptReveal } = await import('../use-transcript-reveal.ts');
   // The sub-agent's viewport at its end, its one row in view as layout reads it back.
   const viewport = { current: document.getElementById('viewport') };
@@ -299,11 +298,10 @@ test('a sub-agent the dock covers and shows again is presented anew: its transcr
     width: 600,
   });
   const painted = [];
-  // The conversation's timeline (use-conversation-timeline.ts): revealed per visit of its pane presentation.
+  // The conversation's timeline (use-conversation-timeline.ts): revealed once for its list.
   function Transcript() {
     const revealed = useTranscriptReveal({
       identity: 'sub',
-      visit: usePanePresentation().visit,
       enabled: true,
       draft: false,
       viewport,
@@ -342,14 +340,13 @@ test('a sub-agent the dock covers and shows again is presented anew: its transcr
   frame();
   frame();
   assert.equal(painted.at(-1), true, 'entered: its rows are shown');
-  // A browser or terminal in front of it, or the dock folded: the conversation stays mounted, its rows let go.
+  // A browser or terminal in front of it, or the dock folded: the conversation stays mounted, its rows kept.
   render(false);
   painted.length = 0;
   render(true);
-  assert.equal(painted[0], false, 'the commit that shows it again paints no rows still taking their boxes');
   frame();
   frame();
-  assert.equal(painted.at(-1), true, 'shown once they hold them');
+  assert.ok(painted.length > 0 && painted.every(Boolean), `its rows are shown in every commit of the return (${painted})`);
 });
 
 /** The real PaneConversation of sub-agent `sub` in the side panel, over the real lane store; frames, lane delivery and

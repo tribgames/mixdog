@@ -202,6 +202,8 @@ export type Snapshot = RecordValue & {
    *  generation (DesktopSessionState). */
   transcriptHistory?: 'held' | 'older';
   transcriptWindowStart?: string;
+  /** The stored records a positioned window holds, whatever rows they draw. */
+  transcriptHeldRecords?: number;
   transcriptGeneration?: number;
   /** Monotonic authoritative sync revision (fresh `thread/snapshot` or reconnect replay completion). */
   snapshotRevision?: number;

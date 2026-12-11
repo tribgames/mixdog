@@ -27,8 +27,8 @@ use crate::tokens::KindRole;
 ///     `symbol.line ?? symbol.startLine`.
 ///   * replaces the per-language `kind` vocabulary with ONE unified vocabulary
 ///     (`unified_kind`), which is a deliberate result change — see `KIND_MAP`.
-///   * adds `exported` / `sig` / `parent`, each omitted when it carries
-///     nothing (false / no meaningful head / top level).
+///   * adds `exported` / `sig` / `parent` / `owner`, each omitted when it
+///     carries nothing (false / no meaningful head / top level / no `impl`).
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct SymbolInfo {
     pub name: String,
@@ -55,8 +55,13 @@ pub struct SymbolInfo {
     /// head carries nothing beyond the name.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub sig: String,
+    /// The innermost enclosing symbol's name.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub parent: String,
+    /// The type path (`a::B`, as written) of the `impl` block that holds the
+    /// declaration, which is no symbol and so no `parent`. Omitted elsewhere.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub owner: String,
 }
 
 fn is_not_set(flag: &bool) -> bool {
@@ -114,6 +119,10 @@ pub(super) struct Candidate {
     /// by an item rule. `isPublic` is a container-visibility flag, which is
     /// not the same statement as a module export.
     pub(super) member: bool,
+    /// The type path a declaration belongs to when its container is no symbol
+    /// itself (a Rust `impl Type` / `impl Trait for Type` block), which the
+    /// byte-span containment cannot supply.
+    pub(super) owner: String,
 }
 
 impl Candidate {
@@ -302,14 +311,20 @@ fn collect_declarations(items: &[WalkedItem<'_>], text: &str, graph_lang: &str) 
                 }
             }
         }
-        if let Some(kind) = entry_kind(graph_lang, walked.declared, entry) {
-            push_candidate(candidate_for(text, &entry.name, kind, &entry.range, item.is_exported, false), &mut candidates, &mut by_key);
+        let item_kind = entry_kind(graph_lang, walked.declared, entry);
+        if let Some(kind) = item_kind {
+            let mut candidate = candidate_for(text, &entry.name, kind, &entry.range, item.is_exported, false);
+            // An item an `impl` holds without its member rule (a `fn` of an `impl` in a function body).
+            candidate.owner = walked.container.map(|at| items[at].owner.clone()).unwrap_or_default();
+            push_candidate(candidate, &mut candidates, &mut by_key);
         }
         for (index, member) in item.members.iter().enumerate() {
             let entry = &member.entry;
             let declared = walked.member_declared.get(index).copied().flatten();
             if let Some(kind) = entry_kind(graph_lang, declared, entry) {
-                push_candidate(candidate_for(text, &entry.name, kind, &entry.range, member.is_public, true), &mut candidates, &mut by_key);
+                let mut candidate = candidate_for(text, &entry.name, kind, &entry.range, member.is_public, true);
+                candidate.owner = walked.owner.clone();
+                push_candidate(candidate, &mut candidates, &mut by_key);
             }
         }
     }
@@ -428,6 +443,7 @@ fn symbol_records(candidates: Vec<Candidate>, meta: Vec<(String, bool)>, text: &
                 // binding with neither type nor initializer) is no signature.
                 sig: if head == candidate.name { String::new() } else { head },
                 parent,
+                owner: candidate.owner,
                 name: candidate.name,
                 end_line: candidate.end_line,
                 start_line: candidate.start_line,
@@ -460,6 +476,7 @@ fn candidate_for(text: &str, name: &str, kind: &'static str, range: &ast_grep_ou
         span: range.byte_offset.end.saturating_sub(range.byte_offset.start),
         rule_exported,
         member,
+        owner: String::new(),
     }
 }
 
@@ -506,6 +523,7 @@ mod tests {
             span,
             rule_exported: false,
             member: false,
+            owner: String::new(),
         };
         // Earliest start wins, whatever the spans are.
         assert!(keeps_existing(&at(0, 3), &at(5, 90)));
@@ -586,6 +604,47 @@ contract Vault {\n    event Deposited(address indexed who, uint256 amount);\n   
         let calls = extracted.calls.expect("python is an extraction language");
         let load = calls.iter().find(|call| call.name == "load").expect("load()");
         assert_eq!(load.in_symbol, "helper");
+    }
+
+    /// An `impl` block is no symbol, so its declarations carry the type it
+    /// names as their `owner` and keep their lexical `parent`: inherent,
+    /// trait, generic and path-qualified impls, and impls in a function body.
+    #[test]
+    fn rust_impl_declarations_carry_the_implemented_type_as_owner() {
+        let rust = records(
+            "rust",
+            "rs",
+            "pub struct Store;\nimpl Store {\n    pub fn put(&self) {}\n}\nimpl std::fmt::Debug for Store {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) }\n}\nimpl<'a> Run<'a> {\n    fn push(&mut self) { fn nested() {} }\n}\nmod inner {\n    impl crate::Store {\n        fn close(&self) {}\n    }\n}\npub fn start() {\n    struct Early;\n    impl Early {\n        fn emit(&self) {}\n    }\n}\npub fn free() {}\n",
+        );
+        let at = |name: &str| (record(&rust, name).parent.as_str(), record(&rust, name).owner.as_str());
+        assert_eq!(at("put"), ("", "Store"));
+        assert_eq!(at("fmt"), ("", "Store"));
+        assert_eq!(at("push"), ("", "Run"));
+        assert_eq!(at("nested"), ("push", ""), "a function in a method body belongs to the method");
+        assert_eq!(at("close"), ("inner", "crate::Store"));
+        assert_eq!(at("emit"), ("start", "Early"));
+        assert_eq!(at("free"), ("", ""));
+        assert!(record(&rust, "put").exported, "an owner does not change what `pub` exports");
+    }
+
+    /// The owner is the path of the `impl` block's type node, segment by
+    /// segment: spacing, comments and raw identifiers in the path, generic
+    /// arguments, references and `dyn` leave it as written; a type that is no
+    /// path has none.
+    #[test]
+    fn rust_impl_owner_is_the_path_of_the_type_node() {
+        let rust = records(
+            "rust",
+            "rs",
+            "impl crate::a:: B {\n    fn spaced(&self) {}\n}\nimpl crate::r#type::B {\n    fn raw(&self) {}\n}\nimpl crate::/* note */a::C {\n    fn noted(&self) {}\n}\nimpl<'a> Show for &'a mut a::Foo<Box<dyn Fn() -> u8>> {\n    fn show(&self) {}\n}\nimpl dyn Shape {\n    fn area(&self) {}\n}\nimpl Show for (A, B) {\n    fn pair(&self) {}\n}\n",
+        );
+        let owner = |name: &str| record(&rust, name).owner.as_str();
+        assert_eq!(owner("spaced"), "crate::a::B");
+        assert_eq!(owner("raw"), "crate::r#type::B");
+        assert_eq!(owner("noted"), "crate::a::C");
+        assert_eq!(owner("show"), "a::Foo");
+        assert_eq!(owner("area"), "Shape");
+        assert_eq!(owner("pair"), "");
     }
 
     /// A function-valued property of an object literal is a `method` whose

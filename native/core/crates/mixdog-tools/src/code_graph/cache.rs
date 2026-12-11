@@ -80,6 +80,8 @@ pub(super) struct CachedSymbol {
     exported: bool,
     sig: String,
     parent: String,
+    #[serde(default)]
+    owner: String,
 }
 
 #[cfg(test)]
@@ -95,6 +97,7 @@ impl CachedSymbol {
             exported: symbol.exported,
             sig: symbol.sig.to_owned(),
             parent: symbol.parent.to_owned(),
+            owner: symbol.owner.to_owned(),
         }
     }
 
@@ -110,6 +113,7 @@ impl CachedSymbol {
             exported: self.exported,
             sig: &self.sig,
             parent: &self.parent,
+            owner: &self.owner,
         }
     }
 }

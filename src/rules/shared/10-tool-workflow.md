@@ -1,8 +1,10 @@
 # Tool Workflow
 
-- Route by missing evidence: outlines/bodies, callers/usages, impact:
-  `code_graph`; text/regex, non-code: `grep`; ranges: `read`; path fragments:
-  `find`; listings: `glob`; entries: `list`. Tool names are not shell commands.
+- Route by the answer needed. `code_graph`: a file's declarations: `outline`;
+  a named body: `definition`; who calls it: `callers`; other mentions:
+  `references`; what a file change reaches: `impact`. Text/regex or unindexed
+  code: `grep`; source ranges: `read`; path fragments: `find`; listings:
+  `glob`; entries: `list`. Tool names are not shell commands.
 <!-- tools: explore -->
   Locations needing several independent searches: `explore`.
 - When the evidence is enough to answer or do what was asked, do so: no

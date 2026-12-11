@@ -33,7 +33,7 @@ test('a finished card whose result yields no summary shows the result’s first 
   const fetched = card('web_fetch', { url: 'https://example.com/a' }, 'Example Domain\nThis domain is for use.');
   assert.equal(fetched.resultSummary, null);
   assert.equal(fetched.detailLine, 'Example Domain');
-  const graphed = card('code_graph', { mode: 'symbols' }, 'fn main (L1-3)\nfn other (L5-9)');
+  const graphed = card('code_graph', { mode: 'outline' }, 'fn main (L1-3)\nfn other (L5-9)');
   assert.equal(graphed.resultSummary, null);
   assert.equal(graphed.detailLine, 'fn main (L1-3)');
 });

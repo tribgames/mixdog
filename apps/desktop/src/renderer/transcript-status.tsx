@@ -1319,19 +1319,6 @@ function completedLabel(item: TranscriptItem, label: string): string {
   return elapsed ? t('{{verb}} for {{elapsed}}', { verb: t(doneVerb), elapsed }) : t(doneVerb);
 }
 
-/** `label` with the duration it names drawn in the clock's ink, as the time beside it. */
-function withElapsed(label: string, elapsed: string): ReactNode {
-  const at = elapsed ? label.lastIndexOf(elapsed) : -1;
-  if (at < 0) return label;
-  return (
-    <>
-      {label.slice(0, at)}
-      <span className="turn-status-elapsed">{elapsed}</span>
-      {label.slice(at + elapsed.length)}
-    </>
-  );
-}
-
 export function CompletionStatus({
   item,
   animateComplete: animate = false,
@@ -1366,9 +1353,6 @@ export function CompletionStatus({
     loop?.spans && endedAt > loop.startedAt
       ? t('Work complete in {{elapsed}}', { elapsed: formatElapsed(endedAt - loop.startedAt) })
       : completedLabel(item, label);
-  const completionElapsed = formatElapsed(
-    loop?.spans && endedAt > loop.startedAt ? endedAt - loop.startedAt : item.kind === 'turndone' ? item.elapsedMs : 0
-  );
   if (backgroundWork && waiting) {
     const loopElapsed = loop ? formatElapsed(Date.now() - loop.startedAt) : '';
     return (
@@ -1387,7 +1371,7 @@ export function CompletionStatus({
   return (
     <div className="turn-status complete" role="status" data-animate={animateComplete ? 'true' : undefined}>
       {animateComplete ? <AnimatedCompletionMark /> : <MxIcon name="check" className="turn-status-icon" size={16} />}
-      <span>{withElapsed(completionLabel, completionElapsed)}</span>
+      <span>{completionLabel}</span>
       {item.kind === 'statusdone' && displayDetail && <small>· {displayDetail}</small>}
     </div>
   );

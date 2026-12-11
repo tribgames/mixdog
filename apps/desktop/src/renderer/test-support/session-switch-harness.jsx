@@ -3,12 +3,14 @@
 // followed only while a pane shows it, and is resumed with the default tail, as service-route.ts does.
 import { parseMarkdownToHast } from '../markdown-ast';
 import { resetTurnChangesCache } from '../turn-changes-model';
-import { _failMarkdownParsersForTest } from '../markdown-worker-client';
+import { _failMarkdownParsersForTest, readCachedStreamingMarkdownAst } from '../markdown-worker-client';
+import { preloadMarkdownBody } from '../markdown-body-loader';
 import { _runIdleReclaimForTest } from '../idle-reclaim';
 import { useState } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { PaneConversation } from '../app-snapshot-views';
+import { AgentSessionPanel } from '../AgentSessionPanel';
 import { PaneWorkspace } from '../PaneWorkspace';
 import { defaultSessionLaneStore } from '../session-lane-store';
 import { publishSessionRailSlot } from '../session-rail-layout';
@@ -28,11 +30,11 @@ import { navigationKey } from '../text-format';
 import { DESKTOP_TRANSCRIPT_TAIL_ITEMS } from '../../shared/desktop-transcript-limits';
 import { desktopSessionState, sessionReducer, windowWant } from '../../../../../packages/protocol-client/src/index.ts';
 import { rangeRows } from '../../../../../packages/protocol-client/src/positioned.ts';
-import { windowOwes } from '../../../../../packages/protocol-client/src/transcript-window.ts';
+import { windowDrawsFrom, windowOwes } from '../../../../../packages/protocol-client/src/transcript-window.ts';
 import { installChatTextSize, setChatTextSize } from '../chat-text-size-preference';
 import { requestTranscriptJump } from '../transcript-jump';
 import { readerPlaceCount } from '../transcript-list-reader-place';
-import { transcriptVirtualCacheStats } from '../transcript-virtual-cache';
+import { forgetTranscriptVirtualSnapshot, transcriptVirtualCacheStats } from '../transcript-virtual-cache';
 
 const pos = (id) => `h1:0:${id}`;
 const cont = (position) => ({ kind: 'continuation', position });
@@ -249,8 +251,11 @@ function move(id, to) {
   const t = thread(id);
   const sub = t.sub;
   const held = sub?.fold.held;
-  // Served: the window the move left holds rows of the record asked for (`at`), as the client's driver answers.
-  const served = () => to.kind !== 'at' || (t.sub?.fold.held?.units.get(to.position)?.rows.length ?? 0) > 0;
+  // Served: the window the move left draws a row at or after the record asked for (`at`), as the client's driver answers.
+  const served = () => {
+    const now = t.sub?.fold.held;
+    return to.kind !== 'at' || (now !== undefined && windowDrawsFrom(now, to.position));
+  };
   if (!held || sub.restoring) return Promise.resolve(false);
   // Where each reader stands, as the client's driver keeps it (protocol-client `moveTranscriptWindow`).
   sub.readers ??= new Map();
@@ -263,9 +268,7 @@ function move(id, to) {
       const change = windowChange(t, to);
       if (!change) return resolve(change === null && served());
       sub.moving = true;
-      const out = { reject };
-      outstanding.add(out);
-      deliver(() => {
+      const work = () => {
         outstanding.delete(out);
         sub.moving = false;
         if (t.sub === sub && sub.fold.held === now) {
@@ -275,7 +278,22 @@ function move(id, to) {
         }
         resolve(served());
         sub.queue?.shift()?.();
-      });
+      };
+      const out = {
+        reject,
+        // The client's bound on the request passed (protocol-client `TRANSCRIPT_WINDOW_TIMEOUT_MS`): the move fails, its
+        // answer never comes, and the thread's next move goes out.
+        expire() {
+          outstanding.delete(out);
+          const at = pending.indexOf(work);
+          if (at >= 0) pending.splice(at, 1);
+          sub.moving = false;
+          reject(new Error('The transcript window request was not answered.'));
+          sub.queue?.shift()?.();
+        },
+      };
+      outstanding.add(out);
+      deliver(work);
     };
     if (!sub.moving) return run();
     // A record asked for while a move is out is read after it; any other move is served by the one that is out.
@@ -321,6 +339,11 @@ const core = {
     delivery = 'now';
     for (const out of [...outstanding]) out.reject(new Error('The core connection is not open.'));
     outstanding.clear();
+  },
+  /** Every window move out and unanswered passes the client's bound on it: each fails, and is never answered. */
+  expireMoves() {
+    for (const out of [...outstanding]) out.expire();
+    if (pending.length === 0) delivery = 'now';
   },
   /** The core grants a window around a record it does not hold, with no row of it. */
   grantAnything() {
@@ -438,8 +461,8 @@ const core = {
     );
     return n;
   },
-  /** A tool call: shown running until `done`, then stored as a record. */
-  tool(id, callId, { done = true, name = 'read', input = { path: 'src/app.ts' } } = {}) {
+  /** A tool call: shown running until `done`, then stored as a record with `output`. */
+  tool(id, callId, { done = true, name = 'read', input = { path: 'src/app.ts' }, output = 'ok' } = {}) {
     const t = thread(id);
     const base = { type: 'toolCall', id: callId, name, input, run: { callId } };
     if (!t.loose.some((item) => item.id === callId)) {
@@ -448,7 +471,7 @@ const core = {
     }
     if (!done) return;
     t.loose = t.loose.filter((item) => item.id !== callId);
-    const item = stored({ ...base, output: 'ok', meta: { status: 'completed' } }, callId);
+    const item = stored({ ...base, output, meta: { status: 'completed' } }, callId);
     store(t, { id: callId, items: [item] });
     tell(t, ['thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit: unitOf(t.records.at(-1)) } }]);
   },
@@ -601,8 +624,11 @@ const core = {
   },
 };
 
+// What the renderer writes to the desktop diagnostics file.
+const diagnostics = [];
 window.mixdogDesktop = {
   previewSession: async () => null,
+  rendererDiagnostic: (entry) => diagnostics.push(entry),
   // A card's own answer: the core takes the request off the session and accepts it.
   resolveToolApprovalForSession: async (sessionId) => {
     core.answer(sessionId);
@@ -858,7 +884,6 @@ function conversationProps(selection, focused, visible, leafId) {
     sessionId,
     hidden: false,
     surfaceVisible: visible,
-    transcriptPending: false,
     reconcileOnMount: true,
     invokeResult: async (action) => action(),
     errors: [],
@@ -906,6 +931,7 @@ function Workspace() {
   return (
     <PaneWorkspace
       workspace={new Proxy(workspace, { get: (target, key) => (key in target ? target[key] : noop) })}
+      dockSessionIds={agentSessionIds}
       renderActive={() => null}
       renderStrip={(leaf) => (
         <div className="rig-strip" data-leaf={leaf.id}>
@@ -996,7 +1022,11 @@ function indicatorOpacity(surface) {
 
 function paneView(cell) {
   const pane = paneIdOf(cell);
-  const surface = surfaceOf(pane);
+  return surfaceView(pane, surfaceOf(pane), cell);
+}
+
+/** A conversation surface as painted now: a pane's (`cell`: its cell), or the side dock's agent session panel's. */
+function surfaceView(pane, surface, cell) {
   const view = surface?.querySelector('.transcript');
   if (!view) return { pane, session: null };
   const box = view.getBoundingClientRect();
@@ -1016,6 +1046,7 @@ function paneView(cell) {
     ({ box: row }) => row.bottom > box.top + 0.5 && row.top < box.bottom - 0.5 && row.height > 0
   );
   const composer = surface.querySelector('form.composer')?.getBoundingClientRect();
+  const dock = surface.querySelector('.composer-region')?.getBoundingClientRect();
   const rail = cell.querySelector('.session-rail')?.getBoundingClientRect();
   return {
     pane,
@@ -1030,6 +1061,8 @@ function paneView(cell) {
       cover || hidden || (visible.length === 0 && view.dataset.sessionKey !== 'new-task')
         ? null
         : visible.map(({ key, box: row }) => `${key}@${Math.round(row.top - box.top)}`),
+    /** Each row in view's top from the view's top, to the tenth of a px, by key. */
+    offsets: Object.fromEntries(visible.map(({ key, box: row }) => [key, round(row.top - box.top)])),
     blank: visible.length === 0,
     /** The session the pane is switching to, while it still shows another. */
     preparing:
@@ -1037,6 +1070,10 @@ function paneView(cell) {
         .find((host) => host.hasAttribute('data-preparing'))
         ?.querySelector('.transcript')?.dataset.sessionKey ?? null,
     mounted: rows.map(({ index, key }) => `${index}:${key}`),
+    /** The mounted rows a body of which still waits for its parse, by key. */
+    pending: rows
+      .filter(({ row }) => row.querySelector('[data-transcript-pending]:not([data-transcript-pending="read"])'))
+      .map(({ key }) => key),
     /** How far from the view the farthest mounted row in the flow reaches, in px. */
     reach: Math.max(
       0,
@@ -1058,8 +1095,12 @@ function paneView(cell) {
     column: threadBox ? { left: round(threadBox.left), width: round(threadBox.width) } : null,
     viewport: { left: round(box.left), width: round(box.width), top: round(box.top), height: round(box.height) },
     composer: composer ? { left: round(composer.left), width: round(composer.width), top: round(composer.top) } : null,
+    /** The top of the dock (composer, island and all) from the view's top, in px. */
+    dock: dock ? round(dock.top - box.top) : null,
     /** The composer is painted and takes the pointer: no inert host, and its middle hits it. */
     composerUsable: composerUsable(surface),
+    /** The conversation is covered whole, composer too, while its session's lane is read. */
+    laneCover: Boolean(surface.querySelector('.pane-surface-cover[data-lane-pending]')),
     /** How opaque the cover's loading indicator paints, or null with no cover. */
     indicator: indicatorOpacity(surface),
     island: Boolean(surface.querySelector('.composer-island-slot')),
@@ -1072,13 +1113,53 @@ function paneView(cell) {
   };
 }
 
-const view = () => [...document.querySelectorAll('.pane-cell')].map(paneView);
+/** The side dock's agent session panel (`rig.agentPanel`), mounted beside the panes; null while none is. */
+let agentHost = null;
+let agentRoot = null;
+/** The sessions the side dock shows: the workspace names them visible with its panes' (`dockSessionIds`). */
+let agentSessionIds = [];
+const agentView = () => {
+  const body = agentHost?.querySelector('.agent-session-panel-body');
+  return body ? [surfaceView('agent', body, agentHost)] : [];
+};
+
+const view = () => [...[...document.querySelectorAll('.pane-cell')].map(paneView), ...agentView()];
+
+/** The side dock shows session `id`'s conversation in its agent session panel, as a click on an agent row does
+ *  (app-root/use-app-workbench-views.tsx); closed with none. */
+function agentPanel(id) {
+  if (!agentHost) {
+    agentHost = document.createElement('div');
+    agentHost.className = 'rig-agent-dock';
+    agentHost.style.cssText = 'position:fixed;right:0;top:0;bottom:0;width:520px;display:flex;flex-direction:column;z-index:10';
+    document.body.append(agentHost);
+    agentRoot = createRoot(agentHost);
+  }
+  agentSessionIds = id ? [id] : [];
+  setLayout((current) => ({ ...current }));
+  flushSync(() =>
+    agentRoot.render(
+      id ? (
+        <AgentSessionPanel
+          key={id}
+          target={{ sessionId: id, title: id }}
+          active
+          renderConversation={(sessionId, _title, held) => (
+            <PaneConversation {...conversationProps(session(sessionId), false, true, 'pane-1')} heldSnapshot={held} />
+          )}
+          onOpenAsTab={noop}
+          onClose={noop}
+        />
+      ) : null
+    )
+  );
+}
 
 const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
 
 /** What the panes still owe, by their own signals: a handover not made, an entry not revealed, a reader's gesture the
- *  list holds its corrections for, sizes it has yet to relearn, a request the core stand-in has yet to answer. '' when
- *  they owe nothing. */
+ *  list holds its corrections for, sizes it has yet to relearn, a row height still easing (its last steps move a line by
+ *  less than the view rounds to), a request the core stand-in has yet to answer. '' when they owe nothing. */
 function owed() {
   if (document.querySelector('.persistent-pane-surface[data-preparing]')) return 'a pane is switching';
   for (const cell of document.querySelectorAll('.pane-cell')) {
@@ -1086,6 +1167,7 @@ function owed() {
     if (!surface) return 'a pane presents nothing';
     if (surface.querySelector('.conversation[data-transcript-entering]')) return 'an entry is not revealed';
     if (surface.querySelector('.transcript[data-transcript-relearn]')) return 'row sizes are being relearned';
+    if (surface.querySelector('[data-disclosure-animating="true"]')) return 'a row height is easing';
   }
   if (delivery === 'now' && pending.length > 0) return 'the core has not answered';
   return '';
@@ -1131,8 +1213,9 @@ async function settle() {
   }
 }
 
-/** What each of `count` frames paints: sampled after its layout (a ResizeObserver created last), with `act` run inside
- *  frame 1's animation callback and `then[k]` inside frame k's. */
+/** What each of `count` frames paints: sampled after its layout (by a ResizeObserver made in the frame, so after every
+ *  observer of the panes, also one a pane made during the frames), with `act` run inside frame 1's animation callback and
+ *  `then[k]` inside frame k's. */
 function frames(count, act, then = {}) {
   return new Promise((done) => {
     const out = [];
@@ -1140,20 +1223,17 @@ function frames(count, act, then = {}) {
     probe.style.cssText = 'position:fixed;left:-20px;top:0;width:1px;height:1px';
     document.body.append(probe);
     let frame = 0;
-    let armed = false;
-    const observer = new ResizeObserver(() => {
-      // `time`: the page's own clock when the frame was sampled, in ms.
-      if (armed) out.push(view().map((pane) => ({ ...pane, time: round(frameClock()) })));
-    });
-    observer.observe(probe);
+    let observer = null;
     const tick = () => {
       frame += 1;
-      if (frame === 1) {
-        armed = true;
-        act();
-      }
+      if (frame === 1) act();
       then[frame]?.();
-      probe.style.width = `${(frame % 2) + 1}px`;
+      observer?.disconnect();
+      observer = new ResizeObserver(() => {
+        // `time`: the page's own clock when the frame was sampled, in ms.
+        out.push(view().map((pane) => ({ ...pane, time: round(frameClock()) })));
+      });
+      observer.observe(probe);
       if (frame < count) requestAnimationFrame(tick);
       else
         requestAnimationFrame(() => {
@@ -1243,10 +1323,26 @@ window.rig = {
   nudge,
   jump,
   openAt,
+  agentPanel,
   memory,
   setTextSize: setChatTextSize,
   laneRows,
   rowText,
+  /** Every record the renderer wrote to the desktop diagnostics file, in order. */
+  diagnostics: () => [...diagnostics],
+  /** Loads the Markdown body and the page's parser, as the app does once it starts
+   *  (app-root/use-transcript-renderer-preload.ts). */
+  loadParser: preloadMarkdownBody,
+  /** Whether the reply of record `record` in `id` is parsed and kept (markdown-worker-client.ts): while `holdParses`
+   *  holds the worker's answers, a reply parsed on the page. */
+  replyParsed(id, record) {
+    const reply = thread(id)
+      .records.find((candidate) => candidate.id === record)
+      ?.items.find((item) => item.type === 'agentMessage');
+    return Boolean(reply && readCachedStreamingMarkdownAst(reply.text));
+  },
+  /** The row sizes the renderer learned of session `id` are let go: shown again, its rows stand at their estimates. */
+  forgetSizes: forgetTranscriptVirtualSnapshot,
   /** Every view reads the text of the row `key` from now on (`watched`). */
   watch(key) {
     watched = key;

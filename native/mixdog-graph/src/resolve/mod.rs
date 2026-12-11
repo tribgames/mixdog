@@ -564,6 +564,32 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// A walked directory's observation follows what the walk reads there (wanted names, subdirectories it enters), not
+    /// every other file that comes and goes beside them; it survives being stored.
+    #[test]
+    fn a_walked_directory_changes_only_with_what_the_walk_reads_there() {
+        let root = temp_root("listing");
+        std::fs::create_dir_all(root.join("app")).expect("dirs");
+        let (_, inputs) = manifests::observing(|| manifests::load_js_packages(&root));
+        let listed: Vec<&ObservedInput> = inputs.iter().filter(|input| input.path() == root || input.path() == root.join("app")).collect();
+        assert_eq!(listed.len(), 2, "{inputs:?}");
+        for input in &listed {
+            let mut bytes = Vec::new();
+            input.encode(&mut bytes);
+            assert_eq!(ObservedInput::decode(&bytes, &mut 0).as_ref(), Some(*input));
+        }
+        std::fs::write(root.join("shot.png"), "png").expect("png");
+        std::fs::write(root.join("app").join("build.log"), "log").expect("log");
+        std::fs::create_dir_all(root.join(".cache").join("x")).expect("dot dir");
+        std::fs::create_dir_all(root.join("node_modules")).expect("skipped dir");
+        assert!(listed.iter().all(|input| input.is_current()), "files beside the manifests are not read");
+        std::fs::write(root.join("app").join("package.json"), "{}").expect("package.json");
+        assert!(!listed.iter().find(|input| input.path() == root.join("app")).expect("app").is_current(), "a new manifest is read");
+        std::fs::create_dir_all(root.join("lib")).expect("lib");
+        assert!(!listed.iter().find(|input| input.path() == root).expect("root").is_current(), "a new subdirectory is entered");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn equal_length_package_names_resolve_deterministically() {
         let root = temp_root("js-packages");

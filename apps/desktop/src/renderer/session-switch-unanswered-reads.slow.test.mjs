@@ -6,6 +6,7 @@ import {
   assertHandover,
   assertPainted,
   assertStill,
+  describe,
   one,
   open,
   rig,
@@ -498,7 +499,7 @@ test('a switch to a session whose dock reads are never answered: the session is 
   assertStill(after, presented, 'the dock reads answered after the return');
 });
 
-test('a cold return whose replies fail to parse on the worker and on the page: presented with their text, every row at its place', async (t) => {
+test('a cold return whose replies fail to parse on the worker and on the page: presented with their text, kept at its end', async (t) => {
   const p = await rig(t);
   await p.act(() => {
     window.rig.core.seed('A', 60, { tools: 1, long: true });
@@ -514,10 +515,15 @@ test('a cold return whose replies fail to parse on the worker and on the page: p
     window.rig.reclaim();
     window.rig.core.failParses();
   });
-  const before = await one(p);
   const frames = paneFrames(await p.frames(open('A'), { count: 24, at: { 8: ({ advance }) => advance(90_000) } }));
-  const arrived = assertHandover(frames, before, 'A', 'replies that fail to parse');
+  // With no parser to parse them in the entry's commit, the replies are shown before their parses end, and each failed
+  // parse draws the reply's text in its place: the end is kept.
+  const arrived = frames.findIndex((view) => view.session === 'A' && view.shown !== null);
   assert.ok(arrived >= 0, 'the session is presented');
+  for (const view of frames.slice(0, arrived)) {
+    assert.ok(view.shown === null ? view.composerUsable : view.session !== 'A', `before A: ${describe(view)}`);
+  }
+  assertAtEnd(frames.slice(arrived), 'A:A-r60', 'replies that fail to parse');
   const text = await p.run(() => {
     const rows = [...document.querySelectorAll('.pane-cell .transcript-virtual-row .markdown')];
     return {

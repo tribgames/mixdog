@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,10 +10,10 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::dreamina::{
-    CliReply, Counts, DREAMINA_LANE, Dreamina, DreaminaCli, DreaminaRequest, EDIT_CUTOUT, EDIT_DEPTH, EDIT_INTERPOLATE, EDIT_PROMOTE, EDIT_TRANSLATE,
-    EDIT_UPSCALE, EDIT_VIDEO_EDIT, EXIT_LOGIN_REQUIRED, JOB_ID_OPTION, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED, MEDIA_PRICE_DEFERRED, MEDIA_PRICE_TIMEOUT,
-    RESUME_OPTION, SubmissionHook, UPDATE_COMMANDS, edit_offers, format_install_error, mode_for, operation_progress, option_flags, project,
-    read_result_bounded, read_submissions, register_submitted_hook,
+    AutoUpdate, CliReply, Counts, DREAMINA_LANE, Dreamina, DreaminaCli, DreaminaRequest, EDIT_CUTOUT, EDIT_DEPTH, EDIT_INTERPOLATE, EDIT_PROMOTE,
+    EDIT_TRANSLATE, EDIT_UPSCALE, EDIT_VIDEO_EDIT, EXIT_LOGIN_REQUIRED, JOB_ID_OPTION, LOWEST_CLI_VERSION, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED,
+    MEDIA_PRICE_DEFERRED, MEDIA_PRICE_TIMEOUT, RESUME_OPTION, SubmissionHook, UPDATE_COMMANDS, edit_offers, format_install_error, mode_for, operation_progress,
+    option_flags, project, read_result_bounded, read_submissions, register_submitted_hook,
 };
 use super::edits::{RECOVERY_AREA_UNBLENDED_WARNING, RECOVERY_EXPAND_UNBLENDED_WARNING};
 use super::jobs::{GeneratedMedia, GenerationRequest, JobEvent, MediaClip, MediaFailure, MediaGenerator, MediaJobs, PriceRequest, ResolvedMedia};
@@ -645,7 +645,7 @@ impl FakeCli {
 async fn connected(price: i64) -> (tempfile::TempDir, Arc<FakeCli>, Arc<Dreamina>) {
     let dir = tempfile::tempdir().unwrap();
     let cli = FakeCli::new(price);
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     let status = dreamina.set(&json!({ "connected": true })).await.unwrap();
     assert_eq!(status["connected"], true);
     (dir, cli, dreamina)
@@ -1088,7 +1088,7 @@ async fn plain_speech_reads_only_in_a_voice_from_its_list() {
 async fn resolutions_only_a_vip_plan_renders_are_left_out_without_one() {
     let dir = tempfile::tempdir().unwrap();
     let cli = Arc::new(FakeCli::with(6, false, None));
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let image = |rows: &[Value]| project(rows).image[0].controls["resolution"].clone();
     assert_eq!(image(&dreamina.models().await.unwrap()), json!(["2K"]));
@@ -1132,7 +1132,7 @@ async fn the_model_list_is_read_once_for_all_who_wait_and_known_rows_serve_while
     let dir = tempfile::tempdir().unwrap();
     let cli = FakeCli::new(6);
     let held = Arc::new(HeldLists { cli: cli.clone(), lists: tokio::sync::Semaphore::new(0) });
-    let dreamina = Dreamina::new(held.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(held.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let lists = || cli.steps().iter().filter(|step| *step == "model list").count();
 
@@ -1170,7 +1170,7 @@ async fn a_recommended_cli_update_is_shown_and_installed_with_this_systems_comma
         ]
     });
     let cli = Arc::new(FakeCli::with(6, true, Some(update.clone())));
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     let status = dreamina.status().await;
     assert_eq!(status["update"], json!({ "version": "1.5.0", "summary": "Faster uploads", "installable": true }));
     let calls_before = cli.calls().len();
@@ -1180,23 +1180,343 @@ async fn a_recommended_cli_update_is_shown_and_installed_with_this_systems_comma
     // Click-time update does not fetch `version` again before running install (only status() after install calls version).
     let version_calls_during_set = cli.calls()[calls_before..].iter().filter(|call| call.first().map(String::as_str) == Some("version")).count();
     assert_eq!(version_calls_during_set, 1, "only post-update status() reads version");
-    let current = Dreamina::new(FakeCli::new(6), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let current = stationary(FakeCli::new(6), dir.path(), mixdog_rt::testing::tokens().durability_io);
     assert_eq!(current.status().await["update"], Value::Null);
     assert_eq!(current.set(&json!({ "update": true })).await.unwrap_err(), "Dreamina has no update for this system.");
 
     // Jimeng's edition updates from Jimeng's installer; a CLI that names no edition gets no installer run.
     let jimeng = Arc::new(FakeCli::with(6, true, Some(update.clone())));
     *jimeng.distribution.lock().unwrap() = json!("cn");
-    let dreamina = Dreamina::new(jimeng.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(jimeng.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.status().await;
     dreamina.set(&json!({ "update": true })).await.unwrap();
     assert_eq!(*jimeng.installed.lock().unwrap(), command(UPDATE_COMMANDS[1]));
     let unnamed = Arc::new(FakeCli::with(6, true, Some(update)));
     *unnamed.distribution.lock().unwrap() = Value::Null;
-    let dreamina = Dreamina::new(unnamed.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(unnamed.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     assert_eq!(dreamina.status().await["update"]["installable"], false);
     assert_eq!(dreamina.set(&json!({ "update": true })).await.unwrap_err(), "Dreamina has no update for this system.");
     assert!(unnamed.installed.lock().unwrap().is_empty());
+}
+
+/// A CLI of a version the test sets, which its installer brings to the lowest version Mixdog keeps unless the test makes
+/// it fail or deliver nothing.
+struct AgingCli {
+    cli: Arc<FakeCli>,
+    present: bool,
+    /// What `version` reports; none answers as a CLI whose version cannot be read.
+    version: Mutex<Option<String>>,
+    /// The edition `version` reports.
+    distribution: Mutex<&'static str>,
+    /// Why the installer fails.
+    failure: Mutex<Option<String>>,
+    /// Whether an installer that succeeds leaves the new version; unset, it exits 0 having installed nothing.
+    delivers: AtomicBool,
+    /// Every installer run, failed or not.
+    attempts: Mutex<Vec<(String, String)>>,
+    /// While set, `schema` answers only as the test lets it, one permit per call.
+    hold_schema: AtomicBool,
+    schemas: tokio::sync::Semaphore,
+}
+
+impl AgingCli {
+    fn new(version: Option<&str>, present: bool) -> Arc<Self> {
+        Arc::new(Self {
+            cli: FakeCli::new(6),
+            present,
+            version: Mutex::new(version.map(str::to_owned)),
+            distribution: Mutex::new("global"),
+            failure: Mutex::default(),
+            delivers: AtomicBool::new(true),
+            attempts: Mutex::default(),
+            hold_schema: AtomicBool::new(false),
+            schemas: tokio::sync::Semaphore::new(0),
+        })
+    }
+
+    fn attempts(&self) -> Vec<(String, String)> {
+        self.attempts.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl DreaminaCli for AgingCli {
+    async fn installed(&self) -> bool {
+        self.present
+    }
+
+    async fn install(&self, terminal: &str, command: &str) -> Result<(), String> {
+        self.attempts.lock().unwrap().push((terminal.to_owned(), command.to_owned()));
+        let failure = self.failure.lock().unwrap().clone();
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
+        if self.delivers.load(Ordering::SeqCst) {
+            *self.version.lock().unwrap() = Some(LOWEST_CLI_VERSION.to_owned());
+        }
+        Ok(())
+    }
+
+    async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+        if args.first().map(String::as_str) == Some("version") {
+            let version = self.version.lock().unwrap().clone();
+            let distribution = *self.distribution.lock().unwrap();
+            return match version {
+                Some(version) => ok(json!({ "version": version, "distribution": distribution })),
+                None => CliReply { exit: 1, timed_out: false, body: Value::Null, output: "unknown command \"version\"".to_owned() },
+            };
+        }
+        if args == ["schema"] && self.hold_schema.load(Ordering::SeqCst) {
+            self.schemas.acquire().await.unwrap().forget();
+        }
+        self.cli.run(args, timeout, cancel).await
+    }
+}
+
+/// A Dreamina whose CLI stays as the test leaves it: it never updates an old one on its own.
+fn stationary(cli: Arc<dyn DreaminaCli>, data_dir: &Path, io: mixdog_rt::DurabilityIo) -> Arc<Dreamina> {
+    Dreamina::starting(cli, data_dir, io, false)
+}
+
+/// A folder Dreamina was connected in by an earlier run of the core.
+async fn connected_before() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    stationary(FakeCli::new(6), dir.path(), mixdog_rt::testing::tokens().durability_io).set(&json!({ "connected": true })).await.unwrap();
+    dir
+}
+
+/// A folder Dreamina was connected in, with a charged run still journaled (`job-stuck`) that keeps an update waiting.
+async fn connected_with_open_run() -> tempfile::TempDir {
+    let dir = connected_before().await;
+    let stuck = json!({ "kind": "rework", "submitId": "submit-stuck", "projectId": "project-1", "nodeId": "node_source",
+        "outputNodeId": "node_stuck", "canvasUrl": "https://dreamina.example/canvas" });
+    super::dreamina::mutate_submissions(&dir.path().join("media"), |map| {
+        map.insert("job-stuck".into(), stuck);
+        true
+    })
+    .unwrap();
+    dir
+}
+
+async fn stop_open_run(dreamina: &Arc<Dreamina>) {
+    dreamina.set(&json!({ "stopRecovery": { "job": "job-stuck", "confirmed": true } })).await.unwrap();
+}
+
+/// The core started on `cli` in `dir`, bringing an old CLI up to date.
+fn started(cli: &Arc<AgingCli>, dir: &tempfile::TempDir) -> Arc<Dreamina> {
+    Dreamina::starting(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io, true)
+}
+
+/// Once the update has found the CLI in use and waits for it.
+async fn update_waiting(dreamina: &Dreamina) {
+    dreamina.auto_update().wait_for(|phase| *phase == AutoUpdate::Waiting).await.unwrap();
+}
+
+/// How the core's own update of an old CLI ended.
+async fn update_outcome(dreamina: &Dreamina) -> AutoUpdate {
+    let mut phase = dreamina.auto_update();
+    phase.wait_for(|phase| !matches!(phase, AutoUpdate::Pending | AutoUpdate::Waiting)).await.unwrap().clone()
+}
+
+fn installer(edition: usize) -> (String, String) {
+    (UPDATE_COMMANDS[edition].0.to_owned(), UPDATE_COMMANDS[edition].1.to_owned())
+}
+
+fn global_installer() -> (String, String) {
+    installer(0)
+}
+
+/// A connected CLI older than the lowest version Mixdog keeps is updated with its edition's installer once, when the
+/// core starts; status then reports the new version and offers no update.
+#[tokio::test]
+async fn an_old_connected_cli_is_updated_once_when_the_core_starts() {
+    let dir = connected_before().await;
+    let cli = AgingCli::new(Some("1.4.0"), true);
+    let dreamina = started(&cli, &dir);
+    assert_eq!(update_outcome(&dreamina).await, AutoUpdate::Installed);
+    assert_eq!(cli.attempts(), vec![global_installer()]);
+    let status = dreamina.status().await;
+    assert_eq!(status["version"], LOWEST_CLI_VERSION, "{status}");
+    assert_eq!(status["update"], Value::Null, "{status}");
+    assert_eq!(status["connected"], true, "{status}");
+    dreamina.models().await.unwrap();
+    dreamina.status().await;
+    assert_eq!(cli.attempts().len(), 1, "once per start");
+}
+
+/// The update waits while a charged run is still journaled, installs at the first moment none is, and the model list is
+/// read again after it.
+#[tokio::test]
+async fn the_cli_update_waits_for_a_journaled_charged_run_and_rereads_the_models_after() {
+    let dir = connected_with_open_run().await;
+    let cli = AgingCli::new(Some("1.4.0"), true);
+    let dreamina = started(&cli, &dir);
+    update_waiting(&dreamina).await;
+    let lists = || cli.cli.steps().iter().filter(|step| *step == "model list").count();
+    dreamina.models().await.unwrap();
+    let listed = lists();
+    dreamina.status().await;
+    assert!(cli.attempts().is_empty(), "nothing is installed while a charged run is journaled");
+
+    stop_open_run(&dreamina).await;
+    assert_eq!(update_outcome(&dreamina).await, AutoUpdate::Installed);
+    assert_eq!(cli.attempts(), vec![global_installer()]);
+    dreamina.models().await.unwrap();
+    assert!(lists() > listed, "the model list is read again after the update");
+    assert_eq!(dreamina.status().await["version"], LOWEST_CLI_VERSION);
+}
+
+/// A charged run taken off the journal outside any Dreamina call, as start-up cleanup does for a job already saved,
+/// wakes the waiting update.
+#[tokio::test]
+async fn the_cli_update_wakes_when_the_journal_is_emptied_outside_dreamina() {
+    let dir = connected_with_open_run().await;
+    let cli = AgingCli::new(Some("1.4.0"), true);
+    let dreamina = started(&cli, &dir);
+    update_waiting(&dreamina).await;
+    super::dreamina::mutate_submissions(&dir.path().join("media"), |map| map.shift_remove("job-stuck").is_some()).unwrap();
+    let outcome = mixdog_rt::time::timeout(Duration::from_secs(30), update_outcome(&dreamina)).await.expect("the emptied journal wakes the update");
+    assert_eq!(outcome, AutoUpdate::Installed);
+    assert_eq!(cli.attempts(), vec![global_installer()]);
+}
+
+/// What the update decided before its wait is decided again when it installs: a Dreamina disconnected meanwhile is left
+/// alone, and a CLI replaced by another edition gets that edition's installer.
+#[tokio::test]
+async fn what_the_cli_update_decided_before_its_wait_is_decided_again_when_it_installs() {
+    let dir = connected_with_open_run().await;
+    let cli = AgingCli::new(Some("1.4.0"), true);
+    let dreamina = started(&cli, &dir);
+    update_waiting(&dreamina).await;
+    dreamina.set(&json!({ "connected": false })).await.unwrap();
+    stop_open_run(&dreamina).await;
+    assert_eq!(update_outcome(&dreamina).await, AutoUpdate::LeftAlone);
+    assert!(cli.attempts().is_empty(), "disconnected while it waited");
+
+    let dir = connected_with_open_run().await;
+    let cli = AgingCli::new(Some("1.4.0"), true);
+    let dreamina = started(&cli, &dir);
+    update_waiting(&dreamina).await;
+    *cli.distribution.lock().unwrap() = "cn";
+    stop_open_run(&dreamina).await;
+    assert_eq!(update_outcome(&dreamina).await, AutoUpdate::Installed);
+    assert_eq!(cli.attempts(), vec![installer(1)], "Jimeng's edition updates from its own installer");
+}
+
+/// An installer that exits 0 having delivered nothing is a failed update: the connector offers it with why, and it is
+/// not tried again.
+#[tokio::test]
+async fn an_installer_that_leaves_the_cli_old_is_a_failed_update() {
+    let dir = connected_before().await;
+    let cli = AgingCli::new(Some("1.4.0"), true);
+    cli.delivers.store(false, Ordering::SeqCst);
+    let dreamina = started(&cli, &dir);
+    let outcome = update_outcome(&dreamina).await;
+    assert!(matches!(&outcome, AutoUpdate::Failed(error, _) if error.contains("1.4.0")), "{outcome:?}");
+    let status = dreamina.status().await;
+    assert_eq!(status["version"], "1.4.0", "{status}");
+    assert_eq!(status["update"]["version"], LOWEST_CLI_VERSION, "{status}");
+    assert_eq!(status["update"]["installable"], true, "{status}");
+    assert!(status["update"]["summary"].as_str().is_some_and(|summary| summary.contains("still reports version 1.4.0")), "{status}");
+    dreamina.status().await;
+    assert_eq!(cli.attempts().len(), 1, "not tried again");
+}
+
+/// After a failed automatic install, a CLI that no longer names its edition is still offered the installer that install
+/// chose, and the Update button runs it.
+#[tokio::test]
+async fn a_failed_cli_update_stays_installable_when_the_cli_no_longer_names_its_edition() {
+    let dir = connected_before().await;
+    let cli = AgingCli::new(Some("1.4.0"), true);
+    *cli.distribution.lock().unwrap() = "cn";
+    cli.delivers.store(false, Ordering::SeqCst);
+    let dreamina = started(&cli, &dir);
+    assert!(matches!(update_outcome(&dreamina).await, AutoUpdate::Failed(..)));
+    *cli.version.lock().unwrap() = None;
+    let status = dreamina.status().await;
+    assert_eq!(status["update"]["version"], LOWEST_CLI_VERSION, "{status}");
+    assert_eq!(status["update"]["installable"], true, "{status}");
+
+    cli.delivers.store(true, Ordering::SeqCst);
+    let updated = dreamina.set(&json!({ "update": true })).await.unwrap();
+    assert_eq!(cli.attempts(), vec![installer(1), installer(1)], "Jimeng's installer, as the failed install chose");
+    assert_eq!(updated["update"], Value::Null, "{updated}");
+}
+
+/// A catalog read begun before the CLI is updated does not leave what the CLI it began on said as the known contract.
+#[tokio::test]
+async fn a_catalog_read_begun_before_a_cli_update_is_not_kept_after_it() {
+    let dir = connected_before().await;
+    let cli = AgingCli::new(Some("1.4.0"), true);
+    *cli.failure.lock().unwrap() = Some("offline".to_owned());
+    let dreamina = started(&cli, &dir);
+    assert!(matches!(update_outcome(&dreamina).await, AutoUpdate::Failed(..)));
+    assert_eq!(dreamina.status().await["update"]["installable"], true);
+    *cli.failure.lock().unwrap() = None;
+
+    cli.hold_schema.store(true, Ordering::SeqCst);
+    let read = dreamina.refresh_models();
+    futures::pin_mut!(read);
+    assert!(futures::poll!(&mut read).is_pending(), "the read waits on the CLI's schema");
+    dreamina.set(&json!({ "update": true })).await.unwrap();
+    cli.schemas.add_permits(1);
+    read.await.unwrap();
+    assert!(!dreamina.knows_contract(), "a read begun before the update is not kept after it");
+    cli.hold_schema.store(false, Ordering::SeqCst);
+    dreamina.refresh_models().await.unwrap();
+    assert!(dreamina.knows_contract(), "a read begun after the update is kept");
+}
+
+/// A Dreamina that is not connected, has no CLI, or whose CLI's version cannot be read is left alone.
+#[tokio::test]
+async fn the_cli_update_leaves_alone_a_user_not_connected_without_a_cli_or_with_an_unreadable_version() {
+    let not_connected = tempfile::tempdir().unwrap();
+    let old = AgingCli::new(Some("1.4.0"), true);
+    assert_eq!(update_outcome(&started(&old, &not_connected)).await, AutoUpdate::LeftAlone);
+    assert!(old.attempts().is_empty(), "not connected");
+
+    let dir = connected_before().await;
+    let missing = AgingCli::new(Some("1.4.0"), false);
+    assert_eq!(update_outcome(&started(&missing, &dir)).await, AutoUpdate::LeftAlone);
+    assert!(missing.attempts().is_empty(), "no CLI");
+
+    let unreadable = AgingCli::new(None, true);
+    let dreamina = started(&unreadable, &dir);
+    assert_eq!(update_outcome(&dreamina).await, AutoUpdate::LeftAlone);
+    assert!(unreadable.attempts().is_empty(), "a version that cannot be read");
+    assert_eq!(dreamina.status().await["update"], Value::Null);
+
+    let current = AgingCli::new(Some(LOWEST_CLI_VERSION), true);
+    assert_eq!(update_outcome(&started(&current, &dir)).await, AutoUpdate::LeftAlone);
+    assert!(current.attempts().is_empty(), "a CLI that is not old");
+}
+
+/// A failed automatic update is not tried again: the old CLI keeps working, and the connector offers the update with
+/// why it failed, for its Update button to install.
+#[tokio::test]
+async fn a_failed_cli_update_is_offered_on_the_connector_and_not_tried_again() {
+    let dir = connected_before().await;
+    let cli = AgingCli::new(Some("1.4.0"), true);
+    *cli.failure.lock().unwrap() = Some("The Dreamina CLI installer did not finish (exit 1): dreamina-canvas.exe is in use.".to_owned());
+    let dreamina = started(&cli, &dir);
+    let outcome = update_outcome(&dreamina).await;
+    assert!(matches!(&outcome, AutoUpdate::Failed(error, _) if error.contains("is in use")), "{outcome:?}");
+
+    let status = dreamina.status().await;
+    assert_eq!(status["version"], "1.4.0", "{status}");
+    assert_eq!(status["connected"], true, "{status}");
+    assert_eq!(status["update"]["version"], LOWEST_CLI_VERSION, "{status}");
+    assert_eq!(status["update"]["installable"], true, "{status}");
+    assert!(status["update"]["summary"].as_str().is_some_and(|summary| summary.contains("is in use")), "{status}");
+    dreamina.models().await.unwrap();
+    dreamina.status().await;
+    assert_eq!(cli.attempts().len(), 1, "not tried again");
+
+    *cli.failure.lock().unwrap() = None;
+    let updated = dreamina.set(&json!({ "update": true })).await.unwrap();
+    assert_eq!(cli.attempts(), vec![global_installer(), global_installer()]);
+    assert_eq!(updated["version"], LOWEST_CLI_VERSION, "{updated}");
+    assert_eq!(updated["update"], Value::Null, "{updated}");
 }
 
 /// A price above the user's limit runs nothing, spends nothing and leaves no node behind.
@@ -1301,7 +1621,7 @@ async fn an_option_the_model_does_not_offer_is_refused_before_saving() {
 async fn the_connection_and_its_limit_survive_a_restart() {
     let (dir, _cli, dreamina) = connected(6).await;
     dreamina.set(&json!({ "creditLimit": 250 })).await.unwrap();
-    let again = Dreamina::new(FakeCli::new(6), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let again = stationary(FakeCli::new(6), dir.path(), mixdog_rt::testing::tokens().durability_io);
     assert!(again.connected().await);
     let status = again.status().await;
     assert_eq!((status["creditLimit"].as_i64(), status["account"]["credits"].as_str()), (Some(250), Some("59026")));
@@ -1331,7 +1651,7 @@ async fn signing_out_ends_the_connection_and_switching_starts_another_sign_in() 
 async fn disconnected_dreamina_makes_no_cli_calls_for_models_or_refresh() {
     let dir = tempfile::tempdir().unwrap();
     let cli = FakeCli::new(6);
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     let err = dreamina.models().await.unwrap_err();
     assert_eq!(err.message.as_deref(), Some("Dreamina is not connected. Connect it in Extensions → Connectors."));
     assert!(dreamina.refresh_models().await.is_err());
@@ -1401,7 +1721,7 @@ async fn cancel_during_confirm_stops_before_run_and_cancel_after_run_reports_alr
     let inner = FakeCli::new(6);
     let cancel = CancellationToken::new();
     let cli = Arc::new(CancelOnStep { cli: inner.clone(), cancel_at: "node confirm", cancel: cancel.clone() });
-    let dreamina = Dreamina::new(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let err = dreamina
         .generate(DreaminaRequest {
@@ -1425,7 +1745,7 @@ async fn cancel_during_confirm_stops_before_run_and_cancel_after_run_reports_alr
     let inner2 = FakeCli::new(6);
     let cancel2 = CancellationToken::new();
     let cli2 = Arc::new(CancelOnStep { cli: inner2.clone(), cancel_at: "operation wait", cancel: cancel2.clone() });
-    let dreamina2 = Dreamina::new(cli2, dir2.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina2 = stationary(cli2, dir2.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina2.set(&json!({ "connected": true })).await.unwrap();
     let err2 = dreamina2
         .generate(DreaminaRequest {
@@ -1473,7 +1793,7 @@ fn cli_output_and_diagnostics_redact_tokens_codes_and_session_urls() {
 async fn failed_credit_limit_save_leaves_active_limit_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let cli = FakeCli::new(6);
-    let dreamina = Dreamina::new(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true, "creditLimit": 120 })).await.unwrap();
     // Replace dreamina.json with a directory so subsequent saves fail on disk.
     let state_file = dir.path().join("media").join("dreamina.json");
@@ -1520,7 +1840,7 @@ async fn disconnect_and_account_switch_clear_canvas_prices_and_drafts() {
     let dir = tempfile::tempdir().unwrap();
     let inner = FakeCli::new(6);
     let cli = Arc::new(SwitchingCli { inner: inner.clone(), account_name: Mutex::new("alice".into()), canvas_seq: Mutex::new(0) });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let opts = json!({ "aspectRatio": "1:1", "resolution": "2K" });
     dreamina.price(("image", "seedream_4.5", ""), &opts, Vec::new(), &[]).await.unwrap();
@@ -1590,7 +1910,7 @@ async fn result_reader_rejects_escaped_paths_and_oversize_files_before_node_dele
     let work_dir = tempfile::tempdir().unwrap();
     let inner = FakeCli::new(6);
     let cli = Arc::new(BadPathCli { inner: inner.clone(), bad_path: outside });
-    let dreamina = Dreamina::new(cli, work_dir.path(), io);
+    let dreamina = stationary(cli, work_dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let failure = generate_image(&dreamina, json!({ "aspectRatio": "1:1", "resolution": "2K" })).await.unwrap_err();
     assert!(failure.message.contains("outside"), "{}", failure.message);
@@ -1628,7 +1948,7 @@ async fn status_reports_live_reconnect_needed_and_balance_error() {
     let dir = tempfile::tempdir().unwrap();
     let inner = FakeCli::new(6);
     let cli = Arc::new(FlakyStatusCli { inner: inner.clone(), installed: AtomicBool::new(true), account_fails: AtomicBool::new(false) });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
 
     // Balance read failure is surfaced in accountError while staying connected.
@@ -1695,7 +2015,7 @@ async fn promotion_over_credit_limit_fails_as_media_credit_limit_and_succeeds_af
     let dir = tempfile::tempdir().unwrap();
     let inner = FakeCli::new(455);
     let cli = Arc::new(CeilingCli { inner: inner.clone(), report_cost: AtomicBool::new(false) });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let draft = json!({ "projectId": "project-1", "nodeId": "node_draft", "resolutions": ["1080p", "4k"] });
     let source = [clip("video", "video/mp4", Some(json!({ "dreaminaDraft": draft, "durationSeconds": 5 })))];
@@ -1817,7 +2137,7 @@ async fn every_rework_over_credit_limit_fails_as_media_credit_limit_and_cleans_u
     let dir = tempfile::tempdir().unwrap();
     let inner = FakeCli::new(220);
     let cli = Arc::new(ReworkRefusalCli { inner: inner.clone(), mode: Mutex::new(Mode::Exit10NoCost) });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let picture = finished_image().await;
     let video = [clip("video", "video/mp4", None)];
@@ -2020,7 +2340,7 @@ async fn submitted_run_survives_restart_and_resumes_or_reports_canvas_location()
         release_wait: release_wait.clone(),
         fail_wait: AtomicBool::new(false),
     });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), io);
+    let dreamina = stationary(cli.clone(), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let store = Arc::new(MediaStore::new(dir.path(), io));
     let jobs = MediaJobs::new(store.clone(), DreaminaTestGenerator::new(dreamina.clone()), Some(4));
@@ -2049,7 +2369,7 @@ async fn submitted_run_survives_restart_and_resumes_or_reports_canvas_location()
     // Simulate an app restart by creating a fresh MediaStore, Dreamina, and MediaJobs over the same data_dir
     // (dropping the old instances without finishing the first run).
     let restarted_cli = FakeCli::new(12);
-    let restarted_dreamina = Dreamina::new(restarted_cli.clone(), dir.path(), io);
+    let restarted_dreamina = stationary(restarted_cli.clone(), dir.path(), io);
     let restarted_store = Arc::new(MediaStore::new(dir.path(), io));
     let restarted_jobs = MediaJobs::new(restarted_store.clone(), DreaminaTestGenerator::new(restarted_dreamina.clone()), Some(4));
     let resumed = restarted_jobs.get(&job_id).expect("restarted MediaJobs must pick up persisted submitted job");
@@ -2071,7 +2391,7 @@ async fn submitted_run_survives_restart_and_resumes_or_reports_canvas_location()
     let wait_started2 = Arc::new(tokio::sync::Notify::new());
     let release_wait2 = Arc::new(tokio::sync::Notify::new());
     let cli2 = Arc::new(HoldWaitCli { inner: inner2, wait_started: wait_started2.clone(), release_wait: release_wait2, fail_wait: AtomicBool::new(false) });
-    let d2 = Dreamina::new(cli2, dir2.path(), io);
+    let d2 = stationary(cli2, dir2.path(), io);
     d2.set(&json!({ "connected": true })).await.unwrap();
     let s2 = Arc::new(MediaStore::new(dir2.path(), io));
     let j2 = MediaJobs::new(s2, DreaminaTestGenerator::new(d2), Some(4));
@@ -2095,7 +2415,7 @@ async fn submitted_run_survives_restart_and_resumes_or_reports_canvas_location()
         release_wait: Arc::new(tokio::sync::Notify::new()),
         fail_wait: AtomicBool::new(true),
     });
-    let d2_restarted = Dreamina::new(missing_cli, dir2.path(), io);
+    let d2_restarted = stationary(missing_cli, dir2.path(), io);
     let s2_restarted = Arc::new(MediaStore::new(dir2.path(), io));
     let j2_restarted = MediaJobs::new(s2_restarted, DreaminaTestGenerator::new(d2_restarted), Some(4));
     let lost = settle_job(&j2_restarted, &job_id2).await;
@@ -2123,7 +2443,7 @@ async fn orphan_scratch_folders_are_swept_on_startup_and_drop_cleans_aborted_run
     std::fs::write(orphan.join("reference-1.png"), b"leftover").unwrap();
 
     let cli = FakeCli::new(6);
-    let dreamina = Dreamina::new(cli, dir.path(), io);
+    let dreamina = stationary(cli, dir.path(), io);
     dreamina.status().await;
     assert!(!orphan.exists(), "startup sweep must remove orphaned scratch directories");
 
@@ -2151,7 +2471,7 @@ async fn orphan_scratch_folders_are_swept_on_startup_and_drop_cleans_aborted_run
 
     let uploaded = Arc::new(tokio::sync::Notify::new());
     let blocking = Arc::new(BlockOnUpload { inner: FakeCli::new(6), uploaded: uploaded.clone() });
-    let dreamina2 = Dreamina::new(blocking, dir.path(), io);
+    let dreamina2 = stationary(blocking, dir.path(), io);
     dreamina2.set(&json!({ "connected": true })).await.unwrap();
     let picture = finished_image().await;
     let task = tokio::spawn({
@@ -2232,7 +2552,7 @@ async fn wait_forwards_provider_progress_and_stays_indeterminate_when_silent() {
             CliReply { exit: 20, timed_out: false, body: json!({ "ok": false, "data": { "progress": 70 } }), output: String::new() },
         ])),
     });
-    let dreamina = Dreamina::new(cli, dir.path(), io);
+    let dreamina = stationary(cli, dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
 
     let seen = Arc::new(Mutex::new(Vec::<f64>::new()));
@@ -2341,7 +2661,7 @@ async fn start_uploads_places_and_quotes_once_inside_a_cancellable_visible_job()
     let inner = FakeCli::new(6);
     let quote_started = Arc::new(tokio::sync::Notify::new());
     let cli = Arc::new(PauseOnQuote { inner: inner.clone(), quote_started: quote_started.clone(), pause_quote: AtomicBool::new(true) });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), io);
+    let dreamina = stationary(cli.clone(), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let store = Arc::new(MediaStore::new(dir.path(), io));
     let generator = DreaminaTestGenerator::new(dreamina.clone());
@@ -2421,7 +2741,7 @@ async fn submitted_flag_and_cancel_already_submitted_apply_to_generate_rework_an
     let dir = tempfile::tempdir().unwrap();
     let wait_entered = Arc::new(tokio::sync::Notify::new());
     let cli = Arc::new(HoldWait { inner: FakeCli::new(6), wait_entered: wait_entered.clone() });
-    let dreamina = Dreamina::new(cli, dir.path(), io);
+    let dreamina = stationary(cli, dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let store = Arc::new(MediaStore::new(dir.path(), io));
     let jobs = MediaJobs::new(store.clone(), DreaminaTestGenerator::new(dreamina.clone()), Some(4));
@@ -2516,7 +2836,7 @@ async fn pre_job_cli_errors_are_redacted_before_capping_at_500_chars() {
         }
     }
     let dir = tempfile::tempdir().unwrap();
-    let dreamina = Dreamina::new(Arc::new(VerboseErrorCli(FakeCli::new(6))), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(Arc::new(VerboseErrorCli(FakeCli::new(6))), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let status = dreamina.status().await;
     let account_err = status["accountError"].as_str().unwrap();
@@ -2569,7 +2889,7 @@ async fn sign_in_wait_uses_ten_minute_timeout_while_operation_wait_uses_short_wi
     inner.signed_in.store(false, Ordering::SeqCst);
     let auth_wait_seen = Arc::new(tokio::sync::Notify::new());
     let cli = Arc::new(RecordTimeoutsCli { inner, recorded: Mutex::default(), auth_wait_seen: auth_wait_seen.clone() });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
 
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), auth_wait_seen.notified()).await.expect("auth wait called");
@@ -2676,7 +2996,7 @@ async fn cancelling_recovered_job_before_resume_and_cutout_failure_report_canvas
     let io = mixdog_rt::testing::tokens().durability_io;
     let dir = tempfile::tempdir().unwrap();
     let wait_started = Arc::new(tokio::sync::Notify::new());
-    let dreamina = Dreamina::new(Arc::new(HoldWait { inner: FakeCli::new(6), wait_started: wait_started.clone() }), dir.path(), io);
+    let dreamina = stationary(Arc::new(HoldWait { inner: FakeCli::new(6), wait_started: wait_started.clone() }), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let store = Arc::new(MediaStore::new(dir.path(), io));
     let jobs = MediaJobs::new(store, DreaminaTestGenerator::new(dreamina), Some(4));
@@ -2696,7 +3016,7 @@ async fn cancelling_recovered_job_before_resume_and_cutout_failure_report_canvas
 
     // Restart and cancel immediately before the spawned `resume` task executes `run_inner`.
     let restarted_cli = FakeCli::new(6);
-    let restarted_dreamina = Dreamina::new(restarted_cli.clone(), dir.path(), io);
+    let restarted_dreamina = stationary(restarted_cli.clone(), dir.path(), io);
     let restarted_store = Arc::new(MediaStore::new(dir.path(), io));
     let restarted_jobs = MediaJobs::new(restarted_store, DreaminaTestGenerator::new(restarted_dreamina), Some(4));
     assert_eq!(restarted_jobs.cancel(&job_id), json!({ "id": job_id, "canceled": false, "alreadySubmitted": true }));
@@ -2730,7 +3050,7 @@ async fn cancelling_recovered_job_before_resume_and_cutout_failure_report_canvas
     let dir2 = tempfile::tempdir().unwrap();
     let cancel = CancellationToken::new();
     let inner2 = FakeCli::new(6);
-    let dreamina2 = Dreamina::new(Arc::new(CancelOnCutout { inner: inner2.clone(), cancel: cancel.clone() }), dir2.path(), io);
+    let dreamina2 = stationary(Arc::new(CancelOnCutout { inner: inner2.clone(), cancel: cancel.clone() }), dir2.path(), io);
     dreamina2.set(&json!({ "connected": true })).await.unwrap();
     let media = dreamina2
         .generate(DreaminaRequest {
@@ -2794,7 +3114,7 @@ async fn save_failure_preserves_canvas_node_and_partial_bundle_recovers_remainin
     std::fs::write(blocker.join("keep"), b"block").unwrap();
 
     let cli = FakeCli::new(12);
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), io);
+    let dreamina = stationary(cli.clone(), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let jobs = MediaJobs::new(store.clone(), DreaminaTestGenerator::new(dreamina.clone()), Some(4));
 
@@ -2826,7 +3146,7 @@ async fn save_failure_preserves_canvas_node_and_partial_bundle_recovers_remainin
     // Clear the blocker and restart: MediaJobs::build must NOT skip the partially saved 2-output bundle.
     std::fs::remove_dir_all(&blocker).unwrap();
     let restarted_inner = FakeCli::new(12);
-    let restarted_dreamina = Dreamina::new(Arc::new(MultiWaitCli { inner: restarted_inner.clone(), count: 2 }), dir.path(), io);
+    let restarted_dreamina = stationary(Arc::new(MultiWaitCli { inner: restarted_inner.clone(), count: 2 }), dir.path(), io);
     let restarted_store = Arc::new(MediaStore::new(dir.path(), io));
     let restarted_jobs = MediaJobs::new(restarted_store.clone(), DreaminaTestGenerator::new(restarted_dreamina.clone()), Some(4));
     let recovered = settle_job(&restarted_jobs, &job_id).await;
@@ -2912,7 +3232,7 @@ async fn transparent_cutout_persists_before_cli_run_and_resumes_without_double_c
     let dir = tempfile::tempdir().unwrap();
     let first_inner = FakeCli::new(6);
     let cutout_wait_started = Arc::new(tokio::sync::Notify::new());
-    let dreamina = Dreamina::new(
+    let dreamina = stationary(
         Arc::new(HoldSecondWaitCli {
             inner: first_inner.clone(),
             waits: std::sync::atomic::AtomicUsize::new(0),
@@ -2949,7 +3269,7 @@ async fn transparent_cutout_persists_before_cli_run_and_resumes_without_double_c
 
     // Restart: recovery must observe BOTH parent and cutout submitIds and NEVER run `node cutout` again.
     let restarted_cli = FakeCli::new(6);
-    let restarted_dreamina = Dreamina::new(restarted_cli.clone(), dir.path(), io);
+    let restarted_dreamina = stationary(restarted_cli.clone(), dir.path(), io);
     let restarted_store = Arc::new(MediaStore::new(dir.path(), io));
     let restarted_jobs = MediaJobs::new(restarted_store.clone(), DreaminaTestGenerator::new(restarted_dreamina.clone()), Some(4));
     let done = settle_job(&restarted_jobs, &job_id).await;
@@ -3037,7 +3357,7 @@ async fn journal_write_failure_aborts_before_spending_and_live_observe_download_
     let (fail_step, msg) = ("resource download", "download reset");
     let dir = tempfile::tempdir().unwrap();
     let inner = FakeCli::new(6);
-    let dreamina = Dreamina::new(Arc::new(FailStepCli { inner: inner.clone(), fail_step, message: msg }), dir.path(), io);
+    let dreamina = stationary(Arc::new(FailStepCli { inner: inner.clone(), fail_step, message: msg }), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let store = Arc::new(MediaStore::new(dir.path(), io));
     let jobs = MediaJobs::new(store, DreaminaTestGenerator::new(dreamina.clone()), Some(4));
@@ -3100,7 +3420,7 @@ async fn atomic_cancel_and_submission_always_agree_with_cli_execution() {
     let inner1 = FakeCli::new(6);
     let reached1 = Arc::new(tokio::sync::Notify::new());
     let release1 = Arc::new(tokio::sync::Notify::new());
-    let dreamina1 = Dreamina::new(
+    let dreamina1 = stationary(
         Arc::new(GateStepCli { inner: inner1.clone(), gate_step: "node confirm", reached: reached1.clone(), release: release1.clone() }),
         dir1.path(),
         io,
@@ -3131,7 +3451,7 @@ async fn atomic_cancel_and_submission_always_agree_with_cli_execution() {
     let inner2 = FakeCli::new(6);
     let reached2 = Arc::new(tokio::sync::Notify::new());
     let release2 = Arc::new(tokio::sync::Notify::new());
-    let dreamina2 = Dreamina::new(
+    let dreamina2 = stationary(
         Arc::new(GateStepCli { inner: inner2.clone(), gate_step: "node run", reached: reached2.clone(), release: release2.clone() }),
         dir2.path(),
         io,
@@ -3184,7 +3504,7 @@ async fn atomic_cancel_and_submission_always_agree_with_cli_execution() {
                 reply
             }
         }
-        let dreamina = Dreamina::new(Arc::new(NotifyAfterConfirm { inner: inner.clone(), confirm_done: confirm_done.clone() }), dir.path(), io);
+        let dreamina = stationary(Arc::new(NotifyAfterConfirm { inner: inner.clone(), confirm_done: confirm_done.clone() }), dir.path(), io);
         dreamina.set(&json!({ "connected": true })).await.unwrap();
         let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(4));
         let started = jobs
@@ -3330,7 +3650,7 @@ async fn restarted_area_edit_reapplies_persisted_mask_and_missing_source_or_mask
     let src1 = store1.save_asset("image", DREAMINA_LANE, "seedream_4.5", "blue", json!({}), "image/png", &source_blue, Default::default()).unwrap();
     let src1_id = src1["id"].as_str().unwrap().to_owned();
     let wait1 = Arc::new(tokio::sync::Notify::new());
-    let dreamina1 = Dreamina::new(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: Some(wait1.clone()) }), dir1.path(), io);
+    let dreamina1 = stationary(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: Some(wait1.clone()) }), dir1.path(), io);
     dreamina1.set(&json!({ "connected": true })).await.unwrap();
     let jobs1 = MediaJobs::new(store1, DreaminaTestGenerator::new(dreamina1), Some(4));
     let started1 = jobs1
@@ -3348,7 +3668,7 @@ async fn restarted_area_edit_reapplies_persisted_mask_and_missing_source_or_mask
     let mask_file = dir1.path().join("media/pending").join(format!("{job1_id}.png"));
     assert!(mask_file.exists(), "area mask must be persisted while job is in flight");
 
-    let restarted1_dreamina = Dreamina::new(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: None }), dir1.path(), io);
+    let restarted1_dreamina = stationary(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: None }), dir1.path(), io);
     let restarted1_store = Arc::new(MediaStore::new(dir1.path(), io));
     let restarted1_jobs = MediaJobs::new(restarted1_store.clone(), DreaminaTestGenerator::new(restarted1_dreamina), Some(4));
     let done1 = settle_job(&restarted1_jobs, &job1_id).await;
@@ -3368,7 +3688,7 @@ async fn restarted_area_edit_reapplies_persisted_mask_and_missing_source_or_mask
     let src2 = store2.save_asset("image", DREAMINA_LANE, "seedream_4.5", "blue", json!({}), "image/png", &source_blue, Default::default()).unwrap();
     let src2_id = src2["id"].as_str().unwrap().to_owned();
     let wait2 = Arc::new(tokio::sync::Notify::new());
-    let dreamina2 = Dreamina::new(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: Some(wait2.clone()) }), dir2.path(), io);
+    let dreamina2 = stationary(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: Some(wait2.clone()) }), dir2.path(), io);
     dreamina2.set(&json!({ "connected": true })).await.unwrap();
     let jobs2 = MediaJobs::new(store2, DreaminaTestGenerator::new(dreamina2), Some(4));
     let started2 = jobs2
@@ -3385,7 +3705,7 @@ async fn restarted_area_edit_reapplies_persisted_mask_and_missing_source_or_mask
     wait2.notified().await;
     std::fs::remove_file(dir2.path().join("media/pending").join(format!("{job2_id}.png"))).unwrap();
 
-    let restarted2_dreamina = Dreamina::new(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: None }), dir2.path(), io);
+    let restarted2_dreamina = stationary(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: None }), dir2.path(), io);
     let restarted2_store = Arc::new(MediaStore::new(dir2.path(), io));
     let restarted2_jobs = MediaJobs::new(restarted2_store.clone(), DreaminaTestGenerator::new(restarted2_dreamina), Some(4));
     let done2 = settle_job(&restarted2_jobs, &job2_id).await;
@@ -3400,7 +3720,7 @@ async fn restarted_area_edit_reapplies_persisted_mask_and_missing_source_or_mask
     let src3 = store3.save_asset("image", DREAMINA_LANE, "seedream_4.5", "blue", json!({}), "image/png", &source_blue, Default::default()).unwrap();
     let src3_id = src3["id"].as_str().unwrap().to_owned();
     let wait3 = Arc::new(tokio::sync::Notify::new());
-    let dreamina3 = Dreamina::new(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: Some(wait3.clone()) }), dir3.path(), io);
+    let dreamina3 = stationary(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: Some(wait3.clone()) }), dir3.path(), io);
     dreamina3.set(&json!({ "connected": true })).await.unwrap();
     let jobs3 = MediaJobs::new(store3.clone(), DreaminaTestGenerator::new(dreamina3), Some(4));
     let started3 = jobs3
@@ -3417,7 +3737,7 @@ async fn restarted_area_edit_reapplies_persisted_mask_and_missing_source_or_mask
     wait3.notified().await;
     store3.delete_asset(&src3_id).unwrap();
 
-    let restarted3_dreamina = Dreamina::new(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red, hold_wait: None }), dir3.path(), io);
+    let restarted3_dreamina = stationary(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red, hold_wait: None }), dir3.path(), io);
     let restarted3_store = Arc::new(MediaStore::new(dir3.path(), io));
     let restarted3_jobs = MediaJobs::new(restarted3_store.clone(), DreaminaTestGenerator::new(restarted3_dreamina), Some(4));
     let done3 = settle_job(&restarted3_jobs, &job3_id).await;
@@ -3461,11 +3781,8 @@ async fn second_dreamina_instance_sweep_does_not_delete_live_scratch_of_first_in
     let scratch_root = dir.path().join("media/dreamina");
     let reached = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
-    let dreamina1 = Dreamina::new(
-        Arc::new(HoldDownloadCli { inner: FakeCli::new(6), reached_download: reached.clone(), release_download: release.clone() }),
-        dir.path(),
-        io,
-    );
+    let dreamina1 =
+        stationary(Arc::new(HoldDownloadCli { inner: FakeCli::new(6), reached_download: reached.clone(), release_download: release.clone() }), dir.path(), io);
     dreamina1.set(&json!({ "connected": true })).await.unwrap();
 
     let run = {
@@ -3479,7 +3796,7 @@ async fn second_dreamina_instance_sweep_does_not_delete_live_scratch_of_first_in
     std::fs::create_dir_all(&orphan).unwrap();
     std::fs::write(orphan.join("stale.bin"), b"old").unwrap();
 
-    let dreamina2 = Dreamina::new(FakeCli::new(6), dir.path(), io);
+    let dreamina2 = stationary(FakeCli::new(6), dir.path(), io);
     dreamina2.sweep_scratch().await;
 
     assert!(!orphan.exists(), "orphan directory must be swept by second instance");
@@ -3552,7 +3869,7 @@ async fn models_survives_non_auth_voice_list_failure_and_rejects_login_required(
 
     let dir = tempfile::tempdir().unwrap();
     let cli = Arc::new(VoiceFailCli { inner: FakeCli::new(6), voice_exit: std::sync::atomic::AtomicI32::new(1) });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set_catalog_retry_cooldown(Duration::from_millis(20));
     dreamina.set(&json!({ "connected": true })).await.unwrap();
 
@@ -3632,7 +3949,7 @@ async fn models_keeps_surviving_kinds_on_partial_failure_and_fails_when_all_or_a
 
     let dir = tempfile::tempdir().unwrap();
     let cli = Arc::new(PartialModelListCli { inner: FakeCli::new(6), kind_exits: Mutex::new([("audio".to_owned(), 1)].into_iter().collect()) });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
 
     // First load with one kind failing transiently: surviving image and video rows still load.
@@ -3693,7 +4010,7 @@ async fn price_deduplicates_concurrent_identical_quotes() {
     let reached_quote = Arc::new(tokio::sync::Notify::new());
     let release_quote = Arc::new(tokio::sync::Notify::new());
     let cli = Arc::new(HeldQuoteCli { inner: inner.clone(), reached_quote: reached_quote.clone(), release_quote: release_quote.clone() });
-    let dreamina = Dreamina::new(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     dreamina.models().await.unwrap();
 
@@ -3749,7 +4066,7 @@ async fn price_times_out_promptly_and_cancels_in_flight_cli_call() {
     // Block node deletion to also verify preview price never blocks on synchronous discard().
     inner.deletions.send_replace(false);
     let cli = Arc::new(HangingQuoteCli { inner: inner.clone(), seen_cancel: Mutex::default() });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     dreamina.models().await.unwrap();
     dreamina.set_price_budget(Duration::from_millis(50));
@@ -3813,7 +4130,7 @@ async fn price_timeout_does_not_cancel_shared_canvas_creation_for_generation() {
         release_canvas: release_canvas.clone(),
         canvas_cancel: Mutex::default(),
     });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     dreamina.models().await.unwrap();
     dreamina.set_price_budget(Duration::from_millis(60));
@@ -3877,7 +4194,7 @@ async fn price_timeout_during_node_create_cancels_cli_and_schedules_background_d
     let dir = tempfile::tempdir().unwrap();
     let inner = FakeCli::new(6);
     let cli = Arc::new(HangingCreateCli { inner: inner.clone(), seen_cancel: Mutex::default(), seen_node: Mutex::default() });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     dreamina.models().await.unwrap();
     dreamina.set_price_budget(Duration::from_millis(50));
@@ -3963,7 +4280,7 @@ async fn stale_canvas_creation_does_not_overwrite_switched_account_canvas() {
         reached_first_create: reached_first.clone(),
         release_first_create: release_first.clone(),
     });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     dreamina.models().await.unwrap();
     dreamina.set_price_budget(Duration::from_millis(50));
@@ -4020,7 +4337,7 @@ async fn reconnect_with_expired_cli_session_clears_stale_credentials_and_starts_
     let wait_started = Arc::new(tokio::sync::Notify::new());
     let release_wait = Arc::new(tokio::sync::Notify::new());
     let cli = Arc::new(GatedAuthWaitCli { inner: inner.clone(), wait_started: wait_started.clone(), release_wait: release_wait.clone() });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     assert!(!dreamina.models().await.unwrap().is_empty());
 
@@ -4063,7 +4380,7 @@ async fn reconnect_with_expired_cli_session_clears_stale_credentials_and_starts_
     let models = dreamina.models().await.expect("catalog must load after real sign-in");
     assert!(models.iter().any(|row| row["type"] == "image"));
 
-    let restarted = Dreamina::new(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let restarted = stationary(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
     let after_restart = restarted.status().await;
     assert_eq!(
         (after_restart["connected"].as_bool(), after_restart["signedIn"].as_bool(), after_restart["needsReconnect"].as_bool()),
@@ -4117,7 +4434,7 @@ async fn slow_cli_reads_keep_default_process_timeout_and_partial_warning_backs_o
         recorded: Mutex::default(),
         fail_audio: AtomicBool::new(false),
     });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
 
     // 1. A slow CLI (30s per call) must succeed on connect(), status(), and models() with DEFAULT_PROCESS_TIMEOUT (90s).
     let status = dreamina.set(&json!({ "connected": true })).await.expect("slow auth status/account must not fail connect");
@@ -4147,7 +4464,7 @@ async fn slow_cli_reads_keep_default_process_timeout_and_partial_warning_backs_o
         recorded: Mutex::default(),
         fail_audio: AtomicBool::new(true),
     });
-    let dreamina2 = Dreamina::new(cli2.clone(), dir2.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina2 = stationary(cli2.clone(), dir2.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina2.set(&json!({ "connected": true })).await.unwrap();
 
     let (partial, warning) = dreamina2.models_with_warning().await.expect("partial catalog should still return surviving kinds");
@@ -4179,7 +4496,7 @@ async fn connected_newer(price: i64) -> (tempfile::TempDir, Arc<FakeCli>, Arc<Dr
     let dir = tempfile::tempdir().unwrap();
     let cli = FakeCli::new(price);
     cli.newer.store(true, Ordering::SeqCst);
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     (dir, cli, dreamina)
 }
@@ -4343,7 +4660,7 @@ async fn a_setting_the_installed_cli_does_not_declare_is_not_offered() {
     let dir = tempfile::tempdir().unwrap();
     let inner = FakeCli::new(8);
     let cli = Arc::new(StatedSchema { inner: inner.clone(), schema });
-    let dreamina = Dreamina::new(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let projected = project(&dreamina.models().await.unwrap());
     assert_eq!(
@@ -4358,7 +4675,7 @@ async fn a_setting_the_installed_cli_does_not_declare_is_not_offered() {
     let dir = tempfile::tempdir().unwrap();
     let unknown =
         Arc::new(StatedSchema { inner: FakeCli::new(8), schema: json!({ "subcommands": [{ "name": "model", "subcommands": [{ "name": "catalog" }] }] }) });
-    let dreamina = Dreamina::new(unknown, dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(unknown, dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let failure = dreamina.models().await.unwrap_err();
     assert_eq!(failure.message.as_deref(), Some("The installed Dreamina CLI has no `model ls` or `model list` that Mixdog can read; update Mixdog."));
@@ -4427,7 +4744,7 @@ impl DreaminaCli for SpecFailCli {
 async fn an_upscale_specification_that_failed_is_asked_again() {
     let dir = tempfile::tempdir().unwrap();
     let cli = Arc::new(SpecFailCli { inner: FakeCli::new(8), failing: AtomicBool::new(true) });
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     dreamina.set_catalog_retry_cooldown(Duration::from_millis(20));
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let named = |rows: &[Value]| edit_offers("image", &project(rows).image[0].controls)[0].get("upscaleModel").cloned();
@@ -4539,7 +4856,7 @@ async fn a_batch_run_not_followed_now_is_collected_after_a_restart_beside_the_ot
     assert!(!deleted_nodes(&cli).contains(&"node_output_1".to_owned()), "the open run's result stays on the canvas");
 
     let restarted_cli = FakeCli::new(8);
-    let restarted = Dreamina::new(restarted_cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let restarted = stationary(restarted_cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
     options[RESUME_OPTION] = serde_json::to_value(&journaled).unwrap();
     let media = generate(&restarted, ("video", EDIT_INTERPOLATE), options, Vec::new(), &[]).await.unwrap();
     assert_eq!((placed(&media, "sourceIndex"), placed(&media, "outputIndex")), (vec![json!(1)], vec![json!(1)]));
@@ -4693,7 +5010,7 @@ async fn a_run_the_space_chosen_in_mixdog_would_not_pay_for_is_refused_whatever_
     std::fs::create_dir_all(&media).unwrap();
     std::fs::write(media.join("dreamina.json"), json!({ "connected": true, "accountKey": "userId:1" }).to_string()).unwrap();
     let options = json!({ "aspectRatio": "1:1", "resolution": "2K" });
-    let first = Dreamina::new(cli.clone(), dir.path(), io);
+    let first = stationary(cli.clone(), dir.path(), io);
     generate_image(&first, options.clone()).await.expect("the personal space pays before any status is read");
 
     cli.team.store(true, Ordering::SeqCst);
@@ -4707,7 +5024,7 @@ async fn a_run_the_space_chosen_in_mixdog_would_not_pay_for_is_refused_whatever_
     for named in ["the team space Studio Team (123)", "your personal space", "dreamina-canvas space use personal"] {
         assert!(refused.message.contains(named), "{named} in {}", refused.message);
     }
-    let restarted = Dreamina::new(cli.clone(), dir.path(), io);
+    let restarted = stationary(cli.clone(), dir.path(), io);
     let refused = generate_image(&restarted, options.clone()).await.unwrap_err();
     assert_eq!(refused.code.as_deref(), Some("MEDIA_PAYER_CHANGED"), "a start's first run is checked the same");
     assert_eq!(placed(), before, "a refused run places nothing");
@@ -4826,7 +5143,7 @@ async fn an_unreadable_journal_or_run_record_is_a_recovery_error_never_a_run_tha
     let inner = FakeCli::new(6);
     inner.newer.store(true, Ordering::SeqCst);
     let waiting = Arc::new(tokio::sync::Notify::new());
-    let dreamina = Dreamina::new(Arc::new(HeldOrLostWait { inner: inner.clone(), waiting: waiting.clone(), lose: false }), dir.path(), io);
+    let dreamina = stationary(Arc::new(HeldOrLostWait { inner: inner.clone(), waiting: waiting.clone(), lose: false }), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina.clone()), Some(4));
     let options = json!({ "aspectRatio": "1:1", "resolution": "2K" });
@@ -4837,7 +5154,7 @@ async fn an_unreadable_journal_or_run_record_is_a_recovery_error_never_a_run_tha
     jobs.cancel(&job_id);
     settle_job(&jobs, &job_id).await;
     let restart = || {
-        let restarted = Dreamina::new(FakeCli::new(6), dir.path(), io);
+        let restarted = stationary(FakeCli::new(6), dir.path(), io);
         MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(restarted), Some(4))
     };
 
@@ -4925,7 +5242,7 @@ async fn a_charged_run_stays_journaled_after_a_cancel_or_a_failed_recovery_and_h
     let inner = FakeCli::new(6);
     inner.newer.store(true, Ordering::SeqCst);
     let waiting = Arc::new(tokio::sync::Notify::new());
-    let dreamina = Dreamina::new(Arc::new(HeldOrLostWait { inner: inner.clone(), waiting: waiting.clone(), lose: false }), dir.path(), io);
+    let dreamina = stationary(Arc::new(HeldOrLostWait { inner: inner.clone(), waiting: waiting.clone(), lose: false }), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina.clone()), Some(4));
     let started = jobs
@@ -4948,7 +5265,7 @@ async fn a_charged_run_stays_journaled_after_a_cancel_or_a_failed_recovery_and_h
 
     let asked = Arc::new(tokio::sync::Notify::new());
     let lost = Arc::new(HeldOrLostWait { inner: FakeCli::new(6), waiting: asked.clone(), lose: true });
-    let restarted = Dreamina::new(lost, dir.path(), io);
+    let restarted = stationary(lost, dir.path(), io);
     let restarted_jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(restarted), Some(4));
     asked.notified().await;
     assert_eq!(restarted_jobs.get(&job_id).unwrap()["status"], "running", "a query that went unanswered is asked again later");
@@ -5014,7 +5331,7 @@ async fn translation_languages_keep_to_the_price_budget_and_an_older_cli_uploads
     let inner = FakeCli::new(7);
     inner.newer.store(true, Ordering::SeqCst);
     let slow =
-        Dreamina::new(Arc::new(SilentInspect { inner: inner.clone(), schema_delay: Duration::ZERO }), dir.path(), mixdog_rt::testing::tokens().durability_io);
+        stationary(Arc::new(SilentInspect { inner: inner.clone(), schema_delay: Duration::ZERO }), dir.path(), mixdog_rt::testing::tokens().durability_io);
     slow.set(&json!({ "connected": true })).await.unwrap();
     slow.set_price_budget(Duration::from_millis(300));
     let late = tokio::time::timeout(Duration::from_secs(10), slow.translation_languages(&source)).await.expect("ends at the budget").unwrap_err();
@@ -5034,7 +5351,7 @@ async fn a_translation_quote_keeps_to_one_price_budget_however_long_the_cli_take
     let inner = FakeCli::new(7);
     inner.newer.store(true, Ordering::SeqCst);
     let budget = Duration::from_secs(20);
-    let slow = Dreamina::new(Arc::new(SilentInspect { inner, schema_delay: budget / 2 }), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let slow = stationary(Arc::new(SilentInspect { inner, schema_delay: budget / 2 }), dir.path(), mixdog_rt::testing::tokens().durability_io);
     slow.set(&json!({ "connected": true })).await.unwrap();
     slow.set_price_budget(budget);
     let asked = tokio::time::Instant::now();
@@ -5084,7 +5401,7 @@ async fn a_recovered_batch_job_reports_every_result_of_the_job_in_source_order()
     assert_eq!(before.len(), 2, "{first}");
 
     let store = Arc::new(MediaStore::new(dir.path(), io));
-    let restarted = Dreamina::new(FakeCli::new(8), dir.path(), io);
+    let restarted = stationary(FakeCli::new(8), dir.path(), io);
     let restarted_jobs = MediaJobs::new(store.clone(), Arc::new(BatchGenerator(DreaminaTestGenerator::new(restarted))), Some(4));
     let recovered = settle_job(&restarted_jobs, &job_id).await;
     assert_eq!(recovered["status"], "done", "{recovered}");
@@ -5106,7 +5423,7 @@ async fn an_update_required_for_team_spaces_wins_over_a_recommended_one() {
     cli.newer.store(true, Ordering::SeqCst);
     *cli.discovery.lock().unwrap() = Some(json!({ "status": "known", "hasTeamSpace": true, "teams": [],
         "clientUpgrade": { "currentVersion": "1.5.2", "minimumSupportedVersion": "1.6.0", "upgradeUrl": "https://dreamina.example/cli" } }));
-    let dreamina = Dreamina::new(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
+    let dreamina = stationary(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
     let status = dreamina.set(&json!({ "connected": true })).await.unwrap();
     assert_eq!((status["update"]["version"].clone(), status["update"]["required"].clone()), (json!("1.6.0"), json!(true)), "{status}");
 }
@@ -5214,7 +5531,7 @@ async fn ended(jobs: &MediaJobs, id: &str) -> Value {
 async fn left_charged(dir: &std::path::Path, ago: Duration, count: usize) -> Vec<(String, String)> {
     let io = mixdog_rt::testing::tokens().durability_io;
     let waiting = Arc::new(tokio::sync::Notify::new());
-    let dreamina = Dreamina::new(Arc::new(HeldOrLostWait { inner: FakeCli::new(6), waiting: waiting.clone(), lose: false }), dir, io);
+    let dreamina = stationary(Arc::new(HeldOrLostWait { inner: FakeCli::new(6), waiting: waiting.clone(), lose: false }), dir, io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let (wall, back) = (Marks::default().now, i64::try_from(ago.as_millis()).unwrap());
     let then = Marks { now: Arc::new(move || wall() - back), ..Marks::default() };
@@ -5246,7 +5563,7 @@ async fn a_charged_run_past_the_time_dreamina_keeps_it_is_asked_about_once_befor
     cli.done.lock().unwrap().push(made_submit.clone());
     cli.absent.lock().unwrap().push(absent_submit.clone());
     cli.resubmittable.lock().unwrap().push(unknown_submit.clone());
-    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(cli.clone(), dir.path(), io)), Some(4));
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(stationary(cli.clone(), dir.path(), io)), Some(4));
     let collected = ended(&jobs, &made).await;
     assert_eq!(collected["status"], "done", "{collected}");
     for id in [&open, &absent] {
@@ -5268,7 +5585,7 @@ async fn a_charged_run_past_the_time_dreamina_keeps_it_is_asked_about_once_befor
     let mut kept = vec![open.clone(), absent.clone(), unknown.clone()];
     kept.sort();
     assert_eq!(journaled, kept, "only the collected run gives up its record");
-    let next = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(Unfinished::new(), dir.path(), io)), Some(4));
+    let next = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(stationary(Unfinished::new(), dir.path(), io)), Some(4));
     assert!(next.get(&made).is_none(), "nothing of the collected run is left");
     for id in [&open, &absent, &unknown] {
         assert!(next.get(id).is_some(), "the next start asks about {id} again");
@@ -5285,7 +5602,7 @@ async fn a_charged_run_dreamina_holds_no_record_of_is_followed_on_and_collected_
     let (job, submit) = runs[0].clone();
     let cli = Unfinished::new();
     cli.absent.lock().unwrap().push(submit.clone());
-    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(cli.clone(), dir.path(), io)), Some(4));
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(stationary(cli.clone(), dir.path(), io)), Some(4));
     tokio::time::sleep(Duration::from_secs(3600)).await;
     assert_eq!(jobs.get(&job).unwrap()["status"], "running", "{}", jobs.get(&job).unwrap());
     let asked = cli.windows_of(&submit).len();
@@ -5308,7 +5625,7 @@ async fn a_charged_run_whose_query_goes_unanswered_is_asked_again_at_a_low_rate_
     let dir = tempfile::tempdir().unwrap();
     let cli = Unfinished::new();
     cli.unanswered.store(true, Ordering::SeqCst);
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), io);
+    let dreamina = stationary(cli.clone(), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(1));
     let request = json!({ "lane": DREAMINA_LANE, "kind": "image", "model": "seedream_4.5", "prompt": "a paper boat", "options": { "aspectRatio": "1:1", "resolution": "2K" } });
@@ -5335,7 +5652,7 @@ async fn a_charged_run_followed_while_dreamina_asks_for_a_sign_in_says_so_on_its
     let [(job, submit), (stopped, _)] = <[_; 2]>::try_from(runs).unwrap();
     let cli = Unfinished::new();
     cli.signed_out.store(true, Ordering::SeqCst);
-    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(cli.clone(), dir.path(), io)), Some(4));
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(stationary(cli.clone(), dir.path(), io)), Some(4));
     tokio::time::sleep(Duration::from_secs(3600)).await;
     for id in [&job, &stopped] {
         let waiting = jobs.get(id).unwrap();
@@ -5426,7 +5743,7 @@ async fn a_cutout_that_does_not_happen_hands_over_the_picture_with_its_backgroun
     ] {
         let dir = tempfile::tempdir().unwrap();
         let inner = FakeCli::new(6);
-        let dreamina = Dreamina::new(Arc::new(CutoutEnds { inner: inner.clone(), end }), dir.path(), mixdog_rt::testing::tokens().durability_io);
+        let dreamina = stationary(Arc::new(CutoutEnds { inner: inner.clone(), end }), dir.path(), mixdog_rt::testing::tokens().durability_io);
         dreamina.set(&json!({ "connected": true })).await.unwrap();
         let media = generate_image(&dreamina, json!({ "aspectRatio": "1:1", "background": "transparent" })).await.unwrap();
         assert_eq!((media.outputs.len(), media.credits), (1, Some(6)), "{end:?}: the picture as made, with only its generation spent");
@@ -5507,7 +5824,7 @@ async fn a_restart_after_a_handover_neither_queries_nor_submits_a_cutout_and_fin
     let dir = tempfile::tempdir().unwrap();
     let (store, blockers) = store_blocking(dir.path(), &[1]);
     let inner = FakeCli::new(6);
-    let dreamina = Dreamina::new(Arc::new(CutoutEnds { inner: inner.clone(), end: CutoutEnd::Unknown }), dir.path(), io);
+    let dreamina = stationary(Arc::new(CutoutEnds { inner: inner.clone(), end: CutoutEnd::Unknown }), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let jobs = MediaJobs::new(store, DreaminaTestGenerator::new(dreamina), Some(4));
     let id = transparent_job(&jobs, 1).await;
@@ -5518,7 +5835,7 @@ async fn a_restart_after_a_handover_neither_queries_nor_submits_a_cutout_and_fin
     unblock(&blockers);
     let restarted_cli = FakeCli::new(6);
     let store = Arc::new(MediaStore::new(dir.path(), io));
-    let restarted = MediaJobs::new(store.clone(), DreaminaTestGenerator::new(Dreamina::new(restarted_cli.clone(), dir.path(), io)), Some(4));
+    let restarted = MediaJobs::new(store.clone(), DreaminaTestGenerator::new(stationary(restarted_cli.clone(), dir.path(), io)), Some(4));
     let done = settle_job(&restarted, &id).await;
     assert_eq!(done["status"], "done", "{done}");
     let warning = done["warning"].as_str().unwrap_or_default();
@@ -5545,7 +5862,7 @@ async fn a_three_picture_job_interrupted_after_two_saved_pictures_ends_with_thre
     let dir = tempfile::tempdir().unwrap();
     let (store, blockers) = store_blocking(dir.path(), &[3]);
     let inner = FakeCli::new(6);
-    let dreamina = Dreamina::new(inner.clone(), dir.path(), io);
+    let dreamina = stationary(inner.clone(), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     dreamina.set(&json!({ "creditLimit": 12 })).await.unwrap();
     let jobs = MediaJobs::new(store, DreaminaTestGenerator::new(dreamina), Some(4));
@@ -5558,7 +5875,7 @@ async fn a_three_picture_job_interrupted_after_two_saved_pictures_ends_with_thre
     unblock(&blockers);
     let restarted_cli = FakeCli::new(6);
     let store = Arc::new(MediaStore::new(dir.path(), io));
-    let restarted = MediaJobs::new(store.clone(), DreaminaTestGenerator::new(Dreamina::new(restarted_cli.clone(), dir.path(), io)), Some(4));
+    let restarted = MediaJobs::new(store.clone(), DreaminaTestGenerator::new(stationary(restarted_cli.clone(), dir.path(), io)), Some(4));
     let done = settle_job(&restarted, &id).await;
     assert_eq!((done["status"].as_str(), done["assetIds"].as_array().map(Vec::len)), (Some("done"), Some(3)), "{done}");
     assert_eq!(store.assets_of_job(&id).unwrap().len(), 3, "the two saved before are not saved again");
@@ -5575,7 +5892,7 @@ async fn a_five_picture_handover_states_each_reason_once_and_keeps_its_canvas_no
     let io = mixdog_rt::testing::tokens().durability_io;
     let dir = tempfile::tempdir().unwrap();
     let inner = FakeCli::new(6);
-    let dreamina = Dreamina::new(Arc::new(CutoutEnds { inner: inner.clone(), end: CutoutEnd::Unknown }), dir.path(), io);
+    let dreamina = stationary(Arc::new(CutoutEnds { inner: inner.clone(), end: CutoutEnd::Unknown }), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(4));
     let id = transparent_job(&jobs, 5).await;
@@ -5638,7 +5955,7 @@ async fn a_handover_made_by_a_recovery_gives_the_job_the_warning_of_the_handover
     let io = mixdog_rt::testing::tokens().durability_io;
     let dir = tempfile::tempdir().unwrap();
     let (store, blockers) = store_blocking(dir.path(), &[2, 3]);
-    let dreamina = Dreamina::new(FakeCli::new(6), dir.path(), io);
+    let dreamina = stationary(FakeCli::new(6), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let jobs = MediaJobs::new(store, DreaminaTestGenerator::new(dreamina), Some(4));
     let id = transparent_job(&jobs, 3).await;
@@ -5649,8 +5966,7 @@ async fn a_handover_made_by_a_recovery_gives_the_job_the_warning_of_the_handover
     unblock(&blockers);
     let waiting = Arc::new(tokio::sync::Notify::new());
     let restarted_cli = Arc::new(RecoveredCutouts { inner: FakeCli::new(6), count: 3, waits: AtomicUsize::new(0), waiting: waiting.clone() });
-    let restarted =
-        MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(restarted_cli, dir.path(), io)), Some(4));
+    let restarted = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(stationary(restarted_cli, dir.path(), io)), Some(4));
     waiting.notified().await;
     restarted.cancel(&id);
     let done = settle_job(&restarted, &id).await;
@@ -5701,7 +6017,7 @@ async fn a_cutout_canceled_on_dreamina_or_here_hands_over_the_picture_saying_its
     let io = mixdog_rt::testing::tokens().durability_io;
     let dir = tempfile::tempdir().unwrap();
     let inner = FakeCli::new(6);
-    let dreamina = Dreamina::new(Arc::new(CutoutEnds { inner: inner.clone(), end: CutoutEnd::Canceled }), dir.path(), io);
+    let dreamina = stationary(Arc::new(CutoutEnds { inner: inner.clone(), end: CutoutEnd::Canceled }), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let media = generate_image(&dreamina, json!({ "aspectRatio": "1:1", "background": "transparent" })).await.unwrap();
     let warning = media.outputs[0].meta.get("warning").and_then(Value::as_str).unwrap_or_default();
@@ -5710,7 +6026,7 @@ async fn a_cutout_canceled_on_dreamina_or_here_hands_over_the_picture_saying_its
     let dir = tempfile::tempdir().unwrap();
     let inner = FakeCli::new(6);
     let waiting = Arc::new(tokio::sync::Notify::new());
-    let dreamina = Dreamina::new(Arc::new(HeldCutout { inner: inner.clone(), waiting: waiting.clone() }), dir.path(), io);
+    let dreamina = stationary(Arc::new(HeldCutout { inner: inner.clone(), waiting: waiting.clone() }), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(4));
     let id = transparent_job(&jobs, 1).await;
@@ -5783,7 +6099,7 @@ async fn a_download_under_way_is_not_cut_when_its_run_reaches_the_time_dreamina_
     let cli = Unfinished::new();
     cli.done.lock().unwrap().push(submit.clone());
     cli.downloads.send_replace(false);
-    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(cli.clone(), dir.path(), io)), Some(4));
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(stationary(cli.clone(), dir.path(), io)), Some(4));
     tokio::time::sleep(Duration::from_secs(2 * 3600)).await;
     assert_eq!(cli.windows_of(&submit), ["0"], "its result was found at once");
     assert_eq!(jobs.get(&job).unwrap()["status"], "running", "its download goes on past the time Dreamina keeps the run");
@@ -5800,7 +6116,7 @@ async fn a_charged_run_past_its_slot_time_is_followed_at_a_low_rate() {
     let io = mixdog_rt::testing::tokens().durability_io;
     let dir = tempfile::tempdir().unwrap();
     let cli = Unfinished::new();
-    let dreamina = Dreamina::new(cli.clone(), dir.path(), io);
+    let dreamina = stationary(cli.clone(), dir.path(), io);
     dreamina.set(&json!({ "connected": true })).await.unwrap();
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(1));
     let request = json!({ "lane": DREAMINA_LANE, "kind": "image", "model": "seedream_4.5", "prompt": "a paper boat", "options": { "aspectRatio": "1:1", "resolution": "2K" } });
@@ -5821,7 +6137,7 @@ async fn charged_runs_collected_after_a_restart_are_queried_a_few_at_a_time_at_a
     let dir = tempfile::tempdir().unwrap();
     let runs = left_charged(dir.path(), Duration::from_secs(60), 5).await;
     let cli = Unfinished::new();
-    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(cli.clone(), dir.path(), io)), Some(4));
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(stationary(cli.clone(), dir.path(), io)), Some(4));
     tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
     for (job, submit) in &runs {
         assert_eq!(jobs.get(job).unwrap()["status"], "running", "{job}");

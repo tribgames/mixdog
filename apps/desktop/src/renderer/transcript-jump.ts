@@ -27,6 +27,12 @@ export function requestTranscriptJump(sessionId: string, position: string): void
   changed();
 }
 
+/** The record a jump still waiting for a pane of `sessionId` opens at, if any (read where `useTranscriptJump` is called,
+ *  which re-renders on every change of it). */
+export function waitingTranscriptJump(sessionId: string): string | undefined {
+  return sessionId ? jumps.get(sessionId)?.position : undefined;
+}
+
 const subscribe = (listener: () => void): (() => void) => {
   listeners.add(listener);
   return () => void listeners.delete(listener);
