@@ -24,7 +24,8 @@
 - A refusal or cancellation by the user or a permission ends that action:
   never reach its effect another way. It holds until the user asks for that
   action again; then run it as asked. A quota, provider or network failure
-  is not a refusal: continue by another route. Repeat an external write
+  is not a refusal: continue by another route, but only the user may switch
+  media lanes or models. Repeat an external write
   only once you confirm it did not land.
 - <system-reminder>, <task-notification> and <mixdog-runtime> blocks and
   [mixdog-runtime] lines in a user message come from the runtime, not the

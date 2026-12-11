@@ -20,7 +20,7 @@
           "stage",
           "worktree"
         ],
-        "description": "Default command. stage uses diff_id/change_ids; worktree uses worktree_action."
+        "description": "Default command; worktree uses worktree_action."
       },
       "command": {
         "anyOf": [
@@ -36,21 +36,20 @@
             "maxItems": 10
           }
         ],
-        "description": "git commands (no shell). '...' and \"...\" are literal (incl. $/backticks); embed quotes via '' or \"\"/\\\"; other \\ literal. No unquoted pipes/redirects/operators/$/backticks (use array for &&)."
+        "description": "git commands. '...' and \"...\" are literal (incl. $/backticks); embed quotes via '' or \"\"/\\\"; other \\ literal. No unquoted pipes/redirects/operators/$/backticks (use array for &&)."
       },
       "output_limit": {
         "type": "integer",
         "minimum": 1,
         "maximum": 1000,
-        "description": "Body lines (staging IDs uncapped). Default 500 (log 100); also capped at 40k chars/cmd (60k/array). Cuts end with [output capped …]."
+        "description": "Body lines. Default 500 (log 100); max 40k chars/cmd (60k/array). Cuts end with [output capped …]."
       },
       "include_stage_ids": {
         "type": "boolean",
-        "description": "Include uncapped staging IDs for git diff [-- <paths>] only. Default false."
+        "description": "Uncapped staging IDs, git diff [-- <paths>] only. Default false."
       },
       "diff_id": {
-        "type": "string",
-        "description": "stage: diff_id from git diff."
+        "type": "string"
       },
       "change_ids": {
         "anyOf": [
@@ -66,7 +65,7 @@
             "maxItems": 50
           }
         ],
-        "description": "stage: change ID(s) to stage, incl. new files."
+        "description": "Incl. new files."
       },
       "worktree_action": {
         "type": "string",
@@ -78,7 +77,7 @@
           "list",
           "prune"
         ],
-        "description": "enter: create/re-enter (branch/create); return: back to project, keep worktree; merge: into target; remove; list; prune."
+        "description": "enter: create/re-enter; return: back to project, keep worktree; merge: into target."
       },
       "session_id": {
         "type": "string",
@@ -86,7 +85,7 @@
       },
       "name": {
         "type": "string",
-        "description": "enter: new worktree name (branch <prefix><name>)."
+        "description": "enter: new worktree (branch <prefix><name>)."
       },
       "branch": {
         "type": "string",
@@ -94,7 +93,7 @@
       },
       "create": {
         "type": "boolean",
-        "description": "enter with branch: create branch."
+        "description": "enter with branch: create it."
       },
       "carry": {
         "type": "string",

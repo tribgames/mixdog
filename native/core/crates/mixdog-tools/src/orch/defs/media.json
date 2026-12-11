@@ -24,7 +24,7 @@
           "set_board",
           "dreamina"
         ],
-        "description": "list: signed-in lanes (+kind: models, defaults, Dreamina reworks; +model: controls, edits; +voices: voice list). price: credits for a generate. delete_assets: permanent, only when asked. delete_board keeps assets. dreamina: connection, credits, per-run limit."
+        "description": "list: signed-in lanes (+kind: models, defaults, Dreamina reworks; +model: controls, edits; +voices: voice list). price: credits for a generate; for edit:translate, the languages its clip translates into. delete_assets: permanent, only when asked. delete_board keeps assets. dreamina: connection, active space, billed credits, per-run limit."
       },
       "kind": {
         "type": "string",
@@ -37,19 +37,19 @@
       },
       "lane": {
         "type": "string",
-        "description": "From list; omit for the user's default (if none is set, generate says so and lists available generators)."
+        "description": "From list, only when the user selected this generator; else omit for the user's default (if none is set, generate says so and lists available generators). A failed lane is reported, changed only at the user's request."
       },
       "model": {
         "type": "string",
-        "description": "From list; omit for the user's default (or lane default when lane is named). If no default is set, generate says so and lists available generators. Dreamina rework: model from list reworks, source in references/clips."
+        "description": "From list, only when the user selected this model; else omit for the user's default (or lane default when lane is named). If no default is set, generate says so and lists available generators. Dreamina rework: model from list reworks, sources in references/clips (up to its sources at once; results map back by sourceIndex). edit:video-edit: one video clip, prompt says what to change, references are pictures it names. edit:translate: one video clip."
       },
       "prompt": {
         "type": "string",
-        "description": "generate: <=8,000 chars; an edit or rework defaults to its source's."
+        "description": "generate: <=8,000 chars; an edit or rework defaults to its source's (a video edit needs its own)."
       },
       "options": {
         "type": "object",
-        "description": "Model controls from list: aspectRatio, resolution, size, quality, background, thinking, search, audio, format, frames, duration, count, referenceMode/videoOperation, voice (speech), voices (video); Dreamina reworks: fps, upscale mode (normal: no resolution), detail, upscaleModel (not with detail), values as list reworks names. Omit for defaults."
+        "description": "Model controls from list: aspectRatio, resolution, size, quality, background, thinking, search, audio, format, frames, duration, count, referenceMode/videoOperation, voice (speech), voices (video); Dreamina reworks: fps, upscale mode (normal: no resolution), detail, upscaleModel (not with detail), values as list reworks names; translate: targetLanguages (codes from price), subtitles (bool). Omit for defaults."
       },
       "path": {
         "type": "string",

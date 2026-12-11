@@ -10,7 +10,7 @@
     "compressible": false,
     "compressibleLossless": true
   },
-  "description": "Name-matched graph, not type-checked. One call: an outline (symbols) or body (find_symbol), not a read-through, or callers/references of many symbols. Before editing shared code: references/impact. Text, regex, non-code, confirming candidate usages: grep.",
+  "description": "Name-matched graph, not type-checked. One call: an outline (symbols) or body (find_symbol), not a read-through, or callers/references of many symbols. Before editing shared code: references/impact. Confirming candidate usages: grep.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -58,11 +58,11 @@
             }
           }
         ],
-        "description": "Exact names, keywords, or substring filter (symbols mode); `Type/method` for declarations; callers/references take the bare name, narrowed by files (several declarations: candidates only). Plain string splits on commas/space; array for multi-word. Cross-multiplies with files."
+        "description": "symbols mode: substring filter; `Type/method` for declarations; callers/references take the bare name, narrowed by files (several declarations: candidates only). Plain string splits on commas/space; array for multi-word. Cross-multiplies with files."
       },
       "language": {
         "type": "string",
-        "description": "Language filter for symbol queries (e.g. rust, typescript)."
+        "description": "For symbol queries (e.g. rust, typescript)."
       },
       "body": {
         "type": "boolean",
@@ -72,7 +72,7 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 500,
-        "description": "Max rows (page size for symbols/references/transitive callers)."
+        "description": "Max rows; page size when paging."
       },
       "depth": {
         "type": "integer",
@@ -83,7 +83,7 @@
       "page": {
         "type": "integer",
         "minimum": 1,
-        "description": "Page for symbols/references/transitive callers; default 1. Keep other args unchanged."
+        "description": "symbols/references/transitive callers; default 1. Keep other args unchanged."
       },
       "node_offset": {
         "type": "integer",

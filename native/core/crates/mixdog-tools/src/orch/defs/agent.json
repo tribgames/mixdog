@@ -26,11 +26,10 @@
           "cleanup",
           "integrate"
         ],
-        "description": "spawn: agent + prompt/message/file; send: tag/sessionId + prompt/message/file, resumes idle; integrate/read/close/cancel: target (tag/sessionId/task_id; read: missed notice; cancel closes+cancels; integrate applies copy unstaged, then removes it unless work remains); status: target's progress, or none=list; cleanup closes delivered idle agents; list: tag filters inactive."
+        "description": "spawn: agent; send: tag/sessionId, resumes idle; both + prompt/message/file. integrate/read/close/cancel: target (tag/sessionId/task_id; read: missed notice; cancel closes+cancels; integrate applies copy unstaged, then removes it unless work remains); status: target's progress, or none=list; cleanup closes delivered idle agents; list: tag filters inactive."
       },
       "task_id": {
-        "type": "string",
-        "description": "From spawn/send."
+        "type": "string"
       },
       "agent": {
         "type": "string",
@@ -41,8 +40,7 @@
         "description": "Stable scope handle; never append suffixes. spawn generates if omitted."
       },
       "sessionId": {
-        "type": "string",
-        "description": "Worker session id target."
+        "type": "string"
       },
       "prompt": {
         "type": "string",
@@ -54,7 +52,7 @@
       },
       "file": {
         "type": "string",
-        "description": "Task text path instead of prompt/message."
+        "description": "Task text path, not with prompt/message."
       },
       "cwd": {
         "type": "string",
@@ -81,19 +79,18 @@
       },
       "model": {
         "type": "string",
-        "description": "spawn/send, only when user names a model: the agent's model from its next turn until another is named (id/name; unknown fails with candidates); keeps role/permissions."
+        "description": "spawn/send, only when user names a model: the agent's model from its next turn until another is named (id/name; unknown fails with candidates); keeps role/permissions; provider/effort/fast need it."
       },
       "provider": {
         "type": "string",
-        "description": "Provider filter; needs model."
+        "description": "Provider filter."
       },
       "effort": {
         "type": "string",
-        "description": "Reasoning effort; needs model."
+        "description": "Reasoning effort."
       },
       "fast": {
-        "type": "boolean",
-        "description": "Fast mode; needs model."
+        "type": "boolean"
       },
       "force": {
         "type": "boolean",

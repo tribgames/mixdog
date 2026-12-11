@@ -1,7 +1,7 @@
 {
   "name": "todo",
   "title": "Todo",
-  "description": "Session step list (Lead and agents keep their own). set replaces step list; init refuses over unfinished work. advance closes active and starts next pending. done closes active (or listed) and may start another. drop abandons; rm removes.",
+  "description": "Session step list (Lead and agents keep their own). set replaces step list; init refuses over unfinished work. advance closes active and starts next pending. done closes active (or listed); starts next if none active. drop abandons; rm removes.",
   "annotations": {
     "title": "Todo",
     "readOnlyHint": false,
@@ -59,7 +59,7 @@
         },
         "minItems": 1,
         "maxItems": 50,
-        "description": "set/init/append: steps as wording or {content, status}."
+        "description": "set/init/append steps."
       },
       "done": {
         "type": "integer",
@@ -81,7 +81,7 @@
             "minItems": 1
           }
         ],
-        "description": "done/start/drop/rm: 1-based step(s); done/drop accept list (done defaults to active)."
+        "description": "done/start/drop/rm: 1-based step(s); done/drop accept list."
       },
       "start": {
         "anyOf": [
@@ -148,11 +148,11 @@
           ],
           "additionalProperties": false
         },
-        "description": "set/init: named phases of steps instead of items."
+        "description": "set/init: named phases instead of items."
       },
       "phase": {
         "type": "string",
-        "description": "set/init/append: the phase for items (append default: the last; a new name adds one)."
+        "description": "set/init/append: items' phase (append default: last; a new name adds one)."
       },
       "item": {
         "anyOf": [
