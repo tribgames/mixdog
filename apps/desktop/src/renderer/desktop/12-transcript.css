@@ -734,9 +734,10 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 /* One status slot, 16px lead-in + a 24px row = 40px below the content above
    it: the completion footer here and the live band row (TranscriptList: the
    row above a band takes no step, the band row leads in 16px). Swapping one
-   for the other cannot move the transcript. */
-.message.assistant .response-footer:has(.turn-status),
-.response-footer-trailing:has(.turn-status) {
+   for the other cannot move the transcript. An end a later turn of its loop
+   follows drops its phrase and keeps its time in the same slot. */
+.message.assistant .response-footer:has(.turn-status, .response-time),
+.response-footer-trailing:has(.turn-status, .response-time) {
   min-height: 24px;
   margin-top: 16px;
 }

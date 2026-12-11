@@ -38,10 +38,13 @@ This release continues an ACP agent's turn on the fallback model when its quota 
 - Changed agents to edit by the line range of the view they read, and unified the line-number format of `read`, `grep` and the like. A file unchanged since it was read is edited without a further check, and a refused edit shows the lines in question so they need not be read again.
 - Changed the summary request of a compaction to be recorded as usage separate from chat.
 - Changed agents to receive Core Memory, and shortened repeated sentences in the rules and tool descriptions sent with every request.
-- Adjusted the finish time and elapsed time under a reply to the size of the time on sent messages.
+- Adjusted the line under a reply: its finish time takes the size of the time on sent messages, and the completion phrase keeps its own size.
 - Changed agents after a compaction to carry out irreversible work such as a commit or a push only when you asked for it, not on a summary or a to-do list alone.
 - Changed diagnostics (`/doctor`) to judge by the model and account the current conversation actually uses, and to report what it could not check as "not checked" rather than healthy. A diagnostic run fixes no file and starts nothing.
 - Changed a connected Dreamina CLI older than 1.5.2 to be updated with its official installer after Mixdog starts, once no generation is under way. A failed update keeps the old CLI working and is offered on the connector with why it failed.
+- Changed elapsed and remaining times to one format everywhere (1m 05s, or 1:05 in narrow places), usage resets and retry waits included, with units in your language.
+- Changed a session you switch to, to appear once its rows fill the view. The conversation you were reading stays until then, and a loading cover shows only after a short wait.
+- Changed agents' file, search, `git` and web reads to return more per call, so results are cut short less often.
 
 ### Bug fixes
 
@@ -72,6 +75,11 @@ This release continues an ACP agent's turn on the fallback model when its quota 
 - Fixed a sub-agent sending the same report twice after finishing.
 - Fixed the time and copy button under a reply being pushed out of the row on a narrow screen with a large text size.
 - Fixed the cut-off length of a very long line being shown differently from its real length when read.
+- Fixed the phone app waiting tens of seconds at start for a PC that is off. With several PCs registered it shows the PC list at once (#557).
+- Fixed the time under a reply starting over, or the work showing as complete, while background agents were still running.
+- Fixed the line under a reply moving when you sent the next message.
+- Fixed tool calls failing, or shown as failed when they had worked: `git diff --no-index` on files that differ, saving a to-do list while the index was busy, and `edit` creating a new file.
+- Fixed `code_graph` failing in projects where files such as screenshots keep being added.
 
 ### Other
 

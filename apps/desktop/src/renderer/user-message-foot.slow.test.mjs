@@ -299,6 +299,26 @@ test('the reply’s end time takes the sent message’s time style, its complete
       )
     )
   );
+  // The same end once a later turn of its loop follows it: the phrase goes, the time stays.
+  const continued = await markup(
+    React.createElement(
+      TurnLoopContext.Provider,
+      {
+        value: {
+          ends: new Map([['d1', { startedAt: endedAt - 60_000, continues: true, spans: false, waiting: null }]]),
+          liveStartedAt: endedAt - 60_000,
+        },
+      },
+      React.createElement(
+        'article',
+        { className: 'message assistant', id: 'continued' },
+        React.createElement(TranscriptResponseFooter, {
+          item: { kind: 'assistant', id: 'a1', text: 'Fixed.', at: endedAt - 60_000 },
+          completion: { kind: 'turndone', id: 'd1', status: 'complete', toolCount: 2, elapsedMs: 18_000, at: endedAt },
+        })
+      )
+    )
+  );
 
   const browser = await launchPuppeteerBrowser(puppeteer, {
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
@@ -309,7 +329,7 @@ test('the reply’s end time takes the sent message’s time style, its complete
   await page.setViewport({ width: 900, height: 700 });
   await page.setContent(
     `<!doctype html><html data-mixdog-theme="dark"><body>
-      <section class="conversation" style="width:800px">${prompt}${reply}${waiting}</section>
+      <section class="conversation" style="width:800px">${prompt}${reply}${continued}${waiting}</section>
     </body></html>`
   );
   await page.addStyleTag({ content: css });
@@ -361,6 +381,15 @@ test('the reply’s end time takes the sent message’s time style, its complete
       elapsed: style('#waiting .turn-status.complete small'),
       body: getComputedStyle(document.querySelector('#prompt .message-body')).fontSize,
       replyRow: fits('#reply .response-footer'),
+      slots: ['#reply', '#continued'].map((id) => {
+        const footer = document.querySelector(`${id} .response-footer`);
+        return {
+          phrase: Boolean(footer.querySelector('.turn-status')),
+          time: Boolean(footer.querySelector('.response-time')),
+          lead: getComputedStyle(footer).marginTop,
+          height: footer.getBoundingClientRect().height,
+        };
+      }),
       waitingRow: fits('#waiting'),
       waitingText: document.querySelector('#waiting .turn-status').textContent,
       duration: document.querySelector('#reply .turn-status-elapsed')
@@ -372,6 +401,14 @@ test('the reply’s end time takes the sent message’s time style, its complete
   const { sent } = seen;
   t.diagnostic(JSON.stringify(seen));
   assert.equal(sent.size, '12px', 'the sent message’s time is 12px');
+  assert.deepEqual(
+    seen.slots,
+    [
+      { phrase: true, time: true, lead: '16px', height: 24 },
+      { phrase: false, time: true, lead: '16px', height: 24 },
+    ],
+    'an end a later turn follows keeps its time in the slot its phrase had'
+  );
   assert.deepEqual(seen.clock, sent, 'the reply’s clock: same size, line, ink and numerals as the sent time');
   // The completed phrase keeps the live band's size; only the end time beside it is the smaller face.
   assert.equal(seen.status.size, seen.band.size, 'status phrase size');
