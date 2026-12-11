@@ -43,6 +43,11 @@ on:
         required: false
         type: string
         default: ""
+      platforms:
+        description: "Which legs this call builds: all, unix (Linux and macOS, job build) or windows (job build-windows). A caller that needs only the Unix programs calls once per group, so its consumers `need` the group they read instead of polling for its artifacts"
+        required: false
+        type: string
+        default: all
     secrets:
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID:
         required: false
@@ -82,21 +87,20 @@ jobs:
           echo "own machines online: ${online:-none}"
           echo "online=,$online," >> "$GITHUB_OUTPUT"
 
+  # The Unix legs (job `build`) and the Windows leg (job `build-windows`) share their steps (YAML anchors); the split lets a
+  # caller wait on the four Unix programs alone (release.yml `mixdogd-unix`: the server bundles and the relay).
   build:
     name: mixdogd-${{ matrix.target }}
     needs: runners
-    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') }}
-    runs-on: ${{ matrix.own && contains(inputs.online_runners || needs.runners.outputs.online, format(',{0},', matrix.own)) && matrix.own || matrix.runner }}
+    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && inputs.platforms != 'windows' }}
+    runs-on: &build-runner ${{ matrix.own && contains(inputs.online_runners || needs.runners.outputs.online, format(',{0},', matrix.own)) && matrix.own || matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The Windows and macOS legs build on the project's own machines while those are on (the PC's twenty cores, the M4's
-          # ten): the hosted Intel Mac compiled mixdogd in 71 minutes and every package waited for it, the hosted Windows runner
-          # in 39 (run 46008650381).
-          # The PC's second runner: on its first the gate's archive build waited 16 minutes for this one to end (run 46427890624).
-          - { target: x86_64-pc-windows-msvc, runner: windows-2022, own: mixdog-pc2, exe: ".exe", run_version: true }
+          # The macOS legs build on the project's own machine while it is on (the M4's ten cores): the hosted Intel Mac
+          # compiled mixdogd in 71 minutes and every package waited for it (run 46008650381).
           # A runner of its own on the M4, so the two macOS legs build side by side.
           - { target: aarch64-apple-darwin, runner: macos-15, own: mixdog-m4-build2, exe: "", run_version: true }
           # libvpx has no prebuilt for this target and is built from its source: on an Intel runner for its host, on the M4
@@ -109,10 +113,10 @@ jobs:
           # the PC 10 from nothing. The arm64 programs then start in `image` under emulation.
           - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, own: mixdog-pc-linux, exe: "", run_version: true, relay: true, image: "quay.io/pypa/manylinux_2_28_x86_64@sha256:4131ddd7acb9c6c966af02fe7e71edc51e078c2d41f475966697676430bfa2ae" }
           - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, own: mixdog-pc-linux2, exe: "", run_version: true, image: "quay.io/pypa/manylinux_2_28_aarch64@sha256:abd1230aa9e4058a74b89d27cd14ba18c0db036d7bfe6e6f219a29ea63c24eb6", cross: apps/desktop/scripts/linux-cross-arm64.Dockerfile }
-    env:
+    env: &build-env
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_ID }}
       MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET }}
-    steps:
+    steps: &build-steps
       # The project's own machine keeps its build folder (an ignored path, which a clean would remove) between runs.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -366,8 +370,8 @@ jobs:
         run: grep -qaF -- "$MIXDOG_GOOGLE_OAUTH_CLIENT_ID" out/mixdogd${{ matrix.exe }}
       # Seven days, every artifact here: a re-run of a release's failed jobs downloads them again.
       # The process-tree helper every smoke of a shipped mixdogd starts its children through (scripts/rust-core/tree-helper);
-      # the desktop packagers take it as MIXDOG_TREE_HELPER. It is uploaded before mixdogd-<target>: a Unix packager starts once
-      # server-cores has seen the four Unix mixdogd-<target> artifacts (release.yml), so its helper exists by then.
+      # the desktop packagers take it as MIXDOG_TREE_HELPER. A Unix packager starts after server-cores, which needs the call that
+      # built the four Unix legs (release.yml `mixdogd-unix`), so its helper exists by then.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: treerun-${{ matrix.target }}
@@ -404,3 +408,20 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 7 }}
+
+  build-windows:
+    name: mixdogd-${{ matrix.target }}
+    needs: runners
+    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && inputs.platforms != 'unix' }}
+    runs-on: *build-runner
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # On the PC's twenty cores while it is on: the hosted Windows runner compiled mixdogd in 39 minutes (run 46008650381).
+          # The PC's second runner: on its first the gate's archive build waited 16 minutes for this one to end (run 46427890624).
+          # The shared steps read the Unix legs' keys too; here none applies.
+          - { target: x86_64-pc-windows-msvc, runner: windows-2022, own: mixdog-pc2, exe: ".exe", run_version: true, nasm: false, relay: false, image: "", cross: "" }
+    env: *build-env
+    steps: *build-steps

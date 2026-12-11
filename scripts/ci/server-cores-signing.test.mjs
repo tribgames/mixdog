@@ -156,10 +156,13 @@ test('a release uploads the signed set’s bundles to its draft after checking t
   for (const name of ['desktop-windows', 'desktop-darwin-arm64', 'desktop-darwin-x64', 'desktop-linux-x64', 'desktop-linux-arm64'])
     assert.ok([release.jobs[name].needs].flat().includes('server-cores'), name);
 
-  const publish = release.jobs.publish;
-  assert.ok([publish.needs].flat().includes('server-bundle-assets'));
-  for (const command of ['verify-desktop', 'publish-desktop']) {
-    const step = publish.steps.find((candidate) => (candidate.run ?? '').includes(`release-assets.mjs ${command}`));
+  // seal-release verifies the draft before the refs move, publish verifies it again as it makes it public
+  for (const [job, command] of [
+    ['seal-release', 'verify-desktop'],
+    ['publish', 'publish-desktop'],
+  ]) {
+    assert.ok([release.jobs[job].needs].flat().includes('server-bundle-assets'), job);
+    const step = release.jobs[job].steps.find((candidate) => (candidate.run ?? '').includes(`release-assets.mjs ${command}`));
     assert.equal(step.env.SERVER_BUNDLES_MANIFEST, '${{ needs.server-bundle-assets.outputs.manifest }}', command);
   }
 });

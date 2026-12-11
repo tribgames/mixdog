@@ -2,8 +2,8 @@
 // command is a no-op; the test runner stand-in lists one file per lane and
 // runs nothing), with its temp root pointed at a private directory.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -32,12 +32,26 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
   await writeFile(join(root, 'scripts', 'check-machine-paths.mjs'), '');
   // Stand-in for scripts/test.mjs: `--list` prints one file of the selected
   // lane in the real runner's `<lane> <file>` form, so every lane gets a
-  // shard; running a shard passes without running anything.
+  // shard; running a shard passes without running anything. With
+  // STUB_EVENTS set, a shard leaves a file there naming its lane and how many
+  // prerequisite runs (`prep-*` files) it saw; the lane named by
+  // STUB_COMMIT_IN commits to the checkout while it runs.
   await writeFile(
     join(root, 'scripts', 'test.mjs'),
     [
+      "import { spawnSync } from 'node:child_process';",
+      "import { readdirSync, writeFileSync } from 'node:fs';",
+      "import { join } from 'node:path';",
       "const slow = process.argv.includes('slow');",
+      "const lane = `${process.cwd().endsWith('desktop') ? 'desktop' : 'root'}-${slow ? 'slow' : 'fast'}`;",
       "if (process.argv.includes('--list')) console.log(slow ? 'slow  stub.slow.test.mjs' : 'fast  stub.test.mjs');",
+      'else {',
+      '  const events = process.env.STUB_EVENTS;',
+      "  const preps = events ? readdirSync(events).filter((name) => name.startsWith('prep-')).length : 0;",
+      "  if (events) writeFileSync(join(events, `shard-${lane}-${process.pid}-saw-${preps}`), '');",
+      '  if (process.env.STUB_COMMIT_IN === lane)',
+      "    spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'mid-run'], { cwd: process.env.STUB_ROOT });",
+      '}',
     ].join('\n')
   );
   const noop = 'node -e 0';
@@ -66,7 +80,7 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
   return root;
 }
 
-function runGate(root, tempRoot, extraArgs = []) {
+function runGate(root, tempRoot, extraArgs = [], extraEnv = {}) {
   // The stub checkout is no git work tree, and no enclosing one may stand in
   // for it: the gate then keeps no timing history anywhere.
   const env = {
@@ -75,6 +89,7 @@ function runGate(root, tempRoot, extraArgs = []) {
     TMP: tempRoot,
     TMPDIR: tempRoot,
     GIT_CEILING_DIRECTORIES: dirname(root),
+    ...extraEnv,
   };
   delete env.MIXDOG_TEST_CONCURRENCY;
   delete env.NODE_TEST_CONTEXT;
@@ -169,5 +184,82 @@ test('desktop typecheck and build:fast run concurrently as two pool units and ei
     const failRun = await runGate(failRoot, tempRoot, ['--test-concurrency=4']);
     assert.equal(failRun.code, 1, `${failing} failure must fail gate:local:\n${failRun.stdout}`);
     assert.match(failRun.stdout, /^FAIL {2}desktop {2}/m, failRun.stdout);
+  }
+});
+
+async function privateDir(t, prefix) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("a lane's npm pre script runs once, before the first shard of every lane that has it", async (t) => {
+  const events = await privateDir(t, 'mixdog-gate-events-');
+  const tempRoot = await privateDir(t, 'mixdog-gate-local-pre-');
+  const prep = join(tempRoot, 'prep.mjs');
+  await writeFile(
+    prep,
+    "import { writeFileSync } from 'node:fs'; writeFileSync(`${process.env.STUB_EVENTS}/prep-${process.pid}`, '');"
+  );
+  const root = await stubbedCheckout(t, {
+    desktopScripts: { pretest: `node "${prep}"`, 'pretest:slow': `node "${prep}"` },
+  });
+  const run = await runGate(root, tempRoot, ['--test-concurrency=4'], { STUB_EVENTS: events });
+  assert.equal(run.code, 0, run.stdout);
+  const names = await readdir(events);
+  assert.equal(names.filter((name) => name.startsWith('prep-')).length, 1, names.join(', '));
+  const desktopShards = names.filter((name) => name.startsWith('shard-desktop-'));
+  assert.equal(desktopShards.length, 2, names.join(', '));
+  for (const name of desktopShards) assert.match(name, /-saw-1$/, 'a desktop shard started before its prerequisite');
+});
+
+test('a failed prerequisite fails its lanes without running them, and the other lanes still run and pass', async (t) => {
+  const events = await privateDir(t, 'mixdog-gate-events-');
+  const tempRoot = await privateDir(t, 'mixdog-gate-local-prefail-');
+  const fail = 'node -e "process.exit(3)"';
+  const root = await stubbedCheckout(t, { desktopScripts: { pretest: fail, 'pretest:slow': fail } });
+  const run = await runGate(root, tempRoot, ['--test-concurrency=4'], { STUB_EVENTS: events });
+  assert.equal(run.code, 1, run.stdout);
+  assert.match(run.stdout, /^FAIL {2}desktop-tests-fast {2}/m, run.stdout);
+  assert.match(run.stdout, /^FAIL {2}desktop-tests-slow {2}/m, run.stdout);
+  assert.match(run.stdout, /RUN FAILED: desktop-tests-fast\.1 not run: its prerequisite npm run pretest/, run.stdout);
+  assert.match(run.stdout, /^PASS {2}runtime {2}/m, run.stdout);
+  assert.match(run.stdout, /^PASS {2}runtime-slow {2}/m, run.stdout);
+  const names = await readdir(events);
+  assert.deepEqual(
+    names.filter((name) => name.startsWith('shard-desktop-')),
+    []
+  );
+  assert.equal(names.filter((name) => name.startsWith('shard-root-')).length, 2, names.join(', '));
+});
+
+test('a pass is recorded only for the commit that was checked out clean for the whole run', async (t) => {
+  const git = (cwd, ...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const passesOf = async (root) => {
+    try {
+      return Object.keys(JSON.parse(await readFile(join(root, '.git', 'mixdog-gate-passes.json'), 'utf8')).passes);
+    } catch {
+      return [];
+    }
+  };
+  const tempRoot = await privateDir(t, 'mixdog-gate-local-pass-');
+  for (const commitMidRun of [false, true]) {
+    const root = await stubbedCheckout(t);
+    git(root, 'init', '-q');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'base');
+    const tested = git(root, 'rev-parse', 'HEAD');
+    const run = await runGate(root, tempRoot, ['--test-concurrency=4'], {
+      STUB_ROOT: root,
+      ...(commitMidRun ? { STUB_COMMIT_IN: 'root-fast' } : {}),
+    });
+    assert.equal(run.code, 0, run.stdout);
+    const head = git(root, 'rev-parse', 'HEAD');
+    assert.equal(head !== tested, commitMidRun, 'the stub commits exactly when asked to');
+    assert.deepEqual(await passesOf(root), commitMidRun ? [] : [tested], run.stdout);
   }
 });

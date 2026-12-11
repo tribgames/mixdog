@@ -322,7 +322,7 @@ const DOCTEST_DIRS = JSON.parse(
 // `mixdog-m4-gate` is reserved for signing and packaging, except `core-real (macos)` below.
 const OWN_MACS = { macos_gate: 'mixdog-m4-build', macos_side: 'mixdog-m4-build2' };
 
-// core-real's systems, with the target of the shipped mixdogd the release's call boots (release.yml `mixdogd`).
+// core-real's systems, with the target of the shipped mixdogd the release's call boots (release.yml `mixdogd-unix`).
 const REAL = {
   linux: { runner: 'ubuntu-22.04', ownRunner: 'mixdog-pc-linux2', unix: true, target: 'x86_64-unknown-linux-gnu' },
   // On mixdog-m4-gate (the one gate job allowed there): on mixdog-m4-build2 it could take the runner before release.yml's
@@ -330,7 +330,17 @@ const REAL = {
   macos: { runner: 'macos-15', ownRunner: 'mixdog-m4-gate', unix: true, target: 'aarch64-apple-darwin' },
   windows: { runner: 'windows-2022', unix: false, target: 'x86_64-pc-windows-msvc' },
 };
-function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems, ownMachines, release = false }) {
+function jobMatrices({
+  scope,
+  tests,
+  entry,
+  mixdogdDev,
+  mixdogdWindows,
+  windowsDaemonStored = false,
+  systems,
+  ownMachines,
+  release = false,
+}) {
   // The dev daemon is its own job per system (`mixdogd-linux`, `mixdogd-windows`), beside the archive build rather than after it. The Linux entry scenarios
   // (core-entry) drive it even when no Node lane needs it. The Windows hidden-window app boot (desktop-computer) starts the
   // app against this run's Windows dev daemon.
@@ -370,18 +380,25 @@ function jobMatrices({ scope, tests, entry, mixdogdDev, mixdogdWindows, systems,
   }
   // When core-build-<os> already takes the project's own machine, keep mixdogd-<os> on the hosted runner so the two jobs run
   // in parallel instead of queueing behind each other on the one machine. On release calls, keep `mixdog-pc2` and
-  // `mixdog-pc-linux` free for `mixdogd-build.yml`'s Windows and Linux x64 shipping builds.
+  // `mixdog-pc-linux` free for `mixdogd-build.yml`'s Windows and Linux x64 shipping builds. A Windows daemon whose programs
+  // the store already holds builds nothing: its hand-off is a download and an upload, 21 s on a hosted runner (149142370413)
+  // against 249 s on the PC (48353916801), where core-lint (windows) queued behind it (12:47 in 48550744143).
   const daemonMatrixFor = (os, wanted) => {
     if (!wanted) return [];
     const system = SYSTEMS.find((entry) => entry.os === os);
     const archiveOnOwn = build[os].some((entry) => entry.runner === system.daemonRunner);
     const reservedForRelease =
       release && (system.daemonRunner === 'mixdog-pc2' || system.daemonRunner === 'mixdog-pc-linux');
+    const handoffOnly = os === 'windows' && windowsDaemonStored;
     return [
       {
         os: system.os,
         runner:
-          !archiveOnOwn && !reservedForRelease && system.daemonRunner && ownMachines.includes(system.daemonRunner)
+          !archiveOnOwn &&
+          !reservedForRelease &&
+          !handoffOnly &&
+          system.daemonRunner &&
+          ownMachines.includes(system.daemonRunner)
             ? system.daemonRunner
             : system.runner,
         exe: system.exe,
@@ -406,6 +423,9 @@ export const STORES = {
   mixdogd: ['mixdog-cli'],
   relay: ['mixdog-relay'],
 };
+// The key mixdogd-windows keeps the Windows dev programs under, before store_key_mixdogd_dev (release-gate.yml
+// `mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-dev-controls-`, on an X64 runner either way).
+export const WINDOWS_DEV_STORE = 'mixdogd-dev-windows-X64-dev-controls-';
 
 /**
  * The inputs of a program built from `packages`, as indexes into `stage`: every tracked file of the crates its build compiles, the
@@ -547,6 +567,7 @@ export function selectCore({
   ownMachines = [],
   mixdogdDev = false,
   mixdogdWindows = false,
+  storedKeys = new Set(),
   metadata,
   stage,
 }) {
@@ -590,16 +611,27 @@ export function selectCore({
   // Only release.yml (`gate: release`) runs `mixdogd-build.yml` beside the gate; other workflow_call callers
   // (`refresh-runtime-manifest.yml` -> `runtime-refresh`, `tidy-engines-mirror.yml` -> `mirror`) never build mixdogd.
   const reserveForMixdogd = (release || shipped) && (!gate || gate === 'release');
+  const storeKeys = stage
+    ? {
+        store_key_mixdogd_dev: storeKey({ root, crates, stage, packages: STORES.mixdogd_dev }),
+        store_key_mixdogd: storeKey({ root, crates, stage, packages: STORES.mixdogd }),
+        store_key_relay: storeKey({ root, crates, stage, packages: STORES.relay }),
+      }
+    : {};
   const { mixdogd, mixdogdLinuxMatrix, mixdogdWindowsMatrix, test, build } = jobMatrices({
     scope,
     tests,
     entry,
     mixdogdDev,
     mixdogdWindows,
+    windowsDaemonStored:
+      storeKeys.store_key_mixdogd_dev !== undefined &&
+      storedKeys.has(`${WINDOWS_DEV_STORE}${storeKeys.store_key_mixdogd_dev}`),
     systems,
     ownMachines,
     release: reserveForMixdogd,
   });
+  const daemonOnPc2 = mixdogdWindowsMatrix.some((entry) => entry.runner === 'mixdog-pc2');
   // During a release call, `mixdog-pc-linux2` builds the arm64 Linux shipping binaries in `mixdogd-build.yml`, while
   // `core-real (linux)` only polls for and smokes the x86_64 release artifact without compiling; keep it on `ubuntu-22.04`.
   const real = (shipped ? SYSTEMS.map((system) => system.os) : systems).map((os) => {
@@ -614,14 +646,16 @@ export function selectCore({
       ? []
       : // macOS lint runs on the M4's second build runner (`mixdog-m4-build2`), never on the archive build's runner
         // (`mixdog-m4-build`), so it never delays core-build-macos. Windows lint runs on `mixdog-pc2` when online on
-        // non-release runs so a 4-vCPU hosted runner does not recompile workspace crates, and stays on `windows-2022` on
+        // non-release runs so a 4-vCPU hosted runner does not recompile workspace crates, unless the dev daemon builds there:
+        // queued behind that build it ended the run (48550744143: 12:47 queued, 12:35 run), and on a hosted runner it ends
+        // (613-973 s on release calls) before desktop-computer, which waits for that build. It stays on `windows-2022` on
         // release calls so `mixdog-pc2` stays free for `mixdogd-build.yml`; Linux stays on hosted `ubuntu-22.04`.
         SYSTEMS.filter((system) => systems.includes(system.os)).map(({ os, runner }) => ({
           os,
           runner:
             os === 'macos' && ownMachines.includes(OWN_MACS.macos_side)
               ? OWN_MACS.macos_side
-              : os === 'windows' && !reserveForMixdogd && ownMachines.includes('mixdog-pc2')
+              : os === 'windows' && !reserveForMixdogd && !daemonOnPc2 && ownMachines.includes('mixdog-pc2')
                 ? 'mixdog-pc2'
                 : runner,
         }));
@@ -664,13 +698,7 @@ export function selectCore({
     ),
     // Where Windows builds and tests (core-tests-windows): the PC while it is on.
     windows_build: build.windows[0]?.runner ?? SYSTEMS.find((system) => system.os === 'windows').runner,
-    ...(stage
-      ? {
-          store_key_mixdogd_dev: storeKey({ root, crates, stage, packages: STORES.mixdogd_dev }),
-          store_key_mixdogd: storeKey({ root, crates, stage, packages: STORES.mixdogd }),
-          store_key_relay: storeKey({ root, crates, stage, packages: STORES.relay }),
-        }
-      : {}),
+    ...storeKeys,
     reasons,
   };
 }
@@ -687,6 +715,7 @@ function parseArgs(argv) {
     else if (arg === '--changed') out.changed = argv[++i];
     else if (arg === '--mixdogd-dev') out.mixdogdDev = argv[++i] === 'true';
     else if (arg === '--mixdogd-windows') out.mixdogdWindows = argv[++i] === 'true';
+    else if (arg === '--stored-keys') out.storedKeys = argv[++i];
     else if (arg === '--metadata') out.metadata = argv[++i];
     else if (arg === '--root') out.root = argv[++i];
     else throw new Error(`unknown argument ${arg}`);
@@ -708,6 +737,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ownMachines: args.ownMachines,
     mixdogdDev: args.mixdogdDev,
     mixdogdWindows: args.mixdogdWindows,
+    storedKeys: new Set(args.storedKeys ? readFileSync(args.storedKeys, 'utf8').split(/\r?\n/).filter(Boolean) : []),
     metadata: args.metadata ? JSON.parse(readFileSync(args.metadata, 'utf8')) : undefined,
     stage: execFileSync('git', ['ls-files', '-s', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
       .split('\0')

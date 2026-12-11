@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
 
@@ -11,6 +13,8 @@ import {
   checkEffortJudge,
   checkFeed,
   checkLatest,
+  checkLocalFeed,
+  LINUX_FEEDS,
   checkRelayApp,
   detectPublished,
   getReleaseByTag,
@@ -58,14 +62,18 @@ const checkMac = (text, overrides = {}) =>
 
 test('the asset contract matches the exact set release.yml verifies', () => {
   const { jobs } = parse(readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8'));
+  // The draft is filled and verified (seal-release) before the refs move (push-release-refs), and published after.
+  const sealed = jobs['seal-release'].steps;
+  const verify = sealed.findIndex((step) => /^ *node scripts\/ci\/release-assets\.mjs verify-desktop$/m.test(step.run));
+  const upload = sealed.findIndex((step) => /^ *node scripts\/ci\/publish-npm\.mjs upload-runtime /m.test(step.run));
+  assert.ok(upload >= 0 && upload < verify, 'the runtime archives are in the draft before it is verified');
+  assert.ok([jobs['push-release-refs'].needs].flat().includes('seal-release'), 'the refs move only once the draft is verified');
+  assert.ok([jobs.publish.needs].flat().includes('push-release-refs'), 'publication follows the refs');
   const steps = jobs.publish.steps;
-  const verify = steps.findIndex((step) => /^ *node scripts\/ci\/release-assets\.mjs verify-desktop$/m.test(step.run));
-  const upload = steps.findIndex((step) => /^ *node scripts\/ci\/publish-npm\.mjs upload-runtime /m.test(step.run));
   const github = steps.findIndex((step) => /^ *node scripts\/ci\/release-assets\.mjs publish-desktop /m.test(step.run));
   const reachable = steps.findIndex((step) => /^ *node scripts\/ci\/publish-npm\.mjs verify-public /m.test(step.run));
   const npm = steps.findIndex((step) => /^ *node scripts\/ci\/publish-npm\.mjs publish /m.test(step.run));
-  assert.ok(upload >= 0 && upload < verify, 'the runtime archives are in the draft before it is verified');
-  assert.ok(verify >= 0 && verify < github, 'the draft verifier must run before GitHub publication');
+  assert.ok(github >= 0, 'the publish job makes the verified draft public');
   // The package points at the archives: they are public, and download as it names them, before npm has it.
   assert.ok(github < reachable && reachable < npm, 'npm publishes only once the archives it names are publicly downloadable');
   assert.deepEqual([...ASSET_CONTRACT].sort(), [...DESKTOP_ASSET_NAMES].sort());
@@ -108,6 +116,47 @@ test('latest-mac.yml fails on version, missing zip, unknown file, size and sha51
   assert.deepEqual(badHash, ['latest-mac.yml: mixdog-desktop-mac-arm64.zip sha512 does not match the uploaded asset']);
   const badTop = await checkMac(macFeed({ top: 'mixdog-desktop-mac-x64.exe' }));
   assert.deepEqual(badTop, ['latest-mac.yml: path mixdog-desktop-mac-x64.exe is not listed in files[]']);
+});
+
+test('a Linux feed is held to the AppImage and .deb beside it before they are uploaded', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'linux-feed-'));
+  try {
+    const [appImage, deb] = LINUX_FEEDS['latest-linux.yml'].map((name) => join(dir, name));
+    writeFileSync(appImage, 'appimage bytes');
+    writeFileSync(deb, 'deb bytes');
+    const linuxFeed = ({ version = VERSION, debSha = sha('deb bytes') } = {}) =>
+      [
+        `version: ${version}`,
+        'files:',
+        `  - url: ${basename(appImage)}`,
+        `    sha512: ${sha('appimage bytes')}`,
+        '    size: 14',
+        `  - url: ${basename(deb)}`,
+        `    sha512: ${debSha}`,
+        '    size: 9',
+        `path: ${basename(appImage)}`,
+        `sha512: ${sha('appimage bytes')}`,
+        "releaseDate: '2025-01-01T00:00:00.000Z'",
+        '',
+      ].join('\n');
+    const feedPath = join(dir, 'latest-linux.yml');
+    const check = async (text) => {
+      writeFileSync(feedPath, text);
+      return checkLocalFeed({ feedPath, paths: [appImage, deb], version: VERSION });
+    };
+    assert.deepEqual(await check(linuxFeed()), []);
+    assert.deepEqual(await check(linuxFeed({ debSha: sha('older deb') })), [
+      'latest-linux.yml: mixdog-desktop-linux-amd64.deb sha512 does not match the uploaded asset',
+    ]);
+    assert.match((await check(linuxFeed({ version: '1.2.2' })))[0], /version 1\.2\.2, expected 1\.2\.3/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // the published check reads both Linux feeds, each for its architecture's two files
+  assert.deepEqual(
+    Object.values(LINUX_FEEDS).flat().sort(),
+    ASSET_CONTRACT.filter((name) => /^mixdog-desktop-linux-/.test(name)).sort()
+  );
 });
 
 test('a feed downloads every listed asset at once', async () => {

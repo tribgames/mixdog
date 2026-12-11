@@ -45,7 +45,6 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
-      actions: read # poll this run for the mixdogd artifacts
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -64,16 +63,8 @@ jobs:
         with:
           path: apps/desktop/.runtime/node-cache/*.tar.gz
           key: server-node-v2-${{ hashFiles('apps/desktop/scripts/node-pin.json') }}
-      # Server cores are Linux and macOS only, so the Windows build is not waited for. The job starts with the
-      # release and waits here for the four Unix builds (a failed one fails this at once).
-      - name: Wait for the Unix mixdogd builds
-        timeout-minutes: 100
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
-            bash .github/scripts/wait-for-artifact.sh "mixdogd-$target" "mixdogd-$target" 100
-          done
+      # The caller runs this after its mixdogd-build.yml call of the Unix legs (server cores are Linux and macOS only), so the
+      # four mixdogd-<target> artifacts exist and no runner is held while they build.
       - uses: ./.github/actions/stage-mixdogd
         with:
           pattern: mixdogd-*-{linux-gnu,apple-darwin}

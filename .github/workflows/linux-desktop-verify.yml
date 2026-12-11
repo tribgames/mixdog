@@ -310,11 +310,12 @@ jobs:
           # graph must come from native-out: no silent fallback to the pinned download.
           echo "MIXDOG_NATIVE_TOOLS_REQUIRE_OVERRIDE=graph" >> "$GITHUB_ENV"
       # Electron and its builder are downloaded only to package; adopted packages are not rebuilt.
+      # What Electron and electron-builder download: the locked versions of those packages, not every package of the lock.
       - name: Resolve Electron download key
         id: electron-key
         if: ${{ !inputs.packages_prebuilt }}
         run: |
-          key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json)
+          key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json --packages electron,electron-builder,app-builder-lib)
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ !inputs.packages_prebuilt }}
@@ -555,7 +556,7 @@ jobs:
       - name: Resolve Electron download key
         id: electron-key
         run: |
-          key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json)
+          key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json --packages electron,electron-builder,app-builder-lib)
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

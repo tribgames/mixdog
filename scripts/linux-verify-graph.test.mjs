@@ -248,8 +248,12 @@ test('release.yml: native tools built once, the full lane consumes them, and pub
   assert.equal(full.with.full, true);
   assert.ok(needsOf(full).includes('linux-native-tools'));
   assert.equal(full.if, undefined, 'a skipped verify-full would skip publish silently');
+  // the draft is sealed, and the refs pushed, only after the proofs; publish follows both
   for (const dep of ['linux-verify-full', 'linux-verify-sha-gate'])
-    assert.ok(needsOf(release.jobs.publish).includes(dep), `publish must need ${dep}`);
+    assert.ok(needsOf(release.jobs['seal-release']).includes(dep), `seal-release must need ${dep}`);
+  for (const job of ['push-release-refs', 'publish'])
+    assert.ok(needsOf(release.jobs[job]).includes('seal-release'), `${job} must need seal-release`);
+  assert.equal(release.jobs['seal-release'].if, undefined);
   assert.equal(release.jobs.publish.if, undefined);
   for (const job of ['desktop-linux-x64', 'desktop-linux-arm64'])
     assert.ok(needsOf(release.jobs[job]).includes('linux-native-tools'), job);
@@ -306,8 +310,12 @@ test('release graph with the pre-fix conditions: publish would have proceeded wi
 
 test('a release builds server bundles once and verifies its actual Linux packages', () => {
   assert.equal(release.jobs['server-cores'].uses, './.github/workflows/server-cores-build.yml');
-  assert.ok(!needsOf(release.jobs['server-cores']).includes('mixdogd'), 'server cores wait for the Unix legs only, in-step');
-  assert.ok(needsOf(release.jobs.publish).includes('server-cores'));
+  assert.deepEqual(
+    needsOf(release.jobs['server-cores']).filter((job) => job.startsWith('mixdogd')),
+    ['mixdogd-unix'],
+    'server cores need the call of the Unix legs only'
+  );
+  assert.ok(needsOf(release.jobs['seal-release']).includes('server-cores'));
   for (const name of [
     'desktop-windows',
     'desktop-darwin-arm64',
@@ -323,7 +331,7 @@ test('a release builds server bundles once and verifies its actual Linux package
     assert.equal(prepareJob.secrets, undefined, `${prepareName} receives no signing secrets`);
     assert.ok(needsOf(prepareJob).includes('identity'), `${prepareName} starts after identity`);
     assert.ok(!needsOf(prepareJob).includes('server-cores'), `${prepareName} does not wait on server-cores`);
-    assert.ok(!needsOf(prepareJob).includes('mixdogd'), `${prepareName} does not wait on mixdogd`);
+    assert.ok(!needsOf(prepareJob).some((job) => job.startsWith('mixdogd')), `${prepareName} does not wait on mixdogd`);
     if (name.startsWith('desktop-linux-'))
       assert.ok(needsOf(prepareJob).includes('linux-native-tools'), `${prepareName} waits for glibc 2.28 native tools`);
     for (const dep of ['prepare-github-release', 'desktop-build', 'server-cores', prepareName])
@@ -331,7 +339,7 @@ test('a release builds server bundles once and verifies its actual Linux package
     assert.equal(packageJob.with.phase, 'package', name);
     assert.equal(packageJob.with.prepared_runtime_id, `\${{ needs.${prepareName}.outputs.prepared_runtime_id }}`, name);
     if (name === 'desktop-windows') {
-      assert.ok(needsOf(packageJob).includes('mixdogd'), 'Windows package waits for Windows mixdogd');
+      assert.ok(needsOf(packageJob).includes('mixdogd-windows'), 'Windows package waits for Windows mixdogd');
       assert.equal(
         packageJob.with.windows_runtime_receipt_id,
         `\${{ needs.${prepareName}.outputs.windows_runtime_receipt_id }}`
@@ -456,7 +464,8 @@ test('release: the process-tree helper is built beside mixdogd and the packagers
   assert.match(pack, /treerun-\$\{\{ steps\.helper\.outputs\.target \}\}/);
   assert.doesNotMatch(pack, /wait-for-artifact/, 'the packagers start after their producers, they do not poll');
   const serverCores = JSON.stringify(load('server-cores-build.yml').jobs['server-cores'].steps);
-  assert.match(serverCores, /wait-for-artifact\.sh \\"mixdogd-\$target\\"/);
+  assert.doesNotMatch(serverCores, /wait-for-artifact/, 'server-cores starts after the Unix call, it does not poll');
+  assert.ok(needsOf(release.jobs['server-cores']).includes('mixdogd-unix'));
   assert.doesNotMatch(serverCores, /pc-windows/);  // Only the x86_64 relay is built and used.
   const include = load('mixdogd-build.yml').jobs.build.strategy.matrix.include;
   assert.deepEqual(

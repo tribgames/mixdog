@@ -1487,9 +1487,9 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
     [
       'a draft writer takes its tag from the workflow env, which a step before it may replace through $GITHUB_ENV',
       (w) => {
-        stepOf(w['release.yml'].jobs.publish, /upload-runtime/).env.RELEASE_TAG = '${{ env.DRAFT_TAG }}';
+        stepOf(w['release.yml'].jobs['seal-release'], /upload-runtime/).env.RELEASE_TAG = '${{ env.DRAFT_TAG }}';
       },
-      /release\.yml#publish step "Upload the runtime archives to the hidden draft" writes a release draft in a rehearsal under the tag an unknown value/,
+      /release\.yml#seal-release step "Upload the runtime archives to the hidden draft" writes a release draft in a rehearsal under the tag an unknown value/,
     ],
     [
       'a desktop package uploads to the draft under the release tag',
@@ -1568,12 +1568,12 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
     [
       "a draft writer takes the rehearsal's tag from its job's env, which a step before it may replace through $GITHUB_ENV",
       (w) => {
-        const job = w['release.yml'].jobs.publish;
+        const job = w['release.yml'].jobs['seal-release'];
         const step = stepOf(job, /upload-runtime/);
         job.env = { ...job.env, RELEASE_TAG: step.env.RELEASE_TAG };
         delete step.env.RELEASE_TAG;
       },
-      /release\.yml#publish step "Upload the runtime archives to the hidden draft" writes a release draft in a rehearsal under the tag an unknown value \(its job's RELEASE_TAG, which a step before it may replace through \$GITHUB_ENV\)/,
+      /release\.yml#seal-release step "Upload the runtime archives to the hidden draft" writes a release draft in a rehearsal under the tag an unknown value \(its job's RELEASE_TAG, which a step before it may replace through \$GITHUB_ENV\)/,
     ],
     [
       'a guard on an env value, which a step before it may replace through $GITHUB_ENV',
@@ -1603,9 +1603,9 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
     [
       'a forbidden secret read by index',
       (w) => {
-        stepOf(w['release.yml'].jobs.publish, /upload-runtime/).env.NODE_AUTH_TOKEN = "${{ secrets[ 'Npm_Token' ] }}";
+        stepOf(w['release.yml'].jobs['seal-release'], /upload-runtime/).env.NODE_AUTH_TOKEN = "${{ secrets[ 'Npm_Token' ] }}";
       },
-      /release\.yml#publish step "Upload the runtime archives to the hidden draft" may run in a rehearsal and holds NPM_TOKEN, which publishes to npm/,
+      /release\.yml#seal-release step "Upload the runtime archives to the hidden draft" may run in a rehearsal and holds NPM_TOKEN, which publishes to npm/,
     ],
     [
       'a secret read by a name the check cannot evaluate',
@@ -1625,9 +1625,9 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
       'the draft is removed before the last job that uploads to it is done',
       (w) => {
         const job = w['release.yml'].jobs['remove-rehearsal-draft'];
-        job.needs = job.needs.filter((name) => name !== 'publish');
+        job.needs = job.needs.filter((name) => name !== 'seal-release');
       },
-      /release\.yml#remove-rehearsal-draft deletes the rehearsal's draft and must need every job that may write it, .*: it does not need publish/,
+      /release\.yml#remove-rehearsal-draft deletes the rehearsal's draft and must need every job that may write it, .*: it does not need seal-release/,
     ],
     [
       'a guard GitHub reads as an order of two strings',

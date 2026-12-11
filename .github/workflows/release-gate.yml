@@ -426,6 +426,7 @@ jobs:
           RUSTUP_TOOLCHAIN: ${{ steps.rust-pin.outputs.version }}
           RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -447,6 +448,16 @@ jobs:
           fi
           echo "own machines online: ${online:-none}" >&2
           args+=(--own-machines "$online")
+          # The Windows dev programs the store already holds (core-select.mjs WINDOWS_DEV_STORE), on main or this ref: with its
+          # entry, mixdogd-windows only hands the programs off, on a hosted runner, and leaves mixdog-pc2 to core-lint. A listing
+          # that fails lists nothing, and the daemon builds where it did before.
+          stored="$RUNNER_TEMP/stored-keys"
+          : > "$stored"
+          for ref in refs/heads/main "$GITHUB_REF"; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=mixdogd-dev-windows-X64-dev-controls-&ref=$ref&per_page=100" \
+              --jq '.actions_caches[].key' >> "$stored" || echo "the store listing of $ref failed" >&2
+          done
+          args+=(--stored-keys "$stored")
           node scripts/ci/core-select.mjs "${args[@]}" | tee -a "$GITHUB_OUTPUT"
       # A partial selection (a push's or a pull request's crates) is resolved here, once, against the whole build: each round of
       # scripts/ci/core-align.mjs selects the workspace crates the last tree resolved otherwise, in either role (built for the host
@@ -1293,11 +1304,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
+      # The cache holds Electron's zip alone: it follows the locked electron package, not every package of the lock.
       - name: Resolve Electron download key
         id: electron-key
         shell: bash
         run: |
-          key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json)
+          key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json --packages electron)
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the Electron download
         id: electron
@@ -1505,12 +1517,13 @@ jobs:
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # Every Linux slow test that launches the Electron binary is pinned to shard 1 (desktop-shard-weights.json + web-push step).
+      # Electron's zip alone: it follows the locked electron package, not every package of the lock.
       - name: Resolve Electron download key
         id: electron-key
         if: matrix.shard == 1
         shell: bash
         run: |
-          key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json)
+          key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json --packages electron)
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the Electron download
         id: electron
@@ -1680,7 +1693,7 @@ jobs:
     env:
       MIXDOG_LEG: linux/mobile/1of1
       MIXDOG_LEG_OS: linux
-      # The release's call builds nothing here: release.yml `mixdogd` (mixdogd-build.yml) builds the shipping relay of this
+      # The release's call builds nothing here: release.yml `mixdogd-unix` (mixdogd-build.yml) builds the shipping relay of this
       # run for Linux x64, and the transport suite below runs against that build.
       SHIPPED_BUILD: ${{ inputs.gate == 'release' }}
     steps:
@@ -1716,7 +1729,7 @@ jobs:
         if: env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock native/core/.cargo/config.toml native/core/crates)
           test -n "$key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled release dependencies
@@ -1730,7 +1743,7 @@ jobs:
             scripts/rust-core/tree-helper/target
           # The key core-real (linux) writes for the shipping profile, the tree-helper lockfile included: the same formula; an
           # entry of another lockfile of the same segment is the fallback. The segment keeps the no-LTO entry out of the prefix.
-          key: core-release-linux-${{ runner.arch }}-shipping-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json', 'scripts/rust-core/tree-helper/Cargo.lock') }}
+          key: core-release-linux-${{ runner.arch }}-shipping-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'scripts/rust-core/tree-helper/Cargo.lock') }}
           restore-keys: |
             core-release-linux-${{ runner.arch }}-shipping-
       # The key core-build (linux) writes: the same formula, so a pull request reads the entry main saved, exact or cold.
@@ -1742,7 +1755,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/core/target
-          key: core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          key: core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
       # The phone's packages are the two the Android release (mobile-android.yml) installs, and no desktop or root packages: a phone
       # import that reaches the desktop UI (React) fails here as it fails the release.
       - name: Install phone verification and Node relay dependencies
@@ -2399,7 +2412,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         shell: bash
         run: |
-          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock native/core/.cargo/config.toml native/core/crates)
           test -n "$key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled dependencies
@@ -2411,7 +2424,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/core/target
-          key: core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          key: core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
           # Last, the dev daemon's dependencies (mixdogd-linux): nearly all of this build's third-party packages. By prefix
           # only, never an exact hit, so this build still writes its own entry where it may.
           restore-keys: |
@@ -2527,7 +2540,8 @@ jobs:
   #
   # `mixdogd-linux` builds on the project's own runner (`mixdog-pc-linux`, core-select.mjs `mixdogd_matrix_linux`) on pushes
   # and non-fork runs while that runner is online and not already used by `core-build-linux` (keeping its build folder across
-  # runs as `core-build-linux` does); `mixdogd-windows` builds on `mixdog-pc2` when online on non-release runs (keeping its
+  # runs as `core-build-linux` does); `mixdogd-windows` builds on `mixdog-pc2` when online on non-release runs and the store
+  # holds no programs of its key (a stored key only hands off, on `windows-2022`, and leaves `mixdog-pc2` to core-lint) (keeping its
   # build folder outside the checkout so `core-lint (windows)` does not wipe it), and stays on `windows-2022` during release
   # calls so `mixdog-pc2` stays free for `mixdogd-build.yml`. On GitHub-hosted runners each restores its own `mixdogd-deps-<os>-*` cache first
   # (falling back to `core-deps-<os>-*`) and saves pruned third-party dependencies on `main` under `mixdogd-deps-<os>-*` so no
@@ -2590,7 +2604,7 @@ jobs:
         if: runner.environment == 'github-hosted' && steps.store.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock native/core/.cargo/config.toml native/core/crates)
           test -n "$key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled dependencies
@@ -2602,10 +2616,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/core/target
-          key: mixdogd-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          key: mixdogd-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
           restore-keys: |
             mixdogd-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
-            core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+            core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
             core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       # Same stamp as core-build-steps, so core-build-linux and mixdogd-linux share the kept build folder on mixdog-pc-linux
       # and empty it only when the compiler changes.
@@ -2725,7 +2739,7 @@ jobs:
         if: runner.environment == 'github-hosted' && steps.store.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock native/core/.cargo/config.toml native/core/crates)
           test -n "$key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled dependencies
@@ -2737,10 +2751,10 @@ jobs:
             D:/.cargo/registry
             D:/.cargo/git
             native/core/target
-          key: mixdogd-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          key: mixdogd-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
           restore-keys: |
             mixdogd-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
-            core-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+            core-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
             core-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       # Keep the build folder outside the checkout on the project's own machine (`mixdog-pc2`): core-lint (windows)
       # also runs there with a clean checkout that would delete native/core/target.
@@ -3096,7 +3110,7 @@ jobs:
         id: cargo-key
         if: runner.environment == 'github-hosted'
         run: |
-          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock native/core/.cargo/config.toml native/core/crates)
           test -n "$key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled dependencies
@@ -3108,7 +3122,7 @@ jobs:
             D:/.cargo/registry
             D:/.cargo/git
             native/core/target
-          key: core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          key: core-deps-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
           # Last, the dev daemon's dependencies (mixdogd-windows): nearly all of this build's third-party packages. By prefix
           # only, never an exact hit, so this build still writes its own entry where it may.
           restore-keys: |
@@ -3434,7 +3448,7 @@ jobs:
         id: cargo-key
         shell: bash
         run: |
-          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock native/core/.cargo/config.toml native/core/crates)
           test -n "$key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled dependencies
@@ -3444,7 +3458,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/core/target
-          key: core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          key: core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
           restore-keys: |
             core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       - name: Run the doctests of mixdog-core-api
@@ -3874,7 +3888,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         shell: bash
         run: |
-          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock native/core/.cargo/config.toml native/core/crates)
           test -n "$key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the checked dependencies
@@ -3886,7 +3900,7 @@ jobs:
             ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/registry
             ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/git
             native/core/target
-          key: core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json') }}
+          key: core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
           restore-keys: |
             core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       # The drift check's script imports tomllib (Python 3.11+); the image's own python3 is 3.10.
@@ -4005,7 +4019,7 @@ jobs:
       # runs build no shipping release mixdogd here and instead run non-shipping dev verification (while still emitting the
       # `core-session` receipt required by full-gate reconciliation and gate-proof.mjs).
       SHIPPING: ${{ inputs.ref != '' || (github.event_name == 'workflow_dispatch' && inputs.full_gate) }}
-      # The release's call builds nothing here: release.yml `mixdogd` (mixdogd-build.yml) builds the shipping mixdogd of this
+      # The release's call builds nothing here: release.yml `mixdogd-unix` (mixdogd-build.yml) builds the shipping mixdogd of this
       # run for every target, and the smoke below runs on that build.
       SHIPPED_BUILD: ${{ inputs.gate == 'release' }}
     steps:
@@ -4086,7 +4100,7 @@ jobs:
         if: runner.environment == 'github-hosted' && github.event_name != 'pull_request' && steps.store.outputs.cache-hit != 'true' && steps.dev-store.outputs.cache-hit != 'true' && env.SHIPPED_BUILD != 'true'
         shell: bash
         run: |
-          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock)
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock native/core/.cargo/config.toml native/core/crates)
           test -n "$key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore the compiled release dependencies
@@ -4099,7 +4113,7 @@ jobs:
             ~/.cargo/git
             native/core/target
             scripts/rust-core/tree-helper/target
-          key: core-release-${{ matrix.os }}-${{ runner.arch }}-${{ env.SHIPPING == 'true' && 'shipping' || 'nolto' }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'native/core/crates/**/Cargo.toml', 'native/core/.cargo/config.toml', 'src/runtime/**/data/*manifest.json', 'src/runtime/effort-judge/model-manifest.json', 'scripts/rust-core/tree-helper/Cargo.lock') }}
+          key: core-release-${{ matrix.os }}-${{ runner.arch }}-${{ env.SHIPPING == 'true' && 'shipping' || 'nolto' }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'scripts/rust-core/tree-helper/Cargo.lock') }}
           restore-keys: |
             core-release-${{ matrix.os }}-${{ runner.arch }}-${{ env.SHIPPING == 'true' && 'shipping' || 'nolto' }}-
       # First, since it is this job's longest step (macOS 23-37 minutes) and the helper and harness suites below do not read it:

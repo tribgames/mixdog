@@ -6,8 +6,9 @@
 # the manifest of the native runtime archives, one per platform, built from the
 # programs mixdogd-build.yml builds once) and those archives remain staged as an
 # Actions artifact, while verified desktop packages upload directly to one hidden
-# GitHub draft. At publish the archives join the draft, the draft becomes public
-# only after the exact asset set succeeds, and npm publishes the package only
+# GitHub draft. Before the branch and tag move (seal-release) the archives and the
+# merged macOS feed join the draft and its exact asset set is verified; the draft
+# becomes public only after that set is verified again, and npm publishes the package only
 # once the archives it names download publicly. Deploy is the only release entry
 # point; there is no direct tag-push trigger. Deploy's rehearsal runs this
 # workflow with `rehearsal` and publishes nothing (docs/testing.md, "Release
@@ -270,12 +271,14 @@ jobs:
   # checkout keeps no credential a push could use.
   push-release-refs:
     name: push-verified-release-refs
-    # `validate` is the check that the native assets a stamped manifest names are the released ones: the refs move only after it.
-    needs: [identity, coverage-gate, prepared-runtime-join, validate]
+    # `validate` is the check that the native assets a stamped manifest names are the released ones, and `seal-release` fills the
+    # hidden draft with the merged macOS feed and the runtime archives. This job reads the draft again right before the push, so
+    # a retry of failed jobs that reuses an earlier seal still never tags a commit whose draft lost an asset or a feed since.
+    needs: [identity, coverage-gate, prepared-runtime-join, validate, seal-release, prepare-github-release, server-bundle-assets, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64]
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
-      contents: write # the default branch and the app tag
+      contents: write # the default branch and the app tag; reads the hidden draft
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -290,6 +293,30 @@ jobs:
           SHA: ${{ inputs.ref }}
           BASE: ${{ inputs.base }}
         run: git merge-base --is-ancestor "$BASE" "$SHA"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+      # Every package, update feed (by name, size and digest, and the Linux feeds' references), server bundle and runtime archive.
+      - name: Verify complete hidden release before the refs move
+        env: &sealed-draft
+          RELEASE_TAG: *draft-tag
+          RELEASE_VERSION: ${{ needs.identity.outputs.version }}
+          RELEASE_REF: ${{ inputs.ref }}
+          RELEASE_ID: ${{ needs.prepare-github-release.outputs.release_id }}
+          GH_TOKEN: ${{ github.token }}
+          WINDOWS_ASSETS: ${{ needs.desktop-windows.outputs.assets }}
+          MAC_ARM64_ASSETS: ${{ needs.desktop-darwin-arm64.outputs.assets }}
+          MAC_X64_ASSETS: ${{ needs.desktop-darwin-x64.outputs.assets }}
+          LINUX_ARM64_ASSETS: ${{ needs.desktop-linux-arm64.outputs.assets }}
+          LINUX_X64_ASSETS: ${{ needs.desktop-linux-x64.outputs.assets }}
+          MERGED_FEED: ${{ needs.seal-release.outputs.merged_feed }}
+          NPM_RUNTIME_ASSETS: ${{ needs.seal-release.outputs.runtime_assets }}
+          SERVER_BUNDLES_MANIFEST: ${{ needs.server-bundle-assets.outputs.manifest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_ID"
+          node scripts/ci/release-assets.mjs verify-desktop
       - name: Move the default branch and create the tag at the verified commit
         if: ${{ !inputs.rehearsal }}
         env:
@@ -489,7 +516,9 @@ jobs:
   # app's own core and the four server cores): the single producer of the
   # mixdogd-<target> artifacts in this run. The desktop packagers stage them
   # (stage-core.mjs) and linux-verify-full consumes them (mixdogd_prebuilt).
-  mixdogd:
+  # Two calls, the Unix legs and the Windows leg, so the jobs that read the Unix programs alone (server-cores, stage-relay)
+  # `need` that call instead of holding a runner to poll for its artifacts (48357130516: 81:19 runner-minutes of waiting).
+  mixdogd-unix:
     needs: [identity]
     uses: ./.github/workflows/mixdogd-build.yml
     permissions:
@@ -497,22 +526,36 @@ jobs:
     with:
       ref: ${{ inputs.ref }}
       online_runners: ${{ needs.identity.outputs.own_runners }}
+      platforms: unix
     secrets:
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_ID }}
       MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET }}
       RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
 
-  # The four server bundles (Linux and macOS only: server cores are Unix-only). The job waits for the four Unix mixdogd
-  # artifacts in its own step, so it neither idles behind the Windows build nor holds a runner while it waits. The
+  mixdogd-windows:
+    needs: [identity]
+    uses: ./.github/workflows/mixdogd-build.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ inputs.ref }}
+      online_runners: ${{ needs.identity.outputs.own_runners }}
+      platforms: windows
+    secrets:
+      MIXDOG_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_ID }}
+      MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET }}
+      RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+
+  # The four server bundles (Linux and macOS only: server cores are Unix-only). The call starts once the four Unix
+  # mixdogd builds are done, never behind the Windows build. The
   # macOS bundles are signed with the app's Developer ID before anything takes them. The packagers carry only their
   # manifest; the bundles themselves become assets of the hidden draft (server-bundle-assets), and the desktop fetches
   # the one a server needs.
   server-cores:
-    needs: [identity]
+    needs: [identity, mixdogd-unix]
     uses: ./.github/workflows/server-cores-build.yml
     permissions:
       contents: read
-      actions: read
     with:
       ref: ${{ inputs.ref }}
       sign_darwin: true
@@ -575,7 +618,7 @@ jobs:
   # not for the tests of validate, and no packager waits for it.
   pack-npm:
     name: pack-npm-packages
-    needs: [identity, mixdogd]
+    needs: [identity, mixdogd-unix, mixdogd-windows]
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     outputs:
@@ -703,7 +746,7 @@ jobs:
       arch: x64
 
   desktop-windows:
-    needs: [prepare-github-release, desktop-build, mixdogd, server-cores, desktop-windows-prepare]
+    needs: [prepare-github-release, desktop-build, mixdogd-windows, server-cores, desktop-windows-prepare]
     uses: ./.github/workflows/desktop-package.yml
     permissions:
       contents: write
@@ -875,7 +918,7 @@ jobs:
   # Their byte records, not merely the shared source SHA, also gate publication.
   # The x64 root and desktop suites are not repeated here (arm64_tests_only): the
   # gate ran them on this source, and only arm64 is exercised nowhere else.
-  # server-cores already waited for the four Unix mixdogd builds, so this never
+  # server-cores needs only the call of the four Unix mixdogd builds, so this never
   # waits for the Windows mixdogd leg.
   linux-verify-full:
     needs: [identity, linux-native-tools, server-cores, desktop-linux-x64, desktop-linux-arm64]
@@ -911,17 +954,19 @@ jobs:
           test -n "$VERIFIED"
           test "$VERIFIED" = "$RELEASE_SHA"
 
-  # A rehearsal runs this job up to publication: the feed and the runtime archives join its draft, the complete draft is verified and
-  # the release notes are written; the draft is never made public, nothing is fetched publicly, and npm only checks the package
-  # (`dry-run`, without the npm token).
-  publish:
-    name: publish-staged-release
-    needs: [identity, coverage-gate, push-release-refs, prepared-runtime-join, validate, desktop-build, server-cores, server-bundle-assets, pack-npm, verify-npm-install, prepare-github-release, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64, linux-verify-full, linux-verify-sha-gate]
+  # The complete hidden draft, before any ref moves: the merged macOS feed and the runtime archives join it, and the exact asset set
+  # (every package, update feed, server bundle and runtime archive, by name, size and digest) is verified. push-release-refs needs
+  # this job. A rehearsal runs it on its own draft.
+  seal-release:
+    name: seal-hidden-release
+    needs: [identity, coverage-gate, prepared-runtime-join, validate, desktop-build, server-cores, server-bundle-assets, pack-npm, verify-npm-install, prepare-github-release, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64, linux-verify-full, linux-verify-sha-gate]
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
-      contents: write
-      id-token: write
+      contents: write # the hidden draft
+    outputs:
+      merged_feed: ${{ steps.merged-feed.outputs.assets }}
+      runtime_assets: ${{ steps.runtime-assets.outputs.assets }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -931,7 +976,6 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
-          registry-url: "https://registry.npmjs.org"
 
       - name: Require artifact IDs from the verified jobs
         env:
@@ -999,20 +1043,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci/publish-npm.mjs upload-runtime staged-npm
 
-      # push-release-refs created the tag at the commit the gate verified; a rehearsal creates none.
-      - name: Require the release tag to name the verified commit
-        if: ${{ !inputs.rehearsal }}
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          RELEASE_REF: ${{ inputs.ref }}
+      - name: Hand the runtime archives' records to the publish job
+        id: runtime-assets
         shell: bash
-        run: |
-          set -euo pipefail
-          git fetch --force origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
-          test "$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")" = "$RELEASE_REF"
+        run: echo "assets=$NPM_RUNTIME_ASSETS" >> "$GITHUB_OUTPUT"
 
       - name: Verify complete hidden release
-        env: &desktop-release
+        env:
           RELEASE_TAG: *draft-tag
           RELEASE_VERSION: ${{ needs.identity.outputs.version }}
           RELEASE_REF: ${{ inputs.ref }}
@@ -1031,6 +1068,52 @@ jobs:
           set -euo pipefail
           test -n "$RELEASE_ID"
           node scripts/ci/release-assets.mjs verify-desktop
+
+  # A rehearsal runs this job up to publication: the release notes are written; the draft is never made public, nothing is fetched
+  # publicly, and npm only checks the package (`dry-run`, without the npm token).
+  publish:
+    name: publish-staged-release
+    needs: [identity, coverage-gate, push-release-refs, prepared-runtime-join, seal-release, server-bundle-assets, pack-npm, prepare-github-release, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Require the verified npm artifact ID
+        env:
+          NPM_ARTIFACT: ${{ needs.pack-npm.outputs.artifact_id }}
+        shell: bash
+        run: '[[ "$NPM_ARTIFACT" =~ ^[0-9]+$ ]]'
+
+      - name: Download staged npm package
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.pack-npm.outputs.artifact_id }}
+          digest-mismatch: error
+          path: staged-npm
+
+      # push-release-refs created the tag at the commit the gate verified; a rehearsal creates none.
+      - name: Require the release tag to name the verified commit
+        if: ${{ !inputs.rehearsal }}
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_REF: ${{ inputs.ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --force origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          test "$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")" = "$RELEASE_REF"
 
       # Release notes are the CHANGELOG.md section Deploy stamped with this
       # version, followed by the compare link to the previous version.
@@ -1058,9 +1141,10 @@ jobs:
           writeFileSync('/tmp/release-notes.md', `${body}${compare}\n`);
           NODE
 
+      # release-assets.mjs publish-desktop verifies the draft's exact asset set again immediately before it makes it public.
       - name: Publish one complete GitHub release
         if: ${{ !inputs.rehearsal }}
-        env: *desktop-release
+        env: *sealed-draft
         shell: bash
         run: |
           set -euo pipefail
@@ -1105,30 +1189,23 @@ jobs:
   # activation behind the public release boundary.
   stage-relay:
     name: stage-production-web-relay
-    needs: [identity, desktop-build]
+    # The relay binary comes from the Linux x64 leg of the Unix call; the Windows build is not waited for.
+    needs: [identity, desktop-build, mixdogd-unix]
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 20
     permissions:
       contents: read
-      actions: read # poll this run for the relay binary
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      # The relay binary comes from the Linux x64 mixdogd leg alone, so this waits for that leg (a failed one fails this at
-      # once) and not for the slowest one.
-      - name: Wait for the relay binary
-        timeout-minutes: 100
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/wait-for-artifact.sh mixdog-relay-x86_64-unknown-linux-gnu mixdogd-x86_64-unknown-linux-gnu 100
       - name: Download verified renderer
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: desktop-out
           path: apps/desktop/out
-      # The relay is the mixdog-relay binary the mixdogd job built for the VPS
+      # The relay is the mixdog-relay binary the mixdogd-unix call built for the VPS
       # (Linux x64); the box runs no other runtime.
       - name: Download the relay binary
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -1688,7 +1765,7 @@ jobs:
   # every finished rehearsal run go too (release-state.mjs rehearsalLeftovers).
   remove-rehearsal-draft:
     name: remove-rehearsal-draft
-    needs: [prepare-github-release, server-bundle-assets, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64, publish]
+    needs: [prepare-github-release, server-bundle-assets, desktop-windows, desktop-darwin-arm64, desktop-darwin-x64, desktop-linux-x64, desktop-linux-arm64, seal-release, push-release-refs, publish]
     if: ${{ always() && inputs.rehearsal }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10

@@ -1635,6 +1635,14 @@
     },
     {
       "workflow": "release.yml",
+      "job": "seal-release",
+      "kind": "staging",
+      "gate": "coverage-gate",
+      "reason": "adds the merged macOS feed and the runtime archives to the hidden draft and verifies its exact asset set; push-release-refs and publish need it",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "release.yml",
       "job": "server-bundle-assets",
       "kind": "staging",
       "gate": null,
@@ -1779,7 +1787,7 @@
       "deploy.yml#native-commit": "e543833393737460666d7178864c12ae951974660d5427920bf4a554ac63342e",
       "deploy.yml#prepare-app": "49793b896aa5e83dd7b41823365f214e9f22523938c5ba9b7a4e09b321ee15f6",
       "deploy.yml#candidate-cleanup": "202b50ceaf4963243e682c4642f6d5c64ead9e5dcb609cc649ff8629daff4b78",
-      "release.yml#push-release-refs": "dfabc09628c2a64fe04ba8d9e2abc425e2c1ddd4228492f05a1d8efe937f2ebb",
+      "release.yml#push-release-refs": "c48503f18a3d5cf549f5db1891260938d31a73733e41d1bbf1933dc41ab40260",
       "refresh-runtime-manifest.yml#authorize": "96db9520b2513bbd5c55b2bbc8765896a728ea0a8cebcecbf7f88f8e9533ca94",
       "refresh-runtime-manifest.yml#refresh": "60679ef5d185e19e8aaaf912d5287f7d3b4456499eef525139cbf7eb61c05fd2"
     }
@@ -1823,7 +1831,8 @@
     "runs": {
       "deploy.yml#release": "calls release.yml with rehearsal set, whose jobs this check walks in turn",
       "release.yml#push-release-refs": "checks that the release commit descends from the deploy's; the push does not run and the checkout keeps no credential",
-      "release.yml#publish": "fills and verifies the rehearsal's own draft, writes the notes and runs npm's dry run without the npm token; publication, the public download check and the npm publish do not run",
+      "release.yml#seal-release": "fills and verifies the rehearsal's own draft",
+      "release.yml#publish": "writes the notes and runs npm's dry run without the npm token; publication, the public download check and the npm publish do not run",
       "release.yml#prepare-github-release": "creates the rehearsal's own draft (DRAFT_TAG)",
       "release.yml#server-bundle-assets": "uploads the server bundles to the rehearsal's own draft",
       "release.yml#desktop-windows": "signs and packages the installer and uploads it to the rehearsal's own draft",
@@ -1889,8 +1898,14 @@
     },
     {
       "workflow": "release.yml",
-      "job": "mixdogd",
-      "reason": "builds the daemon binaries into run artifacts",
+      "job": "mixdogd-unix",
+      "reason": "builds the Linux and macOS daemon binaries into run artifacts",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "release.yml",
+      "job": "mixdogd-windows",
+      "reason": "builds the Windows daemon binaries into run artifacts",
       "owner": "release-engineering"
     },
     {

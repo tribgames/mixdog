@@ -872,7 +872,7 @@ jobs:
       # .runtime/core) boots on a fresh profile and answers a first call.
       # Its runner (root `ws`) and process-tree helper (MIXDOG_TREE_HELPER) were prepared before the wait above.
       - name: Smoke the packaged core
-        if: inputs.platform != 'win32'
+        if: inputs.platform == 'linux'
         run: node scripts/rust-core/smoke-mixdogd.mjs --mixdogd apps/desktop/.runtime/core/mixdogd
       # The release is still a hidden draft here. Uploading while the packaged
       # runtime smoke runs is safe: either failure keeps finalization blocked.
@@ -902,7 +902,11 @@ jobs:
           wait "$upload_pid" || upload_status=$?
           test "$smoke_status" -eq 0
           test "$upload_status" -eq 0
-      - name: Upload verified macOS assets to hidden draft
+      # Both macOS packages run on the one signing runner, one after the other (47112896459: x64 11:22, then arm64 9:43), so
+      # the smoke of the staged core runs beside the transfer of the verified package. The transfer goes to staged names
+      # (release-assets.mjs stage), which take the assets' own names only once the smoke passed (promote): a failed smoke
+      # leaves no asset name occupied, and the retry, which signs new bytes, replaces the staged uploads.
+      - name: Smoke and upload verified macOS assets in parallel
         id: mac-assets
         if: inputs.platform == 'darwin'
         timeout-minutes: 7
@@ -913,19 +917,27 @@ jobs:
           RELEASE_REF: ${{ inputs.ref }}
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           assets=(
             "apps/desktop/dist/mixdog-desktop-mac-${{ inputs.artifact_arch }}.dmg"
             "apps/desktop/dist/mixdog-desktop-mac-${{ inputs.artifact_arch }}.zip"
             # The differential updater downloads <zip>.blockmap next to the zip.
             "apps/desktop/dist/mixdog-desktop-mac-${{ inputs.artifact_arch }}.zip.blockmap"
           )
-          for asset in "${assets[@]}"; do test -f "$asset"; done
+          for asset in "${assets[@]}"; do test -f "$asset" || exit 1; done
           # latest-mac.yml is not uploaded here: each architecture builds its
-          # own feed, and the publish job merges both into the one feed that
+          # own feed, and seal-release merges both into the one feed that
           # electron-updater reads (scripts/merge-mac-update-feed.mjs).
-          test -f apps/desktop/dist/latest-mac.yml
-          bash .github/scripts/upload-release-assets.sh "${assets[@]}"
+          test -f apps/desktop/dist/latest-mac.yml || exit 1
+          node scripts/ci/release-assets.mjs stage "${assets[@]}" &
+          upload_pid=$!
+          smoke_status=0
+          node scripts/rust-core/smoke-mixdogd.mjs --mixdogd apps/desktop/.runtime/core/mixdogd || smoke_status=$?
+          upload_status=0
+          wait "$upload_pid" || upload_status=$?
+          test "$smoke_status" -eq 0 || exit 1
+          test "$upload_status" -eq 0 || exit 1
+          node scripts/ci/release-assets.mjs promote "${assets[@]}"
       - name: Upload macOS update feed artifact for the publish job
         id: mac-feed
         if: inputs.platform == 'darwin'
@@ -966,4 +978,8 @@ jobs:
             esac
           done
           grep -q "$(basename "$deb")" "$feed"
+          # The feed's version, sizes and sha512 are those of the bytes beside it, as post-release-check.mjs holds the
+          # Windows and macOS feeds to the published assets: an updater refuses a download whose sha512 differs.
+          RELEASE_VERSION="$(node -p "require('./apps/desktop/package.json').version")" \
+            node scripts/post-release-check.mjs check-feed "$feed" "$asset" "$deb"
           bash .github/scripts/upload-release-assets.sh "$asset" "$deb" "$feed"

@@ -150,11 +150,21 @@ export function requirePublished(assets, expected) {
   }
 }
 
-export async function uploadAssets(files) {
+/** The name a staged upload holds until `promoteAssets` gives it the asset's own: never a name of the release's asset set. */
+export const stagedName = (name) => `${name}.staged`;
+
+/**
+ * Uploads `files` to the hidden draft, under their own names or (`staged`) under `stagedName`. A staged name belongs to the
+ * job that stages it: whatever an earlier attempt left there is replaced, so a failed check after the transfer leaves nothing
+ * a rebuilt retry is refused by.
+ */
+export async function uploadAssets(files, { staged = false } = {}) {
   if (!files.length) throw new Error('Expected files to upload');
-  const expected = await Promise.all(files.map(recordFile));
+  const expected = (await Promise.all(files.map(recordFile))).map((record) =>
+    staged ? { ...record, name: stagedName(record.name) } : record
+  );
   if (new Set(expected.map(({ name }) => name)).size !== expected.length) throw new Error('Duplicate local asset name');
-  const release = readRelease(null);
+  const release = readRelease(staged || null);
   // A re-run after this run published the release finds every asset already there, as these bytes.
   if (!release.draft) {
     requirePublished(readAssets(), expected);
@@ -172,7 +182,8 @@ export async function uploadAssets(files) {
       if (occupants.length > 1) throw new Error(`Multiple assets occupy ${name}`);
       const [existing] = occupants;
       if (existing && sameAsset(existing, record)) return;
-      if (existing) {
+      if (existing && staged) gh(['api', '--method', 'DELETE', `repos/${repo}/releases/assets/${existing.id}`]);
+      else if (existing) {
         // A failed upload can leave a zero-byte GitHub "starter" record.
         if (!incompleteStarter(existing)) {
           throw new Error(`Draft asset name ${name} is occupied by different or unverified bytes`);
@@ -211,6 +222,26 @@ export async function uploadAssets(files) {
       failures.map(({ reason }) => reason),
       'Draft asset upload failed'
     );
+  return expected;
+}
+
+/** Gives each staged upload of `files` its own name in the hidden draft, once the checks of those bytes passed. */
+export async function promoteAssets(files) {
+  if (!files.length) throw new Error('Expected files to promote');
+  const expected = await Promise.all(files.map(recordFile));
+  readRelease(true);
+  const assets = readAssets();
+  for (const record of expected) {
+    const named = assets.filter((asset) => asset.name === record.name);
+    const staged = assets.filter((asset) => asset.name === stagedName(record.name));
+    // An earlier attempt that was cut after this rename already gave these bytes their name.
+    if (named.length === 1 && !staged.length && sameAsset(named[0], record)) continue;
+    if (named.length) throw new Error(`Draft asset name ${record.name} is occupied before its staged upload is promoted`);
+    if (staged.length !== 1 || !sameAsset(staged[0], { ...record, name: stagedName(record.name) }))
+      throw new Error(`No staged upload of ${record.name} holds the verified bytes`);
+    const renamed = api(`repos/${repo}/releases/assets/${staged[0].id}`, ['--method', 'PATCH', '-f', `name=${record.name}`]);
+    if (!sameAsset(renamed, record)) throw new Error(`Promoting ${record.name} did not keep the verified bytes under its name`);
+  }
   return expected;
 }
 
@@ -300,9 +331,16 @@ export function publishDraft({ expected, names, latest, notes }) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [command, ...args] = process.argv.slice(2);
-  if (command === 'upload' || command === 'record') {
-    const records = command === 'upload' ? await uploadAssets(args) : await Promise.all(args.map(recordFile));
+  if (command === 'upload' || command === 'record' || command === 'promote') {
+    const records =
+      command === 'upload'
+        ? await uploadAssets(args)
+        : command === 'promote'
+          ? await promoteAssets(args)
+          : await Promise.all(args.map(recordFile));
     appendFileSync(process.env.GITHUB_OUTPUT, `assets=${JSON.stringify(records)}\n`);
+  } else if (command === 'stage') {
+    await uploadAssets(args, { staged: true });
   } else if (command === 'verify-desktop') {
     verifyDesktop();
   } else if (command === 'publish-desktop') {

@@ -76,8 +76,9 @@ test('the release is published only with every server bundle on the draft as the
 });
 
 // GitHub as `gh` answers this script, from a state file: the release, its assets and every command run. curl, which uploads,
-// always fails: nothing may be uploaded to a public release.
+// fails unless the state accepts uploads (`uploads`): nothing may be uploaded to a public release.
 const FAKE_GITHUB = `
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 const load = () => JSON.parse(readFileSync(process.env.FAKE_GITHUB_STATE, 'utf8'));
 const save = (state) => writeFileSync(process.env.FAKE_GITHUB_STATE, JSON.stringify(state));
@@ -85,13 +86,24 @@ export function execFileSync(command, args) {
   const state = load();
   state.calls.push([command, ...args].join(' '));
   save(state);
-  const [, path] = args;
+  const path = args.find((arg) => arg.startsWith('repos/'));
   const method = args.includes('--method') ? args[args.indexOf('--method') + 1] : 'GET';
   const release = 'repos/' + state.repo + '/releases/' + state.release.id;
   if (method === 'GET' && path === release) return JSON.stringify(state.release);
   if (method === 'GET' && path === release + '/assets?per_page=100') return JSON.stringify([state.assets]);
   const asset = /^repos\\/[^/]+\\/[^/]+\\/releases\\/assets\\/(\\d+)$/.exec(path);
   if (method === 'GET' && asset) return state.assets.find(({ id }) => String(id) === asset[1]).content;
+  if (method === 'DELETE' && asset) {
+    state.assets = state.assets.filter(({ id }) => String(id) !== asset[1]);
+    save(state);
+    return '';
+  }
+  if (method === 'PATCH' && asset) {
+    const renamed = state.assets.find(({ id }) => String(id) === asset[1]);
+    renamed.name = args[args.indexOf('-f') + 1].replace(/^name=/, '');
+    save(state);
+    return JSON.stringify(renamed);
+  }
   if (method === 'PATCH' && path === release) {
     state.release.draft = false;
     save(state);
@@ -102,15 +114,28 @@ export function execFileSync(command, args) {
 export function execFile(command, args, callback) {
   const state = load();
   state.calls.push([command, ...args].join(' '));
+  if (!state.uploads) {
+    save(state);
+    return callback(new Error(command + ' must not run'));
+  }
+  const bytes = readFileSync(args[args.indexOf('--data-binary') + 1].slice(1));
+  const uploaded = {
+    id: Math.max(0, ...state.assets.map(({ id }) => id)) + 1,
+    name: new URL(args.at(-1)).searchParams.get('name'),
+    state: 'uploaded',
+    size: bytes.length,
+    digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
+  };
+  state.assets.push(uploaded);
   save(state);
-  callback(new Error(command + ' must not run'));
+  callback(null, { stdout: JSON.stringify(uploaded) });
 }
 `;
 
 const releaseAssets = new URL('./release-assets.mjs', import.meta.url);
 
 /** Runs `script` (release-assets.mjs) `args` against a fake GitHub holding `release` and `assets`; the outcome, the calls and the state. */
-function againstGithub(dir, { release, assets, env }, args, script = fileURLToPath(releaseAssets)) {
+function againstGithub(dir, { release, assets, env, uploads = false }, args, script = fileURLToPath(releaseAssets)) {
   const fake = join(dir, 'fake-github.mjs');
   const hooks = join(dir, 'hooks.mjs');
   const register = join(dir, 'register.mjs');
@@ -125,7 +150,7 @@ function againstGithub(dir, { release, assets, env }, args, script = fileURLToPa
     }\n`
   );
   writeFileSync(register, `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(hooks).href)});\n`);
-  writeFileSync(state, JSON.stringify({ repo: 'o/r', release, assets, calls: [] }));
+  writeFileSync(state, JSON.stringify({ repo: 'o/r', release, assets, uploads, calls: [] }));
   const output = join(dir, 'output');
   writeFileSync(output, '');
   const run = spawnSync(process.execPath, ['--import', pathToFileURL(register).href, script, ...args], {
@@ -240,6 +265,56 @@ test('a runtime release (scripts/generate-runtime-manifest.mjs) is still publish
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.release.draft, false);
   assert.ok(run.calls.some((call) => call.includes('--method PATCH') && call.includes('make_latest=false')), run.calls.join('\n'));
+});
+
+test('a package whose smoke failed after its transfer leaves no asset name its rebuilt retry is refused by', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'release-assets-staged-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ref = 'd'.repeat(40);
+  const names = ['mixdog-desktop-mac-arm64.dmg', 'mixdog-desktop-mac-arm64.zip'];
+  const files = names.map((name) => join(dir, name));
+  const sign = (attempt) => {
+    for (const [at, name] of names.entries()) writeFileSync(files[at], `${name} signed by attempt ${attempt}`);
+  };
+  const release = {
+    id: 42,
+    tag_name: 'v1.5.0',
+    target_commitish: ref,
+    draft: true,
+    prerelease: false,
+    upload_url: 'https://uploads.github.com/repos/o/r/releases/42/assets{?name,label}',
+  };
+  const env = { GH_TOKEN: 'token', GITHUB_REPOSITORY: 'o/r', RELEASE_TAG: 'v1.5.0', RELEASE_REF: ref, RELEASE_ID: '42' };
+  const own = (run) => run.assets.filter(({ name }) => names.includes(name)).map(({ name }) => name);
+
+  // Attempt 1: the transfer completes, the smoke fails, so nothing is promoted.
+  sign(1);
+  const first = againstGithub(dir, { release, assets: [], env, uploads: true }, ['stage', ...files]);
+  assert.equal(first.status, 0, first.stderr);
+  assert.deepEqual(own(first), [], 'no asset of the release is named before its smoke passed');
+
+  // Attempt 2 signs new bytes: the staged uploads of attempt 1 are replaced, and the smoke's pass promotes them.
+  sign(2);
+  const second = againstGithub(dir, { release, assets: first.assets, env, uploads: true }, ['stage', ...files]);
+  assert.equal(second.status, 0, second.stderr);
+  const promoted = againstGithub(dir, { release, assets: second.assets, env }, ['promote', ...files]);
+  assert.equal(promoted.status, 0, promoted.stderr);
+  const records = names.map((name) => {
+    const bytes = `${name} signed by attempt 2`;
+    return { name, size: Buffer.byteLength(bytes), digest: `sha256:${hex(bytes)}` };
+  });
+  assert.deepEqual(JSON.parse(promoted.output.replace(/^assets=/, '')), records);
+  verifyAssets(promoted.assets, records, names);
+
+  // A promotion cut after its renames is run again and finds its own bytes under their names.
+  const again = againstGithub(dir, { release, assets: promoted.assets, env }, ['promote', ...files]);
+  assert.equal(again.status, 0, again.stderr);
+  verifyAssets(again.assets, records, names);
+
+  // A promotion never takes a name other bytes hold, nor promotes bytes other than the checked ones.
+  sign(3);
+  assert.match(againstGithub(dir, { release, assets: promoted.assets, env }, ['promote', ...files]).stderr, /occupied before/);
+  assert.match(againstGithub(dir, { release, assets: second.assets, env }, ['promote', ...files]).stderr, /No staged upload/);
 });
 
 test("no draft is published against a manifest that is missing, of another release or not a release's", () => {

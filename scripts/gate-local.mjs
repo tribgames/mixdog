@@ -40,6 +40,13 @@ import { SUMMARY_TAG } from './lib/test-failure-summary.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const started = Date.now();
+function gitOutput(args) {
+  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  return result.status === 0 ? result.stdout.trim() : null;
+}
+// What this run tests: a pass is recorded only for a commit that was checked out clean from start to finish.
+const testedHead = gitOutput(['rev-parse', 'HEAD']);
+const testedClean = gitOutput(['status', '--porcelain']) === '';
 const budget = gateTestBudget(process.argv.slice(2));
 // Inherited by every process the gate starts (Windows and POSIX alike).
 os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL);
@@ -70,7 +77,9 @@ const measured = {};
 
 // Each test lane runs its package's own npm script command, given shard files
 // as filters (scripts/test.mjs), without npm or a shell between: a shell's
-// command line could not hold a shard's paths.
+// command line could not hold a shard's paths. The script's npm `pre` script
+// (desktop's native test module) runs once, before the lane's first shard, and
+// a lane whose prerequisite failed runs nothing and fails.
 const testLanes = [
   { name: 'runtime', pkg: '.', script: 'test', speed: 'fast' },
   { name: 'runtime-slow', pkg: '.', script: 'test:slow', speed: 'slow' },
@@ -78,7 +87,9 @@ const testLanes = [
   { name: 'desktop-tests-slow', pkg: 'apps/desktop', script: 'test:slow', speed: 'slow' },
 ].map((lane) => {
   const dir = path.join(root, lane.pkg);
-  const command = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).scripts[lane.script];
+  const scripts = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).scripts;
+  const command = scripts[lane.script];
+  const pre = scripts[`pre${lane.script}`];
   const [program, ...args] = command.split(/\s+/);
   if (program !== 'node')
     throw new Error(`${lane.pkg}/package.json "${lane.script}" must be a node command: ${command}`);
@@ -95,6 +106,7 @@ const testLanes = [
     args,
     files,
     key,
+    prerequisite: pre ? { dir, script: `pre${lane.script}`, command: pre } : null,
     estimateOf: (file) => history[key(file)] ?? DEFAULT_ESTIMATE_MS[lane.speed],
   };
 });
@@ -133,6 +145,29 @@ function run(command, args, options, fd) {
 const passed = (exit) => exit.code === 0;
 const ending = (exit) => (exit.signal ? `signal ${exit.signal}` : `exit code ${exit.code}`);
 
+// Desktop's pretest and pretest:slow are one command: it runs once for both lanes.
+const prerequisites = new Map();
+function prerequisite({ dir, script, command }) {
+  const key = `${dir}\0${command}`;
+  if (!prerequisites.has(key)) {
+    const label = `npm run ${script} (${path.relative(root, dir) || '.'})`;
+    const log = path.join(logDir, `prerequisite-${prerequisites.size + 1}.log`);
+    const fd = fs.openSync(log, 'w');
+    const begin = Date.now();
+    fs.writeSync(fd, `$ ${label}\n`);
+    const done = run('npm', ['run', '--silent', script], { cwd: dir, shell: true }, fd).then((exit) => {
+      fs.closeSync(fd);
+      const ok = passed(exit);
+      console.log(
+        `[gate:local] ${ok ? 'ok  ' : 'FAIL'} prerequisite ${label} ${((Date.now() - begin) / 1000).toFixed(1)}s${ok ? '' : ` ${ending(exit)}, log: ${log}`}`
+      );
+      return { exit, label, log };
+    });
+    prerequisites.set(key, done);
+  }
+  return prerequisites.get(key);
+}
+
 const DEAD_TAIL_LINES = 12;
 function deadShardReport(unit, exit, output) {
   if (passed(exit) || output.includes(SUMMARY_TAG)) return '';
@@ -155,6 +190,17 @@ function deadShardReport(unit, exit, output) {
 const TIMING_REPORTER = new URL('./lib/gate-timing-reporter.mjs', import.meta.url).href;
 async function runShard(unit, fd) {
   const lane = lanesByName.get(unit.lane);
+  if (lane.prerequisite) {
+    const prepared = await prerequisite(lane.prerequisite);
+    if (!passed(prepared.exit)) {
+      fs.writeSync(
+        fd,
+        `${SUMMARY_TAG} RUN FAILED: ${unit.id} not run: its prerequisite ${prepared.label} ended by ${ending(prepared.exit)} (${prepared.log})\n`
+      );
+      return prepared.exit;
+    }
+    unit.start = Date.now();
+  }
   const timings = path.join(logDir, `${unit.id}.timings.jsonl`);
   const args = [...lane.args, `--test-reporter=${TIMING_REPORTER}`, `--test-reporter-destination=${timings}`];
   fs.writeSync(fd, `\n$ (${lane.pkg}) node ${[...args, ...unit.files].join(' ')}\n`);
@@ -260,16 +306,19 @@ console.log(
 const durationMs = Date.now() - started;
 console.log(`Total: ${(durationMs / 1000).toFixed(1)}s`);
 const allPassed = units.every((unit) => unit.ok);
-if (allPassed && passPath) {
-  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' });
-  const status = spawnSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' });
-  const sha = head.status === 0 ? head.stdout.trim() : '';
-  if (sha && status.status === 0 && status.stdout.trim() === '') {
+if (allPassed && passPath && testedHead) {
+  const sha = gitOutput(['rev-parse', 'HEAD']);
+  const clean = gitOutput(['status', '--porcelain']) === '';
+  if (sha === testedHead && testedClean && clean) {
     const passError = recordGatePass(passPath, sha, { durationMs });
     if (passError) console.warn(`[gate:local] warning: pass not recorded (${passError.message})`);
     else console.log(`[gate:local] recorded pass for ${sha.slice(0, 7)} in ${passPath}`);
-  } else if (sha) {
-    console.log(`[gate:local] working tree is dirty; pass not recorded for ${sha.slice(0, 7)}`);
+  } else if (sha !== testedHead) {
+    console.log(
+      `[gate:local] HEAD moved from ${testedHead.slice(0, 7)} to ${sha?.slice(0, 7)} during the run; pass not recorded`
+    );
+  } else {
+    console.log(`[gate:local] working tree was dirty during the run; pass not recorded for ${sha.slice(0, 7)}`);
   }
 }
 process.exit(allPassed ? 0 : 1);

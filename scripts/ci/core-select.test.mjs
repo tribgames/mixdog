@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync, lstatSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, relative } from 'node:path';
 import test from 'node:test';
 
-import { SYSTEMS, selectCore, TESTS_PER_LEG } from './core-select.mjs';
+import { parse } from 'yaml';
+
+import { SYSTEMS, selectCore, TESTS_PER_LEG, WINDOWS_DEV_STORE } from './core-select.mjs';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'core-select-')));
 test.after(() => {
@@ -456,9 +458,10 @@ test('the full gate (a call, a manual full run) selects every crate on the three
       'mixdog-m4-build2',
       gateName
     );
+    // the dev daemon builds on mixdog-pc2 here, so core-lint does not queue behind it there
     assert.equal(
       JSON.parse(nonReleaseCall.lint_matrix).include.find((entry) => entry.os === 'windows').runner,
-      'mixdog-pc2',
+      'windows-2022',
       gateName
     );
   }
@@ -475,6 +478,47 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     ]
   );
   assert.equal(result.core_pg_macos, false, 'the fixture holds no Postgres crate');
+});
+
+test('mixdog-pc2 never takes both the Windows dev daemon and core-lint: a stored daemon hands off on a hosted runner', () => {
+  const stage = [`100644 ${'a'.repeat(40)} 0\tnative/core/crates/alpha/src/lib.rs`];
+  const routed = (storedKeys) => {
+    const run = select([], {
+      all: true,
+      mixdogdWindows: true,
+      ownMachines: ['mixdog-pc', 'mixdog-pc2', 'mixdog-pc-linux'],
+      stage,
+      storedKeys,
+    });
+    return {
+      key: run.store_key_mixdogd_dev,
+      runners: [
+        JSON.parse(run.mixdogd_matrix_windows).include[0].runner,
+        JSON.parse(run.lint_matrix).include.find((entry) => entry.os === 'windows').runner,
+      ],
+    };
+  };
+  const build = routed(new Set());
+  // a build keeps the PC's warm folder, and core-lint runs beside it on a hosted runner instead of queueing behind it
+  assert.deepEqual(build.runners, ['mixdog-pc2', 'windows-2022']);
+  // the store holds this key's programs: a 21 s hand-off on a hosted runner, and core-lint takes the PC
+  assert.deepEqual(routed(new Set([`${WINDOWS_DEV_STORE}${build.key}`])).runners, ['windows-2022', 'mixdog-pc2']);
+  // an entry of other inputs is no hit
+  assert.deepEqual(routed(new Set([`${WINDOWS_DEV_STORE}${'0'.repeat(40)}`])).runners, ['mixdog-pc2', 'windows-2022']);
+});
+
+test('the stored key core-select looks for is the one mixdogd-windows keeps', () => {
+  const gate = parse(readFileSync(new URL('../../.github/workflows/release-gate.yml', import.meta.url), 'utf8'));
+  const store = gate.jobs['mixdogd-windows'].steps.find((step) => step.id === 'store');
+  const key = store.with.key
+    .replace('${{ matrix.os }}', 'windows')
+    .replace('${{ runner.arch }}', 'X64')
+    .replace('${{ needs.changes.outputs.store_key_mixdogd_dev }}', '');
+  assert.equal(key, WINDOWS_DEV_STORE);
+  assert.match(
+    gate.jobs.changes.steps.find((step) => step.id === 'core').run,
+    new RegExp(`caches\\?key=${WINDOWS_DEV_STORE}&`)
+  );
 });
 
 test("the standalone native tools are the core's crates of the same name", () => {

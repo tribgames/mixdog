@@ -713,17 +713,19 @@ test('release-gate.yml: release calls take the shipped relay and use version-neu
   // rather than raw hashFiles() over those version-bumped files, and must never save on a release call.
   const versionBumped =
     /hashFiles\([^)]*(?:native\/core\/Cargo\.(?:toml|lock)|native\/mixdog-main-native\/Cargo\.lock)/;
+  // The dependency set alone: the workspace manifest and lock, the cargo config, and each member crate's dependency tables.
+  const CORE_KEY_ARGS = 'native/core/Cargo.toml native/core/Cargo.lock native/core/.cargo/config.toml native/core/crates';
   for (const [jobName, prefix, keyStepId, args, saves] of [
-    ['core-build-linux', 'core-deps-', 'cargo-key', 'native/core/Cargo.toml native/core/Cargo.lock', true],
-    ['core-build-macos', 'core-deps-', 'cargo-key', 'native/core/Cargo.toml native/core/Cargo.lock', true],
-    ['core-tests-windows', 'core-deps-', 'cargo-key', 'native/core/Cargo.toml native/core/Cargo.lock', true],
-    ['mixdogd-linux', 'mixdogd-deps-', 'cargo-key', 'native/core/Cargo.toml native/core/Cargo.lock', true],
-    ['mixdogd-windows', 'mixdogd-deps-', 'cargo-key', 'native/core/Cargo.toml native/core/Cargo.lock', true],
-    ['core-doctests', 'core-deps-', 'cargo-key', 'native/core/Cargo.toml native/core/Cargo.lock', false],
-    ['core-lint', 'core-clippy-', 'cargo-key', 'native/core/Cargo.toml native/core/Cargo.lock', true],
-    ['core-real', 'core-release-', 'cargo-key', 'native/core/Cargo.toml native/core/Cargo.lock', true],
-    ['relay-rust', 'core-release-', 'cargo-key', 'native/core/Cargo.toml native/core/Cargo.lock', false],
-    ['relay-rust', 'core-deps-', 'cargo-key', 'native/core/Cargo.toml native/core/Cargo.lock', false],
+    ['core-build-linux', 'core-deps-', 'cargo-key', CORE_KEY_ARGS, true],
+    ['core-build-macos', 'core-deps-', 'cargo-key', CORE_KEY_ARGS, true],
+    ['core-tests-windows', 'core-deps-', 'cargo-key', CORE_KEY_ARGS, true],
+    ['mixdogd-linux', 'mixdogd-deps-', 'cargo-key', CORE_KEY_ARGS, true],
+    ['mixdogd-windows', 'mixdogd-deps-', 'cargo-key', CORE_KEY_ARGS, true],
+    ['core-doctests', 'core-deps-', 'cargo-key', CORE_KEY_ARGS, false],
+    ['core-lint', 'core-clippy-', 'cargo-key', CORE_KEY_ARGS, true],
+    ['core-real', 'core-release-', 'cargo-key', CORE_KEY_ARGS, true],
+    ['relay-rust', 'core-release-', 'cargo-key', CORE_KEY_ARGS, false],
+    ['relay-rust', 'core-deps-', 'cargo-key', CORE_KEY_ARGS, false],
     [
       'desktop-tests',
       'main-native-cargo-',
@@ -1148,6 +1150,8 @@ test('release-gate.yml: the build is a clean checkout and no tracked script read
 // on Linux alone is named below and exempt: cargo names every program there by its build's hash.
 const LINUX_ONLY_BUILDS = {
   'mixdogd-build.yml#build step "Build the programs (glibc 2.28)"': 'the Linux legs, in their container (matrix.image)',
+  // the step the Windows leg shares with the Unix legs (YAML anchor): its leg has no image, so it never runs there
+  'mixdogd-build.yml#build-windows step "Build the programs (glibc 2.28)"': 'the Linux legs alone (matrix.image is empty)',
   'linux-arm-push.yml#core': 'the Linux arm64 machine',
 };
 // `nextest list` builds what it lists, as `run` does, unless it is given a build (the exemption below).
@@ -1296,6 +1300,7 @@ test('every workflow: a build in a kept build folder is preceded by the removal 
   assert.deepEqual(kept.sort(), [
     'linux-arm-push.yml#core',
     'mixdogd-build.yml#build',
+    'mixdogd-build.yml#build-windows',
     'release-gate.yml#core-build-linux',
     'release-gate.yml#core-build-macos',
     'release-gate.yml#core-tests-windows',
@@ -2625,7 +2630,18 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   const releaseWorkflow = parse(read('.github/workflows/release.yml'));
   const linuxVerifyWorkflow = parse(read('.github/workflows/linux-desktop-verify.yml'));
   assert.equal(releaseWorkflow.jobs.identity.outputs.own_runners, '${{ steps.own-runners.outputs.online }}');
-  assert.equal(releaseWorkflow.jobs.mixdogd.with.online_runners, '${{ needs.identity.outputs.own_runners }}');
+  for (const call of ['mixdogd-unix', 'mixdogd-windows'])
+    assert.equal(releaseWorkflow.jobs[call].with.online_runners, '${{ needs.identity.outputs.own_runners }}', call);
+  // each call runs only the job of its legs
+  for (const [platforms, unix, windows] of [
+    ['unix', true, false],
+    ['windows', false, true],
+    ['all', true, true],
+  ]) {
+    const ctx = { inputs: { platforms }, needs: { runners: { result: 'skipped' } } };
+    assert.equal(evalGha(mixdogdBuild.jobs.build.if, ctx), unix, `build with ${platforms}`);
+    assert.equal(evalGha(mixdogdBuild.jobs['build-windows'].if, ctx), windows, `build-windows with ${platforms}`);
+  }
   assert.equal(linuxVerifyWorkflow.jobs.mixdogd.with.online_runners, undefined);
   assert.equal(
     releaseWorkflow.jobs['desktop-darwin-arm64-prepare'].with.runner,

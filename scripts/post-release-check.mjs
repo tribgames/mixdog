@@ -4,7 +4,10 @@
 //   - GitHub Latest is the new app tag
 //   - the release asset set matches the asset contract (release.yml
 //     "Verify complete hidden release"), and every url/sha512 listed in
-//     latest.yml and latest-mac.yml matches the uploaded assets
+//     latest.yml, latest-mac.yml and latest-linux*.yml matches the uploaded assets
+//
+// `check-feed <feed> <file>...` holds one feed to the files beside it before they are uploaded (desktop-package.yml, Linux):
+// RELEASE_VERSION, and the files' own sizes and sha512.
 //   - mixdog resolves at the release version on npm (its native runtime archives are release assets)
 //   - production relay /app answers 200 and links an existing, published
 //     mobile-v* release
@@ -13,7 +16,8 @@
 // Env: GITHUB_REPOSITORY, RELEASE_TAG (vX.Y.Z), RELAY_DOMAIN, GH_TOKEN.
 
 import { createHash } from 'node:crypto';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, createReadStream, readFileSync, statSync } from 'node:fs';
+import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseMacFeed } from './merge-mac-update-feed.mjs';
 import { APP_TAG_RE, currentLatestTag, gh, isHttp404 } from './release-guard.mjs';
@@ -21,8 +25,7 @@ import { PLATFORMS, runtimeAssetName } from './npm-platforms.mjs';
 
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Checked against the pre-publish verifier in scripts/ci/release-assets.mjs. The Linux update
-// feeds (latest-linux*.yml) are not parsed here, only required to exist.
+// Checked against the pre-publish verifier in scripts/ci/release-assets.mjs.
 export const ASSET_CONTRACT = Object.freeze([
   'latest-linux-arm64.yml',
   'latest-linux.yml',
@@ -50,6 +53,11 @@ export const ASSET_CONTRACT = Object.freeze([
 ]);
 
 const MAC_ZIPS = ['mixdog-desktop-mac-arm64.zip', 'mixdog-desktop-mac-x64.zip'];
+// What each Linux feed must list: its architecture's AppImage (AppImageUpdater) and .deb (DebUpdater).
+export const LINUX_FEEDS = Object.freeze({
+  'latest-linux.yml': ['mixdog-desktop-linux-x86_64.AppImage', 'mixdog-desktop-linux-amd64.deb'],
+  'latest-linux-arm64.yml': ['mixdog-desktop-linux-arm64.AppImage', 'mixdog-desktop-linux-arm64.deb'],
+});
 
 export function checkLatest(tag, latestTag) {
   return latestTag === tag ? [] : [`GitHub Latest is ${latestTag ?? 'none'}, expected ${tag}`];
@@ -289,6 +297,34 @@ export function renderReport(tag, results) {
   return { text: `${lines.join('\n')}\n`, annotations };
 }
 
+/** A feed held to local files (`paths`), each of which it must list, by their names, sizes and sha512. */
+export async function checkLocalFeed({ feedPath, paths, version }) {
+  const assets = paths.map((path) => ({ name: basename(path), size: statSync(path).size, path }));
+  const hashAsset = async ({ path }) => {
+    const hash = createHash('sha512');
+    for await (const chunk of createReadStream(path)) hash.update(chunk);
+    return hash.digest('base64');
+  };
+  return checkFeed({
+    text: readFileSync(feedPath, 'utf8'),
+    label: basename(feedPath),
+    version,
+    assets,
+    hashAsset,
+    requiredFiles: assets.map(({ name }) => name),
+  });
+}
+
+async function checkFeedMain([feedPath, ...paths]) {
+  const version = process.env.RELEASE_VERSION;
+  if (!feedPath || !paths.length || !/^\d+\.\d+\.\d+$/.test(version ?? ''))
+    throw new Error('usage: RELEASE_VERSION=X.Y.Z post-release-check.mjs check-feed <feed> <file>...');
+  const problems = await checkLocalFeed({ feedPath, paths, version });
+  for (const problem of problems) console.log(`::error title=Update feed::${problem}`);
+  if (!problems.length) console.log(`${basename(feedPath)} lists ${paths.map((path) => basename(path)).join(', ')} with their sizes and sha512`);
+  return problems.length ? 1 : 0;
+}
+
 async function sha512Base64(url) {
   const response = await fetch(url, { redirect: 'follow' });
   if (!response.ok) throw new Error(`download ${url} answered ${response.status}`);
@@ -334,6 +370,7 @@ async function main() {
     ['Release assets', async () => checkAssetSet(assets)],
     ['latest.yml', () => feed('latest.yml', ['mixdog-desktop-win-x64.exe'])],
     ['latest-mac.yml', () => feed('latest-mac.yml', MAC_ZIPS)],
+    ...Object.entries(LINUX_FEEDS).map(([name, files]) => [name, () => feed(name, files)]),
     ['Relay /app', () => checkRelayApp({ domain, getRelease, mobileVersion: process.env.MOBILE_VERSION ?? '' })],
     [
       'effort-judge release',
@@ -373,7 +410,14 @@ async function detectPublishedMain() {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    process.exit(process.argv[2] === 'detect-published' ? await detectPublishedMain() : await main());
+    const [command, ...args] = process.argv.slice(2);
+    process.exit(
+      command === 'detect-published'
+        ? await detectPublishedMain()
+        : command === 'check-feed'
+          ? await checkFeedMain(args)
+          : await main()
+    );
   } catch (error) {
     console.log(`::error title=Post-release check::${error.message}`);
     process.exit(1);

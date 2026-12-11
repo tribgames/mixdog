@@ -263,10 +263,10 @@ function releaseProblems(workflows, fail) {
 /** The one name a release's join evidence has: uploaded by the Windows package job, downloaded by name by the join. */
 export const JOIN_EVIDENCE = 'join-evidence-release-${{ inputs.ref }}-windows-desktop-package-1of1';
 
-/** The release's own build of mixdogd (release.yml `mixdogd`), which core-real boots on the release's call instead of building it again. */
+/** The release's own build of mixdogd (release.yml `mixdogd-unix`), which core-real boots on the release's call instead of building it again. */
 export const SHIPPED_MIXDOGD = 'mixdogd-${{ matrix.target }}';
 
-/** The release's own build of mixdog-relay (release.yml `mixdogd`), which relay-rust runs on the release's call instead of building it again. */
+/** The release's own build of mixdog-relay (release.yml `mixdogd-unix`), which relay-rust runs on the release's call instead of building it again. */
 export const SHIPPED_RELAY = 'mixdog-relay-x86_64-unknown-linux-gnu';
 
 function artifactProblems(workflows, fail) {
