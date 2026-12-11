@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::pipeline::{VoiceError, VoicePipeline};
+use super::prompt::fit_vocabulary;
 use crate::model_install::{Progress, ProgressSink};
 
 /// Which managed components an install must fetch.
@@ -84,6 +85,12 @@ pub trait VoiceEnabledStore: Send + Sync {
     async fn write_enabled(&self, enabled: bool, proceed: &(dyn Fn() -> bool + Send + Sync)) -> Result<bool, String>;
 }
 
+/// Persists `voice.vocabulary`.
+#[async_trait]
+pub trait VoiceVocabularyStore: Send + Sync {
+    async fn write_vocabulary(&self, terms: Vec<String>) -> Result<(), String>;
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToggleResult {
     Enabled(bool),
@@ -142,8 +149,10 @@ impl VoiceSetup {
     pub async fn status(&self) -> Result<Value, VoiceError> {
         let runtime = self.pipeline.runtime().await?;
         let settings = self.pipeline.settings();
+        let fit = fit_vocabulary(&settings.vocabulary);
         Ok(json!({
             "enabled": settings.enabled,
+            "vocabulary": { "terms": settings.vocabulary, "used": fit.used, "dropped": fit.dropped },
             "busy": self.busy.load(Ordering::SeqCst),
             "installed": runtime.installed,
             "modelId": runtime.model_id,

@@ -1086,9 +1086,8 @@ impl Drop for SeededThread {
 
 /// The route a new Lead thread begins on. Node's session takes it from the runtime's route
 /// (`rt.route`, `session-options.mjs`): the default the config resolves to (`resolveRoute(config, {})`,
-/// `boot/config.mjs`), or the new task's draft pick, which the desktop applies as
-/// `setRoute(pick, { applyToCurrentSession: true, keepMainModel: false })` before the first
-/// prompt (`session-host-lifecycle.ts` `configureDraft`). The route is therefore settled before the
+/// `boot/config.mjs`), or the new task's draft pick, the task's own route (the Lead route only
+/// while none is configured). The route is therefore settled before the
 /// session's first record is composed, and the record then carries it.
 ///
 /// `thread/start` adopts the route under the id the thread will have, composes the thread from it

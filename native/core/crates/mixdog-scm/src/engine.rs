@@ -13,6 +13,7 @@ use mixdog_core_api::domain::process::ProcessManager;
 use mixdog_core_api::domain::repo::RepoEvidence;
 use mixdog_core_api::domain::repo::RepoInspector;
 use mixdog_core_api::domain::repo::RepoRef;
+use mixdog_rt::InteractiveIo;
 use mixdog_rt::MaintenanceIo;
 use tokio_util::sync::CancellationToken;
 
@@ -49,6 +50,8 @@ pub struct Scm {
     /// What the last probe of each CLI found (Node's `cachedGh` / `cachedGit`): the version, or none when absent.
     /// Only a refresh looks again.
     pub(crate) cli_probes: std::sync::Mutex<CliProbes>,
+    /// The lane of the requests a caller waits for ([`Self::serving`]); without one they run on `lane`.
+    request_lane: std::sync::OnceLock<InteractiveIo>,
 }
 
 #[derive(Default)]
@@ -90,7 +93,22 @@ impl Scm {
             processes,
             gh_program,
             cli_probes: Default::default(),
+            request_lane: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The lane [`Self::serving`] runs a request's jobs on (the first one set holds).
+    pub fn serve_requests_on(&self, lane: InteractiveIo) {
+        let _ = self.request_lane.set(lane);
+    }
+
+    /// Runs `future` as a request a caller waits for: its jobs run on the request lane, not behind the background work
+    /// (turn reviews, watches, sweeps) that holds the maintenance lane.
+    pub async fn serving<F: std::future::Future>(&self, future: F) -> F::Output {
+        match self.request_lane.get() {
+            Some(lane) => repo::serving(*lane, future).await,
+            None => future.await,
+        }
     }
 
     pub fn scratch_dir(&self) -> &Path {

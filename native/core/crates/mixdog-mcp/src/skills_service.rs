@@ -290,6 +290,8 @@ impl SkillsService {
                     "switchable": switchable,
                     "replacesBuiltin": replaces_builtin,
                     "enabled": enabled,
+                    "userOnly": gate.user_only(skill),
+                    "userOnlyDefault": skill.user_only,
                     "description": skill.description,
                     "whenToUse": skill.when_to_use,
                     "filePath": path_text(&skill.file_path),
@@ -513,11 +515,67 @@ impl SkillsService {
         Ok(json!({"skill": skill, "status": self.status(&self.current_cwd(params).await?).await?}))
     }
 
+    /// `saveSkill({originalName, userOnly})`: stores whether the skill `originalName` names runs only when the user invokes
+    /// it, over its file's `disable-model-invocation` (`null` follows the file again), as the settings' `skills.userOnly`
+    /// entry of its key. Nothing else of the skill changes.
+    async fn save_user_only(&self, input: &Value) -> Result<Value, Failure> {
+        let reference = skill_reference(input, "originalName")?;
+        let user_only = match input.get("userOnly") {
+            Some(Value::Bool(flag)) => Some(*flag),
+            Some(Value::Null) => None,
+            _ => return Err("userOnly must be a boolean or null.".to_owned()),
+        };
+        let Some(skill) = self.catalog.named(&reference).await.map_err(|e| e.to_string())? else { return Err(format!("skill not found: {reference}")) };
+        let key = skill.key();
+        self.store_user_only(&key, &key, user_only.map(Value::Bool)).await?;
+        Ok(json!({"key": key, "name": skill.name, "userOnly": self.settings.current().gate.user_only(&skill)}))
+    }
+
+    /// The `userOnly` override of the skill key `from` stored as `to`'s (`flag`, or none when `None`): a rename moves it,
+    /// a removal drops it.
+    async fn store_user_only(&self, from: &str, to: &str, flag: Option<Value>) -> Result<(), Failure> {
+        let before = self.config.agent();
+        let mut section = before.get("skills").and_then(Value::as_object).cloned().unwrap_or_default();
+        let mut overrides = section.get("userOnly").and_then(Value::as_object).cloned().unwrap_or_default();
+        let count = overrides.len();
+        overrides.retain(|entry, _| entry_key(entry) != entry_key(from) && entry_key(entry) != entry_key(to));
+        if flag.is_none() && overrides.len() == count {
+            return Ok(());
+        }
+        if let Some(flag) = flag {
+            overrides.insert(to.to_owned(), flag);
+        }
+        if overrides.is_empty() {
+            section.shift_remove("userOnly");
+        } else {
+            section.insert("userOnly".to_owned(), Value::Object(overrides));
+        }
+        let mut after = before.clone();
+        after.insert("skills".to_owned(), Value::Object(section));
+        self.config.save_agent(&before, &after).await?;
+        self.host.invalidate_skills();
+        self.invalidate();
+        Ok(())
+    }
+
+    /// The `userOnly` override stored for the skill key `key`, if any.
+    fn user_only_override(&self, key: &str) -> Option<Value> {
+        let agent = self.config.agent();
+        let overrides = agent.get("skills")?.get("userOnly")?.as_object()?;
+        overrides.iter().find(|(entry, _)| entry_key(entry) == entry_key(key)).map(|(_, flag)| flag.clone())
+    }
+
     async fn save_skill(&self, params: &Value) -> Result<Value, Failure> {
         let list_lock = self.list_lock.lock().await;
+        if let Some(input) = params.get("input").filter(|input| input.get("userOnly").is_some()) {
+            let skill = self.save_user_only(input).await?;
+            drop(list_lock);
+            self.host.announce_without_invalidating("skills").await;
+            return Ok(json!({"skill": skill, "status": self.status(&self.current_cwd(params).await?).await?}));
+        }
         let skill = self.save_skill_document(params.get("input").unwrap_or(&json!({}))).await?;
         let (original, name) = (skill["originalName"].as_str().unwrap_or_default().to_owned(), skill["name"].as_str().unwrap_or_default().to_owned());
-        // A renamed own skill keeps its off state as its own key under the new name; a bare entry stays with the old name,
+        // A renamed own skill keeps its off state and its `userOnly` switch as its own key under the new name; a bare entry stays with the old name,
         // where it keeps the other sources' skills off.
         if original != name {
             let every = self.every_skill().await?;
@@ -526,12 +584,13 @@ impl SkillsService {
             let was_off = listed(&before, &own_original) || listed(&before, &original);
             let mut next = expand_bare(without(before.clone(), &own_original), &every, &original, &own_original);
             if was_off && !listed(&next, &own_name) {
-                next.push(own_name);
+                next.push(own_name.clone());
             }
             if next != before {
                 self.set_disabled(next).await;
                 self.host.flush_skills_save().await;
             }
+            self.store_user_only(&own_original, &own_name, self.user_only_override(&own_original)).await?;
         }
         drop(list_lock);
         self.host.announce_without_invalidating("skills").await;
@@ -551,6 +610,7 @@ impl SkillsService {
             self.set_disabled(next).await;
             self.host.flush_skills_save().await;
         }
+        self.store_user_only(&own, &own, None).await?;
         drop(list_lock);
         self.host.announce("skills").await;
         Ok(json!({"skill": removed, "status": self.status(&self.current_cwd(params).await?).await?}))

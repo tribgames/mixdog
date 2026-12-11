@@ -5277,6 +5277,12 @@
     },
     "ThreadRoute": {
       "properties": {
+        "accountPin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "autoClear": true,
         "autoEffort": {
           "type": [

@@ -152,11 +152,13 @@ async fn serve(
         let mut first = head.lines().next().unwrap_or_default().split(' ');
         let (method, url) = (first.next().unwrap_or_default().to_owned(), first.next().unwrap_or_default().to_owned());
         let multipart = head.lines().any(|l| l.to_lowercase().starts_with("content-type: multipart/form-data; boundary="));
-        let body: String = raw[head_end.min(raw.len())..].iter().map(|b| char::from(*b)).collect();
-        let part = regex::Regex::new(r#"name="([^"]+)"(?:; filename="([^"]*)")?\r\n(?:Content-Type: ([^\r]+)\r\n)?\r\n([^\r]*)"#).unwrap();
+        let body = &raw[head_end.min(raw.len())..];
+        // The audio part is not UTF-8; each text field is, as the server reads it.
+        let part = regex::bytes::Regex::new(r#"name="([^"]+)"(?:; filename="([^"]*)")?\r\n(?:Content-Type: ([^\r]+)\r\n)?\r\n([^\r]*)"#).unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         let fields: Vec<Value> = part
-            .captures_iter(&body)
-            .map(|m| json!({"name": &m[1], "filename": m.get(2).map(|f| f.as_str()), "type": m.get(3).map(|t| t.as_str()), "value": if m.get(2).is_some() { Value::Null } else { json!(&m[4]) }}))
+            .captures_iter(body)
+            .map(|m| json!({"name": text(&m[1]), "filename": m.get(2).map(|f| text(f.as_bytes())), "type": m.get(3).map(|t| text(t.as_bytes())), "value": if m.get(2).is_some() { Value::Null } else { json!(text(&m[4])) }}))
             .collect();
         requests.lock().unwrap().push(json!({"method": method, "url": url, "multipart": multipart, "fields": fields}));
         if hang.load(Ordering::SeqCst) {

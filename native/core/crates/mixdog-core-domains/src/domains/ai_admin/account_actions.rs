@@ -91,7 +91,7 @@ pub(super) fn public_accounts(pool: &Value) -> Value {
     let rows = pool.get("accounts").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let rows = rows.iter().map(|row| {
         let mut account = Obj::new();
-        for key in ["id", "label", "authenticated", "reauthRequired"] {
+        for key in ["id", "label", "authenticated", "reauthRequired", "usageCap"] {
             match row.get(key) {
                 None => {}
                 // A roster row without a label has none.

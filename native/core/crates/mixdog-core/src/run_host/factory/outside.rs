@@ -1499,7 +1499,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
             && !retried
             && let Ok(input_msg) = message_of(&input_body)
         {
-            selector.select(&input_msg.message.content, true, &mut selected_rows).await
+            selector.select(&input_msg.message.content, true, input_msg.typed, &mut selected_rows).await
         } else {
             Vec::new()
         };
@@ -1900,7 +1900,7 @@ async fn settle_outside_round(mut state: Box<PreparedOutside>, pre_progress: Opt
                         && let Ok(msg) = message_of(&json!({ "role": "user", "content": steer.content }))
                     {
                         let mut skill_rows = Vec::new();
-                        let _ = selector.select(&msg.message.content, false, &mut skill_rows).await;
+                        let _ = selector.select(&msg.message.content, false, true, &mut skill_rows).await;
                         for skill_msg in skill_rows {
                             let text = skill_msg.text();
                             if !text.trim().is_empty() {

@@ -380,6 +380,8 @@ fn a_model_call_failure_is_a_sign_in_one_only_when_this_pcs_login_was_refused() 
             unsafe_to_retry: false,
             quota_limit: None,
             notices: Vec::new(),
+            quota_limit_scope: None,
+            quota_hold: None,
         };
         change(&mut failure);
         ProxyCallSettled { provider: "openai".to_owned(), outcome: CallOutcome::Failed, failure: Some(failure) }

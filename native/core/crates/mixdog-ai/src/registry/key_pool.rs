@@ -64,6 +64,7 @@ use crate::accounts::rotation::Cause;
 use crate::accounts::rotation::CooldownPolicy;
 use crate::accounts::rotation::Failed;
 use crate::accounts::rotation::PoolError;
+use crate::accounts::rotation::QuotaExhausted;
 use crate::accounts::rotation::SendContext;
 use crate::accounts::rotation::Stage;
 
@@ -299,6 +300,13 @@ struct CurrentSend {
 }
 
 impl Pool {
+    /// With no roster walk bound, every send goes out on the provider's current account: a pin to any other account
+    /// names one the provider no longer has (a custom provider whose last additional key was removed).
+    async fn pin_off_roster(&self, model: &str, account_pin: Option<&str>) -> Option<QuotaExhausted> {
+        let pin = account_pin?;
+        (self.engines.rotation().is_none() && pin != self.engines.home().await).then(|| QuotaExhausted::pin_missing(&self.provider, model))
+    }
+
     /// The send of `request` on the row `sent.account`; `sent.home` is the row a message or state without a stamp is
     /// attributed to.
     async fn current_send(&self, request: Arc<ModelRequest>, sent: SentOn) -> Result<CurrentSend, ProviderError> {
@@ -378,14 +386,16 @@ fn pool_error(error: PoolError) -> ProviderError {
                 if proof.limit_scope.is_some() {
                     provider.quota_limit_scope = proof.limit_scope.clone();
                 }
+                provider.quota_hold = proof.hold;
             }
             if provider.quota_limit_scope.is_none() {
                 provider.quota_limit_scope = provider.quota_limit.as_deref().and_then(crate::accounts::policy::unattributed_claim_scope);
             }
             provider
         }
-        Cause::AccountsExhausted { .. } => {
+        Cause::AccountsExhausted { .. } | Cause::PinMissing => {
             let mut exhausted = plain(ErrorKind::QuotaExhausted, Some("provider_accounts_exhausted"), message);
+            exhausted.quota_hold = error.quota_exhausted.as_ref().and_then(|proof| proof.hold);
             // The refusal made here, before the wire, keeps the reset the proof found: the route chain and the user
             // are told when the window lifts.
             exhausted.reset_at = error
@@ -662,36 +672,30 @@ impl ProviderAdapter for KeyPoolAdapter {
     fn id(&self) -> &ProviderId {
         self.pool.primary.id()
     }
-    async fn quota_eligibility(&self, model: &str) -> Option<bool> {
-        let provider = &self.pool.provider;
-        if !crate::accounts::rotation::uses_bound_plan_evidence(provider) {
-            return None;
+    // Only a provider whose readings are bound to the sign-in that measured them is judged on its meters; what the
+    // user's own settings hold (a pin to a gone account, caps on every usable one) is known on any.
+    async fn quota_eligibility(&self, model: &str, account_pin: Option<&str>) -> Option<bool> {
+        if self.pool.pin_off_roster(model, account_pin).await.is_some() {
+            return Some(false);
         }
+        let provider = &self.pool.provider;
         let rotation = self.pool.engines.rotation()?;
-        let context = SendContext {
-            model: model.to_owned(),
-            session_id: None,
-            bound_hint: None,
-            cancel: CancellationToken::new(),
-            implicit_plan_usage: self.pool.engines.implicit_plan_usage().await,
-            plan_meters_apply: self.pool.engines.plan_meters_apply(),
-        };
+        let context = self.quota_context(model, account_pin).await;
+        if !crate::accounts::rotation::uses_bound_plan_evidence(provider) {
+            return rotation.settings_hold(provider, &context).await.map(|_| false);
+        }
         rotation.quota_eligibility(provider, &context).await
     }
-    async fn quota_exhaustion_info(&self, model: &str) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
-        let provider = &self.pool.provider;
-        if !crate::accounts::rotation::uses_bound_plan_evidence(provider) {
-            return None;
+    async fn quota_exhaustion_info(&self, model: &str, account_pin: Option<&str>) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+        if let Some(gone) = self.pool.pin_off_roster(model, account_pin).await {
+            return Some(gone.info());
         }
+        let provider = &self.pool.provider;
         let rotation = self.pool.engines.rotation()?;
-        let context = SendContext {
-            model: model.to_owned(),
-            session_id: None,
-            bound_hint: None,
-            cancel: CancellationToken::new(),
-            implicit_plan_usage: self.pool.engines.implicit_plan_usage().await,
-            plan_meters_apply: self.pool.engines.plan_meters_apply(),
-        };
+        let context = self.quota_context(model, account_pin).await;
+        if !crate::accounts::rotation::uses_bound_plan_evidence(provider) {
+            return rotation.settings_hold(provider, &context).await;
+        }
         rotation.quota_exhaustion_info(provider, &context).await
     }
     fn codec(&self) -> &dyn WireCodec {
@@ -827,6 +831,9 @@ impl ProviderAdapter for KeyPoolAdapter {
     /// A walk that ends before any event is the attempt's own refusal; otherwise the events follow.
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
         let Some(rotation) = self.pool.engines.rotation() else {
+            if let Some(gone) = self.pool.pin_off_roster(&request.model, request.options.account_pin.as_deref()).await {
+                return Err(pool_error(PoolError { cause: Cause::PinMissing, quota_exhausted: Some(gone) }));
+            }
             let send = self.pool.current_send(request, SentOn::current(self.pool.engines.home().await)).await?;
             return send.engine.attempt(send.request.clone()).await;
         };
@@ -851,6 +858,7 @@ impl ProviderAdapter for KeyPoolAdapter {
             cancel: CancellationToken::new(),
             implicit_plan_usage: self.pool.engines.implicit_plan_usage().await,
             plan_meters_apply: self.pool.engines.plan_meters_apply(),
+            account_pin: request.options.account_pin.clone(),
         };
         let pool = self.pool.clone();
         let home = self.pool.engines.home().await;
@@ -899,6 +907,19 @@ impl ModelListing for KeyPoolAdapter {
 impl KeyPoolAdapter {
     fn listing(&self) -> &dyn ModelListing {
         self.pool.primary.models().expect("the pool lists only through a provider that lists")
+    }
+
+    /// The context a read-only quota verdict for a new request of `model` is judged in.
+    async fn quota_context(&self, model: &str, account_pin: Option<&str>) -> SendContext {
+        SendContext {
+            model: model.to_owned(),
+            session_id: None,
+            bound_hint: None,
+            cancel: CancellationToken::new(),
+            implicit_plan_usage: self.pool.engines.implicit_plan_usage().await,
+            plan_meters_apply: self.pool.engines.plan_meters_apply(),
+            account_pin: account_pin.map(str::to_owned),
+        }
     }
 }
 

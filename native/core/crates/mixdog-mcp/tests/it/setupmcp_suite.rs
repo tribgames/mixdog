@@ -69,6 +69,11 @@ impl SetupRuntime for Facade {
         Ok(json!({"disabled": names}))
     }
 
+    async fn set_skill_user_only(&self, key: &str, user_only: Option<bool>) -> Result<Value, String> {
+        self.record(json!(["setSkillUserOnly", key, user_only]));
+        Ok(json!({"skill": {"key": key, "userOnly": user_only.unwrap_or(false)}}))
+    }
+
     async fn set_extension_scope(&self, kind: &str, name: &str, projects: &[String]) -> Result<Value, String> {
         self.record(json!(["setExtensionScope", kind, name, projects]));
         Ok(match kind {
@@ -253,6 +258,20 @@ async fn an_extension_scope_names_a_known_kind_a_name_and_a_list_of_projects() {
     assert_eq!(refusal("set_extension_scope", json!({"kind": "mcp", "projects": []})).await, "name is required");
     assert_eq!(refusal("set_extension_scope", json!({"kind": "mcp", "name": "fs", "projects": "p"})).await, "args.projects.map is not a function");
     assert_eq!(refusal("set_disabled_skills", json!({})).await, "skills (array of names) is required");
+}
+
+/// The skill switch also sets a skill's only-when-the-user-asks override, alone or with the disabled list; `null` follows the file.
+#[tokio::test]
+async fn the_skill_switch_sets_the_user_only_override_of_each_key_it_names() {
+    assert_eq!(refusal("set_disabled_skills", json!({"userOnly": {"global:deploy": "yes"}})).await, "userOnly.global:deploy must be a boolean or null");
+    let facade = facade();
+    let answer = run("set_disabled_skills", &json!({"userOnly": {"global:deploy": true}}), &facade).await.unwrap();
+    assert_eq!(*facade.calls.lock().unwrap(), [json!(["setSkillUserOnly", "global:deploy", true])], "the disabled list is left alone");
+    assert_eq!(answer, json!({"userOnly": {"global:deploy": true}}));
+    let facade = self::facade();
+    let answer = run("set_disabled_skills", &json!({"skills": ["lint"], "userOnly": {"global:deploy": null}}), &facade).await.unwrap();
+    assert_eq!(*facade.calls.lock().unwrap(), [json!(["setSkillUserOnly", "global:deploy", null]), json!(["setDisabledSkills", ["lint"]])]);
+    assert_eq!(answer, json!({"userOnly": {"global:deploy": false}, "disabled": ["lint"]}));
 }
 
 #[tokio::test]

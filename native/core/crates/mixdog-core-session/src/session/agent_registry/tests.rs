@@ -66,6 +66,10 @@ struct Store {
     forgotten: Mutex<Vec<String>>,
     /// Reading the Lead index fails.
     fail_leads: std::sync::atomic::AtomicBool,
+    /// A row write is refused and nothing of it is stored.
+    refuse_writes: std::sync::atomic::AtomicBool,
+    /// The sessions whose last row write was refused.
+    refused: Mutex<HashSet<String>>,
 }
 
 impl Store {
@@ -153,13 +157,22 @@ impl WorkerStore for Store {
     }
 
     fn write(&self, session: &str, worker: Option<Row>) {
-        if WorkerStore::kept(self, session) {
-            self.keep(session, worker);
+        if self.refuse_writes.load(Ordering::SeqCst) {
+            self.refused.lock().unwrap().insert(session.to_owned());
         } else {
-            self.write_row(session, worker);
+            self.refused.lock().unwrap().remove(session);
+            if WorkerStore::kept(self, session) {
+                self.keep(session, worker);
+            } else {
+                self.write_row(session, worker);
+            }
         }
         // `registry.onWorkerRowsChange`: the product's `StoreWorkers::write` announces each row change where it is made.
         self.announce(session);
+    }
+
+    fn refused(&self, session: &str) -> bool {
+        self.refused.lock().unwrap().contains(session)
     }
 
     async fn lead_rows(&self) -> Result<Vec<(String, Row)>, String> {
@@ -2661,6 +2674,75 @@ async fn restart_ownership_keeps_all_failures_visible_independently_of_notice_de
     );
     assert_eq!(rig.store.map("s-0").unwrap()["status"], "running", "a genuine new task can still start");
 }
+/// A task whose process the stall watchdog ended fails, and its owner is told, with that end named; a task another process lost
+/// keeps the plain restart failure.
+#[tokio::test]
+async fn a_task_the_stall_watchdog_ended_fails_and_is_told_with_the_watchdog_named() {
+    #[derive(Default)]
+    struct Texts(Mutex<Vec<String>>);
+    #[async_trait]
+    impl restart::RestartNotices for Texts {
+        async fn queue_durably(&self, _: &ThreadId, _: &str, text: String) -> Result<(), String> {
+            self.0.lock().unwrap().push(text);
+            Ok(())
+        }
+        async fn show(&self, _: &ThreadId, _: &str, _: String) {}
+    }
+    let (rig, registry, board) = lost_task_world();
+    rig.store.write("s-owed", None);
+    for (id, pid) in [("s-ended", PID + 1), ("s-other", PID + 2)] {
+        let row = json!({ "status": "running", "stage": "tool_running", "runtimePid": pid, "task_id": format!("t-{id}"), "updatedAt": at(NOW) });
+        rig.store.write(id, Some(worker_row(id, id, row)));
+        rig.store.sessions.lock().unwrap().push(session(id, id, &at(NOW), json!({ "updatedAt": at(NOW) })));
+    }
+    let cause = "the stall watchdog ended the daemon after 120 s without an answer; stuck: agent.tool 538 s";
+    registry.note_watchdog_exit(PID + 1, cause.to_owned());
+    let live = restart::Liveness { probe: &Dead, own_pid: PID, running: &|_| false, reap: &Hour, now_ms: NOW };
+    assert!(registry.recover_stale_worker_rows(true, &live).await.unwrap());
+
+    let told = Texts::default();
+    assert_eq!(restart::notify_restart_failures(&registry, &told, &board, &at(NOW)).await.unwrap(), 2);
+    let watchdog = format!("process restart: {cause}");
+    let error = |task: &str| board.get(task, &Scope::default()).and_then(|job| job.error).unwrap_or_default();
+    assert!(error("t-s-ended").contains(&watchdog), "{}", error("t-s-ended"));
+    assert!(error("t-s-other").contains("the daemon restarted while this agent task was running"), "{}", error("t-s-other"));
+    assert!(!error("t-s-other").contains("watchdog"));
+    let texts = told.0.lock().unwrap().clone();
+    assert_eq!(texts.iter().filter(|text| text.contains(&watchdog)).count(), 1, "{texts:?}");
+}
+/// The watchdog's end is named only on the task it ended: the same worker's next task, lost to an ordinary restart, fails with
+/// the plain restart failure.
+#[tokio::test]
+async fn a_later_task_lost_to_an_ordinary_restart_does_not_inherit_the_watchdog() {
+    let (rig, registry, board) = lost_task_world();
+    rig.store.write("s-owed", None);
+    let row = json!({ "status": "running", "stage": "tool_running", "runtimePid": PID + 1, "task_id": "t-ended", "updatedAt": at(NOW) });
+    rig.store.write("s-ended", Some(worker_row("s-ended", "s-ended", row)));
+    rig.store.sessions.lock().unwrap().push(session("s-ended", "s-ended", &at(NOW), json!({ "updatedAt": at(NOW) })));
+    registry.note_watchdog_exit(PID + 1, "the stall watchdog ended the daemon after 120 s without an answer".to_owned());
+    let live = restart::Liveness { probe: &Dead, own_pid: PID, running: &|_| false, reap: &Hour, now_ms: NOW };
+    assert!(registry.recover_stale_worker_rows(true, &live).await.unwrap());
+    let owner = OwnerQueue::new();
+    owner.gate.add_permits(8);
+    assert_eq!(restart::notify_restart_failures(&registry, &owner, &board, &at(NOW)).await.unwrap(), 1);
+    let error =
+        |board: &mixdog_agent::agent_tool::board::JobBoard, task: &str| board.get(task, &Scope::default()).and_then(|job| job.error).unwrap_or_default();
+    assert!(error(&board, "t-ended").contains("watchdog"), "{}", error(&board, "t-ended"));
+
+    let restarted = rig.registry();
+    restarted.upsert_worker_row(
+        &session("s-ended", "s-ended", &at(NOW), json!({})),
+        "s-ended",
+        &obj(json!({ "status": "running", "stage": "running", "task_id": "t-next", "runtimePid": PID + 3 })),
+    );
+    assert!(restarted.recover_stale_worker_rows(true, &live).await.unwrap());
+    let (_, _, next_board) = lost_task_world();
+    owner.take();
+    assert_eq!(restart::notify_restart_failures(&restarted, &owner, &next_board, &at(NOW)).await.unwrap(), 1);
+    let next = error(&next_board, "t-next");
+    assert!(next.contains("the daemon restarted while this agent task was running"), "{next}");
+    assert!(!next.contains("watchdog"), "{next}");
+}
 /// An owner is told a restart notice once when its write is slow: the owner takes the entry before the write is acknowledged, and
 /// a second pass (a compaction's `recoverAgentWorkers` starts one) finds the row still owed. The owner's queue knows an id only
 /// while it holds the entry, so queued again the notice would be delivered again (Node told 19 owners every five seconds).
@@ -4341,6 +4423,53 @@ async fn closing_cleaning_up_or_parking_an_unloaded_worker_releases_its_agent_pr
     assert_eq!(agent_releases(), ["sess_w1"]);
 }
 
+/// A worker whose external (ACP) agent is busy when it is parked is not parked while that process runs (the agent is let
+/// go of once idle); a park that lets an idle agent go is parked only once the agent's process tree has exited, which a
+/// graceful close takes time for.
+#[tokio::test(start_paused = true)]
+async fn a_worker_is_parked_only_once_its_agent_process_is_gone() {
+    use mixdog_agent::agent_tool::host::Sessions;
+    use mixdog_agent::agent_tool::views::Workers;
+
+    let world = park_world().await;
+    let stage = || async { world.workers.entries(false, &lead("lead")).await.into_iter().find(|(tag, _)| tag == "w1").expect("w1 is listed").1.stage };
+    let deletes = &world._srig.deletes;
+    deletes.7.lock().unwrap().insert("sess_w1".to_owned(), false);
+    assert!(!world.sessions.park_session("sess_w1").await, "a worker whose agent process runs is not parked");
+    assert_eq!(stage().await.as_deref(), Some("idle"));
+    assert!(deletes.7.lock().unwrap().contains_key("sess_w1"), "the busy agent process was not ended");
+    deletes.agent_goes_idle("sess_w1");
+    assert!(!deletes.7.lock().unwrap().contains_key("sess_w1"), "the agent let go of is ended once idle");
+
+    deletes.7.lock().unwrap().insert("sess_w1".to_owned(), true);
+    deletes.0.lock().unwrap().clear();
+    let exit = tokio_util::sync::CancellationToken::new();
+    *deletes.9.lock().unwrap() = Some(exit.clone());
+    let park = world.sessions.park_session("sess_w1");
+    tokio::pin!(park);
+    let let_go = async {
+        loop {
+            let noted = deletes.1.notified();
+            tokio::pin!(noted);
+            noted.as_mut().enable();
+            if deletes.0.lock().unwrap().iter().any(|step| step == "releaseIdleAgentProcess:sess_w1") {
+                return;
+            }
+            noted.await;
+        }
+    };
+    tokio::select! {
+        biased;
+        parked = &mut park => panic!("parked before its agent's process tree exited: {parked}"),
+        () = let_go => {}
+    }
+    assert!(!deletes.7.lock().unwrap().contains_key("sess_w1"), "the park let the idle agent go");
+    assert_eq!(stage().await.as_deref(), Some("idle"), "not parked while the process tree exits");
+    exit.cancel();
+    assert!(park.await, "parked once the process tree exited");
+    assert_eq!(stage().await.as_deref(), Some("parked"));
+}
+
 /// What cleanup reads: the open agent sessions, the sessions a tag is bound to, and whether one is hidden already.
 #[tokio::test(start_paused = true)]
 async fn cleanup_reads_the_open_agent_sessions_the_bound_sessions_and_the_hidden_flag() {
@@ -5117,6 +5246,115 @@ async fn deleting_a_worker_session_clears_kept_memory_and_registry_state() {
     assert!(!notices.contains_key("restart:task-dead"), "deleted session's restart notice is removed");
     assert!(!notices.contains_key("restart:task-owned-by-dead"), "deleted owner's restart notice is removed");
     assert!(notices.contains_key("restart:task-live"), "unrelated session's restart notice stays");
+}
+
+/// The sessions whose rows the store was asked to write, from now on: each such write patches the session's header,
+/// which loads the session.
+fn row_writes(rig: &Rig) -> Arc<Mutex<Vec<String>>> {
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let seen = written.clone();
+    assert!(rig.store.on_write.set(Box::new(move |session: &str| seen.lock().unwrap().push(session.to_owned()))).is_ok());
+    written
+}
+
+/// A recovering list from one Lead writes no row of another Lead's workers: their rows stay as they are, and no write
+/// reaches their sessions.
+#[tokio::test]
+async fn a_recovering_list_from_one_lead_writes_no_row_of_another_leads_workers() {
+    let rig = Rig::new();
+    let lead_b = json!({ "parentSessionId": "lead-b", "ownerSessionId": "lead-b" });
+    rig.store.sessions.lock().unwrap().push(session(
+        "s-b",
+        "b",
+        &at(NOW - HOUR),
+        json!({ "parentSessionId": "lead-b", "ownerSessionId": "lead-b", "lastUsedAt": at(NOW - 1_000) }),
+    ));
+    rig.store.write("s-b", Some(worker_row("s-b", "b", lead_b)));
+    let (registry, before) = (rig.registry(), rig.store.map("s-b"));
+    let written = row_writes(&rig);
+    registry.session_entries(true, &lead("lead-a")).await;
+    assert_eq!(rig.store.map("s-b"), before, "the other Lead's row is as it was");
+    assert!(written.lock().unwrap().is_empty(), "{:?}", written.lock().unwrap());
+}
+
+/// A recovering list of the caller's own workers writes a row only when the session changed it: a session read again
+/// with only its counts and the scan's clock moved writes nothing.
+#[tokio::test]
+async fn recovering_the_callers_own_unchanged_rows_writes_nothing() {
+    let rig = Rig::new();
+    rig.store.sessions.lock().unwrap().push(session("s-a", "a", &at(NOW - HOUR), json!({ "lastUsedAt": at(NOW - 1_000) })));
+    let registry = rig.registry();
+    registry.session_entries(true, &lead("lead-a")).await;
+    let before = rig.store.map("s-a").expect("the first scan indexed the worker");
+    rig.store.sessions.lock().unwrap()[0].insert("tools".into(), json!([{}, {}, {}]));
+    rig.store.touch_sessions();
+    rig.clock.0.store(NOW + 60_000, Ordering::SeqCst);
+    let written = row_writes(&rig);
+    registry.session_entries(true, &lead("lead-a")).await;
+    assert!(written.lock().unwrap().is_empty(), "{:?}", written.lock().unwrap());
+    assert_eq!(rig.store.map("s-a"), Some(before));
+}
+
+/// A row of the caller's own worker that its session moved past is still brought up to date by a recovering list.
+#[tokio::test]
+async fn a_stale_own_row_is_recovered_by_a_recovering_list() {
+    let rig = Rig::new();
+    rig.store.sessions.lock().unwrap().push(session("s-a", "a", &at(NOW - HOUR), json!({ "status": "idle" })));
+    rig.store.write("s-a", Some(worker_row("s-a", "a", json!({ "status": "running", "createdAt": at(NOW - HOUR) }))));
+    let registry = rig.registry();
+    let written = row_writes(&rig);
+    registry.session_entries(true, &lead("lead-a")).await;
+    assert_eq!(*written.lock().unwrap(), ["s-a"]);
+    assert_eq!(rig.store.map("s-a").expect("the row")["status"], json!("idle"));
+}
+
+/// A session used after its row was written: a recovering list stores the later use, so retention reads the worker's
+/// activity, not the row's older time.
+#[tokio::test]
+async fn a_recovering_list_stores_a_workers_later_use() {
+    let rig = Rig::new();
+    rig.store.sessions.lock().unwrap().push(session("s-a", "a", &at(NOW - HOUR), json!({ "lastUsedAt": at(NOW - 1_000) })));
+    let registry = rig.registry();
+    registry.session_entries(true, &lead("lead-a")).await;
+    rig.store.sessions.lock().unwrap()[0].insert("lastUsedAt".into(), json!(at(NOW + DAY)));
+    rig.store.touch_sessions();
+    let written = row_writes(&rig);
+    registry.session_entries(true, &lead("lead-a")).await;
+    assert_eq!(*written.lock().unwrap(), ["s-a"]);
+    let stored = rig.store.map("s-a").expect("the row");
+    assert_eq!(stored["lastUsedAt"], json!(at(NOW + DAY)));
+}
+
+/// A recovery whose write the store refused is not taken as made: once the store takes writes again, the next
+/// recovering list writes the row again.
+#[tokio::test]
+async fn a_recovery_the_store_refused_is_written_again_by_the_next_recovering_list() {
+    let rig = Rig::new();
+    rig.store.sessions.lock().unwrap().push(session("s-a", "a", &at(NOW - HOUR), json!({ "status": "idle" })));
+    rig.store.write("s-a", Some(worker_row("s-a", "a", json!({ "status": "running", "createdAt": at(NOW - HOUR) }))));
+    let registry = rig.registry();
+    rig.store.refuse_writes.store(true, Ordering::SeqCst);
+    registry.session_entries(true, &lead("lead-a")).await;
+    assert_eq!(rig.store.map("s-a").expect("the row")["status"], json!("running"), "the store refused the recovery");
+    rig.store.refuse_writes.store(false, Ordering::SeqCst);
+    let written = row_writes(&rig);
+    registry.session_entries(true, &lead("lead-a")).await;
+    assert_eq!(*written.lock().unwrap(), ["s-a"]);
+    assert_eq!(rig.store.map("s-a").expect("the row")["status"], json!("idle"));
+}
+
+/// A reload after a refused recovery holds the stored row, not the one the store refused.
+#[tokio::test]
+async fn a_reload_holds_the_stored_row_in_place_of_a_refused_recovery() {
+    let rig = Rig::new();
+    rig.store.sessions.lock().unwrap().push(session("s-a", "a", &at(NOW - HOUR), json!({ "status": "idle" })));
+    rig.store.write("s-a", Some(worker_row("s-a", "a", json!({ "status": "running", "createdAt": at(NOW - HOUR) }))));
+    let registry = rig.registry();
+    rig.store.refuse_writes.store(true, Ordering::SeqCst);
+    registry.session_entries(true, &lead("lead-a")).await;
+    rig.store.touch_sessions();
+    registry.reload().await.unwrap();
+    assert_eq!(registry.lock().map("s-a").expect("the row")["status"], json!("running"));
 }
 
 #[path = "release_receipt_tests.rs"]

@@ -455,7 +455,7 @@ impl Environment for Env {
     async fn is_directory(&self, _: &str) -> bool {
         true
     }
-    async fn read_text(&self, _: &str) -> Result<String, String> {
+    async fn read_text(&self, _: &str, _: &str, _: &str) -> Result<String, String> {
         Err("no files".into())
     }
     fn current_dir(&self) -> String {

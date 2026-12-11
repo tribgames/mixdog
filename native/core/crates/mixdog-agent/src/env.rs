@@ -112,9 +112,10 @@ pub trait SteerSource: Send + Sync {
 
 /// Explicit skill selection (`prepareExplicitSkills`) for the turn's own prompt (`initial`) and for typed
 /// steering input, run before the next provider snapshot. Answers the skills that loaded, in selection order.
+/// `typed`: the message's record says a person typed it ([`AgentMessage::typed`]), so it is the user's own invocation.
 #[async_trait]
 pub trait SkillSelector: Send + Sync {
-    async fn select(&self, content: &Content, initial: bool, transcript: &mut Vec<AgentMessage>) -> Vec<String>;
+    async fn select(&self, content: &Content, initial: bool, typed: bool, transcript: &mut Vec<AgentMessage>) -> Vec<String>;
 
     /// `appendSkillUpdateNotices(outgoing, cwd)`: the notices owed for the skills whose bodies `transcript` holds,
     /// one per skill whose state (current, changed, unavailable) differs from the last one told. Asked once a turn,
@@ -1432,6 +1433,34 @@ impl PolicyGate {
         surface.live_feature_denied = Some(self.session.live_setting_denied());
         surface
     }
+    /// Whether the session runs `name` with `args` from `cwd` without asking anyone
+    /// (`ToolPolicy::runs_unasked`); `Err` is the refusal the model is shown.
+    pub async fn runs_unasked(&self, call_id: &str, name: &str, args: JsonValue, cwd: &std::path::Path) -> Result<(), String> {
+        let facts = self.session.facts().await;
+        let mut surface = self.session.surface();
+        surface.live_feature_denied = Some(self.session.live_setting_denied());
+        let call_id = ToolCallId::from(call_id);
+        self.policy
+            .runs_unasked(mixdog_tools::policy::AuthorizeRequest {
+                call_id: &call_id,
+                thread_id: &self.thread_id,
+                name,
+                args,
+                cwd,
+                facts: &facts,
+                surface: &surface,
+                schema_name: None,
+                settings: self.session.settings(),
+                account: None,
+                session_grants: &self.grants,
+                tools: self.tools.as_ref(),
+                approvals: &self.approvals,
+                cancel: &self.cancel,
+            })
+            .await
+            .map_err(|error| error.message_for_model)
+    }
+
     /// Runs `policy.authorize_with_accounts` against an already-fetched `facts` snapshot so
     /// decisions that inspect `facts` before authorizing never see a second, drifted snapshot.
     async fn check_call_with_facts(&self, call_id: &str, call: &GateCall, facts: &mixdog_tools::policy::SessionFacts) -> GateDecision {

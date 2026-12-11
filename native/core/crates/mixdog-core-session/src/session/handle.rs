@@ -1397,6 +1397,7 @@ fn heir_route(
         "contextPercent",
         "contextTokens",
         "selectedContextWindow",
+        "account",
         "routeFallbacks",
         "routeFallbackSource",
     ];
@@ -2526,5 +2527,23 @@ mod recovery_history_tests {
             rig.feeds.frames(handle.id.as_str()).iter().any(|(_, method, _)| method == "thread/pendingUndo/updated"),
             "thread/pendingUndo/updated frame emitted"
         );
+    }
+}
+
+#[cfg(test)]
+mod heir_route_tests {
+    use super::*;
+
+    /// A fork onto a chosen route takes that route's account pin, never the source's.
+    #[test]
+    fn a_fork_onto_a_route_takes_its_pin_and_never_the_sources() {
+        let source = || json!({ "provider": "openai-oauth", "model": "gpt-a", "account": "acct-a" }).as_object().cloned().unwrap();
+        let route = |value: Value| value.as_object().cloned().unwrap();
+        let mut pinned = source();
+        heir_route(&mut pinned, route(json!({ "provider": "openai-oauth", "model": "gpt-a", "account": "acct-b" })), &Default::default()).unwrap();
+        assert_eq!(pinned.get("account"), Some(&json!("acct-b")));
+        let mut unpinned = source();
+        heir_route(&mut unpinned, route(json!({ "provider": "anthropic", "model": "claude-b" })), &Default::default()).unwrap();
+        assert_eq!(unpinned.get("account"), None);
     }
 }

@@ -117,6 +117,7 @@ pub static FREE_TEXT: &[(Kind, &str, &[&str])] = &[
     (Kind::Request, "thread/pushNotice", &["/text", "/detail", "/params/*"]),
     (Kind::Request, "thread/setProgressHint", &["/text"]),
     (Kind::Request, "thread/rememberPromptHistory", &["/text"]),
+    (Kind::Request, "voice/setVoiceVocabulary", &["/terms/*"]),
     (Kind::Request, "agent/saveLeadPersona", &["/text"]),
     (Kind::Request, "agent/saveLeadAgentBody", &["/text"]),
     (Kind::Request, "agent/setLeadCreated", &["/description"]),

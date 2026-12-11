@@ -279,9 +279,18 @@ pub fn is_known_auth_provider(config: &Obj, provider: &str) -> bool {
 /// Why pre-flight route selection is leaving the current route before sending.
 #[derive(Clone, Debug)]
 pub enum PreflightReason {
-    Unavailable { refusal: String },
-    Unauthenticated { refusal: String },
-    QuotaExhausted { refusal: String, reset_at: Option<u64>, scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope> },
+    Unavailable {
+        refusal: String,
+    },
+    Unauthenticated {
+        refusal: String,
+    },
+    QuotaExhausted {
+        refusal: String,
+        reset_at: Option<u64>,
+        scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope>,
+        hold: Option<mixdog_core_api::domain::provider::QuotaHold>,
+    },
 }
 
 /// Where pre-flight route selection landed.
@@ -1357,9 +1366,9 @@ impl RouteHop {
             return Ok(None);
         }
         let info = self.run_cancellable(self.host.route_quota_exhaustion_info(session)).await?;
-        let (reset_at, scope) = info.map_or((None, None), |info| (info.reset_at, info.limit_scope));
+        let (reset_at, scope, hold) = info.map_or((None, None, None), |info| (info.reset_at, info.limit_scope, info.hold));
         let refusal = self.host.route_quota_notice(session).unwrap_or_else(|| unnoticed.to_owned());
-        Ok(Some(PreflightReason::QuotaExhausted { refusal, reset_at, scope }))
+        Ok(Some(PreflightReason::QuotaExhausted { refusal, reset_at, scope, hold }))
     }
 
     /// A session just created, before its first turn: while its route is known out of quota as that turn's pre-flight
@@ -1954,8 +1963,8 @@ fn route_fields(next: &Value, window: Option<u64>) -> Obj {
         }
     }
     route.insert("modelParameters".into(), truthy_or("modelParameters", json!({})));
-    // Present with no value clears the session's own, as Node's `undefined` does.
-    for key in ["contextPercent", "contextTokens"] {
+    // Present with no value clears the session's own, as Node's `undefined` does. A fallback has no account pin.
+    for key in ["contextPercent", "contextTokens", "account"] {
         route.insert(key.into(), next.get(key).cloned().unwrap_or(Value::Null));
     }
     route.insert("selectedContextWindow".into(), window.map_or(Value::Null, |w| json!(w)));
@@ -2638,7 +2647,7 @@ mod reconsider_tests {
         let route = RouteHop::new(Arc::new(host)).with_on_route_switch(move |ev| sink.lock().unwrap().push(ev));
         assert_eq!(route.current_readiness().await, Some(RouteReadiness::Exhausted));
         let landing = route
-            .preflight_select(PreflightReason::QuotaExhausted { refusal: "quota exhausted".into(), reset_at: None, scope: None })
+            .preflight_select(PreflightReason::QuotaExhausted { refusal: "quota exhausted".into(), reset_at: None, scope: None, hold: None })
             .await
             .unwrap()
             .expect("should land on secondary");
@@ -2692,7 +2701,7 @@ mod reconsider_tests {
         let mut host = stub(fresh(), &["openai-oauth", "google"], &[]);
         host.evidence = HashMap::from([("fable", Exhausted)]);
         host.exhaustion_info =
-            HashMap::from([("fable", QuotaExhaustionInfo { reset_at: Some(1_900_000_000_000), limit_scope: Some(QuotaLimitScope::Account) })]);
+            HashMap::from([("fable", QuotaExhaustionInfo { reset_at: Some(1_900_000_000_000), limit_scope: Some(QuotaLimitScope::Account), hold: None })]);
         let (route, _) = hop_over(host);
         let PreflightDecision::Failed(failure) = route.preflight(None, false, false).await.unwrap() else {
             panic!("exhausted primary with no ready fallback must fail cleanly");
@@ -2793,7 +2802,7 @@ mod reconsider_tests {
             host.config = cfg.clone();
             host.agents = vec![("acp-gem", Ok(()))];
             host.evidence = HashMap::from([("gem", Exhausted)]);
-            host.exhaustion_info = HashMap::from([("gem", QuotaExhaustionInfo { reset_at: Some(1_900_000_000_000), limit_scope: None })]);
+            host.exhaustion_info = HashMap::from([("gem", QuotaExhaustionInfo { reset_at: Some(1_900_000_000_000), limit_scope: None, hold: None })]);
             host.notices = HashMap::from([("gem", "Usage Limit Reached. Your limit will reset in 2 days, 19 hours.".to_owned())]);
             host
         };

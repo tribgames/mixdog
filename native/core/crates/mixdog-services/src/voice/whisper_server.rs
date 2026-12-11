@@ -615,6 +615,19 @@ mod tests {
         assert_eq!(parse_inference(200, &take(0.08), hint).unwrap(), "정확도 개선");
     }
 
+    /// Defect caught: a take that only reads back the user's vocabulary on non-speech audio is typed as if spoken.
+    #[test]
+    fn a_vocabulary_read_back_on_silence_is_dropped_and_kept_when_spoken() {
+        let vocabulary = vec!["김서연".to_owned(), "Kubernetes".to_owned()];
+        let hint = super::super::prompt::build_prompt_hint(&super::super::prompt::PromptContext::default(), &vocabulary);
+        let take = |no_speech: f64| {
+            serde_json::json!({"text": "김서연, Kubernetes.", "segments": [{"text": "김서연, Kubernetes.", "no_speech_prob": no_speech, "avg_logprob": -0.3}]})
+                .to_string()
+        };
+        assert_eq!(parse_inference(200, &take(0.7), hint.as_deref()).unwrap(), "");
+        assert_eq!(parse_inference(200, &take(0.08), hint.as_deref()).unwrap(), "김서연, Kubernetes.");
+    }
+
     #[test]
     fn the_printed_port_and_log_tail_read_like_node() {
         assert_eq!(printed_port("x\nwhisper server Listening AT http://127.0.0.1:8771\n"), Some(8771));

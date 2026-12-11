@@ -54,6 +54,7 @@ pub(crate) struct Candidate {
     pub effort: Option<String>,
     pub fast: bool,
     pub model_parameters: Option<Value>,
+    pub account: Option<String>,
     pub fallbacks: Vec<Value>,
 }
 
@@ -88,6 +89,7 @@ pub(crate) fn choose(config: &Map<String, Value>) -> Chosen {
                 effort: (!effort.is_empty()).then_some(effort),
                 fast: route.get("fast") == Some(&Value::Bool(true)),
                 model_parameters: route.get("modelParameters").filter(|p| p.is_object()).cloned(),
+                account: mixdog_ai::service::admin_route::route_account(&Value::Object(route.clone())),
                 fallbacks,
             })
         }
@@ -175,6 +177,9 @@ impl ExploreHopHost {
         if let Some(params) = &route.model_parameters {
             session.insert("modelParameters".into(), params.clone());
         }
+        if let Some(account) = &route.account {
+            session.insert("account".into(), Value::String(account.clone()));
+        }
         session.insert("routeFallbacks".into(), Value::Array(route.fallbacks.clone()));
         Self { config, eligibility: RegisteredEligibility(facts.clone()), facts, session: Mutex::new(Value::Object(session)), bots: ExploreNoBots }
     }
@@ -188,7 +193,7 @@ impl HopHost for ExploreHopHost {
         if provider.is_empty() || model.is_empty() {
             return RouteEligibility::Unknown;
         }
-        self.eligibility.eligibility(&provider, &model).await
+        self.eligibility.eligibility(&provider, &model, route.get("account").and_then(Value::as_str)).await
     }
 
     fn session(&self) -> Option<Value> {
@@ -318,6 +323,7 @@ impl ExplorerHost for ConfigExplorerHost {
                 effort,
                 fast: route.fast,
                 model_parameters: route.model_parameters,
+                account_pin: route.account,
                 // The caller's thread: the explorer takes it from the call.
                 owner_session_id: None,
                 fallback: None,
@@ -335,6 +341,7 @@ impl ExplorerHost for ConfigExplorerHost {
                     effort,
                     fast: route.fast,
                     model_parameters: route.model_parameters,
+                    account_pin: route.account,
                     owner_session_id: None,
                     fallback: Some(hop as Arc<dyn RouteFallback>),
                 })
@@ -355,6 +362,7 @@ impl ExplorerHost for ConfigExplorerHost {
                         effort,
                         fast: landed_fast,
                         model_parameters: landed_params,
+                        account_pin: Some(trimmed(landed.get("account"))).filter(|account| !account.is_empty()),
                         owner_session_id: None,
                         fallback: Some(hop as Arc<dyn RouteFallback>),
                     })
@@ -415,6 +423,18 @@ mod key_provider_tests {
         let (_dir, host) = host_over(config, Arc::new(ProviderRegistry::new(Arc::new(StoredKey)))).await;
         let route = host.route().await.expect("the explorer's provider is initialised from the stored key");
         assert_eq!(route.model, "some/model");
+    }
+
+    /// Explore's saved route sends through the account it is pinned to.
+    #[tokio::test]
+    async fn explores_route_carries_its_account_pin_to_the_send() {
+        let config = json!({
+            "enabledAgents": ["explore"], "providers": {},
+            "agents": { "explore": { "provider": "openrouter", "model": "some/model", "account": "key-b" } },
+        });
+        let config = config.as_object().expect("config").clone();
+        let (_dir, host) = host_over(config, Arc::new(ProviderRegistry::new(Arc::new(StoredKey)))).await;
+        assert_eq!(host.route().await.expect("a route").account_pin.as_deref(), Some("key-b"));
     }
 
     /// Explore runs its read-only tools in Mixdog's loop: a saved route an agent serves is refused, saying so, and

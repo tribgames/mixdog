@@ -195,6 +195,17 @@ async fn the_lead_route_is_mains_route_fields_and_none_without_a_model() {
     assert_eq!(unchosen.lead_route().await.unwrap(), None);
 }
 
+/// Lead pinned to B: the heartbeat's hidden session is created on the Lead route through B.
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_session_keeps_the_lead_routes_account_pin() {
+    let rig = Rig::new();
+    let (directory, _, wake) = host(&rig, json!({ "provider": "anthropic", "model": "opus", "account": "acct-b" }));
+    let lead = wake.lead_route().await.unwrap().expect("a Lead route");
+    let id = wake.create_hidden_session(&lead, &profile()).await.unwrap();
+    let header = directory.stored_header(&ThreadId::from(id.as_str())).await.expect("created");
+    assert_eq!((header.get("model"), header.get("account")), (Some(&json!("opus")), Some(&json!("acct-b"))));
+}
+
 /// The hidden session is Mixy's agent-mode exec run on the Lead route, fenced to the heartbeat
 /// tools; its close writes the tombstone, unloads it, and a second close or an unknown id still
 /// answers closed.

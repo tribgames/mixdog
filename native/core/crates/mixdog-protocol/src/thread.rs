@@ -234,6 +234,9 @@ pub struct ModelSelection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "codegen", ts(type = "number"))]
     pub context_tokens: Option<i64>,
+    /// The account the route's primary model is pinned to; `null` clears the pin, absent keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::tool_modules::null_or_value")]
+    pub account: Option<Option<String>>,
     /// The Lead's ordered fallback models; `[]` clears, absent keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallbacks: Option<Vec<ModelSelection>>,

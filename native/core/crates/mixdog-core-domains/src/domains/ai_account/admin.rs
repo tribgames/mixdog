@@ -240,6 +240,17 @@ async fn account_row(oauth: &Arc<dyn OAuthProvider>, row: &Account, now: i64, us
     out.insert("usage".into(), row.usage.as_ref().map_or(Value::Null, |u| serde_json::to_value(u).unwrap_or(Value::Null)));
     out.insert("blockedUntil".into(), account_blocked_until(row, "").filter(|t| *t != 0).map_or(Value::Null, |t| json!(t)));
     out.insert("limit".into(), limit);
+    out.insert("usageCap".into(), row.usage_cap.map_or(Value::Null, |cap| json!(cap)));
+    // The account stops at the cap the user set before any limit of the provider's own.
+    let uncapped = Account { usage_cap: None, ..row.clone() };
+    let cap_reached = mixdog_ai::accounts::policy::account_cap_reached(row, now) && account_limit(&uncapped, now, use_credits).is_none();
+    out.insert("capReached".into(), json!(cap_reached));
+    // What holds the account, model by model: a route reads which of these cover its own model.
+    let holds: Vec<Value> = mixdog_ai::accounts::policy::account_holds(row, now, use_credits)
+        .into_iter()
+        .map(|hold| json!({ "scope": hold.scope, "cap": hold.cap, "resetAt": hold.until }))
+        .collect();
+    out.insert("holds".into(), Value::Array(holds));
     if let Some(identity) = identity {
         out.insert("identity".into(), json!(identity));
     }
@@ -269,10 +280,23 @@ pub(crate) fn assert_login_options(options: &Value) -> Result<(), Failure> {
 pub(crate) fn parse_account_change(change: &Value) -> Result<AccountChange, Failure> {
     let type_error = |m: &str| Failure::type_error(m);
     let Some(map) = change.as_object() else { return Err(type_error("Invalid provider account change.")) };
-    if map.keys().any(|k| !["selectedId", "order", "auto", "policy", "useCredits", "rename"].contains(&k.as_str())) {
+    if map.keys().any(|k| !["selectedId", "order", "auto", "policy", "useCredits", "rename", "usageCap"].contains(&k.as_str())) {
         return Err(type_error("Invalid provider account change."));
     }
     let mut out = AccountChange::default();
+    if let Some(cap) = map.get("usageCap") {
+        let id = cap.get("id").and_then(Value::as_str);
+        // 100 (the far end of the handle) or null is no cap; anything else must be a 10-point step below it.
+        let percent = match cap.get("percent") {
+            Some(Value::Null) => Some(None),
+            Some(value) => value.as_f64().filter(|p| *p == 100.0).map(|_| None).or_else(|| value.as_f64().and_then(mixdog_ai::accounts::usage_cap).map(Some)),
+            None => None,
+        };
+        let (Some(id), Some(percent)) = (id, percent) else {
+            return Err(type_error("The usage cap must be 10 to 100 in steps of 10, or null."));
+        };
+        out.usage_cap = Some((id.to_owned(), percent));
+    }
     if let Some(rename) = map.get("rename") {
         let label = rename.get("label").and_then(Value::as_str);
         let Some(label) = label.filter(|l| !mixdog_js::js_trim(l).is_empty() && mixdog_js::utf16_len(l) <= 80) else {

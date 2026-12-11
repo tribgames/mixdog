@@ -398,6 +398,11 @@ pub fn resolve_route(config: &Obj, request: &Obj, is_known: &dyn Fn(&str, &Obj) 
                 route.insert(key.into(), v.clone());
             }
         }
+        let request_value = Value::Object(request.clone());
+        let account = if request.contains_key("account") { route_account(&request_value) } else { preset.and_then(route_account) };
+        if let Some(account) = account {
+            route.insert("account".into(), Value::String(account));
+        }
         route
     };
 
@@ -541,7 +546,52 @@ fn workflow_leaf(route: &Value, fallback: &Value, infer_auto_from_effort: bool) 
     if let Some(t) = tokens {
         out.insert("contextTokens".into(), jnum(t));
     }
+    if let Some(account) = route_account(route) {
+        out.insert("account".into(), Value::String(account));
+    }
     Ok(Some(Value::Object(out)))
+}
+
+/// The provider account a route is pinned to: a non-empty id, else none (`null` and `""` clear a pin).
+pub fn route_account(route: &Value) -> Option<String> {
+    route.get("account").and_then(Value::as_str).map(js_trim).filter(|account| !account.is_empty()).map(str::to_owned)
+}
+
+/// A copy of a route's primary model, as a session is created or a call sent on it: `provider` and
+/// `model` as stored, then what the route sets of effort, `fast`, the effort-auto switch, model
+/// parameters and the account pin. Every copy of a primary goes through here, so a field a route
+/// gains reaches them all. A fallback entry is not a primary and keeps no pin
+/// ([`normalize_workflow_route`] strips it).
+pub fn primary_route_fields(route: &Obj) -> Obj {
+    let mut out = Obj::new();
+    for key in ["provider", "model"] {
+        out.insert(key.into(), route.get(key).cloned().unwrap_or(Value::Null));
+    }
+    if let Some(effort) = route.get("effort").filter(|effort| effort.as_str().is_some_and(|text| !text.is_empty())) {
+        out.insert("effort".into(), effort.clone());
+    }
+    if let Some(fast) = route.get("fast").filter(|fast| fast.is_boolean()) {
+        out.insert("fast".into(), fast.clone());
+    }
+    crate::effort::EffortAuto::carry_field_map(route, &mut out);
+    if let Some(parameters) = route.get("modelParameters").filter(|parameters| parameters.is_object() || parameters.is_array()) {
+        out.insert("modelParameters".into(), parameters.clone());
+    }
+    if let Some(account) = route.get("account").and_then(Value::as_str).map(js_trim).filter(|account| !account.is_empty()) {
+        out.insert("account".into(), Value::String(account.to_owned()));
+    }
+    out
+}
+
+/// A catalog route's create-call fields: [`primary_route_fields`] of its primary (the first entry of
+/// a list) when it names a provider and a model, else nothing.
+pub fn catalog_route_params(route: &Value) -> Obj {
+    let leaf = route.as_array().and_then(|list| list.first()).unwrap_or(route);
+    let named = |key: &str| leaf.get(key).and_then(Value::as_str).is_some_and(|text| !text.is_empty());
+    match leaf.as_object() {
+        Some(leaf) if named("provider") && named("model") => primary_route_fields(leaf),
+        _ => Obj::new(),
+    }
 }
 
 fn normalize_workflow_route_with(route: &Value, fallback: &Value, strict: bool, infer_auto_from_effort: bool) -> Result<Option<Value>, String> {
@@ -554,9 +604,17 @@ fn normalize_workflow_route_with(route: &Value, fallback: &Value, strict: bool, 
             None
         }
     };
-    let result = normalize_route_chain(route, &leaf, fallback, strict);
+    let mut result = normalize_route_chain(route, &leaf, fallback, strict);
     if let Some(e) = failure.into_inner() {
         return Err(e);
+    }
+    // An account pin is the primary's alone: a fallback runs on its provider's own account policy.
+    if let Ok(Some(Value::Object(primary))) = &mut result
+        && let Some(Value::Array(fallbacks)) = primary.get_mut("fallbacks")
+    {
+        for entry in fallbacks.iter_mut().filter_map(Value::as_object_mut) {
+            entry.shift_remove("account");
+        }
     }
     result
 }
@@ -784,6 +842,9 @@ pub fn upsert_workflow_preset(presets: &Value, slot: &str, route: &Value) -> Res
     if let Some(p) = route.get("modelParameters") {
         preset.insert("modelParameters".into(), p.clone());
     }
+    if let Some(account) = route_account(&route) {
+        preset.insert("account".into(), Value::String(account));
+    }
     if route.get("fallbacks").and_then(Value::as_array).is_some_and(|f| !f.is_empty()) {
         preset.insert("fallbacks".into(), route["fallbacks"].clone());
     }
@@ -795,8 +856,20 @@ pub fn upsert_workflow_preset(presets: &Value, slot: &str, route: &Value) -> Res
 
 // selection validation and the Lead route
 
-const MODEL_SELECTION_KEYS: [&str; 11] =
-    ["provider", "model", "effort", "fast", "autoEffort", "effortAuto", "modelParameters", "contextPercent", "contextTokens", "fallbacks", "onlyIfEmpty"];
+const MODEL_SELECTION_KEYS: [&str; 12] = [
+    "provider",
+    "model",
+    "effort",
+    "fast",
+    "autoEffort",
+    "effortAuto",
+    "modelParameters",
+    "contextPercent",
+    "contextTokens",
+    "fallbacks",
+    "onlyIfEmpty",
+    "account",
+];
 
 /// `requiredString(value, name, maximum)`.
 fn required_string(value: Option<&Value>, name: &str, maximum: usize) -> Result<String, String> {
@@ -850,6 +923,9 @@ pub fn required_model_selection(value: &Value) -> Result<Obj, String> {
             return Err("selection.contextPercent must be a 10-point percentage from 10 to 100.".into());
         }
     }
+    if defined("account").is_some_and(|a| !(a.is_null() || a.as_str().is_some_and(|s| utf16_len(s) <= 256))) {
+        return Err("selection.account must be an account id or null.".into());
+    }
     let mut fallbacks = None;
     if let Some(list) = defined("fallbacks") {
         let Some(list) = list.as_array().filter(|l| l.len() <= 16) else {
@@ -873,7 +949,7 @@ pub fn required_model_selection(value: &Value) -> Result<Obj, String> {
     if defined("effort").is_some() {
         out.insert("effort".into(), Value::String(required_string(selection.get("effort"), "selection.effort", 64)?));
     }
-    for key in ["fast", "autoEffort", "effortAuto", "modelParameters", "contextPercent", "contextTokens"] {
+    for key in ["fast", "autoEffort", "effortAuto", "modelParameters", "contextPercent", "contextTokens", "account"] {
         if let Some(v) = defined(key) {
             out.insert(key.into(), v.clone());
         }
@@ -988,6 +1064,9 @@ pub fn start_chain_entry(config: &Obj, requested: &Obj, stored: &Obj, is_known: 
     put(&mut selected, "modelParameters", model_parameters);
     put(&mut selected, "contextPercent", percent);
     put(&mut selected, "contextTokens", tokens);
+    if !defined("account") && same_model {
+        put(&mut selected, "account", route_account(&Value::Object(stored.clone())).map(Value::String));
+    }
     Ok(selected)
 }
 

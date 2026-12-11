@@ -115,6 +115,10 @@ impl p::ProviderAdapter for ProxiedAdapter {
     /// before handing out any is the attempt's failure. What the PC may still void (a retried attempt's discard, the events
     /// held until its attempt shows output) opens nothing: none of it belongs to the attempt the call ends on.
     async fn attempt(&self, request: Arc<p::ModelRequest>) -> Result<Box<dyn p::ModelStream>, p::ProviderError> {
+        // A PC that does not state it keeps pins would send through whichever account it has selected.
+        if request.options.account_pin.is_some() && self.traits.account_pins != Some(true) {
+            return Err(final_failure(pin_not_kept()));
+        }
         let (tell, heard) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
         let (transport, attachments, provider, given_up) = (self.transport.clone(), self.attachments.clone(), self.id.as_str().to_owned(), cancel.clone());
@@ -311,6 +315,16 @@ fn settles(event: &p::StreamEvent) -> bool {
 /// The call's task ended without a word: the link to the PC is gone.
 fn lost() -> p::ProviderError {
     final_failure(transient(pc_left(), p::DeliveryState::Ambiguous))
+}
+
+/// The pinned account cannot be reached through this PC: the stop a pin to a missing account makes.
+fn pin_not_kept() -> p::ProviderError {
+    let mut error = p::ProviderError::new(p::ErrorKind::QuotaExhausted, p::DeliveryState::NotSent);
+    error.code = Some("provider_accounts_exhausted".into());
+    error.message = "The PC that runs this provider cannot send through a pinned account. Update Mixdog on that PC, or set the route's account to Auto.".into();
+    error.quota_limit_scope = Some(p::QuotaLimitScope::Account);
+    error.quota_hold = Some(p::QuotaHold::PinMissing);
+    error
 }
 
 /// The PC's broker already ran the provider's ladder on this failure.

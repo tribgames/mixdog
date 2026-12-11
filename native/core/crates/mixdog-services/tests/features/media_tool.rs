@@ -702,7 +702,7 @@ async fn an_option_the_model_does_not_take_is_refused_with_the_ones_it_does() {
         (run("video", "xai", json!({"duration": 20})), "duration 20s is outside 1-15s"),
         (
             run("image", "xai", json!({"aspect": "16:9"})),
-            "\"aspect\" is not a media option; use aspectRatio, resolution, size, quality, background, thinking, audio, format, search, referenceMode, videoOperation, voice, voices, count, frames, duration, fps",
+            "\"aspect\" is not a media option; use aspectRatio, resolution, size, quality, background, thinking, audio, format, search, referenceMode, videoOperation, voice, voices, count, frames, duration, fps, mode, detail, upscaleModel",
         ),
         (run("image", "xai", json!("16:9")), "options must be an object of the model's settings"),
     ] {
@@ -890,8 +890,13 @@ fn studio_lane() -> Value {
 
 fn dreamina_lane() -> Value {
     json!({"id": "dreamina", "label": "Dreamina", "authType": "connector", "authenticated": true, "kinds": ["image", "video"],
-        "image": {"defaultModel": "seedream", "models": [{"id": "seedream", "label": "Seedream", "controls": {"maxReferences": 4}}]},
-        "video": {"defaultModel": "seedance", "models": [{"id": "seedance", "label": "Seedance", "controls": {"maxReferences": 2}}]}})
+        "image": {"defaultModel": "seedream", "models": [{"id": "seedream", "label": "Seedream", "controls": {"maxReferences": 4, "reworks": [
+            {"model": "edit:upscale", "resolution": ["2K", "4K", "8K"], "mode": ["normal", "pro"], "detail": {"min": 1, "max": 100, "default": 50}},
+            {"model": "edit:cutout"}]}}]},
+        "video": {"defaultModel": "seedance", "models": [{"id": "seedance", "label": "Seedance", "controls": {"maxReferences": 2, "reworks": [
+            {"model": "edit:upscale", "resolution": ["2K", "4K"], "upscaleModel": ["video_upscale_paz"]},
+            {"model": "edit:interpolate", "fps": ["30", "60"]},
+            {"model": "edit:depth", "resolution": ["480p", "720p"]}]}}]}})
 }
 
 fn with(base: Value, more: Value) -> Value {
@@ -940,6 +945,7 @@ async fn every_control_a_model_lists_reaches_the_lane_and_a_value_it_does_not_li
         (lane("video", json!({"videoOperation": "extend", "duration": 8})), "duration 8s is outside 2-6s"),
         (lane("video", json!({"referenceMode": "m2v"})), "referenceMode \"m2v\" is not supported by this model; use one of first_last_frame, references"),
         (lane("image", json!({"fps": 60})), "fps is for Dreamina's edit:interpolate rework"),
+        (lane("image", json!({"detail": 70})), "detail is for Dreamina's edit:upscale rework"),
     ] {
         assert_eq!(failed(&r, run(args)).await["error"], error);
     }
@@ -1181,11 +1187,20 @@ async fn a_dreamina_rework_runs_off_the_catalog_on_its_source_and_list_names_the
     assert_eq!(
         dreamina["reworks"],
         json!([
-            {"model": "edit:upscale", "resolution": ["2K", "4K"]},
+            {"model": "edit:upscale", "resolution": ["2K", "4K"], "upscaleModel": ["video_upscale_paz"]},
             {"model": "edit:interpolate", "fps": ["30", "60"]},
             {"model": "edit:depth", "resolution": ["480p", "720p"]},
             {"model": "edit:promote"}
         ])
+    );
+    let upscale = json!({"action": "generate", "kind": "image", "lane": "dreamina", "model": "edit:upscale", "wait": false, "references": [{"assetId": "src-1"}],
+        "options": {"mode": "pro", "resolution": "4K", "detail": 70}});
+    let (body, is_error) = r.run(upscale).await;
+    assert!(!is_error, "{body}");
+    assert_eq!(
+        r.started().last().unwrap()["options"],
+        json!({"mode": "pro", "resolution": "4K", "detail": "70"}),
+        "an upscale's own settings reach the rework"
     );
 }
 

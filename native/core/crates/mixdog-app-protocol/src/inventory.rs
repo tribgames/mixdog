@@ -784,6 +784,7 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "testWebhook", Target::Method("channel/testWebhook")),
     (InventoryList::Actions, "toggleFast", Target::Method("fast/set")),
     (InventoryList::Actions, "toggleVoice", Target::Method("voice/toggleVoice")),
+    (InventoryList::Actions, "setVoiceVocabulary", Target::Method("voice/setVoiceVocabulary")),
     (InventoryList::Actions, "claimSetupRequest", Target::Method("config/claimSetupRequest")),
     (InventoryList::Actions, "completeSetupRequest", Target::Method("config/completeSetupRequest")),
     (InventoryList::Actions, "transcribeAudio", Target::Method("voice/transcribeAudio")),

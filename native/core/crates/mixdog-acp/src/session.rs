@@ -204,19 +204,59 @@ struct Routing {
     active_uses: usize,
     /// Claimed for idle reaping: no new turn or RPC may adopt this session while it closes.
     closing_for_idle: bool,
+    /// The release of the process asked for while the session was busy: it is run each time the session may have become
+    /// idle, and ends it once it claims it ([`AgentSession::claim_idle_release`]), unless a new use of the session comes first.
+    idle_release: Option<IdleRelease>,
 }
+
+/// Ends a session that was let go of while busy, where it can claim it ([`AgentSession::claim_idle_release`]).
+pub(crate) type IdleRelease = Arc<dyn Fn() + Send + Sync>;
 
 /// Releases one [`Routing::active_uses`] claim when dropped.
 pub(crate) struct RoutingUse(Arc<Mutex<Routing>>);
 
 impl Drop for RoutingUse {
     fn drop(&mut self) {
-        let mut routing = lock(&self.0);
-        routing.active_uses = routing.active_uses.saturating_sub(1);
+        {
+            let mut routing = lock(&self.0);
+            routing.active_uses = routing.active_uses.saturating_sub(1);
+        }
+        settle_idle_release(&self.0);
+    }
+}
+
+/// Runs the session's waiting [`Routing::idle_release`] where the session is idle now. The release claims the session
+/// under the agents' lock, which whoever made the session idle may hold: it runs in a task of its own, and a use that
+/// comes first keeps the session.
+fn settle_idle_release(routing: &Mutex<Routing>) {
+    let release = {
+        let routing = lock(routing);
+        if !routing.idle() {
+            return;
+        }
+        routing.idle_release.clone()
+    };
+    if let Some(release) = release {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            drop(mixdog_rt::spawn("acp.idle_release", mixdog_rt::TaskClass::Work, async move { release() }));
+        } else {
+            release();
+        }
     }
 }
 
 impl Routing {
+    fn idle(&self) -> bool {
+        !self.closing_for_idle
+            && self.active_uses == 0
+            && self.turn.is_none()
+            && !self.detaching
+            && !self.woken
+            && self.unanswered.is_none()
+            && !self.background.values().any(|call| !call.tool.ended())
+            && self.waiting.iter().all(|kept| is_update(kept) == Some("usage_update"))
+    }
+
     fn issue(&mut self, agent_id: &str, turn: &str, epoch: u64) -> String {
         let base = format!("{turn}.{agent_id}");
         let id =
@@ -995,35 +1035,56 @@ impl AgentSession {
     }
 
     /// Whether this session has no turn running, no active use guard, no unanswered cancelled prompt, nothing that
-    /// wakes a turn, and no background tool call still running. What waits without waking a turn (a report, the last
-    /// update of a background call that ended) is shown by the next turn, and keeps no process alive until then.
+    /// wakes a turn, no background tool call still running, and nothing kept for a turn to show but the agent's reports
+    /// of its context: what the agent said with no prompt open (the end of a background call, a reply it began) is the
+    /// conversation's until a turn shows it.
     #[cfg(test)]
     pub(crate) fn is_idle(&self) -> bool {
-        let routing = lock(&self.routing);
-        !routing.closing_for_idle
-            && routing.active_uses == 0
-            && routing.turn.is_none()
-            && !routing.detaching
-            && !routing.woken
-            && routing.unanswered.is_none()
-            && !routing.background.values().any(|call| !call.tool.ended())
+        lock(&self.routing).idle()
     }
 
     /// Atomically verifies [`Self::is_idle`] and closes this session to new [`Self::try_enter_use`] claims so an idle
     /// reap cannot race a turn adopting the same session.
     pub(crate) fn try_claim_idle(&self) -> bool {
         let mut routing = lock(&self.routing);
-        let idle = !routing.closing_for_idle
-            && routing.active_uses == 0
-            && routing.turn.is_none()
-            && !routing.detaching
-            && !routing.woken
-            && routing.unanswered.is_none()
-            && !routing.background.values().any(|call| !call.tool.ended());
+        let idle = routing.idle();
         if idle {
             routing.closing_for_idle = true;
         }
         idle
+    }
+
+    /// The session, found busy, is to be let go of by `release` once it is idle: at the end of what keeps it busy (its
+    /// turn, a call left running, a cancelled prompt the agent has not closed, what it said for a turn to show), unless a
+    /// turn or RPC uses it first.
+    pub(crate) fn release_when_idle(&self, release: IdleRelease) {
+        lock(&self.routing).idle_release = Some(release);
+        self.settled();
+    }
+
+    /// Claims the session for its waiting [`Self::release_when_idle`] where it is idle and no use called that release off:
+    /// from here no turn or RPC adopts it.
+    pub(crate) fn claim_idle_release(&self) -> bool {
+        let mut routing = lock(&self.routing);
+        if routing.idle_release.is_none() || !routing.idle() {
+            return false;
+        }
+        routing.idle_release = None;
+        routing.closing_for_idle = true;
+        true
+    }
+
+    /// Fires once the session's own process tree has exited; `None` on a shared server, which goes on serving others.
+    pub(crate) fn tree_exited(&self) -> Option<CancellationToken> {
+        match &self.host {
+            Host::Own | Host::OwnServer(_) => Some(self.connection.exited().clone()),
+            Host::Shared(_) => None,
+        }
+    }
+
+    /// What keeps the session busy may have ended.
+    fn settled(&self) {
+        settle_idle_release(&self.routing);
     }
 
     /// Marks this session (and its shared server, when on one) as actively in use by a turn or RPC; `Err(())` once the
@@ -1043,6 +1104,7 @@ impl AgentSession {
         if routing.closing_for_idle || routing.ended || self.gone.is_cancelled() {
             return Err(());
         }
+        routing.idle_release = None;
         routing.active_uses += 1;
         Ok(Some(crate::shared::SessionUse::with_session(shared, RoutingUse(self.routing.clone()))))
     }
@@ -1259,6 +1321,7 @@ impl AgentSession {
             }
         }
         self.settle_shared();
+        self.settled();
     }
 
     /// Puts the agent on `model`; a model it is already on asks nothing.
@@ -1345,6 +1408,7 @@ impl AgentSession {
                         self.0.end();
                     } else {
                         self.0.settle_shared();
+                        self.0.settled();
                     }
                 }
             }
@@ -1377,6 +1441,7 @@ impl AgentSession {
             self.end();
         } else {
             self.settle_shared();
+            self.settled();
         }
         end
     }
@@ -1416,6 +1481,7 @@ impl AgentSession {
         }
         self.tell("session/cancel", json!({ "sessionId": self.session_id }));
         self.settle_shared();
+        self.settled();
     }
 
     /// Waits until the agent closes the prompt a turn cancelled, or the session is gone: the events after which the
@@ -1444,15 +1510,21 @@ impl AgentSession {
     /// Folds `update` into the background call `agent_id` and tells whether that ended it; `None` for a call
     /// that is not one the agent kept running past its turn.
     pub fn background_update(&self, agent_id: &str, update: &Value) -> Option<bool> {
-        let mut routing = lock(&self.routing);
-        let call = routing.background.get_mut(agent_id)?;
-        call.tool.merge(update);
-        Some(call.tool.ended())
+        let ended = {
+            let mut routing = lock(&self.routing);
+            let call = routing.background.get_mut(agent_id)?;
+            call.tool.merge(update);
+            call.tool.ended()
+        };
+        self.settled();
+        Some(ended)
     }
 
     /// Takes the background call `agent_id` out: its result is being shown.
     pub fn background_shown(&self, agent_id: &str) -> Option<Background> {
-        lock(&self.routing).background.remove(agent_id)
+        let shown = lock(&self.routing).background.remove(agent_id);
+        self.settled();
+        shown
     }
 
     /// Whether a call the agent kept running past an earlier turn has not ended yet.
@@ -1591,7 +1663,14 @@ impl AgentSession {
         Self::test_session(shared.connection.clone(), Host::Shared(shared), session_id)
     }
 
-    pub(crate) fn take(&self, mut incoming: Incoming) -> Routed {
+    pub(crate) fn take(&self, incoming: Incoming) -> Routed {
+        let routed = self.route_incoming(incoming);
+        // The answer to a cancelled prompt, or the end of a call left running, may be what kept the session busy.
+        self.settled();
+        routed
+    }
+
+    fn route_incoming(&self, mut incoming: Incoming) -> Routed {
         // What the agent reports of its context, and of the model it is on, is the session's, whichever turn it arrives
         // in or between.
         let mut reported = None;
@@ -2217,5 +2296,100 @@ mod tests {
         assert!(session.try_claim_idle(), "first idle claim succeeds");
         assert!(!session.try_claim_idle(), "second idle claim fails");
         assert!(session.try_enter_use().is_err(), "new turns cannot adopt a session claimed for idle reap");
+    }
+
+    /// A release asked for while the session is busy runs at the end of what kept it busy, not before; a use that comes
+    /// first calls it off.
+    #[tokio::test]
+    async fn a_release_asked_while_busy_runs_once_idle_unless_a_use_comes_first() {
+        let _ = mixdog_rt::testing::tokens();
+        let (connection, _rx) = Connection::start(
+            Arc::new(StalledProcesses { writes: Arc::default() }),
+            Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: here(), no_child_processes: false },
+        )
+        .await
+        .expect("connection");
+        let session = AgentSession::test_session_for(connection);
+        let (claimed, mut claims) = mpsc::unbounded_channel();
+        let turn = session.try_enter_use().expect("a turn uses the session");
+        session.release_when_idle(claiming(&session, claimed.clone()));
+        assert!(!session.is_idle(), "the turn keeps the session busy");
+        assert!(!session.try_claim_idle() && lock(&session.routing).idle_release.is_some(), "nothing is released while the turn runs");
+        drop(turn);
+        assert!(claims.recv().await.expect("the release runs once idle"), "the release claims the idle session");
+        assert!(session.try_enter_use().is_err(), "the session released once idle takes no new use");
+
+        let session = AgentSession::test_session_for(session.connection.clone());
+        let first = session.try_enter_use().expect("a turn uses the session");
+        session.release_when_idle(claiming(&session, claimed));
+        let second = session.try_enter_use().expect("a new turn uses it before it is idle");
+        drop(first);
+        drop(second);
+        assert!(session.try_claim_idle(), "the release was called off by the new use: the session is idle and unclaimed");
+    }
+
+    /// A release that claims `session` where it can, telling `claims` whether it did.
+    fn claiming(session: &Arc<AgentSession>, claims: mpsc::UnboundedSender<bool>) -> IdleRelease {
+        let session = Arc::downgrade(session);
+        Arc::new(move || {
+            let claimed = session.upgrade().is_some_and(|session| session.claim_idle_release());
+            let _ = claims.send(claimed);
+        })
+    }
+
+    fn update(kind: &str) -> Incoming {
+        Incoming::Notification {
+            method: "session/update".into(),
+            params: json!({ "sessionId": "sess-test", "update": { "sessionUpdate": kind, "content": { "type": "text", "text": "done" } } }),
+            report: None,
+        }
+    }
+
+    /// What the agent says with no prompt open (the end of a call it ran in the background, the reply it begins on it)
+    /// waits for the turn its next report wakes: a release asked meanwhile waits for that turn to show it, and the turn
+    /// that shows it calls the release off.
+    #[tokio::test]
+    async fn a_reply_kept_for_a_turn_to_show_keeps_the_agent_until_a_turn_shows_it() {
+        let _ = mixdog_rt::testing::tokens();
+        let (connection, _rx) = Connection::start(
+            Arc::new(StalledProcesses { writes: Arc::default() }),
+            Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: here(), no_child_processes: false },
+        )
+        .await
+        .expect("connection");
+        let session = AgentSession::test_session_for(connection);
+        assert!(matches!(session.take(update("agent_message_chunk")), Routed::Done));
+        let (claimed, _claims) = mpsc::unbounded_channel();
+        session.release_when_idle(claiming(&session, claimed));
+        assert!(!session.is_idle(), "the kept reply is the conversation's until a turn shows it");
+        assert!(!session.claim_idle_release(), "nothing ends the agent before the reply is shown");
+        assert!(matches!(session.take(update("usage_update")), Routed::Wake), "the agent's report wakes the turn that shows the reply");
+        let woken = session.try_enter_use().expect("the woken turn uses the session");
+        let (shown, _stream) = session.attach(false);
+        assert_eq!(shown.len(), 2, "the turn shows the kept reply: {shown:?}");
+        drop(woken);
+        assert!(!session.claim_idle_release(), "the turn that showed the reply called the release off");
+    }
+
+    /// A send that finds the session after it went idle, before its waiting release ran, adopts it; the release, run
+    /// after, finds it in use and leaves it.
+    #[tokio::test]
+    async fn a_send_racing_a_waiting_release_adopts_the_session_and_the_release_yields() {
+        let _ = mixdog_rt::testing::tokens();
+        let (connection, _rx) = Connection::start(
+            Arc::new(StalledProcesses { writes: Arc::default() }),
+            Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd: here(), no_child_processes: false },
+        )
+        .await
+        .expect("connection");
+        let session = AgentSession::test_session_for(connection);
+        let (claimed, mut claims) = mpsc::unbounded_channel();
+        let turn = session.try_enter_use().expect("a turn uses the session");
+        session.release_when_idle(claiming(&session, claimed));
+        drop(turn);
+        let send = session.try_enter_use().expect("a send arriving before the release ran adopts the session");
+        assert!(!claims.recv().await.expect("the release ran"), "the release finds the session in use and leaves it");
+        drop(send);
+        assert!(session.try_enter_use().is_ok(), "the session goes on serving its thread");
     }
 }

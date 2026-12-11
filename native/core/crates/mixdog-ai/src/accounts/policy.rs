@@ -281,6 +281,25 @@ fn window_full(row: &Account, window: &Window, now: i64) -> bool {
         }
 }
 
+/// Whether the reading of `window` reached the cap the user set on `row`. Only a live percentage reading counts: a
+/// window with no percentage, a display-only or non-binding meter, or one past its reset never does. Credits never
+/// lift a cap: the cap is the user's own ceiling, not the plan's.
+fn window_at_cap(row: &Account, window: &Window, now: i64) -> bool {
+    let Some(cap) = row.usage_cap else { return false };
+    window.used_pct.is_some_and(|p| p >= f64::from(cap))
+        && !display_only(window)
+        && window.binding != Some(false)
+        && match window.reset_at.filter(|r| *r != 0) {
+            Some(reset) => reset > now,
+            None => now - row.usage.as_ref().map_or(0, |u| u.checked_at) < FULL_WINDOW_FRESH_MS,
+        }
+}
+
+/// Whether `window` holds the account: full and not covered by credits, or at the account's cap.
+fn window_holds(row: &Account, window: &Window, now: i64, covered: bool) -> bool {
+    ((!covered || window_without_credits(window)) && window_full(row, window, now)) || window_at_cap(row, window, now)
+}
+
 /// Whether credits may cover full windows on `row`: credit use is on and the
 /// latest recorded reading has not proved credits unavailable (`Some(false)`).
 fn credits_cover_windows(row: &Account, use_credits: bool) -> bool {
@@ -292,7 +311,29 @@ pub fn account_exhausted(row: &Account, now: i64, model: &str, use_credits: bool
         return true;
     }
     let covered = credits_cover_windows(row, use_credits);
-    windows_of(&row.usage).iter().any(|w| quota_window_applies_to_model(w, model) && (!covered || window_without_credits(w)) && window_full(row, w, now))
+    windows_of(&row.usage).iter().any(|w| quota_window_applies_to_model(w, model) && window_holds(row, w, now, covered))
+}
+
+/// Whether `row` would serve `model` but for its cap: exhausted with the cap, not without it.
+pub fn account_capped(row: &Account, now: i64, model: &str, use_credits: bool) -> bool {
+    row.usage_cap.is_some()
+        && account_exhausted(row, now, model, use_credits)
+        && !account_exhausted(&Account { usage_cap: None, ..row.clone() }, now, model, use_credits)
+}
+
+/// Whether some percentage window of `row` that gates a model is at its cap (the account's status line).
+pub fn account_cap_reached(row: &Account, now: i64) -> bool {
+    windows_of(&row.usage).iter().any(|w| window_at_cap(row, w, now))
+}
+
+/// The cap the exhausted `rows` stop `model` at, when every one of them is held by its cap alone (the lowest when they
+/// differ); `None` when any is held by a real limit, or none is exhausted.
+pub fn accounts_cap(rows: &[Account], now: i64, model: &str, use_credits: bool) -> Option<u8> {
+    let held: Vec<&Account> = rows.iter().filter(|row| account_exhausted(row, now, model, use_credits)).collect();
+    if held.is_empty() || !held.iter().all(|row| account_capped(row, now, model, use_credits)) {
+        return None;
+    }
+    held.iter().filter_map(|row| row.usage_cap).min()
 }
 
 /// Earliest moment any of the exhausted `rows` can serve `model` again, or
@@ -319,12 +360,11 @@ pub fn accounts_reset_at(rows: &[Account], now: i64, model: &str, use_credits: b
             }
         }
         for window in windows_of(&row.usage) {
-            if (covered && !window_without_credits(window))
-                || !window.used_pct.is_some_and(|p| p >= 100.0)
-                || states_remaining(window)
-                || window.binding == Some(false)
-                || !quota_window_applies_to_model(window, model)
-            {
+            let full = !(covered && !window_without_credits(window))
+                && window.used_pct.is_some_and(|p| p >= 100.0)
+                && !states_remaining(window)
+                && window.binding != Some(false);
+            if !(full || window_at_cap(row, window, now)) || !quota_window_applies_to_model(window, model) {
                 continue;
             }
             match window.reset_at.filter(|r| *r != 0) {
@@ -379,7 +419,7 @@ pub fn account_limit(row: &Account, now: i64, use_credits: bool) -> Option<Limit
     if covering.iter().any(|(meters, family)| (meters.is_empty() && family.is_none()) || meters.iter().any(|w| !is_scoped(w))) {
         return Some(Limit::Account);
     }
-    if !covered && windows.iter().any(|w| !is_scoped(w) && window_full(row, w, now)) {
+    if windows.iter().any(|w| !is_scoped(w) && ((!covered && window_full(row, w, now)) || window_at_cap(row, w, now))) {
         return Some(Limit::Account);
     }
     let mut families: Vec<String> = Vec::new();
@@ -399,7 +439,7 @@ pub fn account_limit(row: &Account, now: i64, use_credits: bool) -> Option<Limit
         }
     }
     for window in windows {
-        if (!covered || window_without_credits(window)) && is_scoped(window) && !display_only(window) && window_full(row, window, now) {
+        if is_scoped(window) && !display_only(window) && window_holds(row, window, now, covered) {
             add(window_family(window));
         }
     }
@@ -636,48 +676,54 @@ fn intersect_scope(a: QuotaLimitScope, b: QuotaLimitScope) -> QuotaLimitScope {
     }
 }
 
-fn account_exhausted_scope(row: &Account, now: i64, model: &str, use_credits: bool) -> Option<QuotaLimitScope> {
-    if !account_exhausted(row, now, model, use_credits) {
-        return None;
-    }
+/// One limit holding an account: the models it covers, whether it is the user's cap rather than the provider's limit,
+/// and when it lifts (`None`: not known).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hold {
+    pub scope: QuotaLimitScope,
+    pub cap: bool,
+    pub until: Option<i64>,
+}
+
+/// Every limit holding `row` now, whatever the model: its active blocks, and the windows full or at its cap.
+pub fn account_holds(row: &Account, now: i64, use_credits: bool) -> Vec<Hold> {
     let covered = credits_cover_windows(row, use_credits);
-    let mut scope: Option<QuotaLimitScope> = None;
-    let mut add = |next: QuotaLimitScope| {
-        scope = Some(match scope.take() {
-            Some(existing) => union_scope(existing, next),
-            None => next,
-        });
-    };
+    let mut holds = Vec::new();
     for block in row.blocks() {
         if block.blocked_until <= now {
             continue;
         }
+        let held = |scope: QuotaLimitScope| Hold { scope, cap: false, until: Some(block.blocked_until) };
         if is_auth_block(&block) {
-            add(match auth_block_model(&block) {
+            holds.push(held(match auth_block_model(&block) {
                 Some(m) => QuotaLimitScope::Model { models: vec![m.to_ascii_lowercase()], except: Vec::new() },
                 None => QuotaLimitScope::Account,
-            });
+            }));
             continue;
         }
         let windows = block_windows(&row.usage, &block);
         if !windows.is_empty() {
-            for window in windows {
-                if !display_only(window) {
-                    add(window_limit_scope(window));
-                }
-            }
+            holds.extend(windows.into_iter().filter(|window| !display_only(window)).map(|window| held(window_limit_scope(window))));
         } else if let Some(claimed) = block.blocked_limit.as_deref().and_then(claim_limit_scope) {
-            add(claimed);
+            holds.push(held(claimed));
         } else {
-            add(QuotaLimitScope::Account);
+            holds.push(held(QuotaLimitScope::Account));
         }
     }
     for window in windows_of(&row.usage) {
-        if (!covered || window_without_credits(window)) && !display_only(window) && window_full(row, window, now) {
-            add(window_limit_scope(window));
+        if !display_only(window) && window_holds(row, window, now, covered) {
+            let full = (!covered || window_without_credits(window)) && window_full(row, window, now);
+            holds.push(Hold { scope: window_limit_scope(window), cap: !full, until: window.reset_at.filter(|reset| *reset > now) });
         }
     }
-    scope
+    holds
+}
+
+fn account_exhausted_scope(row: &Account, now: i64, model: &str, use_credits: bool) -> Option<QuotaLimitScope> {
+    if !account_exhausted(row, now, model, use_credits) {
+        return None;
+    }
+    account_holds(row, now, use_credits).into_iter().map(|hold| hold.scope).reduce(union_scope)
 }
 
 /// What the active quota limits holding `rows` exhausted for `model` cover across the pool:
@@ -715,7 +761,7 @@ fn account_headroom(row: &Account, now: i64, model: &str) -> Option<f64> {
         .filter(|w| quota_window_applies_to_model(w, model))
         .filter_map(|w| w.used_pct)
         .fold(None, |max: Option<f64>, used| Some(max.map_or(used, |m| m.max(used))))
-        .map(|max| 100.0 - max)
+        .map(|max| f64::from(row.usage_cap.unwrap_or(100)) - max)
 }
 
 /// The account a request of `model` should go to. `session_account_id` is the
@@ -761,6 +807,69 @@ mod tests {
     }
 
     const NOW: i64 = 1_000_000_000;
+
+    fn capped(id: &str, cap: Option<u8>, windows: Vec<Window>) -> Account {
+        Account { usage_cap: cap, ..row(id, windows, NOW) }
+    }
+
+    /// A window at the cap holds the account through the same decision a full window does: selection skips it, the
+    /// pool proof names the window's reset and scope, and the stop says it was the cap. Credits never lift it.
+    #[test]
+    fn a_window_at_the_cap_holds_the_account_in_selection_reset_scope_and_proof_alike() {
+        let reset = NOW + 60_000;
+        let a = capped("a", Some(80), vec![win("5H", 82.0, Some(reset))]);
+        let b = capped("b", None, vec![win("5H", 82.0, Some(reset))]);
+        assert!(account_exhausted(&a, NOW, "m", false));
+        assert!(account_exhausted(&Account { has_credits: Some(true), ..a.clone() }, NOW, "m", true), "credits never bypass a cap");
+        assert!(account_capped(&a, NOW, "m", false) && account_cap_reached(&a, NOW));
+        assert_eq!(accounts_reset_at(std::slice::from_ref(&a), NOW, "m", false), Some(reset));
+        assert_eq!(accounts_limit_scope(std::slice::from_ref(&a), NOW, "m", false), Some(QuotaLimitScope::Account));
+        assert_eq!(account_limit(&a, NOW, false), Some(Limit::Account));
+        assert_eq!(accounts_cap(std::slice::from_ref(&a), NOW, "m", false), Some(80));
+        let pool = Pool { accounts: vec![a.clone(), b], selected_id: Some("a".into()), ..Pool::default() };
+        assert_eq!(choose_account(&pool, &HashSet::new(), NOW, "m", None).map(|r| r.id.as_str()), Some("b"));
+        // A real limit beside the cap is the provider's stop, not the user's.
+        let spent = capped("c", Some(80), vec![win("5H", 100.0, Some(reset))]);
+        assert!(account_exhausted(&spent, NOW, "m", false));
+        assert_eq!(accounts_cap(&[a, spent], NOW, "m", false), None);
+    }
+
+    /// An account's holds name the models each covers, whether it is the cap, and when it lifts, so a route reads only
+    /// the ones over its own model.
+    #[test]
+    fn an_accounts_holds_name_the_models_each_covers() {
+        let reset = NOW + 60_000;
+        let a = capped("a", Some(80), vec![win("7D Fable", 85.0, Some(reset)), win("5H", 40.0, Some(reset))]);
+        let holds = account_holds(&a, NOW, false);
+        assert_eq!(holds.len(), 1);
+        assert!(holds[0].cap && holds[0].until == Some(reset));
+        assert_ne!(holds[0].scope, QuotaLimitScope::Account, "a family window holds only its family");
+        let spent = capped("b", Some(80), vec![win("5H", 100.0, None)]);
+        assert_eq!(account_holds(&spent, NOW, false), [Hold { scope: QuotaLimitScope::Account, cap: false, until: None }]);
+    }
+
+    /// No cap, and the windows a cap ignores, leave every decision as it was without one.
+    #[test]
+    fn no_cap_and_windows_without_a_live_percentage_decide_as_before() {
+        let reset = NOW + 60_000;
+        assert!(!account_exhausted(&capped("a", None, vec![win("5H", 99.0, Some(reset))]), NOW, "m", false));
+        let unread = Window { used_pct: None, ..win("5H", 0.0, Some(reset)) };
+        let display = Window { models: Some(vec![]), ..win("EXTRA", 95.0, Some(reset)) };
+        let expired = win("5H", 95.0, Some(NOW - 1));
+        let counter = Window { binding: Some(false), ..win("7D", 95.0, Some(reset)) };
+        for window in [unread, display, expired, counter] {
+            let row = capped("a", Some(50), vec![window.clone()]);
+            assert!(!account_exhausted(&row, NOW, "m", false), "{window:?}");
+            assert!(!account_cap_reached(&row, NOW), "{window:?}");
+            assert_eq!(account_limit(&row, NOW, false), None, "{window:?}");
+        }
+        // A stored roster without the field reads as no cap and writes nothing back.
+        let stored: Account = serde_json::from_value(serde_json::json!({ "id": "a", "label": "A" })).unwrap();
+        assert_eq!(stored.usage_cap, None);
+        assert_eq!(serde_json::to_value(&stored).unwrap(), serde_json::json!({ "id": "a", "label": "A" }));
+        let odd: Account = serde_json::from_value(serde_json::json!({ "id": "a", "usageCap": 100 })).unwrap();
+        assert_eq!(odd.usage_cap, None, "100 is the far end of the handle: no cap");
+    }
 
     #[test]
     fn family_labels_gate_only_their_model_and_shared_windows_gate_all() {

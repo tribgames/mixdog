@@ -169,6 +169,28 @@ async fn opening_a_contacts_home_creates_its_thread_once_on_the_agents_route() {
     assert!(!deps.take_log().iter().any(|entry| entry[0] == "createSession"));
 }
 
+/// A contact pinned to B: its home thread is created on its model through B; a thread on the same model through another
+/// pin, or none, moves to B when it is opened again, and a thread already on B is left alone.
+#[tokio::test]
+async fn a_contacts_home_keeps_its_routes_account_pin() {
+    let pinned = json!({ "id": "ada", "custom": true, "kind": "bot", "route": [{ "provider": "p", "model": "m", "account": "acct-b" }, { "provider": "q", "model": "n" }] });
+    let (deps, homes) = world_of(|world| world.agents = vec![pinned]);
+    homes.open("ada").await.unwrap();
+    let log = deps.take_log();
+    let create = log.iter().find(|entry| entry[0] == "createSession").unwrap();
+    assert_eq!((&create[2]["model"], &create[2]["account"]), (&json!("m"), &json!("acct-b")));
+    let want = json!(["setRoute", "sess_home_ada", { "provider": "p", "model": "m", "account": "acct-b" }]);
+    for (snapshot, moved) in [
+        (json!({ "provider": "p", "model": "m" }), true),
+        (json!({ "provider": "p", "model": "m", "account": "acct-a" }), true),
+        (json!({ "provider": "p", "model": "m", "account": "acct-b" }), false),
+    ] {
+        deps.world().sessions.insert("sess_home_ada".into(), (snapshot.clone(), true));
+        homes.open("ada").await.unwrap();
+        assert_eq!(deps.take_log().contains(&want), moved, "{snapshot}");
+    }
+}
+
 #[tokio::test]
 async fn opening_an_agent_that_is_no_contact_or_has_a_bad_id_is_refused() {
     let (_deps, homes) = world_of(|world| world.agents = vec![json!({ "id": "plain", "custom": true, "kind": "agent" })]);

@@ -266,6 +266,19 @@ impl SkillCatalog {
         Ok(self.visible_skills(cwd).await?.iter().map(|skill| Skill::clone(skill)).collect())
     }
 
+    /// The skills the model's prompt lists at `cwd`: the [`visible_skills`](Self::visible_skills) not reserved for the user's
+    /// own invocation ([`SkillGate::user_only`]).
+    pub async fn model_skills(&self, cwd: &Path) -> Result<Vec<Arc<Skill>>, CatalogError> {
+        let visible = self.visible_skills(cwd).await?;
+        let gate = self.settings.current().gate;
+        Ok(visible.into_iter().filter(|skill| !gate.user_only(skill)).collect())
+    }
+
+    /// Whether `skill` loads only on the user's own invocation under the current settings.
+    pub fn user_only(&self, skill: &Skill) -> bool {
+        self.settings.current().gate.user_only(skill)
+    }
+
     fn filter_visible(&self, skills: &[Arc<Skill>], cwd: &Path) -> Vec<Arc<Skill>> {
         let settings = self.settings.current();
         skills

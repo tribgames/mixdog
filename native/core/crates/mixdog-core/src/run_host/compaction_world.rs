@@ -525,7 +525,7 @@ pub(crate) mod tests {
         assert_eq!(facts.redactor.redact(vec![json!({ "role": "user", "content": "s3cret" })]), [json!({ "role": "user", "content": "[redacted]" })]);
         assert_eq!(
             facts.summary.session(),
-            SessionRoute { provider: " anthropic ".into(), model: "m".into(), context_window: None, summary_model: None },
+            SessionRoute { provider: " anthropic ".into(), model: "m".into(), context_window: None, summary_model: None, account: None },
             "the summary route is the session's stored provider text"
         );
     }

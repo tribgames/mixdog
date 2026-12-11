@@ -4461,21 +4461,24 @@ mod tests {
                 .await;
                 assert!(killed.load(std::sync::atomic::Ordering::SeqCst), "Stop during blocked stdin prompt write must kill process");
                 assert!(!flushed_hook_called.load(std::sync::atomic::Ordering::SeqCst), "PossiblySent must not invoke on_flushed");
-                let has_held_intent = rig.store.records(&id).into_iter().any(|(_, r)| {
-                    matches!(
-                        r,
-                        Record::Queue(q)
-                            if q.action == QueueAction::Update
-                                && matches!(
-                                    &q.entry,
-                                    Some(Slot::Inline(v))
-                                        if v.get("dispatchIntent").is_some()
-                                            && v.get("heldByStop") == Some(&json!(true))
-                                            && v.get("priority") == Some(&json!("later"))
-                                )
-                    )
-                });
-                assert!(has_held_intent, "PossiblySent prompt write must retain durable dispatchIntent and mark held");
+                // The writer settles the aborted write on its own after the turn ends: the held entry is awaited, not assumed.
+                let has_held_intent = || {
+                    rig.store.records(&id).into_iter().any(|(_, r)| {
+                        matches!(
+                            r,
+                            Record::Queue(q)
+                                if q.action == QueueAction::Update
+                                    && matches!(
+                                        &q.entry,
+                                        Some(Slot::Inline(v))
+                                            if v.get("dispatchIntent").is_some()
+                                                && v.get("heldByStop") == Some(&json!(true))
+                                                && v.get("priority") == Some(&json!("later"))
+                                    )
+                        )
+                    })
+                };
+                wait_on(handle.stepped(), &rig.store.committed, has_held_intent).await;
             }
             directory.shutdown().await;
         }

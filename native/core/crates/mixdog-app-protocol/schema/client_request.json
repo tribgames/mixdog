@@ -7145,6 +7145,13 @@
     "ModelSelection": {
       "description": "Today's `DesktopModelSelection`.",
       "properties": {
+        "account": {
+          "description": "The account the route's primary model is pinned to; `null` clears the pin, absent keeps it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "autoEffort": {
           "type": [
             "boolean",
@@ -9845,6 +9852,13 @@
     "ProxyOptions": {
       "description": "`RequestOptions` field for field. The connection scope and the model's output ceiling are the PC's to derive, so they are not carried.",
       "properties": {
+        "accountPin": {
+          "description": "The account of this PC's roster the session's route is pinned to; a peer that predates it sends none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "effort": {
           "type": [
             "string",
@@ -14942,6 +14956,32 @@
       },
       "required": [
         "opId"
+      ],
+      "type": "object"
+    },
+    "VoiceSetVoiceVocabularyParams": {
+      "description": "Params of `voice/setVoiceVocabulary`.",
+      "properties": {
+        "opId": {
+          "type": "string"
+        },
+        "terms": {
+          "description": "The vocabulary field's lines, top priority first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "opId",
+        "terms"
       ],
       "type": "object"
     },
@@ -22353,6 +22393,29 @@
         },
         "params": {
           "$ref": "#/definitions/VoiceToggleVoiceParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Today's session configure action `setVoiceVocabulary`.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "voice/setVoiceVocabulary"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/VoiceSetVoiceVocabularyParams"
         }
       },
       "required": [

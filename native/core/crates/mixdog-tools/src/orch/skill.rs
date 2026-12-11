@@ -69,12 +69,12 @@ pub enum SkillLookup {
 }
 
 /// The skill catalog. `load` also re-arms the skill's deferred tools for the thread (a repeat
-/// load re-arms them as before); `body_present` is true when the live transcript still holds
-/// exactly this body. A thread or transcript that cannot be read is an error, never "not
-/// present".
+/// load re-arms them as before); `by_user` is the user's own invocation, which alone loads a skill
+/// reserved for it. `body_present` is true when the live transcript still holds exactly this body.
+/// A thread or transcript that cannot be read is an error, never "not present".
 #[async_trait]
 pub trait SkillPort: Send + Sync {
-    async fn load(&self, thread: &ThreadId, name: &str, cwd: &AbsPath) -> Result<SkillLookup, PortError>;
+    async fn load(&self, thread: &ThreadId, name: &str, cwd: &AbsPath, by_user: bool) -> Result<SkillLookup, PortError>;
     async fn body_present(&self, thread: &ThreadId, body: &str) -> Result<bool, PortError>;
 }
 
@@ -121,7 +121,7 @@ impl Tool for SkillTool {
         if name.is_empty() {
             return Err(invalid("name", "Error: skill name is required"));
         }
-        let skill = match self.skills.load(&ctx.thread_id, &name, &ctx.cwd).await? {
+        let skill = match self.skills.load(&ctx.thread_id, &name, &ctx.cwd, ctx.options.user_invoked).await? {
             SkillLookup::Refused(text) => return Err(super::util::refused("skill", text)),
             SkillLookup::NotFound => {
                 return Err(super::util::not_found(&name, format!("Error: skill \"{name}\" not found")));
@@ -170,7 +170,7 @@ mod tests {
 
     #[async_trait]
     impl SkillPort for Port {
-        async fn load(&self, _: &ThreadId, _: &str, _: &AbsPath) -> Result<SkillLookup, PortError> {
+        async fn load(&self, _: &ThreadId, _: &str, _: &AbsPath, _: bool) -> Result<SkillLookup, PortError> {
             self.loaded.clone()?;
             Ok(SkillLookup::Loaded(LoadedSkill {
                 content: "# Deck guide".to_owned(),
@@ -192,7 +192,7 @@ mod tests {
 
     #[async_trait]
     impl SkillPort for NoSkill {
-        async fn load(&self, _: &ThreadId, _: &str, _: &AbsPath) -> Result<SkillLookup, PortError> {
+        async fn load(&self, _: &ThreadId, _: &str, _: &AbsPath, _: bool) -> Result<SkillLookup, PortError> {
             Ok(SkillLookup::NotFound)
         }
         async fn body_present(&self, _: &ThreadId, _: &str) -> Result<bool, PortError> {

@@ -732,6 +732,7 @@
   "testWebhook",
   "toggleFast",
   "toggleVoice",
+  "setVoiceVocabulary",
   "claimSetupRequest",
   "completeSetupRequest",
   "transcribeAudio",

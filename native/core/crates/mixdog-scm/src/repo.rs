@@ -1,6 +1,6 @@
 //! Repository facts read without a process (gix): identity, HEAD, ref ids, the index
 //! checksum, and the state markers of an operation in progress. Everything here is blocking
-//! and runs on the maintenance lane through [`on_lane`].
+//! and runs through [`on_lane`]: on the maintenance lane, or a request's lane inside [`serving`].
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "every blocking std::fs call in this module is the body of a lane job")]
 
@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use mixdog_core_api::domain::repo::InspectorKey;
 use mixdog_core_api::domain::repo::ObjectId;
 use mixdog_core_api::domain::repo::RepoOperation;
+use mixdog_rt::InteractiveIo;
 use mixdog_rt::JobHandle;
 use mixdog_rt::LaneToken;
 use mixdog_rt::MaintenanceIo;
@@ -29,16 +30,44 @@ pub struct RepoIdentity {
     pub common_dir: PathBuf,
 }
 
-/// Runs `job` on the maintenance lane; the caller's cancellation drops it at dequeue.
+tokio::task_local! {
+    /// The lane of the request a future serves ([`serving`]).
+    static SERVING: InteractiveIo;
+}
+
+/// Runs `future` as a request a caller waits for: its lane jobs go to `lane`, not behind the background work that fills the
+/// maintenance lane. A task it spawns and waits for keeps the lane through [`carried`]; one nobody waits for stays on the
+/// maintenance lane.
+pub async fn serving<F: std::future::Future>(lane: InteractiveIo, future: F) -> F::Output {
+    SERVING.scope(lane, future).await
+}
+
+/// `future` on the lane of the request it is made under, for a task spawned off that request and awaited by it; made
+/// outside a request, it is `future` as it is.
+pub(crate) fn carried<F: std::future::Future>(future: F) -> impl std::future::Future<Output = F::Output> {
+    let request = SERVING.try_with(|request| *request).ok();
+    async move {
+        match request {
+            Some(lane) => SERVING.scope(lane, future).await,
+            None => future.await,
+        }
+    }
+}
+
+/// Runs `job` on the maintenance lane, or on the request's lane inside [`serving`]; the caller's cancellation drops it at dequeue.
 pub async fn on_lane<R: Send + 'static>(lane: MaintenanceIo, cancel: &CancellationToken, job: impl FnOnce() -> R + Send + 'static) -> Result<R, ScmFailure> {
     admit(lane, cancel, job)?.await.map_err(|_| ScmFailure::Cancelled)
 }
 
-/// Queues `job` on the maintenance lane without waiting for it: a lane that refuses it answers `QueueFull` at once, so a
-/// caller can change its own state only after the job that goes with the change is admitted. The caller's cancellation drops
-/// it at dequeue.
+/// Queues `job` on the maintenance lane (the request's lane inside [`serving`]) without waiting for it: a lane that refuses it
+/// answers `QueueFull` at once, so a caller can change its own state only after the job that goes with the change is admitted.
+/// The caller's cancellation drops it at dequeue.
 pub fn admit<R: Send + 'static>(lane: MaintenanceIo, cancel: &CancellationToken, job: impl FnOnce() -> R + Send + 'static) -> Result<JobHandle<R>, ScmFailure> {
-    lane.submit(cancel, move |_proof| job()).map_err(|full| ScmFailure::QueueFull { queue: full.lane.name().to_owned() })
+    let submitted = match SERVING.try_with(|request| *request) {
+        Ok(request) => request.submit(cancel, move |_proof| job()),
+        Err(_) => lane.submit(cancel, move |_proof| job()),
+    };
+    submitted.map_err(|full| ScmFailure::QueueFull { queue: full.lane.name().to_owned() })
 }
 
 fn open(path: &Path) -> Result<gix::Repository, ScmFailure> {

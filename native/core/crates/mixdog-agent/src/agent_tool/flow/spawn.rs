@@ -306,7 +306,7 @@ impl SpawnFlowImpl {
             Some(info) => info.effective_cwd.clone(),
             None => self.worker_cwd(args, caller_cwd, context),
         };
-        let prompt = resolve_prompt(args, &worker_cwd, &*self.env).await?;
+        let prompt = resolve_prompt(args, &context.caller_id(), &worker_cwd, &*self.env).await?;
         Ok(SpawnPlan { config, agent, agent_perm, preset_name, preset, tag, claim: Arc::new(claim), worker_cwd, prompt, isolated })
     }
 

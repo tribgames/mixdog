@@ -121,9 +121,10 @@ pub struct HopDeps {
 /// credentials and quota readings; the hop asks it and keeps none of that evidence itself.
 #[async_trait]
 pub trait RouteEligibilitySource: Send + Sync {
-    async fn eligibility(&self, provider: &str, model: &str) -> RouteEligibility;
+    /// `account` is the account the route is pinned to, when it is.
+    async fn eligibility(&self, provider: &str, model: &str, account: Option<&str>) -> RouteEligibility;
 
-    async fn exhaustion_info(&self, _provider: &str, _model: &str) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+    async fn exhaustion_info(&self, _provider: &str, _model: &str, _account: Option<&str>) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
         None
     }
 
@@ -155,7 +156,7 @@ impl RegisteredEligibility {
 
 #[async_trait]
 impl RouteEligibilitySource for RegisteredEligibility {
-    async fn eligibility(&self, provider: &str, model: &str) -> RouteEligibility {
+    async fn eligibility(&self, provider: &str, model: &str, account: Option<&str>) -> RouteEligibility {
         match self.agent_stop(provider, model) {
             Some(Some(_)) => return RouteEligibility::Exhausted,
             Some(None) => return RouteEligibility::Eligible,
@@ -164,7 +165,7 @@ impl RouteEligibilitySource for RegisteredEligibility {
         let Some(adapter) = self.0.registered(provider) else {
             return RouteEligibility::Unknown;
         };
-        let verdict = adapter.quota_eligibility(model).await;
+        let verdict = adapter.quota_eligibility(model, account).await;
         if !self.0.registered(provider).is_some_and(|current| Arc::ptr_eq(&current, &adapter)) {
             return RouteEligibility::Unknown;
         }
@@ -175,12 +176,12 @@ impl RouteEligibilitySource for RegisteredEligibility {
         }
     }
 
-    async fn exhaustion_info(&self, provider: &str, model: &str) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+    async fn exhaustion_info(&self, provider: &str, model: &str, account: Option<&str>) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
         if let Some(stop) = self.agent_stop(provider, model) {
             return stop.map(|stop| stop.info);
         }
         let adapter = self.0.registered(provider)?;
-        let info = adapter.quota_exhaustion_info(model).await;
+        let info = adapter.quota_exhaustion_info(model, account).await;
         if !self.0.registered(provider).is_some_and(|current| Arc::ptr_eq(&current, &adapter)) {
             return None;
         }
@@ -894,18 +895,23 @@ pub async fn resolve_pin(adapter: &dyn ProviderAdapter, current: Option<&Value>,
     }))
 }
 
+/// The account `route` is pinned to, when it is (a configured primary or a session seated on it).
+fn route_account(route: &Value) -> Option<&str> {
+    route.get("account").and_then(Value::as_str).filter(|account| !account.is_empty())
+}
+
 #[async_trait]
 impl HopHost for RegistryHopHost {
     async fn route_eligibility(&self, route: &Value) -> RouteEligibility {
         match &self.eligibility {
-            Some(source) => source.eligibility(&text(route.get("provider")), &text(route.get("model"))).await,
+            Some(source) => source.eligibility(&text(route.get("provider")), &text(route.get("model")), route_account(route)).await,
             None => RouteEligibility::Unknown,
         }
     }
 
     async fn route_quota_exhaustion_info(&self, route: &Value) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
         match &self.eligibility {
-            Some(source) => source.exhaustion_info(&text(route.get("provider")), &text(route.get("model"))).await,
+            Some(source) => source.exhaustion_info(&text(route.get("provider")), &text(route.get("model")), route_account(route)).await,
             None => None,
         }
     }

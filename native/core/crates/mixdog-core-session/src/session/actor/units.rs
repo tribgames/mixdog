@@ -62,6 +62,15 @@ pub(in crate::session) struct WindowAsk {
     pub params: ThreadWindowSetParams,
     pub cancel: CancellationToken,
     pub tx: Waiter,
+    /// When it was asked, and how many jobs of the line were ahead of it then: its read's line says the wait.
+    queued: std::time::Instant,
+    ahead: usize,
+}
+
+impl WindowAsk {
+    pub(in crate::session) fn new(params: ThreadWindowSetParams, cancel: CancellationToken, tx: Waiter) -> Self {
+        Self { params, cancel, tx, queued: std::time::Instant::now(), ahead: 0 }
+    }
 }
 
 /// A stored record as read for the subscriptions that hold it.
@@ -321,9 +330,9 @@ impl SessionActor {
         }
     }
 
-    pub(super) fn unit_job(&mut self, job: UnitJob) {
+    pub(super) fn unit_job(&mut self, mut job: UnitJob) {
         // A newer demand of a subscription stands: an earlier one not yet read answers nothing.
-        if let UnitJob::Demand(ask) = &job {
+        if let UnitJob::Demand(ask) = &mut job {
             let sub = ask.params.subscription_id.clone();
             let (superseded, kept): (Vec<UnitJob>, Vec<UnitJob>) = std::mem::take(&mut self.unit_jobs)
                 .into_iter()
@@ -334,6 +343,7 @@ impl SessionActor {
                     let _ = queued.tx.send(Err(CoreError::Cancelled { by: "superseded".into() }));
                 }
             }
+            ask.ahead = self.unit_jobs.len() + usize::from(self.unit_reading);
         }
         self.unit_jobs.push_back(job);
         self.next_unit_job();
@@ -417,7 +427,8 @@ impl SessionActor {
                     self.unit_reading = true;
                     let (budget, calls, feed_id) = (self.feed.frame_budget(), self.calls.clone(), self.feed_id.clone());
                     tokio::spawn(async move {
-                        let ctl = ctl("thread/window/set", &id, &ask.params.request_id, ask.cancel.clone());
+                        let trace = ReadTrace::begin_behind("thread/window/set", id.as_str(), ask.params.request_id.clone(), ask.queued, Some(ask.ahead));
+                        let ctl = ReadCtl { cancel: ask.cancel.clone(), trace };
                         let read = window::demand(&deps, &id, &held, &ask.params, &feed_id, &calls, budget, &ctl).await;
                         let _ = jobs.send(JobDone::UnitsRead(Box::new(UnitsRead::Demand(ask, Box::new(held), read))));
                     });

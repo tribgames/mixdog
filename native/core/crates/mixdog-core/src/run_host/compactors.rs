@@ -242,7 +242,7 @@ mod tests {
     #[async_trait]
     impl SummaryHost for Host {
         fn session(&self) -> SessionRoute {
-            SessionRoute { provider: "openai".into(), model: "gpt-5".into(), context_window: Some(200_000), summary_model: None }
+            SessionRoute { provider: "openai".into(), model: "gpt-5".into(), context_window: Some(200_000), summary_model: None, account: None }
         }
         fn maintainer_route(&self) -> Option<MaintainerRoute> {
             None
@@ -256,7 +256,7 @@ mod tests {
         fn calibration(&self, _: &str, _: &str) -> f64 {
             1.0
         }
-        fn sender(&self, _: &str) -> Arc<dyn SummarySender> {
+        fn sender(&self, _: &str, _: Option<&str>) -> Arc<dyn SummarySender> {
             Arc::new(Quiet)
         }
         async fn saved_catalog(&self, _: &str) -> Option<Vec<Value>> {

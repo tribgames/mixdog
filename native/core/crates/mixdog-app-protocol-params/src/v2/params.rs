@@ -4091,6 +4091,25 @@ impl mixdog_app_wire::common::HasOpId for VoiceToggleVoiceParams {
     }
 }
 
+/// Params of `voice/setVoiceVocabulary`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct VoiceSetVoiceVocabularyParams {
+    pub op_id: OpId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    /// The vocabulary field's lines, top priority first.
+    pub terms: Vec<String>,
+}
+
+impl mixdog_app_wire::common::HasOpId for VoiceSetVoiceVocabularyParams {
+    fn op_id(&self) -> &OpId {
+        &self.op_id
+    }
+}
+
 /// Params of `voice/transcribeAudio`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]

@@ -1933,6 +1933,9 @@ pub struct ThreadRoute {
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    // The account the selected route's primary model is pinned to; absent while the route sends through the selected account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_pin: Option<String>,
     // Node's runtime.turnEffort: the effort the Auto judge resolved for the turn in flight, null when none.
     #[serde(default)]
     pub turn_effort: Option<String>,

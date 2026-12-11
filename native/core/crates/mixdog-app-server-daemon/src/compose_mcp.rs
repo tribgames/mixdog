@@ -385,8 +385,9 @@ impl SkillSettingsSource for ConfigSkillSettings {
             .map(mixdog_js::value_to_string)
             .collect();
         let disabled = SkillGate::disabled_set(entries.iter().map(String::as_str));
+        let user_only = SkillGate::user_only_set(agent.get("skills").and_then(|skills| skills.get("userOnly")));
         SkillSettings {
-            gate: SkillGate { disabled, active_features: active },
+            gate: SkillGate { disabled, active_features: active, user_only },
             scopes: mixdog_mcp::scopes::ExtensionScopes::from_config(agent.get("extensionScopes").unwrap_or(&Value::Null)),
         }
     }

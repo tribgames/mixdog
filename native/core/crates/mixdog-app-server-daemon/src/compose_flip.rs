@@ -1275,6 +1275,17 @@ fn code_graph_drain_limit() -> std::time::Duration {
     crate::lifecycle::ReleaseBudgets::default().close_data_handles
 }
 
+/// The watchdog's record of the previous core is on the worker rows its end failed: it goes.
+async fn clear_watchdog_exit(tokens: mixdog_rt::LaneTokens, root: std::path::PathBuf) {
+    let cleared = match tokens.durability_io.submit(&mixdog_rt::CancellationToken::new(), move |_lane| crate::lifecycle::clear_watchdog_exit(&root)) {
+        Ok(job) => job.await.map_err(|error| error.to_string()).and_then(|done| done.map_err(|error| error.to_string())),
+        Err(_) => Err("the durability lane is full".to_owned()),
+    };
+    if let Err(error) = cleared {
+        tracing::warn!(%error, "watchdog-exit.json was not removed");
+    }
+}
+
 impl Real {
     /// The first stop step: closing is requested (the warm-up timers and the other `isCloseRequested` readers stop at once), then every
     /// loaded thread stops (`SessionDirectory::shutdown`, Node `teardown.mjs:192`).
@@ -3120,6 +3131,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // sessions, the project service, the setup and the git tool) and the scm domain service take the same `Arc`. `<data>/scm-scratch` is review scratch only
     // (flip-worktree-2): commit scratch is `<os tmp>/mixdog-commit-<pid>-*`, swept per commit by dead pid, so there is no boot sweep (`boot_sweep` is removed).
     let scm = mixdog_scm::engine::Scm::new(b.process_manager.clone(), b.tokens.maintenance_io, b.data_dir.join("scm-scratch"));
+    // The pane's and menus' git requests are waited for: they do not queue behind the turn reviews on the maintenance lane.
+    scm.serve_requests_on(b.tokens.interactive_io);
     let review_bases = Arc::new(mixdog_scm::worktree::review_bases::CapturedBases::new());
     let turn_review =
         Arc::new(mixdog_core_review::turn_review::TurnReview::over_scm(scm.clone(), b.tokens, &b.data_dir, |name| (b.env)(name), review_bases.clone()));
@@ -4869,19 +4882,18 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     warmup_schedulers.schedule_provider_setup_warmup(None); // the boot's scheduleProviderSetupWarmup() (session.mjs:123), default 300 ms
     warmup_schedulers.schedule_model_catalog_warmup(&|name| std::env::var(name).ok()); // the boot's scheduleModelCatalogWarmup() (session.mjs:124)
     // The pool's directory-side cells (true cycles, bound once, in `verify_bound`): the dispatcher is built from the very values the turn's own gate takes (`policy`, `connectors`, the resolver, `HostGateEnv`, the bus dispatch).
-    late_dispatcher
-        .bind(Arc::new(
-            mixdog_core::run_host::tool_pool::dispatcher::PipelineDispatcher::new(
-                directory.clone(),
-                dispatch_policy,
-                dispatch_connectors,
-                ready_resolver,
-                path.gate_env.clone(), // the turn's own env, so the bridge's gate reads the same live settings gates
-                Arc::new(mixdog_core::run_host::mcp_seams::BusPostToolDispatch::new(hook_bus.clone(), compose_parts::hook_common(late.clone()))),
-            )
-            .with_mcp(path.turn_settings.clone()),
-        ))
-        .map_err(|_| ComposeError::AlreadyBound("tool dispatcher"))?;
+    let pipeline_dispatcher = Arc::new(
+        mixdog_core::run_host::tool_pool::dispatcher::PipelineDispatcher::new(
+            directory.clone(),
+            dispatch_policy,
+            dispatch_connectors,
+            ready_resolver,
+            path.gate_env.clone(), // the turn's own env, so the bridge's gate reads the same live settings gates
+            Arc::new(mixdog_core::run_host::mcp_seams::BusPostToolDispatch::new(hook_bus.clone(), compose_parts::hook_common(late.clone()))),
+        )
+        .with_mcp(path.turn_settings.clone()),
+    );
+    late_dispatcher.bind(pipeline_dispatcher.clone()).map_err(|_| ComposeError::AlreadyBound("tool dispatcher"))?;
     // An ACP agent is listed its session's tool surface; a call of one runs in the turn that made it (the `acpAgents` feature, phase 2).
     let handed_tools =
         Arc::new(crate::acp_tools::AgentSessionTools(mixdog_core::run_host::assemble::handed_tools::HandedTools::new(acp_next), call_board.clone()));
@@ -4906,8 +4918,9 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     late_skills
         .bind(Arc::new(mixdog_mcp::skill_port::CatalogSkillPort::new(
             mcp.catalog.clone(),
-            skill_arm,
+            skill_arm.clone(),
             Arc::new(mixdog_core::run_host::skill_session::ThreadTranscript::new(Arc::new(LateThreads(late.clone())))),
+            skill_arm,
         )))
         .map_err(|_| ComposeError::AlreadyBound("skill port"))?;
     late_reactions
@@ -5078,6 +5091,26 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // from its first frame held `ready` back by minutes), the settlement runs behind it too: its read of the stored worker
     // rows is answered by the index once every session that could hold one is projected (or with the failure of one that
     // was not), and the held rows open with the settlement's own result.
+    // The previous core's end by its stall watchdog: the worker rows it left running fail with that end named, and its record
+    // goes once they are stored (until then a later start tells it again). A record that cannot be read tells nothing:
+    // the rows fail as for any restart.
+    let watchdog_exit = {
+        let root = b.runtime_root.clone();
+        let cancel = mixdog_rt::CancellationToken::new();
+        let read = match mixdog_rt::LaneToken::submit_wait(b.tokens.interactive_io, &cancel, move |_lane| crate::lifecycle::read_watchdog_exit(&root)).await {
+            Ok(job) => job.await.map_err(|error| error.to_string()).and_then(|read| read.map_err(|error| error.to_string())),
+            Err(error) => Err(error.to_string()),
+        };
+        read.unwrap_or_else(|error| {
+            tracing::warn!(%error, "[agent] watchdog-exit.json could not be read; the work it interrupted is told a plain restart");
+            None
+        })
+    };
+    if let Some(exit) = &watchdog_exit {
+        tracing::warn!("[agent] the previous daemon was ended: {}; stuck: {}", exit.describe(), exit.stuck_detail());
+        agent_registry.note_watchdog_exit(u64::from(exit.pid), exit.describe());
+    }
+    let watchdog_told = watchdog_exit.map(|_| (b.tokens, b.runtime_root.clone()));
     if worker_rows_held {
         let (registry, directory, reap, clock, log) = (agent_registry.clone(), directory.clone(), reap.clone(), clock.clone(), b.log.clone());
         drop(mixdog_rt::spawn("agent-stale-rows-behind-index", mixdog_rt::TaskClass::Work, async move {
@@ -5091,7 +5124,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             let settled = registry.recover_held_worker_rows(true, &live).await;
             log.boot_mark("catalog-index-worker-rows-settled");
             match settled {
-                Ok(_) => tracing::info!("[agent] worker rows settled once the index held them"),
+                Ok(_) => {
+                    tracing::info!("[agent] worker rows settled once the index held them");
+                    if let Some((tokens, root)) = watchdog_told {
+                        clear_watchdog_exit(tokens, root).await;
+                    }
+                }
                 // Every reader of the worker rows (the pool, a spawn's tag, the status) reports this failure from here on.
                 Err(error) => {
                     tracing::warn!("[agent] restart settlement behind the index's projection failed; the worker rows answer with its failure: {error}")
@@ -5109,6 +5147,15 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         boot.boot_mark("before-stale-worker-rows");
         agent_registry.recover_stale_worker_rows(true, &live).await.map_err(ComposeError::AgentRecover)?;
         boot.boot_mark("stale-worker-rows-recovered");
+        if let Some((tokens, root)) = watchdog_told {
+            let registry = agent_registry.clone();
+            drop(mixdog_rt::spawn("watchdog-exit-told", mixdog_rt::TaskClass::Work, async move {
+                match registry.worker_rows_stored().await {
+                    Ok(()) => clear_watchdog_exit(tokens, root).await,
+                    Err(error) => tracing::warn!(%error, "[agent] the rows naming the watchdog's end were not stored; watchdog-exit.json is kept"),
+                }
+            }));
+        }
     }
     // `reconcileRecoveredShellJobCompletions` (`shell-jobs.mjs:697-750`): the background shells the previous process left running end as
     // failed and their owners are told, on a Work task beside the start, not on its path.
@@ -5855,7 +5902,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         spawn_admission: Arc::new(workspaces.clone()),
         send_world: agent_send_world.clone(),
         terminal_trace: agent_registry.clone(),
-        env: Arc::new(mixdog_core::run_host::agent_inputs::FileEnvironment::new(b.files.clone(), b.tokens.interactive_io, default_cwd.clone())),
+        env: Arc::new(mixdog_core::run_host::agent_inputs::FileEnvironment::new(
+            b.files.clone(),
+            b.tokens.interactive_io,
+            default_cwd.clone(),
+            late_attachments.clone(),
+        )),
         catalog: Some(Arc::new(mixdog_acp::routes::AgentModelCatalog {
             inner: Arc::new(mixdog_core::run_host::agent_board::ModelListCatalog {
                 models: model_list.clone(),
@@ -6046,6 +6098,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         late_attachments
             .bind(Arc::new(mixdog_core::run_host::tool_pool::session_attachments::HandoffAttachments {
                 messages: directory.clone(),
+                reads: pipeline_dispatcher.clone(), // a named file outside the caller's folders is read as the caller's own `read` would be
                 lane: b.tokens.durability_io,
                 data_dir: b.data_dir.clone(),
                 scopes: mixdog_services::task_reports::collect::sensitive_scopes(&[home.clone(), mixdog_home.clone(), b.data_dir.clone()]),

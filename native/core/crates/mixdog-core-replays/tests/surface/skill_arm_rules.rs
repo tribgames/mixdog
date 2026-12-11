@@ -18,6 +18,7 @@ use mixdog_core_session::session::NoRouteExclusions;
 use mixdog_mcp::skill_deps::DependencySource;
 use mixdog_mcp::skill_deps::SkillToolDependencies;
 use mixdog_mcp::skill_port::DeferredToolArm;
+use mixdog_mcp::skill_port::UserInvocations;
 use mixdog_store::schema::record::Header;
 use mixdog_tools::orch::util::PortError;
 use mixdog_tools::policy::ConnectorPermissions;
@@ -189,6 +190,19 @@ async fn a_dependency_the_session_already_has_is_reported_loaded_and_remembered(
     let notice = arm(&store, &[]).arm(&thread(), &dependencies(json!([{ "type": "tool", "value": "read" }]), &[])).await.expect("armed");
     assert!(said(&notice).contains("Required tools loaded") && said(&notice).contains("read"), "{}", said(&notice));
     assert_eq!(store.snapshot()["skillLoadedTools"], json!(["read"]));
+}
+
+/// The user's invocation of a skill reserved for them is kept in the thread's header, once per name, where a port reading the
+/// same thread later (a compacted conversation, a resumed session) finds it.
+#[tokio::test]
+async fn the_users_invocation_of_a_skill_is_kept_in_the_threads_header() {
+    let store = Store::new(session());
+    let arm = arm(&store, &[]);
+    assert!(arm.invoked(&thread()).await.expect("read").is_empty());
+    arm.record(&thread(), "deploy").await.expect("recorded");
+    arm.record(&thread(), "deploy").await.expect("recorded again");
+    assert_eq!(store.snapshot()["userInvokedSkills"], json!(["deploy"]));
+    assert_eq!(arm.invoked(&thread()).await.expect("read"), ["deploy"]);
 }
 
 #[tokio::test]

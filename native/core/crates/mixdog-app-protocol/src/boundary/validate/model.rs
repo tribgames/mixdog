@@ -12,8 +12,20 @@ use crate::error::ErrorData;
 
 type Checked = Result<(), ErrorData>;
 
-const MODEL_SELECTION_KEYS: [&str; 11] =
-    ["provider", "model", "effort", "fast", "autoEffort", "effortAuto", "modelParameters", "contextPercent", "contextTokens", "fallbacks", "onlyIfEmpty"];
+const MODEL_SELECTION_KEYS: [&str; 12] = [
+    "provider",
+    "model",
+    "effort",
+    "fast",
+    "autoEffort",
+    "effortAuto",
+    "modelParameters",
+    "contextPercent",
+    "contextTokens",
+    "fallbacks",
+    "onlyIfEmpty",
+    "account",
+];
 /// The options of the write a `route/set` selection carries beside the route: `setRoute(opts)` of `createRouteWrite`
 /// (`tui/session/session-api/routes-write.mjs`), which the remote chat sends on every model pick and the main-model
 /// choice sends as `keepMainModel: false`. Node compares each with `=== true` or `!== false`, so a value of any type is
@@ -144,6 +156,11 @@ pub(super) fn model_selection(value: &Value, path: &str) -> Checked {
         && !percent.is_number()
     {
         return refuse(&at("contextPercent"), "selection.contextPercent must be a 10-point percentage from 10 to 100.");
+    }
+    if let Some(account) = object.get("account")
+        && !(account.is_null() || account.as_str().is_some_and(|id| utf16_len(id) <= 256))
+    {
+        return refuse(&at("account"), "selection.account must be an account id or null.");
     }
     if let Some(fallbacks) = object.get("fallbacks") {
         let entries = match fallbacks.as_array() {

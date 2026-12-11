@@ -123,25 +123,7 @@ pub trait RoomRunner: Send + Sync {
 
 /// The create-call route fields of a catalog route: `provider` and `model` or nothing.
 pub fn route_params(route: &Value) -> Map<String, Value> {
-    let leaf = route.as_array().and_then(|list| list.first()).unwrap_or(route);
-    let text = |key: &str| leaf.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
-    let (Some(provider), Some(model)) = (text("provider"), text("model")) else {
-        return Map::new();
-    };
-    let mut out = Map::new();
-    out.insert("provider".into(), json!(provider));
-    out.insert("model".into(), json!(model));
-    if let Some(effort) = text("effort") {
-        out.insert("effort".into(), json!(effort));
-    }
-    if let Some(fast) = leaf.get("fast").filter(|v| v.is_boolean()) {
-        out.insert("fast".into(), fast.clone());
-    }
-    mixdog_ai::effort::EffortAuto::carry_field(leaf, &mut out);
-    if let Some(parameters) = leaf.get("modelParameters").filter(|v| v.is_object()) {
-        out.insert("modelParameters".into(), parameters.clone());
-    }
-    out
+    mixdog_ai::service::admin_route::catalog_route_params(route)
 }
 
 fn base36(mut n: u64) -> String {

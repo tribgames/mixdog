@@ -10301,8 +10301,8 @@ async fn an_idle_thread_unloads_one_idle_delay_after_its_last_subscriber_left_an
 }
 
 /// A worker session still unloads Mixdog's own state after `WORKER_IDLE_EVICT`, without releasing its external
-/// (ACP) agent process, which is told the runtime unloaded; deleting the unloaded worker releases it via
-/// `release_mcp_scope`.
+/// (ACP) agent process before that agent's idle period has passed: the agent is told the runtime unloaded; deleting
+/// the unloaded worker releases it via `release_mcp_scope`.
 #[tokio::test(start_paused = true)]
 async fn a_worker_idle_evict_unloads_session_state_without_releasing_agent_process() {
     let rig = Rig::new();
@@ -10313,6 +10313,7 @@ async fn a_worker_idle_evict_unloads_session_state_without_releasing_agent_proce
     let header = json!({ "cwd": "/ws", "owner": "agent", "agent": "worker" }).as_object().cloned().unwrap();
     directory.create_with_id(thread.clone(), header, json!({})).await.expect("worker thread");
     let handle = directory.handle(&thread).expect("worker loaded");
+    lock(&rig.deletes.7).insert(thread.as_str().to_owned(), true);
     turn(&handle, "hello", "op-1").await;
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
     caught_up(&handle).await;
@@ -10330,6 +10331,74 @@ async fn a_worker_idle_evict_unloads_session_state_without_releasing_agent_proce
     let deleted = directory.request(request("thread/delete", json!({ "threadId": thread.as_str(), "opId": "op-del" }), "op-del")).await.expect("thread/delete");
     assert!(matches!(deleted, Reply::Value(Value::Bool(true))));
     assert!(lock(&rig.deletes.2).contains(&thread.as_str().to_owned()), "deleting the idle-unloaded worker releases its MCP scope and ACP process");
+}
+
+/// A worker unloads before its external (ACP) agent's idle period has passed: the process stays for a follow-up, and is
+/// let go of once that period has passed with the worker still unloaded.
+#[tokio::test(start_paused = true)]
+async fn an_unloaded_worker_lets_go_of_its_agent_process_once_the_agents_idle_period_has_passed() {
+    let rig = Rig::new();
+    rig.store.listed.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.set_script(echo());
+    let directory = SessionDirectory::new(rig.deps());
+    let thread = ThreadId::from("sess_worker_idle_agent");
+    let header = json!({ "cwd": "/ws", "owner": "agent", "agent": "worker" }).as_object().cloned().unwrap();
+    directory.create_with_id(thread.clone(), header, json!({})).await.expect("worker thread");
+    let handle = directory.handle(&thread).expect("worker loaded");
+    lock(&rig.deletes.7).insert(thread.as_str().to_owned(), true);
+    turn(&handle, "hello", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
+    caught_up(&handle).await;
+
+    tokio::time::advance(super::actor::WORKER_IDLE_EVICT + Duration::from_secs(1)).await;
+    eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&thread).is_none().then_some(())).await;
+    let released = format!("releaseIdleAgentProcess:{thread}");
+    let steps = lock(&rig.deletes.0).clone();
+    assert!(steps.contains(&format!("agentProcessUnloaded:{thread}")), "{steps:?}");
+    assert!(!steps.contains(&released), "the process stays for a follow-up within the idle period: {steps:?}");
+    assert!(lock(&rig.deletes.7).contains_key(thread.as_str()));
+
+    tokio::time::advance(super::actor::AGENT_PROCESS_IDLE - super::actor::WORKER_IDLE_EVICT).await;
+    eventually_on!(&[&rig.deletes.1], || lock(&rig.deletes.0).contains(&released).then_some(())).await;
+    assert!(!lock(&rig.deletes.7).contains_key(thread.as_str()), "the unloaded worker's agent process is gone");
+}
+
+/// A worker unloaded, used again and unloaded again keeps its external (ACP) agent for the idle period of its last turn:
+/// the first unload's deadline belongs to the idle period the later turn ended, and lets nothing go.
+#[tokio::test(start_paused = true)]
+async fn a_worker_used_again_after_an_unload_keeps_its_agent_for_the_idle_period_of_its_last_turn() {
+    let rig = Rig::new();
+    rig.store.listed.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.set_script(echo());
+    let directory = SessionDirectory::new(rig.deps());
+    let thread = ThreadId::from("sess_worker_used_again");
+    let header = json!({ "cwd": "/ws", "owner": "agent", "agent": "worker" }).as_object().cloned().unwrap();
+    directory.create_with_id(thread.clone(), header, json!({})).await.expect("worker thread");
+    let handle = directory.handle(&thread).expect("worker loaded");
+    lock(&rig.deletes.7).insert(thread.as_str().to_owned(), true);
+    turn(&handle, "hello", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
+    caught_up(&handle).await;
+    let first_due = tokio::time::Instant::now() + super::actor::AGENT_PROCESS_IDLE;
+    tokio::time::advance(super::actor::WORKER_IDLE_EVICT + Duration::from_secs(1)).await;
+    eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&thread).is_none().then_some(())).await;
+    directory.unload_settled(&thread).await;
+
+    tokio::time::advance(Duration::from_secs(180)).await;
+    let again = directory.open_handle(&thread, &CallContext::internal("test")).await.expect("the worker is used again");
+    turn(&again, "again", "op-2").await;
+    eventually_on!(&[&again.cell.stepped], || (idle(&again) && !again.turn_busy()).then_some(())).await;
+    caught_up(&again).await;
+    tokio::time::advance(super::actor::WORKER_IDLE_EVICT + Duration::from_secs(1)).await;
+    eventually_on!(&[&again.cell.stepped, directory.left()], || directory.handle(&thread).is_none().then_some(())).await;
+
+    let released = format!("releaseIdleAgentProcess:{thread}");
+    tokio::time::sleep_until(first_due + Duration::from_secs(1)).await;
+    assert!(!lock(&rig.deletes.0).contains(&released), "the first idle period's deadline lets nothing go: {:?}", *lock(&rig.deletes.0));
+    assert!(lock(&rig.deletes.7).contains_key(thread.as_str()), "the agent stays for the idle period of its last turn");
+    tokio::time::sleep(super::actor::AGENT_PROCESS_IDLE).await;
+    assert!(lock(&rig.deletes.0).contains(&released), "the last turn's idle period lets the agent go: {:?}", *lock(&rig.deletes.0));
+    assert!(!lock(&rig.deletes.7).contains_key(thread.as_str()));
 }
 
 /// A watched thread never unloads, so what it holds for nobody goes while it stays: once its turn is over and it does nothing,
@@ -10380,8 +10449,8 @@ async fn a_watched_thread_releases_its_idle_agent_process_without_unloading_the_
     assert!(directory.handle(&handle.id).is_some(), "watched session remains loaded after its agent process is released");
 }
 
-/// Active background work (`work.has_active`) or a busy ACP agent (`release_idle_loaded == false`) prevents
-/// releasing the external agent process and re-arms the idle check so the process is released once the work clears.
+/// Active background work (`work.has_active`) prevents releasing the external agent process and re-arms the idle check;
+/// a busy ACP agent is let go of once, and the end of what keeps it busy ends it: nothing asks again.
 #[tokio::test(start_paused = true)]
 async fn a_watched_thread_defers_agent_process_release_while_background_work_or_agent_is_busy_and_releases_once_clear() {
     use std::sync::atomic::Ordering::SeqCst;
@@ -10402,22 +10471,20 @@ async fn a_watched_thread_defers_agent_process_release_while_background_work_or_
     caught_up(&handle).await;
     assert!(lock(&rig.deletes.0).is_empty(), "background task keeps agent process alive: {:?}", *lock(&rig.deletes.0));
 
-    // Background task finishes, but the ACP agent itself reports busy: release is deferred and re-armed.
+    // Background task finishes, but the ACP agent itself is busy: it is let go of, to be ended once idle.
     rig.work.0.store(false, SeqCst);
+    let busy = format!("releaseIdleLoadedAgentProcessBusy:{}", handle.id);
     tokio::time::advance(super::actor::AGENT_PROCESS_IDLE + Duration::from_secs(1)).await;
-    eventually_on!(&[&handle.cell.stepped, &rig.deletes.1], || {
-        lock(&rig.deletes.0).contains(&format!("releaseIdleLoadedAgentProcessBusy:{}", handle.id)).then_some(())
-    })
-    .await;
+    eventually_on!(&[&handle.cell.stepped, &rig.deletes.1], || lock(&rig.deletes.0).contains(&busy).then_some(())).await;
     assert!(lock(&rig.deletes.7).contains_key(handle.id.as_str()), "busy agent process stays alive");
-
-    // Once the ACP agent is idle, the re-armed timer releases it while keeping the session loaded.
-    lock(&rig.deletes.7).insert(handle.id.as_str().to_owned(), true);
     tokio::time::advance(super::actor::AGENT_PROCESS_IDLE + Duration::from_secs(1)).await;
-    eventually_on!(&[&handle.cell.stepped, &rig.deletes.1], || {
-        lock(&rig.deletes.0).contains(&format!("releaseIdleLoadedAgentProcess:{}", handle.id)).then_some(())
-    })
-    .await;
+    caught_up(&handle).await;
+    caught_up(&handle).await;
+    assert_eq!(lock(&rig.deletes.0).iter().filter(|step| **step == busy).count(), 1, "nothing asks the busy agent again");
+
+    // The end of what keeps the ACP agent busy ends it, while the session stays loaded.
+    rig.deletes.agent_goes_idle(handle.id.as_str());
+    assert!(lock(&rig.deletes.0).contains(&format!("agentEndedOnceIdle:{}", handle.id)));
     assert!(!lock(&rig.deletes.7).contains_key(handle.id.as_str()), "agent process released once clear");
     assert!(directory.handle(&handle.id).is_some(), "watched session stays loaded");
 }

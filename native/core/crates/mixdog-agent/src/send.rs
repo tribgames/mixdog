@@ -1714,6 +1714,7 @@ impl Run {
         options.effort_projection = None;
         options.fast = next.fast;
         options.model_parameters = next.model_parameters;
+        options.account_pin = next.account_pin;
         // The adapter's own per-model output ceiling belongs to the destination model, never the departing one.
         options.model_max_output_tokens = next.model_max_output_tokens;
         // The prompt cache key and scope are the session's, whatever route it stands on: only the wire identity follows the

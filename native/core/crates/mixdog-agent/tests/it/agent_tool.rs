@@ -462,8 +462,14 @@ impl Environment for Fakes {
     async fn is_directory(&self, _path: &str) -> bool {
         false
     }
-    async fn read_text(&self, path: &str) -> Result<String, String> {
-        self.0.json.get("files").and_then(|files| files.get(path)).and_then(Value::as_str).map(str::to_owned).ok_or_else(|| format!("no file {path}"))
+    async fn read_text(&self, _caller: &str, cwd: &str, path: &str) -> Result<String, String> {
+        self.0
+            .json
+            .get("files")
+            .and_then(|files| files.get(resolve_path(cwd, path).as_str()))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("no file {path}"))
     }
     fn current_dir(&self) -> String {
         "/work".into()
@@ -650,7 +656,7 @@ async fn a_send_from_a_file_to_a_dead_tag_respawns_with_the_text_it_read() {
     let world = Arc::new(World { json, prepare: Mutex::new(VecDeque::from([dead.clone(), dead])), ..World::default() });
     let (answer, trace) = spawn_on(&world, json!({ "type": "send", "tag": "w1", "file": "brief.md" })).await;
     let spawned = trace.iter().find(|entry| entry[0] == "startSpawn").unwrap_or_else(|| panic!("the tag is respawned: {answer} {trace:?}"));
-    assert_eq!(resolve_prompt(&spawned[1], "/work", &Fakes(Arc::clone(&world))).await, Ok("the brief".to_owned()), "{spawned}");
+    assert_eq!(resolve_prompt(&spawned[1], "lead1", "/work", &Fakes(Arc::clone(&world))).await, Ok("the brief".to_owned()), "{spawned}");
 }
 
 /// Closing an agent whose session was deleted cancels the jobs bound to it, as closing a live one does.

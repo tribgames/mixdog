@@ -84,21 +84,28 @@ pub fn result_root(cwd: &std::path::Path, path: &str) -> Option<std::path::PathB
 /// lexical, and symlink-target guards as the `read` tool. Intended for blocking
 /// worker threads outside a live `ToolContext`.
 pub fn admit_read_path_sync(cwd: &std::path::Path, raw: &str) -> Option<std::path::PathBuf> {
-    let base = mixdog_core_api::domain::common::AbsPath::new(cwd.to_path_buf())?;
+    admit_read_path(cwd, raw).ok()
+}
+
+/// [`admit_read_path_sync`] with `Err` holding the refusal `read` answers.
+pub fn admit_read_path(cwd: &std::path::Path, raw: &str) -> Result<std::path::PathBuf, String> {
+    let base = mixdog_core_api::domain::common::AbsPath::new(cwd.to_path_buf()).ok_or_else(|| format!("Error: path is not absolute: {}", cwd.display()))?;
+    let raw = read::normalize_read_path(raw);
+    let raw = raw.as_str();
     let roots = path_admit::roots_of(base.as_path());
-    if path_admit::string_refusal(&roots, raw, path_admit::Access::Read).is_some() {
-        return None;
+    if let Some(refusal) = path_admit::string_refusal(&roots, raw, path_admit::Access::Read) {
+        return Err(refusal);
     }
-    let abs = common::lexical_path(&base, raw).ok()?;
+    let abs = common::lexical_path(&base, raw).map_err(|error| error.message_for_model)?;
     let full = abs.as_path().to_path_buf();
-    if path_admit::string_refusal(&roots, &full.to_string_lossy(), path_admit::Access::Read).is_some() {
-        return None;
+    if let Some(refusal) = path_admit::string_refusal(&roots, &full.to_string_lossy(), path_admit::Access::Read) {
+        return Err(refusal);
     }
     let lane = path_admit::lane_roots(base.as_path());
-    if common::symlink_target_refusal(&lane, &full, raw).is_some() {
-        return None;
+    if let Some(refusal) = common::symlink_target_refusal(&lane, &full, raw) {
+        return Err(refusal);
     }
-    Some(full)
+    Ok(full)
 }
 
 /// A read locator that names a file without the executor's coordinate or glob expansion.

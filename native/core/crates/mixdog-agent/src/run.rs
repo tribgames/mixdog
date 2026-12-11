@@ -957,7 +957,7 @@ impl Run {
         if let Some(skills) = self.env.skills.clone() {
             for (content, initial, message, ticket) in std::mem::take(&mut self.pending_skill_prompts) {
                 let before = self.messages.len();
-                let applied = skills.select(&content, initial, &mut self.messages).await;
+                let applied = skills.select(&content, initial, message.typed, &mut self.messages).await;
                 let added: Vec<AgentMessage> = self.messages[before..].to_vec();
                 for added in &added {
                     self.env.sink.commit(added).await.map_err(AgentError::Commit)?;

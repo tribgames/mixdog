@@ -537,6 +537,22 @@ async fn the_flush_ledger_holds_one_outcome_for_a_session_however_many_of_its_wr
     assert_eq!(workers.ledger_len(), 0);
 }
 
+/// A session whose last row write its header refused is said refused until a later write of it is stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_is_refused_from_its_refused_write_until_a_later_one_is_stored() {
+    let headers = Arc::new(GatedHeaders::default());
+    let (_dir, workers) = workers(headers.clone()).await;
+    headers.refused.lock().unwrap().insert("no".to_owned());
+    workers.write("a", Some(row("yes")));
+    workers.write("b", Some(row("no")));
+    let _ = within("the flush", workers.settled()).await;
+    assert!(!WorkerStore::refused(&workers, "a"), "a's write was stored");
+    assert!(WorkerStore::refused(&workers, "b"), "b's write was refused");
+    workers.write("b", Some(row("yes")));
+    assert_eq!(within("the flush", workers.settled()).await, Ok(()));
+    assert!(!WorkerStore::refused(&workers, "b"), "b's later write was stored");
+}
+
 /// A session's deletion retires what its header was owed for the flushes taken from then on, and erases nothing a
 /// flush taken before it selected: neither a failure recorded when the session is kept, nor one of a write accepted
 /// before the flush's watermark that fails only after the session is kept. The pin ends with the mark.

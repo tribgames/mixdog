@@ -328,7 +328,7 @@ pub const ACTION_NAMESPACES: &[(&str, &[&str])] = &[
     ),
     ("usage", &["getUsageDashboard", "getUsageStats", "getUsageRequests"]),
     ("update", &["getUpdateStatus", "checkForUpdate", "runUpdateNow"]),
-    ("voice", &["getVoiceStatus", "toggleVoice", "transcribeAudio", "prepareTranscription"]),
+    ("voice", &["getVoiceStatus", "toggleVoice", "setVoiceVocabulary", "transcribeAudio", "prepareTranscription"]),
     ("tidy", &["getTidyEngineStatus", "getTidyInstallStatus"]),
     (
         "skills",

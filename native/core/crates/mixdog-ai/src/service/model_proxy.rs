@@ -148,6 +148,9 @@ pub fn public_provider_config(providers: &Value, is_allowed: &dyn Fn(&str) -> bo
         if let Some(budget) = first_response_budget(traits.get("firstResponseBudget")) {
             proxy.insert("firstResponseBudget".into(), budget);
         }
+        if traits.get("accountPins") == Some(&Value::Bool(true)) {
+            proxy.insert("accountPins".into(), Value::Bool(true));
+        }
         let mut item = Obj::new();
         item.insert("enabled".into(), Value::Bool(entry.get("enabled") == Some(&Value::Bool(true))));
         if entry.get("type").and_then(Value::as_str) == Some("custom") {

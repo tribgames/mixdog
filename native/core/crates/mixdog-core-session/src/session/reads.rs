@@ -432,7 +432,7 @@ async fn page_shown(
     };
     let read = loop {
         ctl.trace.enter(Stage::Wait);
-        waited(store.page_ready(id)).await?;
+        ctl.trace.waiting(waited(store.page_ready(id))).await?;
         ctl.trace.enter(Stage::Queue);
         let (reading, thread, job, ask) = (store.clone(), id.clone(), ctl.clone(), PageAsk { at: at.clone(), records });
         let read = on_lane_wait(lanes.io, &ctl.cancel, move |lane| {
@@ -449,7 +449,7 @@ async fn page_shown(
             PageRead::Held(by) => {
                 ctl.trace.held();
                 ctl.trace.enter(Stage::Wait);
-                waited(store.page_held(&by)).await?;
+                ctl.trace.waiting(waited(store.page_held(&by))).await?;
             }
         }
     };

@@ -78,14 +78,14 @@ pub trait PromptSkills: Send + Sync + 'static {
 }
 
 /// [`PromptSkills`] over the skill catalog: the skills not switched off, with their feature available
-/// and inside their project scope for `cwd` (the catalog reads the live config for its gates), listed
-/// by `build_manifest`. A catalog that cannot be read is the error, not an empty list.
+/// and inside their project scope for `cwd`, less those only the user invokes (the catalog reads the live
+/// config for its gates), listed by `build_manifest`. A catalog that cannot be read is the error, not an empty list.
 pub struct CatalogPromptSkills(pub Arc<SkillCatalog>);
 
 #[async_trait]
 impl PromptSkills for CatalogPromptSkills {
     async fn manifest(&self, cwd: &str) -> Result<String, String> {
-        let visible = self.0.visible_skills(Path::new(cwd)).await.map_err(|error| error.to_string())?;
+        let visible = self.0.model_skills(Path::new(cwd)).await.map_err(|error| error.to_string())?;
         let listed: Vec<&Skill> = visible.iter().map(Arc::as_ref).collect();
         Ok(build_manifest(&listed))
     }
@@ -298,6 +298,7 @@ mod tests {
             plugin: None,
             requires: Vec::new(),
             tool_dependencies: SkillToolDependencies::none(),
+            user_only: false,
         }
     }
 

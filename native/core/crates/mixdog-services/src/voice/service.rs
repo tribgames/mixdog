@@ -1,4 +1,4 @@
-//! The `voice/` namespace: `getVoiceStatus`, `toggleVoice`, `transcribeAudio`,
+//! The `voice/` namespace: `getVoiceStatus`, `toggleVoice`, `setVoiceVocabulary`, `transcribeAudio`,
 //! `prepareTranscription`. `transcribeAudio` is scoped `global("voice")` by the method table,
 //! which is the one transcription queue (length one).
 
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::pipeline::{Liveness, VoiceError, VoiceErrorCode, VoicePipeline};
 use super::prompt::{PromptContext, build_prompt_hint};
-use super::setup::{ProgressHint, VoiceSetup};
+use super::setup::{ProgressHint, VoiceSetup, VoiceVocabularyStore};
 use crate::lane::{io_on_lane, on_lane};
 
 const MAX_PAYLOAD_CHARS: usize = 40_000_000;
@@ -80,6 +80,7 @@ pub struct VoiceService {
     setup: Arc<VoiceSetup>,
     hints: Arc<dyn ProgressHints>,
     prompt_source: Arc<dyn SessionPromptSource>,
+    vocabulary_store: Option<Arc<dyn VoiceVocabularyStore>>,
     notifier: Option<Arc<dyn ConnectionNotifier>>,
     progress_interval: Duration,
     active_transcriptions: ActiveTakes,
@@ -171,6 +172,10 @@ impl DomainService for VoiceService {
                 status["result"] = result.to_json();
                 status
             }
+            "voice/setVoiceVocabulary" => {
+                self.set_vocabulary(&req.params).await?;
+                self.setup.status().await.map_err(voice_status_error)?
+            }
             "voice/transcribeAudio" => {
                 let thread = req.params.get("threadId").and_then(Value::as_str);
                 let caller = match req.ctx.caller {
@@ -189,7 +194,14 @@ impl DomainService for VoiceService {
     }
 
     fn methods(&self) -> &'static [&'static str] {
-        &["voice/getVoiceStatus", "voice/toggleVoice", "voice/transcribeAudio", "voice/prepareTranscription", VOICE_TRANSCRIPTION_CANCEL_METHOD]
+        &[
+            "voice/getVoiceStatus",
+            "voice/toggleVoice",
+            "voice/setVoiceVocabulary",
+            "voice/transcribeAudio",
+            "voice/prepareTranscription",
+            VOICE_TRANSCRIPTION_CANCEL_METHOD,
+        ]
     }
 
     fn accept_request(
@@ -905,6 +917,7 @@ impl VoiceService {
             setup,
             hints,
             prompt_source: Arc::new(NoPromptSource),
+            vocabulary_store: None,
             notifier: None,
             progress_interval: TRANSCRIPTION_PROGRESS_INTERVAL,
             active_transcriptions: Arc::new(StdMutex::new(HashMap::new())),
@@ -929,6 +942,26 @@ impl VoiceService {
     pub fn with_notifier(mut self, notifier: Arc<dyn ConnectionNotifier>) -> Self {
         self.notifier = Some(notifier);
         self
+    }
+
+    pub fn with_vocabulary_store(mut self, store: Arc<dyn VoiceVocabularyStore>) -> Self {
+        self.vocabulary_store = Some(store);
+        self
+    }
+
+    /// Saves the entered lines, trimmed, without the blank ones; repeats stay as entered and the fit skips them.
+    async fn set_vocabulary(&self, params: &Value) -> Result<(), CoreError> {
+        let terms = params
+            .get("terms")
+            .and_then(Value::as_array)
+            .and_then(|lines| lines.iter().map(|line| line.as_str().map(str::trim)).collect::<Option<Vec<&str>>>())
+            .ok_or_else(|| invalid("/terms", "an array of strings"))?;
+        let store = self
+            .vocabulary_store
+            .as_ref()
+            .ok_or_else(|| voice_status_error(VoiceError::transcription_failed("the dictation vocabulary cannot be saved on this host")))?;
+        let terms = terms.into_iter().filter(|term| !term.is_empty()).map(str::to_owned).collect();
+        store.write_vocabulary(terms).await.map_err(|detail| voice_status_error(VoiceError::transcription_failed(detail)))
     }
 
     #[cfg(test)]
@@ -1053,7 +1086,7 @@ impl VoiceService {
                 if prompt_context.project_path.is_none() {
                     prompt_context.project_path = fallback_project;
                 }
-                let prompt = build_prompt_hint(&prompt_context);
+                let prompt = build_prompt_hint(&prompt_context, &self.pipeline.settings().vocabulary);
                 let attachment = format!("dictation-{}", uuid::Uuid::new_v4());
                 struct ForgetOnDrop<'a>(&'a VoicePipeline, &'a str);
                 impl Drop for ForgetOnDrop<'_> {

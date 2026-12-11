@@ -135,6 +135,8 @@ pub struct SendContext {
     /// (a destination the configuration redirects, whose scope the meters were not proven for) they steer nothing, for
     /// the roster and for no roster alike; refusals the destination itself gave still do.
     pub plan_meters_apply: bool,
+    /// The account the route is pinned to (`RequestOptions::account_pin`).
+    pub account_pin: Option<String>,
 }
 
 impl SendContext {
@@ -146,6 +148,32 @@ impl SendContext {
         }
         pool
     }
+
+    /// A pinned send sees a roster of its pinned account alone, held by hand: the manual policy's walk then never
+    /// rotates to a sibling, never binds a session elsewhere and never commits a selection (the account is the
+    /// selected one of this view only). An account the roster no longer has leaves the view empty.
+    fn pinned(&self, mut pool: Pool) -> Pool {
+        if let Some(pin) = self.account_pin.as_deref() {
+            pool.accounts.retain(|row| row.id == pin);
+            pool.selected_id = Some(pin.to_owned());
+            pool.set_policy(Policy::Manual);
+        }
+        pool
+    }
+
+    /// The pinned account is gone from the roster.
+    fn pin_missing(&self, pool: &Pool) -> bool {
+        self.account_pin.is_some() && pool.accounts.is_empty()
+    }
+
+    /// A pinned route's stop is its account's own: the proof names the pin unless the cap or the account's absence
+    /// already says what holds it.
+    fn own(&self, mut proof: QuotaExhausted) -> QuotaExhausted {
+        if self.account_pin.is_some() && proof.hold.is_none() {
+            proof.hold = Some(mixdog_core_api::domain::provider::QuotaHold::PinnedLimit);
+        }
+        proof
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,6 +182,41 @@ pub struct QuotaExhausted {
     pub model: String,
     pub reset_at: Option<i64>,
     pub limit_scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope>,
+    pub hold: Option<mixdog_core_api::domain::provider::QuotaHold>,
+}
+
+impl QuotaExhausted {
+    /// The proof `rows` give that none of them serves `model`: the earliest reset, the limits' scope, and the cap when
+    /// the caps alone hold them.
+    fn of(provider: &str, model: &str, rows: &[Account], now: i64, credits: bool) -> Self {
+        Self {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            reset_at: policy::accounts_reset_at(rows, now, model, credits),
+            limit_scope: policy::accounts_limit_scope(rows, now, model, credits),
+            hold: policy::accounts_cap(rows, now, model, credits).map(|percent| mixdog_core_api::domain::provider::QuotaHold::Cap { percent }),
+        }
+    }
+
+    /// The proof as the route's admission reads it.
+    pub(crate) fn info(self) -> mixdog_core_api::domain::provider::QuotaExhaustionInfo {
+        mixdog_core_api::domain::provider::QuotaExhaustionInfo {
+            reset_at: self.reset_at.and_then(|ms| u64::try_from(ms).ok()).filter(|&ms| ms > 0),
+            limit_scope: self.limit_scope,
+            hold: self.hold,
+        }
+    }
+
+    /// The pinned account is gone: nothing on the roster resets it.
+    pub(crate) fn pin_missing(provider: &str, model: &str) -> Self {
+        Self {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            reset_at: None,
+            limit_scope: Some(mixdog_core_api::domain::provider::QuotaLimitScope::Account),
+            hold: Some(mixdog_core_api::domain::provider::QuotaHold::PinMissing),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -165,6 +228,8 @@ pub enum Cause {
     AccountsExhausted {
         use_credits: bool,
     },
+    /// The account the route is pinned to is gone from the roster.
+    PinMissing,
     /// `rate_limited`: every account is cooling down.
     CoolingDown {
         retry_after_ms: Option<i64>,
@@ -193,12 +258,18 @@ impl PoolError {
     /// The text of the error Node's pool throws for this end (`account-pool.mjs`
     /// `accountsExhaustedError`, `accountsCoolingDownError`, or the error that ended the send).
     pub fn message(&self) -> String {
+        let pinned_limit = self.quota_exhausted.as_ref().and_then(|proof| proof.hold) == Some(mixdog_core_api::domain::provider::QuotaHold::PinnedLimit);
         match &self.cause {
             Cause::Provider(error) => error.message.clone(),
+            Cause::AccountsExhausted { .. } if pinned_limit => {
+                "The account this route is pinned to has reached its limit. Pick another account, or Auto, for the route, or wait for the limit to reset."
+                    .into()
+            }
             Cause::AccountsExhausted { use_credits: true } => "All connected accounts have exhausted their quota. Check account usage and reset times.".into(),
             Cause::AccountsExhausted { use_credits: false } => {
                 "The plan limit is reached and credit use is off. Turn on credit use or wait for the limit to reset.".into()
             }
+            Cause::PinMissing => "The account this route is pinned to is no longer connected. Pick another account, or Auto, for the route.".into(),
             Cause::CoolingDown { .. } => "Every connected account is cooling down after a rate limit. Try again shortly.".into(),
             Cause::Message(message) => message.clone(),
             Cause::Cancelled => "This operation was aborted".into(),
@@ -248,11 +319,13 @@ struct Verdict {
     until: i64,
     server_scheduled: bool,
     reset: bool,
+    /// The account's own reading holds it at its usage cap: the cap holds it while the reading does, so no block is kept.
+    capped: bool,
 }
 
 impl Verdict {
     fn not_exhausted() -> Self {
-        Self { exhausted: false, auth: None, evidence: false, credit_measured: false, until: 0, server_scheduled: false, reset: false }
+        Self { exhausted: false, auth: None, evidence: false, credit_measured: false, until: 0, server_scheduled: false, reset: false, capped: false }
     }
 }
 
@@ -425,7 +498,7 @@ impl AccountRotation {
     /// The account a send of `ctx.model` would try first right now, or `None`
     /// when the provider has no roster account or none is eligible.
     pub async fn planned_account_id(&self, provider: &str, ctx: &SendContext) -> Result<Option<String>, AccountError> {
-        let pool = self.pool_for_service(provider, ctx.plan_meters_apply).await?;
+        let pool = self.pool_for_send(provider, ctx).await?;
         if pool.accounts.is_empty() {
             return Ok(None);
         }
@@ -507,7 +580,7 @@ impl AccountRotation {
         };
         let blocked = |evidence: bool, reason: &str, with_reset: bool| {
             let (until, server_scheduled, reset) = until_for(with_reset, reason);
-            Verdict { exhausted: true, auth: None, evidence, credit_measured: false, until, server_scheduled, reset }
+            Verdict { exhausted: true, auth: None, evidence, credit_measured: false, until, server_scheduled, reset, capped: false }
         };
         if is_server_side(error.kind) {
             return Ok(Verdict::not_exhausted());
@@ -537,6 +610,7 @@ impl AccountRotation {
                 until: now + AUTH_COOLDOWN_MS,
                 server_scheduled: false,
                 reset: false,
+                capped: false,
             });
         }
         if policy.is_some_and(|p| p.rotate_on_rate_limit) && error.kind == ErrorKind::RateLimited && error.status == Some(429) {
@@ -547,6 +621,7 @@ impl AccountRotation {
         }
         let mut exhausted = false;
         let mut evidence = false;
+        let mut capped = false;
         let mut credit_measured = false;
         if error.status == Some(429) && plan_meters_apply {
             let measured = self.probe.measure_recorded(provider, &row.id, true).await;
@@ -556,17 +631,22 @@ impl AccountRotation {
                 let credits = pool.uses_credits();
                 credit_measured = credits && measured;
                 let now = self.now();
-                evidence = policy::account_exhausted(&entry.with_blocks(|_| false), now, model, credits);
+                let unblocked = entry.with_blocks(|_| false);
+                evidence = policy::account_exhausted(&unblocked, now, model, credits);
+                capped = policy::account_capped(&unblocked, now, model, credits);
                 exhausted = evidence || policy::account_exhausted(entry, now, model, credits);
             }
         }
         if !exhausted {
             return Ok(Verdict { evidence, ..Verdict::not_exhausted() });
         }
-        Ok(Verdict { credit_measured, ..blocked(evidence, if evidence { "quota" } else { "unknown" }, evidence) })
+        Ok(Verdict { credit_measured, capped, ..blocked(evidence, if evidence { "quota" } else { "unknown" }, evidence) })
     }
 
     async fn record_block(&self, provider: &str, id: &str, model: &str, failed: &Failed, v: &Verdict) -> Result<(), AccountError> {
+        if v.capped {
+            return Ok(());
+        }
         let (block_model, limit) = match v.auth {
             Some(AuthFailureScope::Account) => ("", policy::AUTH_BLOCK_LIMIT.to_owned()),
             Some(AuthFailureScope::Model) => (model, policy::AUTH_BLOCK_LIMIT.to_owned()),
@@ -630,13 +710,22 @@ impl AccountRotation {
         Ok(pool)
     }
 
+    /// The roster as `ctx`'s send sees it: the service's, narrowed to the pinned account when the route has one.
+    async fn pool_for_send(&self, provider: &str, ctx: &SendContext) -> Result<Pool, AccountError> {
+        Ok(ctx.pinned(self.pool_for_service(provider, ctx.plan_meters_apply).await?))
+    }
+
     /// Read-only verdict for the hop factory. In particular, an unreadable or unmeasured alternative
     /// cannot prove exhaustion, and a cooldown is not quota evidence.
     pub(crate) async fn quota_eligibility(&self, provider: &str, ctx: &SendContext) -> Option<bool> {
+        let pool = self.pool_for_send(provider, ctx).await.ok()?;
+        // A pinned account the roster no longer has is known whatever the meters say.
+        if ctx.pin_missing(&pool) {
+            return Some(false);
+        }
         if !ctx.plan_meters_apply {
             return None;
         }
-        let pool = self.pool_for_service(provider, ctx.plan_meters_apply).await.ok()?;
         let model = ctx.model.as_str();
         let now = self.now();
         if pool.accounts.is_empty() {
@@ -666,18 +755,18 @@ impl AccountRotation {
 
     /// What limit and earliest reset time hold an exhausted route (`quota_eligibility == Some(false)`), when known.
     pub(crate) async fn quota_exhaustion_info(&self, provider: &str, ctx: &SendContext) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+        let pool = self.pool_for_send(provider, ctx).await.ok()?;
+        let info = QuotaExhausted::info;
+        if ctx.pin_missing(&pool) {
+            return Some(info(QuotaExhausted::pin_missing(provider, &ctx.model)));
+        }
         if !ctx.plan_meters_apply {
             return None;
         }
-        let pool = self.pool_for_service(provider, ctx.plan_meters_apply).await.ok()?;
         let model = ctx.model.as_str();
         let now = self.now();
         if pool.accounts.is_empty() {
-            let proof = self.plan_quota_spent(provider, &pool, ctx).and_then(|err| err.quota_exhausted)?;
-            return Some(mixdog_core_api::domain::provider::QuotaExhaustionInfo {
-                reset_at: proof.reset_at.and_then(|ms| u64::try_from(ms).ok()).filter(|&ms| ms > 0),
-                limit_scope: proof.limit_scope,
-            });
+            return self.plan_quota_spent(provider, &pool, ctx).and_then(|err| err.quota_exhausted).map(info);
         }
         let none = HashSet::new();
         let (rows, credits, _, all) = self.roster_exhaustion(&pool, model, &none, None);
@@ -685,12 +774,28 @@ impl AccountRotation {
             for row in &rows {
                 self.store.quota_credential(provider, &row.id).await?;
             }
-            return Some(mixdog_core_api::domain::provider::QuotaExhaustionInfo {
-                reset_at: policy::accounts_reset_at(&rows, now, model, credits).and_then(|ms| u64::try_from(ms).ok()).filter(|&ms| ms > 0),
-                limit_scope: policy::accounts_limit_scope(&rows, now, model, credits),
-            });
+            return Some(info(ctx.own(QuotaExhausted::of(provider, model, &rows, now, credits))));
         }
         None
+    }
+
+    /// What the user's own settings alone hold `ctx`'s route at, known on any provider whether or not its meters are
+    /// trusted to prove the provider's limit: a pin to an account the roster no longer has, or caps holding every account
+    /// the send could use.
+    pub(crate) async fn settings_hold(&self, provider: &str, ctx: &SendContext) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+        let pool = self.pool_for_send(provider, ctx).await.ok()?;
+        let proof = if ctx.pin_missing(&pool) {
+            QuotaExhausted::pin_missing(provider, &ctx.model)
+        } else {
+            let (rows, credits, now, all) = self.roster_exhaustion(&pool, &ctx.model, &HashSet::new(), None);
+            if !all || policy::choose_account(&pool, &HashSet::new(), now, &ctx.model, None).is_some() {
+                return None;
+            }
+            let proof = QuotaExhausted::of(provider, &ctx.model, &rows, now, credits);
+            proof.hold?;
+            proof
+        };
+        Some(proof.info())
     }
 
     /// Whether every account in `ids` (default: the roster; under manual
@@ -734,12 +839,7 @@ impl AccountRotation {
         if all {
             return PoolError {
                 cause: error.unwrap_or(Cause::AccountsExhausted { use_credits: credits }),
-                quota_exhausted: Some(QuotaExhausted {
-                    provider: provider.to_owned(),
-                    model: model.to_owned(),
-                    reset_at: policy::accounts_reset_at(&rows, now, model, credits),
-                    limit_scope: policy::accounts_limit_scope(&rows, now, model, credits),
-                }),
+                quota_exhausted: Some(QuotaExhausted::of(provider, model, &rows, now, credits)),
             };
         }
         let all_wide_auth = !rows.is_empty() && rows.iter().all(|r| policy::account_wide_auth_blocked(r, now));
@@ -785,12 +885,7 @@ impl AccountRotation {
             if non_auth_quota_exhausted {
                 return PoolError {
                     cause: Cause::AccountsExhausted { use_credits: credits },
-                    quota_exhausted: Some(QuotaExhausted {
-                        provider: provider.to_owned(),
-                        model: model.to_owned(),
-                        reset_at: policy::accounts_reset_at(&rows, now, model, credits),
-                        limit_scope: policy::accounts_limit_scope(&rows, now, model, credits),
-                    }),
+                    quota_exhausted: Some(QuotaExhausted::of(provider, model, &rows, now, credits)),
                 };
             }
         }
@@ -862,7 +957,7 @@ impl AccountRotation {
         error: Option<ProviderError>,
         ids: Option<&[String]>,
     ) -> Result<(), PoolError> {
-        let pool = unless_cancelled(ctx, self.pool_for_service(provider, ctx.plan_meters_apply)).await??;
+        let pool = unless_cancelled(ctx, self.pool_for_send(provider, ctx)).await??;
         let model = ctx.model.as_str();
         let (rows, _, now, all) = self.roster_exhaustion(&pool, model, &ledger.evidenced, ids);
         let first = ids.and_then(|i| i.first().cloned()).or_else(|| pool.selected_id.clone()).unwrap_or_else(|| "default".into());
@@ -921,12 +1016,7 @@ impl AccountRotation {
         {
             return Some(PoolError {
                 cause: Cause::AccountsExhausted { use_credits: credits },
-                quota_exhausted: Some(QuotaExhausted {
-                    provider: provider.to_owned(),
-                    model: ctx.model.clone(),
-                    reset_at: policy::accounts_reset_at(std::slice::from_ref(row), now, &ctx.model, credits),
-                    limit_scope: policy::accounts_limit_scope(std::slice::from_ref(row), now, &ctx.model, credits),
-                }),
+                quota_exhausted: Some(QuotaExhausted::of(provider, &ctx.model, std::slice::from_ref(row), now, credits)),
             });
         }
         None
@@ -981,6 +1071,11 @@ impl AccountRotation {
     /// Walks the eligible accounts until one answers.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     pub async fn pool_send<T: Send>(&self, provider: &str, ctx: &SendContext, sender: &dyn AccountSender<T>) -> Result<T, PoolError> {
+        self.walk_send(provider, ctx, sender).await.map_err(|error| PoolError { quota_exhausted: error.quota_exhausted.map(|proof| ctx.own(proof)), ..error })
+    }
+
+    #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
+    async fn walk_send<T: Send>(&self, provider: &str, ctx: &SendContext, sender: &dyn AccountSender<T>) -> Result<T, PoolError> {
         let model = ctx.model.as_str();
         let mut ledger = Ledger::default();
         let mut last_error: Option<ProviderError> = None;
@@ -994,7 +1089,10 @@ impl AccountRotation {
             if ctx.cancel.is_cancelled() {
                 return Err(PoolError::of(Cause::Cancelled));
             }
-            let pool = unless_cancelled(ctx, self.pool_for_service(provider, ctx.plan_meters_apply)).await??;
+            let pool = unless_cancelled(ctx, self.pool_for_send(provider, ctx)).await??;
+            if ctx.pin_missing(&pool) {
+                return Err(PoolError { cause: Cause::PinMissing, quota_exhausted: Some(QuotaExhausted::pin_missing(provider, model)) });
+            }
             if pool.accounts.is_empty() {
                 // A custom provider's key has no plan meter to consult.
                 if !is_custom_key_provider(provider)
@@ -1085,7 +1183,7 @@ impl AccountRotation {
                 continue;
             }
             if verdict.auth.is_some() && ledger.cooled.is_empty() && pool.accounts.iter().all(|r| ledger.attempted.contains(&r.id)) {
-                let latest_pool = unless_cancelled(ctx, self.pool_for_service(provider, ctx.plan_meters_apply)).await??;
+                let latest_pool = unless_cancelled(ctx, self.pool_for_send(provider, ctx)).await??;
                 return Err(self.exhausted_send_error(provider, &latest_pool, model, &ledger.evidenced, Some(Cause::Provider(failed.error)), None));
             }
             last_error = Some(failed.error);
@@ -1100,7 +1198,7 @@ impl AccountRotation {
             };
             sender.notify(Stage::Reconnecting { message: format!("{reason} — switching to the next account"), wait_ms: None, retry_at: None });
         }
-        let pool = unless_cancelled(ctx, self.pool_for_service(provider, ctx.plan_meters_apply)).await??;
+        let pool = unless_cancelled(ctx, self.pool_for_send(provider, ctx)).await??;
         // Node: `lastError || new Error('Provider account attempts exhausted.')`.
         let last = last_error.map_or_else(|| Cause::Message(ATTEMPTS_EXHAUSTED.into()), Cause::Provider);
         Err(self.exhausted_send_error(provider, &pool, model, &ledger.evidenced, Some(last), None))

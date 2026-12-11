@@ -107,6 +107,7 @@ pub fn apply_fallback_to_preset(base: &Value, candidate: &Value) -> Value {
         "modelParameters",
         "contextPercent",
         "contextTokens",
+        "account",
         "modelDisplay",
         "display",
         "displayName",
@@ -137,9 +138,9 @@ pub fn apply_fallback_to_preset(base: &Value, candidate: &Value) -> Value {
     Value::Object(out)
 }
 
-async fn is_exhausted(adapter: Option<&Arc<dyn ProviderAdapter>>, model: &str) -> bool {
+async fn is_exhausted(adapter: Option<&Arc<dyn ProviderAdapter>>, model: &str, account_pin: Option<&str>) -> bool {
     match adapter {
-        Some(adapter) => adapter.quota_eligibility(model).await == Some(false),
+        Some(adapter) => adapter.quota_eligibility(model, account_pin).await == Some(false),
         None => false,
     }
 }
@@ -262,7 +263,8 @@ pub async fn admit_stamped_header_with_windows(
 
     match admit_route_async(providers, agents, config, &primary_provider).await {
         Ok(adapter) => {
-            if fallbacks.is_empty() || !quota_diverts || !is_exhausted(adapter.as_ref(), &primary_model).await {
+            let pin = spec.preset.get("account").and_then(Value::as_str);
+            if fallbacks.is_empty() || !quota_diverts || !is_exhausted(adapter.as_ref(), &primary_model, pin).await {
                 let header = stamped_header(spec, |_| Ok(()))?;
                 return Ok(AdmittedHeader { header, provider: adapter });
             }
@@ -303,7 +305,7 @@ pub async fn admit_stamped_header_with_windows(
         }
         match admit_route_async(providers, agents, config, &cand_provider).await {
             Ok(adapter) => {
-                if !is_exhausted(adapter.as_ref(), &cand_model).await {
+                if !is_exhausted(adapter.as_ref(), &cand_model, None).await {
                     let header = stamp_fallback_choice(spec, config, primary_windows, candidate, idx, failures, &on_fallback)?;
                     return Ok(AdmittedHeader { header, provider: adapter });
                 }
@@ -407,6 +409,9 @@ pub fn stamped_header(spec: &PrepareSpec, admit: impl FnOnce(&str) -> Result<(),
     header.insert("fast".into(), json!(preset.get("fast") == Some(&Value::Bool(true))));
     mixdog_ai::effort::EffortAuto::carry_field(preset, &mut header);
     header.insert("modelParameters".into(), preset.get("modelParameters").filter(|value| value.is_object()).cloned().unwrap_or_else(|| json!({})));
+    if let Some(account) = preset.get("account").and_then(Value::as_str).filter(|account| !account.is_empty()) {
+        header.insert("account".into(), json!(account));
+    }
     header.insert("contextPercent".into(), context_percent(context("contextPercent")));
     if let Some(tokens) = normalize_context_tokens(context("contextTokens")) {
         header.insert("contextTokens".into(), json!(tokens as i64));

@@ -130,6 +130,7 @@ impl ExplorerHost for Host {
             effort: None,
             fast: false,
             model_parameters: None,
+            account_pin: None,
             owner_session_id: None,
             fallback: None,
         })
@@ -385,6 +386,7 @@ async fn wrap_up_limit_yields_final_answer_before_deadline() {
                 effort: None,
                 fast: false,
                 model_parameters: None,
+                account_pin: None,
                 owner_session_id: None,
                 fallback: None,
             })
@@ -465,6 +467,7 @@ async fn suffix_citation_expands_to_unique_tool_returned_path() {
                 effort: None,
                 fast: false,
                 model_parameters: None,
+                account_pin: None,
                 owner_session_id: None,
                 fallback: None,
             })

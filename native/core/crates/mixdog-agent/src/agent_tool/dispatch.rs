@@ -1182,7 +1182,7 @@ impl AgentRuntime {
     async fn resume_or_respawn(&self, error: String, tag: &str, args: &Value, caller: &Caller) -> Result<AgentReply, String> {
         let caller_cwd = caller.cwd.as_str();
         let base = if caller_cwd.is_empty() { self.deps.default_cwd.as_str() } else { caller_cwd };
-        let prompt = resolve_prompt(args, base, self.deps.env.as_ref()).await?;
+        let prompt = resolve_prompt(args, caller.scope.caller_session_id.as_deref().unwrap_or_default(), base, self.deps.env.as_ref()).await?;
         let Some(inherited) = self.inherited_tag_identity(tag, caller, args, caller_cwd).await else {
             return Err(error);
         };

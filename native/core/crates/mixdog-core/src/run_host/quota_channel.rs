@@ -140,6 +140,8 @@ mod tests {
             unsafe_to_retry: false,
             quota_limit: None,
             notices: Vec::new(),
+            quota_limit_scope: None,
+            quota_hold: None,
         }
     }
 

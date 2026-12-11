@@ -203,6 +203,7 @@ fn merge_route(held: ThreadRoute, new: ThreadRoute) -> ThreadRoute {
         effort: new.effort.or(held.effort),
         provider: new.provider.or(held.provider),
         model: new.model.or(held.model),
+        account_pin: new.account_pin.or(held.account_pin),
         turn_effort: if route_changed { new.turn_effort } else { new.turn_effort.or(held.turn_effort) },
         effort_options: new.effort_options.or(held.effort_options),
         cwd: new.cwd.or(held.cwd),
@@ -483,6 +484,24 @@ mod tests {
         let pick = mixdog_core_ports::ports::route::held_route_pick(asked.as_object().unwrap());
         Arc::make_mut(&mut state.header).insert("pendingRoute".into(), Value::Object(pick));
         assert_eq!(state.route().effort.as_deref(), Some("ultra"), "no clamp, the asked effort");
+    }
+
+    /// The route section names the account the selected route is pinned to: the session's own, a held pick's in its place, and
+    /// none once the route leaves it.
+    #[test]
+    fn the_route_section_names_the_selected_routes_account_pin() {
+        let mut state = SessionState::new(10);
+        let header = Arc::make_mut(&mut state.header);
+        header.insert("provider".into(), json!("p"));
+        header.insert("model".into(), json!("m"));
+        header.insert("account".into(), json!("acct-a"));
+        assert_eq!(state.route().account_pin.as_deref(), Some("acct-a"));
+        let pick = mixdog_core_ports::ports::route::held_route_pick(json!({ "provider": "p", "model": "m", "account": "acct-b" }).as_object().unwrap());
+        Arc::make_mut(&mut state.header).insert("pendingRoute".into(), Value::Object(pick));
+        assert_eq!(state.route().account_pin.as_deref(), Some("acct-b"));
+        let unpinned = mixdog_core_ports::ports::route::held_route_pick(json!({ "provider": "q", "model": "n" }).as_object().unwrap());
+        Arc::make_mut(&mut state.header).insert("pendingRoute".into(), Value::Object(unpinned));
+        assert_eq!(state.route().account_pin, None);
     }
 
     /// `runtime.turnEffort` (`currentTurnEffort`): the run's value replaces the held one, a turn
@@ -1019,6 +1038,7 @@ impl SessionState {
             effort: mixdog_core_ports::ports::route::facade_effort(selected).and_then(Value::as_str).map(str::to_owned),
             provider: held_text("provider").or_else(|| header_text("provider")),
             model: held_text("model").or_else(|| header_text("model")),
+            account_pin: selected.get("account").and_then(Value::as_str).filter(|account| !account.is_empty()).map(str::to_owned),
             effort_options: Some(Vec::new()),
             cwd: header_text("cwd"),
             session_forked_from: header_text("forkedFrom"),

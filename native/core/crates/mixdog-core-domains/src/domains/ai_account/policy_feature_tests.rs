@@ -95,6 +95,23 @@ fn an_account_change_names_what_it_refuses() {
     assert!(parse_account_change(&json!({ "policy": "headroom", "auto": true, "useCredits": false })).is_ok());
 }
 
+/// `set_provider_account`'s usage cap: a 10-point step below 100 sets it, 100 or null removes it, anything else is
+/// refused with the rule.
+#[test]
+fn a_usage_cap_change_takes_ten_point_steps_and_clears_at_100_or_null() {
+    let cap = |percent: Value| parse_account_change(&json!({ "usageCap": { "id": "a", "percent": percent } }));
+    assert_eq!(cap(json!(80)).unwrap().usage_cap, Some(("a".to_owned(), Some(80))));
+    assert_eq!(cap(json!(100)).unwrap().usage_cap, Some(("a".to_owned(), None)));
+    assert_eq!(cap(Value::Null).unwrap().usage_cap, Some(("a".to_owned(), None)));
+    for bad in [json!(85), json!(0), json!(110), json!("80")] {
+        assert_eq!(
+            cap(bad.clone()).err().map(|e| e.message().to_owned()).as_deref(),
+            Some("The usage cap must be 10 to 100 in steps of 10, or null."),
+            "{bad}"
+        );
+    }
+}
+
 fn pool(extra: Value) -> Pool {
     let mut value = json!({
         "accounts": [

@@ -7054,6 +7054,30 @@
     },
     {
       "class": "C2",
+      "method": "voice/setVoiceVocabulary",
+      "mutation": {
+        "domain": "voice",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "voice",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "VoiceSetVoiceVocabularyParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C2",
       "method": "voice/transcribeAudio",
       "mutation": {
         "domain": "voice",

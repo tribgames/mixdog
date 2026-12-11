@@ -582,6 +582,15 @@ impl Assembly<'_> {
         if let Some(parameters) = route_get("modelParameters").filter(|v| v.as_object().is_some_and(|p| !p.is_empty())) {
             out.insert("modelParameters".into(), parameters.clone());
         }
+        // The pin is the saved route's: named only while the row shows that route's provider and model.
+        let pinned = session
+            .filter(|saved| ["provider", "model"].iter().all(|key| saved.get(*key) == route_get(key)))
+            .and_then(|saved| saved.get("account"))
+            .and_then(Value::as_str)
+            .filter(|account| !account.is_empty());
+        if let Some(account) = pinned {
+            out.insert("account".into(), json!(account));
+        }
         if let Some(request) = &request_route {
             out.insert("routeObserved".into(), Value::Bool(true));
             // A header for another route (e.g. during a hop) cannot describe this request's Auto setting.

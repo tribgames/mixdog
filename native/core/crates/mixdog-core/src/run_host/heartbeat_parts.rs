@@ -149,6 +149,7 @@ impl MaintainerModel for HeartbeatMaintainer {
             model: route.model,
             effort: route.effort,
             fast: route.fast,
+            account: route.account,
         }))
     }
 
@@ -192,7 +193,8 @@ impl MaintainerModel for HeartbeatMaintainer {
             tool_env,
             provider,
             CancellationToken::new(),
-        );
+        )
+        .with_options(mixdog_core_api::domain::provider::RequestOptions { account_pin: route.account.clone(), ..Default::default() });
         let effort = mixdog_js::js_trim(&route.effort);
         let call = OneShotCall {
             model: route.model.clone(),
@@ -428,10 +430,10 @@ mod tests {
             },
         }));
 
-        let explicit = MaintainerRoute { provider: "acp-agent".into(), model: "m".into(), effort: " medium ".into(), fast: false };
+        let explicit = MaintainerRoute { provider: "acp-agent".into(), model: "m".into(), effort: " medium ".into(), fast: false, account: None };
         assert_eq!(maintainer.send(&explicit, "SYS", "USER", 256).await.unwrap(), "heartbeat ok");
 
-        let blank = MaintainerRoute { provider: "acp-agent".into(), model: "m".into(), effort: String::new(), fast: false };
+        let blank = MaintainerRoute { provider: "acp-agent".into(), model: "m".into(), effort: String::new(), fast: false, account: None };
         assert_eq!(maintainer.send(&blank, "SYS", "USER", 256).await.unwrap(), "heartbeat ok");
 
         assert_eq!(*agent.0.lock().unwrap(), vec![("m".to_owned(), Some("medium".to_owned())), ("m".to_owned(), Some("low".to_owned()))]);

@@ -328,6 +328,7 @@ fn normalize_candidate(candidate: &Value) -> Option<Value> {
         out.insert("effort".into(), effort.into());
     }
     out.insert("fast".into(), (route.get("fast") == Some(&Value::Bool(true))).into());
+    carry_account(route, &mut out);
     mixdog_ai::effort::EffortAuto::carry_field_map(route, &mut out);
     if let Some(parameters) = route.get("modelParameters").filter(|parameters| parameters.is_object()) {
         out.insert("modelParameters".into(), parameters.clone());
@@ -368,6 +369,15 @@ fn maintenance_route(preset: Option<&Value>, agent: &str, config: &Map<String, V
     world.route_candidates(config, role).into_iter().chain(config.get("default").cloned()).find_map(|candidate| normalize_candidate(&candidate))
 }
 
+/// The route's account pin; it names an account of the primary provider only, and a fallback hop drops it
+/// (`apply_fallback_to_preset`).
+fn carry_account(route: &Map<String, Value>, out: &mut Map<String, Value>) {
+    let account = trimmed(route.get("account"));
+    if !account.is_empty() {
+        out.insert("account".into(), account.into());
+    }
+}
+
 /// `maintenanceRouteToPreset`: a route that carries a provider and a model, as a session preset.
 fn route_to_preset(route: &Value, agent: &str) -> Option<Value> {
     let route = route.as_object()?;
@@ -392,6 +402,7 @@ fn route_to_preset(route: &Value, agent: &str) -> Option<Value> {
     if route.get("fast") == Some(&Value::Bool(true)) {
         out.insert("fast".into(), true.into());
     }
+    carry_account(route, &mut out);
     mixdog_ai::effort::EffortAuto::carry_field_map(route, &mut out);
     if let Some(parameters) = route.get("modelParameters").filter(|parameters| parameters.is_object()) {
         out.insert("modelParameters".into(), parameters.clone());

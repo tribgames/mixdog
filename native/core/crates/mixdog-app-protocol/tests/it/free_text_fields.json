@@ -2550,7 +2550,8 @@
     "request thread/pushNotice /params/*",
     "request thread/pushNotice /text",
     "request thread/rememberPromptHistory /text",
-    "request thread/setProgressHint /text"
+    "request thread/setProgressHint /text",
+    "request voice/setVoiceVocabulary /terms/*"
    ]
   },
   {
@@ -4922,6 +4923,8 @@
     "request voice/getVoiceStatus /threadId",
     "request voice/prepareTranscription /opId",
     "request voice/prepareTranscription /threadId",
+    "request voice/setVoiceVocabulary /opId",
+    "request voice/setVoiceVocabulary /threadId",
     "request voice/toggleVoice /opId",
     "request voice/toggleVoice /threadId",
     "request voice/transcribeAudio /input/takeId",

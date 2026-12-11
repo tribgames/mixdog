@@ -90,6 +90,8 @@ pub struct ExplorerRoute {
     pub effort: Option<String>,
     pub fast: bool,
     pub model_parameters: Option<JsonValue>,
+    /// The account Explore's route is pinned to, while it runs on its pinned primary.
+    pub account_pin: Option<String>,
     /// The session whose spend the explorer's requests are attributed to.
     pub owner_session_id: Option<String>,
     /// Optional fallback chain reused from the agent routes' `RouteFallback` machinery.
@@ -324,6 +326,7 @@ fn request_options(route: &ExplorerRoute, caller_thread: &str) -> mixdog_core_ap
         model_parameters: explorer_model_parameters(route.provider.id().as_str(), route.model_parameters.clone()),
         parent_session_id: route.owner_session_id.clone().or_else(|| Some(caller_thread.to_owned())),
         prompt_cache_scope: Some(crate::cache_scope::SHARED.to_owned()),
+        account_pin: route.account_pin.clone(),
         ..Default::default()
     }
 }

@@ -50,6 +50,8 @@ pub struct MaintainerRoute {
     pub model: String,
     pub effort: String,
     pub fast: bool,
+    /// The account the route is pinned to.
+    pub account: Option<String>,
 }
 
 /// The model side of the Maintainer: route resolution and one send, both the provider stack's.

@@ -153,6 +153,95 @@ async fn a_second_transcription_of_the_same_attachment_starts_no_child() {
     server.stop().await;
 }
 
+/// Defect caught: a saved vocabulary never reaches whisper-server, so a fresh session with no context still sends no hint.
+#[tokio::test]
+async fn a_saved_vocabulary_reaches_the_inference_prompt_of_a_session_without_context() {
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use mixdog_core_api::ids::{ConnectionId, Method, ThreadId};
+    use mixdog_core_api::{CallContext, CoreRequest, DomainService, Reply};
+    use mixdog_protocol::Origin;
+
+    use super::pipeline::VoiceSettingsSource;
+    use super::service::{ProgressHints, VoiceService};
+    use super::setup::{Missing, ProgressHint, VoiceEnabledStore, VoiceInstaller, VoiceSetup, VoiceVocabularyStore};
+
+    struct Live(Mutex<Value>);
+    impl VoiceSettingsSource for Live {
+        fn voice_section(&self) -> Value {
+            self.0.lock().unwrap().clone()
+        }
+    }
+    #[async_trait]
+    impl VoiceVocabularyStore for Live {
+        async fn write_vocabulary(&self, terms: Vec<String>) -> Result<(), String> {
+            self.0.lock().unwrap()["vocabulary"] = json!(terms);
+            Ok(())
+        }
+    }
+    struct Enabled;
+    #[async_trait]
+    impl VoiceEnabledStore for Enabled {
+        async fn write_enabled(&self, _: bool, _: &(dyn Fn() -> bool + Send + Sync)) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+    struct NoInstall;
+    #[async_trait]
+    impl VoiceInstaller for NoInstall {
+        async fn install(&self, _: Missing, _: Option<crate::model_install::ProgressSink>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    struct NoHints;
+    impl ProgressHints for NoHints {
+        fn hint_for(&self, _: &ThreadId) -> Arc<dyn ProgressHint> {
+            struct Silent;
+            #[async_trait]
+            impl ProgressHint for Silent {
+                fn show(&self, _: String, _: Option<u8>) {}
+                async fn clear(&self) {}
+            }
+            Arc::new(Silent)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Scripted::new();
+    let processes = Processes::new(manager.clone(), mixdog_rt::testing::tokens().durability_io);
+    let server = Arc::new(WhisperServer::new(0, None, &processes));
+    let settings = Arc::new(Live(Mutex::new(json!({"enabled": true, "language": "ko"}))));
+    let pipeline = Arc::new(VoicePipeline::new(
+        dir.path().to_owned(),
+        install(dir.path()),
+        settings.clone(),
+        server.clone(),
+        Arc::new(ProcessAudioTools(processes)),
+        mixdog_rt::testing::tokens().durability_io,
+    ));
+    let setup = Arc::new(VoiceSetup::new(pipeline.clone(), Arc::new(Enabled), Arc::new(NoInstall)));
+    let service = VoiceService::new(pipeline, setup, Arc::new(NoHints)).with_vocabulary_store(settings);
+    let request = |method: &'static str, params: Value| CoreRequest {
+        method: Method(method),
+        params,
+        op: None,
+        ctx: CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new()),
+    };
+
+    let Reply::Value(status) = service.call(request("voice/setVoiceVocabulary", json!({"terms": ["Kubernetes", "", "김서연"]}))).await.unwrap() else {
+        panic!("a status reply");
+    };
+    assert_eq!(status["vocabulary"], json!({"terms": ["Kubernetes", "김서연"], "used": ["Kubernetes", "김서연"], "dropped": []}));
+
+    service.call(request("voice/transcribeAudio", json!({"input": {"data": "YWJj", "mimeType": "audio/ogg"}}))).await.unwrap();
+    let requests = manager.requests_shared.lock().unwrap().clone();
+    let inference = requests.iter().rev().find(|r| r["url"] == "/inference").expect("an /inference request");
+    let prompt = inference["fields"].as_array().unwrap().iter().find(|f| f["name"] == "prompt").and_then(|f| f["value"].as_str());
+    assert_eq!(prompt, Some("김서연, Kubernetes."));
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn a_file_over_the_size_gate_is_skipped_before_any_child_starts() {
     let dir = tempfile::tempdir().unwrap();

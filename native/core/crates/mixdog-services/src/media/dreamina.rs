@@ -104,8 +104,14 @@ const IMAGE_MODES: [&str; 2] = ["t2i", "i2i"];
 const VIDEO_MODES: [&str; 3] = ["t2v", "first_last_frame", "m2v"];
 const AUDIO_MODES: [&str; 2] = ["tts", "music"];
 /// Studio option → the CLI flag that carries it.
-const OPTION_FLAGS: [(&str, &str); 5] =
-    [("aspectRatio", "--ratio"), ("resolution", "--resolution"), ("quality", "--quality"), ("duration", "--duration"), ("count", "--count")];
+const OPTION_FLAGS: [(&str, &str); 6] = [
+    ("aspectRatio", "--ratio"),
+    ("resolution", "--resolution"),
+    ("quality", "--quality"),
+    ("background", "--background"),
+    ("duration", "--duration"),
+    ("count", "--count"),
+];
 /// The modes a video's references can run in, as a choice Studio offers.
 const REFERENCE_MODES: [&str; 2] = ["first_last_frame", "m2v"];
 /// The value that leaves a setting the model does not require to Dreamina.
@@ -128,22 +134,32 @@ pub const EDIT_INTERPOLATE: &str = "edit:interpolate";
 pub const EDIT_DEPTH: &str = "edit:depth";
 pub const EDIT_PROMOTE: &str = "edit:promote";
 
-/// One rework: the model naming it, the kind it reworks and makes, the CLI step and the option it takes
-/// (the CLI flag, the Studio option and the values it offers).
+/// One rework: the model naming it, the kind it reworks and makes, the CLI step, and the Studio options it
+/// takes with the CLI flag each sets, the first being the one it cannot run without. What each option accepts
+/// is the installed CLI's to say ([`Contract`]).
 struct Edit {
     model: &'static str,
     kind: &'static str,
     step: &'static str,
-    setting: Option<(&'static str, &'static str, &'static [&'static str])>,
+    settings: &'static [(&'static str, &'static str)],
 }
 
 const EDITS: [Edit; 5] = [
-    Edit { model: EDIT_UPSCALE, kind: "image", step: "upscale", setting: Some(("--resolution", "resolution", &["2K", "4K", "8K"])) },
-    Edit { model: EDIT_CUTOUT, kind: "image", step: "cutout", setting: None },
-    Edit { model: EDIT_UPSCALE, kind: "video", step: "upscale", setting: Some(("--resolution", "resolution", &["2K", "4K"])) },
-    Edit { model: EDIT_INTERPOLATE, kind: "video", step: "interpolate", setting: Some(("--fps", "fps", &["30", "60"])) },
-    Edit { model: EDIT_DEPTH, kind: "video", step: "depth-capture", setting: Some(("--resolution", "resolution", &["480p", "720p"])) },
+    Edit {
+        model: EDIT_UPSCALE,
+        kind: "image",
+        step: "upscale",
+        settings: &[("resolution", "--resolution"), ("mode", "--mode"), ("detail", "--detail"), ("upscaleModel", "--model")],
+    },
+    Edit { model: EDIT_CUTOUT, kind: "image", step: "cutout", settings: &[] },
+    Edit { model: EDIT_UPSCALE, kind: "video", step: "upscale", settings: &[("resolution", "--resolution"), ("upscaleModel", "--model")] },
+    Edit { model: EDIT_INTERPOLATE, kind: "video", step: "interpolate", settings: &[("fps", "--fps")] },
+    Edit { model: EDIT_DEPTH, kind: "video", step: "depth-capture", settings: &[("resolution", "--resolution")] },
 ];
+
+/// The upscale that takes no size: the service's plain upscale, as against its smart (`pro`) one.
+const NORMAL_UPSCALE: &str = "normal";
+const PRO_UPSCALE: &str = "pro";
 
 pub fn is_edit(model: &str) -> bool {
     model == EDIT_PROMOTE || EDITS.iter().any(|edit| edit.model == model)
@@ -157,23 +173,164 @@ pub fn edit_kind(model: &str, kind: &str) -> Option<&'static str> {
     EDITS.iter().find(|edit| edit.model == model && edit.kind == kind).map(|edit| edit.kind)
 }
 
-/// The values the rework `model` of a `kind` takes for its one option (an image upscale's sizes); none for a rework without one.
-pub fn edit_values(model: &str, kind: &str) -> &'static [&'static str] {
-    EDITS.iter().find(|edit| edit.model == model && edit.kind == kind).and_then(|edit| edit.setting).map_or(&[], |(_, _, values)| values)
-}
-
-/// The reworks of a `kind` as the media tool lists them: each model, with the values its one option takes.
-pub fn edit_offers(kind: &str) -> Vec<Value> {
-    let reworks = EDITS.iter().filter(|edit| edit.kind == kind).map(|edit| {
-        let mut offer = Map::new();
-        offer.insert("model".into(), json!(edit.model));
-        if let Some((_, option, values)) = edit.setting {
-            offer.insert(option.into(), json!(values));
-        }
-        Value::Object(offer)
-    });
+/// The reworks a Dreamina model of `kind` lists in its `controls`, as the media tool lists them: each model
+/// with what its options accept on the installed CLI, and a draft's promotion for a video.
+pub fn edit_offers(kind: &str, controls: &Value) -> Vec<Value> {
+    let reworks = controls["reworks"].as_array().into_iter().flatten().cloned();
     let promote = (kind == "video").then(|| json!({ "model": EDIT_PROMOTE }));
     reworks.chain(promote).collect()
+}
+
+/// The image upscale a Dreamina image model's `controls` offer as a Studio edit: `{ resolutions, modes?, detail?,
+/// models? }`, the sizes its smart upscale reaches, the plain upscale beside it, its detail strength and the
+/// upscale models it can name instead.
+pub fn upscale_edit(controls: &Value) -> Option<Value> {
+    let offer = controls["reworks"].as_array()?.iter().find(|offer| offer["model"] == EDIT_UPSCALE)?;
+    let mut edit = Map::new();
+    edit.insert("resolutions".into(), offer.get("resolution").filter(|values| values.is_array()).cloned().unwrap_or_else(|| json!([])));
+    for (option, key) in [("mode", "modes"), ("detail", "detail"), ("upscaleModel", "models")] {
+        if let Some(accepted) = offer.get(option) {
+            edit.insert(key.into(), accepted.clone());
+        }
+    }
+    Some(Value::Object(edit))
+}
+
+/// What the installed CLI says it takes, read from its own `schema`: the word its model and voice lists answer
+/// to (`ls` from CLI 1.5, `list` before) and, per rework in [`EDITS`] order, what each option accepts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Contract {
+    models: &'static str,
+    voices: &'static str,
+    /// `{ model, <option>: [values] | { min, max, default? }, … }`; null for a rework the CLI lacks.
+    reworks: Vec<Value>,
+}
+
+/// The command at `path` in a `schema` tree.
+fn schema_command<'a>(tree: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    path.iter().try_fold(tree, |node, name| node["subcommands"].as_array()?.iter().find(|sub| sub["name"] == *name))
+}
+
+/// What a schema flag accepts, as its constraints open: a list (`2K|4K|8K; …`) or a range (`1..100; …`) with
+/// the flag's default; `None` for one whose values the schema leaves to another query.
+fn schema_values(flag: &Value) -> Option<Value> {
+    let head = flag["constraints"].as_str()?.split(';').next()?.trim();
+    if let Some((min, max)) = head.split_once("..") {
+        let mut range = json!({ "min": min.trim().parse::<i64>().ok()?, "max": max.trim().parse::<i64>().ok()? });
+        if let Some(default) = flag["default"].as_str().and_then(|value| value.trim().parse::<i64>().ok()) {
+            range["default"] = json!(default);
+        }
+        return Some(range);
+    }
+    let values: Vec<&str> = head.split('|').map(str::trim).collect();
+    values.iter().all(|value| !value.is_empty() && !value.contains(char::is_whitespace)).then(|| json!(values))
+}
+
+impl Contract {
+    /// The contract a `schema` tree states; `models` comes from the post-edit specification of each rework
+    /// whose `--model` the schema leaves open (`model <step> --kind post_edit`), by rework index.
+    fn from_schema(tree: &Value, models: &HashMap<usize, Vec<String>>) -> Result<Self, String> {
+        let listing = |group: &str| ["ls", "list"].into_iter().find(|verb: &&str| schema_command(tree, &[group, *verb]).is_some());
+        let unknown = |group: &str| format!("The installed Dreamina CLI has no `{group} ls` or `{group} list` that Mixdog can read; update Mixdog.");
+        let models_verb = listing("model").ok_or_else(|| unknown("model"))?;
+        let voices_verb = listing("voice").ok_or_else(|| unknown("voice"))?;
+        let reworks = EDITS
+            .iter()
+            .enumerate()
+            .map(|(index, edit)| {
+                let Some(command) = schema_command(tree, &["node", edit.step, edit.kind]) else { return Value::Null };
+                let mut offer = Map::new();
+                offer.insert("model".into(), json!(edit.model));
+                for (option, name) in edit.settings {
+                    let Some(declared) = command["flags"].as_array().into_iter().flatten().find(|flag| flag["name"] == name.trim_start_matches('-')) else {
+                        continue;
+                    };
+                    let named = || if *name == "--model" { models.get(&index).map(|names| json!(names)) } else { None };
+                    let accepted = schema_values(declared).or_else(named);
+                    if let Some(accepted) = accepted {
+                        offer.insert((*option).into(), accepted);
+                    }
+                }
+                Value::Object(offer)
+            })
+            .collect();
+        Ok(Self { models: models_verb, voices: voices_verb, reworks })
+    }
+
+    /// The reworks of `kind` the CLI runs, as a model's controls list them.
+    fn offers(&self, kind: &str) -> Vec<Value> {
+        EDITS.iter().zip(&self.reworks).filter(|(edit, offer)| edit.kind == kind && !offer.is_null()).map(|(_, offer)| offer.clone()).collect()
+    }
+
+    fn offer(&self, edit: &Edit) -> Option<&Value> {
+        EDITS
+            .iter()
+            .position(|known| known.model == edit.model && known.kind == edit.kind)
+            .and_then(|index| self.reworks.get(index))
+            .filter(|offer| !offer.is_null())
+    }
+}
+
+/// Whether `accepted` (a list or a range) holds `value`.
+fn accepts_value(accepted: &Value, value: &str) -> bool {
+    match accepted {
+        Value::Array(values) => values.iter().any(|listed| value_text(listed) == value),
+        Value::Object(range) => value.parse::<i64>().is_ok_and(|number| {
+            range.get("min").and_then(Value::as_i64).is_none_or(|min| number >= min) && range.get("max").and_then(Value::as_i64).is_none_or(|max| number <= max)
+        }),
+        _ => false,
+    }
+}
+
+/// `accepted` in words: `2K, 4K` or `1 to 100`.
+fn accepted_words(accepted: &Value) -> String {
+    match accepted {
+        Value::Object(range) => format!("{} to {}", range.get("min").map(value_text).unwrap_or_default(), range.get("max").map(value_text).unwrap_or_default()),
+        _ => accepted.as_array().into_iter().flatten().map(value_text).collect::<Vec<_>>().join(", "),
+    }
+}
+
+/// The flags a rework's options become on the installed CLI, refused as it would refuse them: each value one it
+/// accepts, the first option given except for a plain upscale, which takes no size, detail or upscale model, and
+/// a named upscale model instead of a detail strength. A smart upscale is asked for by name when the CLI has both.
+fn rework_flags(edit: &Edit, offer: &Value, options: &Value) -> Result<Vec<String>, String> {
+    let chosen = |option: &str| options.get(option).map(value_text).unwrap_or_default();
+    // A setting of another rework is refused here: sent on, it would be ignored and the run charged all the same.
+    let elsewhere = EDITS.iter().flat_map(|other| other.settings.iter().map(|(option, _)| *option));
+    for option in elsewhere {
+        if !chosen(option).is_empty() && !edit.settings.iter().any(|(own, _)| *own == option) {
+            return Err(format!("A {} {} takes no {option}.", edit.kind, edit.step));
+        }
+    }
+    let plain = chosen("mode") == NORMAL_UPSCALE;
+    if !chosen("detail").is_empty() && !chosen("upscaleModel").is_empty() {
+        return Err("An upscale takes a detail strength or an upscale model, not both.".to_owned());
+    }
+    let mut flags = Vec::new();
+    for (index, (option, name)) in edit.settings.iter().enumerate() {
+        let value = chosen(option);
+        let accepted = offer.get(*option);
+        if value.is_empty() {
+            if *option == "mode" && accepted.is_some_and(|modes| accepts_value(modes, PRO_UPSCALE)) {
+                flags.push(format!("{name}={PRO_UPSCALE}"));
+            } else if index == 0 && !plain {
+                let words = accepted.map(accepted_words).unwrap_or_default();
+                return Err(format!("This rework takes {option} {words}."));
+            }
+            continue;
+        }
+        let Some(accepted) = accepted else {
+            return Err(format!("The installed Dreamina CLI takes no {option} for this rework."));
+        };
+        if plain && *option != "mode" {
+            return Err(format!("A {NORMAL_UPSCALE} upscale takes no {option}; it keeps its own size."));
+        }
+        if !accepts_value(accepted, &value) {
+            return Err(format!("This rework takes {option} {}.", accepted_words(accepted)));
+        }
+        flags.push(format!("{name}={value}"));
+    }
+    Ok(flags)
 }
 
 /// How many references of each type a generation brings.
@@ -460,6 +617,9 @@ pub(super) struct DreaminaSubmission {
     pub canvas_url: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cutouts: Vec<CutoutSubmission>,
+    /// A transparent picture the generation made itself (`--background`): no cutout follows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_made: bool,
 }
 
 fn lock_state_file(file: &Path) -> std::io::Result<mixdog_statefile::LockHold> {
@@ -703,6 +863,8 @@ struct CatalogRead {
     failed_kinds: Vec<&'static str>,
     failed_voice_models: Vec<String>,
     non_vip: bool,
+    /// A rework's post-edit specification did not answer: the upscale models it names are missing.
+    failed_specs: bool,
 }
 type CatalogFlight = Shared<BoxFuture<'static, Result<CatalogRead, CatalogFailure>>>;
 type PriceFlight = Shared<BoxFuture<'static, Result<i64, MediaFailure>>>;
@@ -766,6 +928,8 @@ pub struct Dreamina {
     catalog_retry_cooldown_ms: AtomicU64,
     /// Per video model, the resolutions a draft it makes can be promoted to (`None`: it makes no drafts).
     drafts: Mutex<HashMap<String, Option<Vec<String>>>>,
+    /// What the installed CLI takes, as the last catalog read (or rework) found it in its `schema`.
+    contract: Mutex<Option<Arc<Contract>>>,
     /// The resource each reference became on a canvas, by canvas, type and content: a picture or clip used
     /// again there is not sent again, and uploads of the same one at once share the first.
     uploads: Mutex<UploadCache>,
@@ -991,11 +1155,17 @@ fn credit_limit_failure(what: &str, cost: Option<i64>, limit: i64) -> MediaFailu
     MediaFailure::new(message, "MEDIA_CREDIT_LIMIT")
 }
 
-fn check_credit_limit(kind: &str, options: &Value, total: i64, limit: i64) -> Result<(), MediaFailure> {
+/// Whether a picture asked for on a transparent background is cut out from it once made: the mode it ran in
+/// took no `--background` of its own.
+fn cuts_out(kind: &str, options: &Value, flags: &[String]) -> bool {
+    kind == "image" && options["background"] == "transparent" && !flags.iter().any(|flag| flag == "--background=transparent")
+}
+
+fn check_credit_limit(cut_out: bool, total: i64, limit: i64) -> Result<(), MediaFailure> {
     if total > limit {
         return Err(credit_limit_failure("the generation", Some(total), limit));
     }
-    if kind == "image" && options["background"] == "transparent" && total >= limit {
+    if cut_out && total >= limit {
         return Err(MediaFailure::new(
             format!(
                 "This transparent generation costs up to {total} credits plus background removal, which leaves no room under the limit of {limit} credits per generation. Nothing was spent. Raise the limit in Extensions → Connectors → Dreamina."
@@ -1076,15 +1246,16 @@ fn capacity(mode: &Value, media: &str) -> i64 {
 }
 
 /// Whether a mode takes exactly these references: as many in all as it allows, of each type as many as
-/// that type allows, and only one of the types it keeps apart.
+/// that type allows, and only one of the types of each set it keeps apart (`mutuallyExclusiveTypes`, and from
+/// CLI 1.5 each of `mutuallyExclusiveTypeGroups`).
 fn accepts(mode: &Value, counts: Counts) -> bool {
     let refs = &mode["references"];
     let total = counts.total() as i64;
     if total < refs["min"].as_i64().unwrap_or(0) || total > refs["max"].as_i64().unwrap_or(0) {
         return false;
     }
-    let apart = refs["mutuallyExclusiveTypes"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|media| counts.of(media) > 0).count();
-    if apart > 1 {
+    let mut apart = std::iter::once(&refs["mutuallyExclusiveTypes"]).chain(refs["mutuallyExclusiveTypeGroups"].as_array().into_iter().flatten());
+    if apart.any(|group| group.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|media| counts.of(media) > 0).count() > 1) {
         return false;
     }
     ["image", "video", "audio"].into_iter().all(|media| {
@@ -1104,10 +1275,14 @@ fn offered(row: &Value, mode: &Value) -> bool {
     row["type"] == "audio" || mode.get("scenario").is_none_or(Value::is_null)
 }
 
-/// Whether an audio mode reads the words in a voice from the model's list: one that names the voice, or
-/// plain speech that takes no references a voice could come from.
+/// Whether an audio mode reads the words in a voice from the model's list: one that names the voice (by
+/// `--voice-name` up to CLI 1.4, by a required `--voice-id` from 1.5), or plain speech that takes no references
+/// a voice could come from.
 fn reads_in_voice(row: &Value, mode: &Value) -> bool {
-    row["type"] == "audio" && (flag(mode, "--voice-name").is_some() || mode["references"]["max"].as_i64().unwrap_or(0) == 0)
+    row["type"] == "audio"
+        && (flag(mode, "--voice-name").is_some()
+            || flag(mode, "--voice-id").is_some_and(|voice| voice["required"] == true)
+            || mode["references"]["max"].as_i64().unwrap_or(0) == 0)
 }
 
 fn voice_only(row: &Value) -> bool {
@@ -1121,18 +1296,22 @@ fn voice_only(row: &Value) -> bool {
 /// it; without one, the voice comes from the references or the words.
 pub fn mode_for<'a>(row: &'a Value, counts: Counts, chosen: Option<&str>, voiced: bool) -> Option<&'a Value> {
     let modes = row["modes"].as_array()?;
-    let fits = |mode: &&Value| offered(row, mode) && accepts(mode, counts) && reads_in_voice(row, mode) == voiced;
-    if let Some(chosen) = chosen.filter(|_| counts.total() > 0)
-        && let Some(mode) = modes.iter().filter(fits).find(|mode| mode["name"] == chosen)
-    {
-        return Some(mode);
-    }
     let order: &[&str] = match row["type"].as_str() {
         Some("video") => &VIDEO_MODES,
         Some("audio") => &AUDIO_MODES,
         _ => &IMAGE_MODES,
     };
-    order.iter().find_map(|name| modes.iter().filter(fits).find(|mode| mode["name"] == *name)).or_else(|| modes.iter().find(fits))
+    let pick = |fits: &dyn Fn(&&Value) -> bool| {
+        if let Some(chosen) = chosen.filter(|_| counts.total() > 0)
+            && let Some(mode) = modes.iter().filter(|mode| fits(mode)).find(|mode| mode["name"] == chosen)
+        {
+            return Some(mode);
+        }
+        order.iter().find_map(|name| modes.iter().filter(|mode| fits(mode)).find(|mode| mode["name"] == *name)).or_else(|| modes.iter().find(|mode| fits(mode)))
+    };
+    let fits = |mode: &&Value| offered(row, mode) && accepts(mode, counts);
+    // A chosen voice goes first to a mode that reads in it, else to one for which a voice is optional.
+    pick(&|mode| fits(mode) && reads_in_voice(row, mode) == voiced).or_else(|| pick(&|mode| voiced && fits(mode) && flag(mode, "--voice-id").is_some()))
 }
 
 /// The value a forbidden combination names for one parameter (`string_value`, `int_value`, …).
@@ -1202,9 +1381,14 @@ fn controls(row: &Value) -> Value {
             }
         }
     }
-    // Dreamina makes no transparent pictures: one asked for is cut out from its background once made.
-    if row["type"] == "image" {
+    // A model that names no background of its own makes no transparent pictures: one asked for is cut out from
+    // its background once made, at the price of a cutout.
+    if row["type"] == "image" && !controls.contains_key("background") {
         controls.insert("background".into(), json!(["auto", "transparent"]));
+        controls.insert("backgroundByCutout".into(), json!(true));
+    }
+    if let Some(reworks) = row.get("reworks").filter(|reworks| reworks.as_array().is_some_and(|reworks| !reworks.is_empty())) {
+        controls.insert("reworks".into(), reworks.clone());
     }
     let most = |media: &str| modes.iter().map(|mode| capacity(mode, media)).max().unwrap_or(0);
     controls.insert("maxReferences".into(), json!(most("image")));
@@ -1282,6 +1466,22 @@ fn without_vip_resolutions(rows: &mut [Value]) {
             }
         }
     }
+}
+
+/// The models a post-edit specification (`model <step> --kind post_edit`) lets a rework name (`model_name`).
+fn post_edit_models(reply: &CliReply) -> Option<Vec<String>> {
+    if !reply.ok() {
+        return None;
+    }
+    let names: Vec<String> = reply.data()["matches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| entry["postEdit"]["params"].as_array().into_iter().flatten())
+        .filter(|param| param["name"] == "model_name")
+        .flat_map(|param| param["rule"]["stringValues"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned))
+        .collect();
+    (!names.is_empty()).then_some(names)
 }
 
 /// The CLI's model rows as Studio models, each under its line: the lines in the order the CLI first lists
@@ -1572,6 +1772,7 @@ impl Dreamina {
             price_budget_ms: AtomicU64::new(PRICE_BUDGET.as_millis() as u64),
             catalog_retry_cooldown_ms: AtomicU64::new(PARTIAL_CATALOG_RETRY_COOLDOWN.as_millis() as u64),
             drafts: Mutex::default(),
+            contract: Mutex::default(),
             uploads: Mutex::default(),
             swept: OnceCell::new(),
         });
@@ -2007,6 +2208,7 @@ impl Dreamina {
     /// Drops the rows and the read in flight: the next caller reads the list of the connection as it is now.
     fn forget_models(&self) {
         *held(&self.catalog) = Catalog::default();
+        *held(&self.contract) = None;
     }
 
     /// The model rows of the connection: the ones known, else the one read every caller shares.
@@ -2108,7 +2310,7 @@ impl Dreamina {
                     !(row["type"] == "audio" && row["model"].as_str().is_some_and(|model| missing_voice_models.contains(model)) && voice_only(row))
                 });
             }
-            let warning = (missing_kind || !missing_voice_models.is_empty())
+            let warning = (missing_kind || !missing_voice_models.is_empty() || partial.failed_specs)
                 .then(|| "Some Dreamina models or voices could not be loaded yet. Reload models to retry.".to_owned());
             (partial.rows, warning)
         });
@@ -2132,12 +2334,11 @@ impl Dreamina {
     /// The image, video and audio model rows the CLI lists, without the resolutions only a VIP plan
     /// renders when the account has none; every speech model's row carries the voices it can read in.
     async fn read_models(&self) -> Result<CatalogRead, CatalogFailure> {
-        let (image, video, audio, account) = futures::join!(
-            self.call(&["model", "list", "--type", "image"]),
-            self.call(&["model", "list", "--type", "video"]),
-            self.call(&["model", "list", "--type", "audio"]),
-            self.call(&["auth", "account"])
-        );
+        // Read anew with every list, so a CLI updated meanwhile is spoken to as it now is.
+        let (contract, failed_specs) = self.read_contract().await?;
+        let listings = ["image", "video", "audio"].map(|kind| ["model", contract.models, "--type", kind]);
+        let (image, video, audio, account) =
+            futures::join!(self.call(&listings[0]), self.call(&listings[1]), self.call(&listings[2]), self.call(&["auth", "account"]));
         let failure = |reply: &CliReply| {
             let signed_out = reply.exit == EXIT_LOGIN_REQUIRED;
             CatalogFailure {
@@ -2160,8 +2361,15 @@ impl Dreamina {
                 }
                 continue;
             }
+            let reworks = contract.offers(kind);
             rows.extend(
-                reply.data()["items"].as_array().into_iter().flatten().filter(|row| !UNROUTABLE_MODELS.iter().any(|model| row["model"] == *model)).cloned(),
+                reply.data()["items"].as_array().into_iter().flatten().filter(|row| !UNROUTABLE_MODELS.iter().any(|model| row["model"] == *model)).map(|row| {
+                    let mut row = row.clone();
+                    if !reworks.is_empty() {
+                        row["reworks"] = json!(reworks);
+                    }
+                    row
+                }),
             );
         }
         if rows.is_empty()
@@ -2175,7 +2383,7 @@ impl Dreamina {
             .filter(|(_, row)| row["type"] == "audio")
             .filter_map(|(index, row)| row["model"].as_str().map(|model| (index, model.to_owned())))
             .collect();
-        let voice_results = futures::future::join_all(audio_models.iter().map(|(_, model)| self.voices(model))).await;
+        let voice_results = futures::future::join_all(audio_models.iter().map(|(_, model)| self.voices(contract.voices, model))).await;
         let mut failed_voice_models = Vec::new();
         for ((index, model), result) in audio_models.into_iter().zip(voice_results) {
             match result {
@@ -2195,16 +2403,61 @@ impl Dreamina {
                 without_vip_resolutions(&mut rows);
             }
         }
-        Ok(CatalogRead { rows, failed_kinds, failed_voice_models, non_vip })
+        Ok(CatalogRead { rows, failed_kinds, failed_voice_models, non_vip, failed_specs })
     }
 
-    /// Every voice the speech model reads in, page after page.
-    async fn voices(&self, model: &str) -> Result<Vec<Value>, CliReply> {
+    /// The installed CLI's contract: the one the last catalog read found, else read now.
+    async fn contract(&self) -> Result<Arc<Contract>, MediaFailure> {
+        if let Some(known) = held(&self.contract).clone() {
+            return Ok(known);
+        }
+        self.read_contract().await.map(|(contract, _)| contract).map_err(|failure| {
+            let code = failure.code.unwrap_or_else(|| "MEDIA_CATALOG_UNAVAILABLE".to_owned());
+            MediaFailure::new(failure.message.unwrap_or_else(|| "The Dreamina CLI did not say what it takes.".to_owned()), &code)
+        })
+    }
+
+    /// Reads what the installed CLI takes from its own `schema`, with the upscale models a rework's post-edit
+    /// specification names where the schema leaves its `--model` open, and keeps it for the reworks that follow
+    /// unless a specification failed (`true`): that one is asked again by the next read.
+    async fn read_contract(&self) -> Result<(Arc<Contract>, bool), CatalogFailure> {
+        let schema = self.call(&["schema"]).await;
+        if !schema.ok() {
+            return Err(CatalogFailure { code: None, timed_out: schema.timed_out, message: Some(schema.error_text()) });
+        }
+        let tree = schema.data();
+        let open: Vec<usize> = EDITS
+            .iter()
+            .enumerate()
+            .filter(|(_, edit)| {
+                schema_command(tree, &["node", edit.step, edit.kind]).is_some_and(|command| {
+                    command["flags"].as_array().into_iter().flatten().any(|flag| flag["name"] == "model" && schema_values(flag).is_none())
+                })
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let specs = futures::future::join_all(open.iter().map(|index| {
+            let edit = &EDITS[*index];
+            async move { self.call(&["model", edit.step, "--kind", "post_edit", "--type", edit.kind]).await }
+        }))
+        .await;
+        let failed = specs.iter().any(|reply| !reply.ok());
+        let models: HashMap<usize, Vec<String>> = open.into_iter().zip(specs).filter_map(|(index, reply)| Some((index, post_edit_models(&reply)?))).collect();
+        let contract = Contract::from_schema(tree, &models).map_err(|message| CatalogFailure { code: None, timed_out: false, message: Some(message) })?;
+        let contract = Arc::new(contract);
+        if !failed {
+            *held(&self.contract) = Some(contract.clone());
+        }
+        Ok((contract, failed))
+    }
+
+    /// Every voice the speech model reads in, page after page, from the CLI's voice list (`listing`).
+    async fn voices(&self, listing: &str, model: &str) -> Result<Vec<Value>, CliReply> {
         let mut voices = Vec::new();
         let mut offset = 0;
         loop {
             let (count, at) = (format!("--count={VOICE_PAGE}"), format!("--offset={offset}"));
-            let reply = self.call(&["voice", "list", &format!("--model={model}"), &count, &at]).await;
+            let reply = self.call(&["voice", listing, &format!("--model={model}"), &count, &at]).await;
             if !reply.ok() {
                 return Err(reply);
             }
@@ -2376,7 +2629,7 @@ impl Dreamina {
         let mut credits = sub.credits;
         let mut keep_draft_node = false;
         if sub.kind == "node" {
-            if request.kind == "image" && request.options["background"] == "transparent" {
+            if request.kind == "image" && request.options["background"] == "transparent" && !sub.background_made {
                 let spent_so_far = credits.unwrap_or(0);
                 let (cut, spent) =
                     self.cut_out(outputs, request, saved.credit_limit.saturating_sub(spent_so_far), work, &persist_key, &mut sub).await.map_err(|failure| {
@@ -2440,19 +2693,11 @@ impl Dreamina {
         work: &Path,
     ) -> Result<GeneratedMedia, MediaFailure> {
         let (cancel, progress) = (request.cancel, request.progress);
-        let mut flags = Vec::new();
-        if let Some((name, option, values)) = edit.setting {
-            let value = options
-                .get(option)
-                .map(value_text)
-                .filter(|value| values.contains(&value.as_str()))
-                .ok_or_else(|| MediaFailure::new(format!("This rework takes {} {}.", option, values.join(", ")), "MEDIA_OPTION_UNSUPPORTED"))?;
-            // The image upscale of a chosen size is the service's pro upscale.
-            if edit.kind == "image" && edit.step == "upscale" {
-                flags.push(arg("--mode=pro"));
-            }
-            flags.push(format!("{name}={value}"));
-        }
+        let contract = self.contract().await?;
+        let offer = contract
+            .offer(edit)
+            .ok_or_else(|| MediaFailure::new(format!("The installed Dreamina CLI has no {} for a {}.", edit.step, edit.kind), "MEDIA_OPTION_UNSUPPORTED"))?;
+        let flags = rework_flags(edit, offer, options).map_err(|message| MediaFailure::new(message, "MEDIA_OPTION_UNSUPPORTED"))?;
         let node = node_id();
         let at = node.as_str();
         let title = source_title(request.prompt);
@@ -2481,6 +2726,7 @@ impl Dreamina {
             duration_seconds,
             canvas_url: self.saved().await.canvas_url,
             cutouts: Vec::new(),
+            background_made: false,
         };
         if let Err(failure) = self.record_submission(persist_key, &submission).await {
             self.discard(&project, &node).await;
@@ -2594,6 +2840,7 @@ impl Dreamina {
             duration_seconds,
             canvas_url,
             cutouts: Vec::new(),
+            background_made: false,
         };
         self.record_submission(persist_key, &submission).await?;
         if !try_mark_submitted(persist_key, request.cancel) {
@@ -2997,7 +3244,8 @@ impl Dreamina {
             }
         };
         held(&self.prices).insert(key, (total, Instant::now()));
-        let stopped = if let Err(over) = check_credit_limit(request.kind, request.options, total, limit) {
+        let cut_out = cuts_out(request.kind, request.options, &flags);
+        let stopped = if let Err(over) = check_credit_limit(cut_out, total, limit) {
             Some(over)
         } else if request.cancel.is_cancelled() {
             Some(canceled())
@@ -3040,6 +3288,7 @@ impl Dreamina {
             duration_seconds,
             canvas_url: self.saved().await.canvas_url,
             cutouts: Vec::new(),
+            background_made: request.kind == "image" && request.options["background"] == "transparent" && !cut_out,
         };
         if let Err(failure) = self.record_submission(persist_key, &submission).await {
             self.discard(&project, &node).await;
@@ -3093,7 +3342,7 @@ impl Dreamina {
         };
         self.record_charges(&project, &node, &resources, &mut outputs).await;
         let mut credits = total;
-        if request.kind == "image" && request.options["background"] == "transparent" {
+        if cut_out {
             // Until every picture is cut out, the generation's node is what keeps them; only a cancel or post-submit error stops that.
             let (cut, spent) = match self.cut_out(outputs, request, limit.saturating_sub(total), work, persist_key, &mut submission).await {
                 Ok(result) => result,

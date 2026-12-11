@@ -350,7 +350,9 @@ impl HeaderMoves {
             held,
             todo: moved(&["todo"]),
             cwd,
-            route: moved(&["provider", "model", "effort", "autoEffort", "effortAuto", "fast", "modelParameters", "selectedContextWindow"]) || cwd || held,
+            route: moved(&["provider", "model", "effort", "autoEffort", "effortAuto", "fast", "modelParameters", "selectedContextWindow", "account"])
+                || cwd
+                || held,
             choice: moved(&["contextPercent", "contextTokens"]),
             project_move: moved(&[super::thread_settings::PENDING_PROJECT_MOVE, super::thread_settings::PROJECT_MOVE_FAILED]),
         }
@@ -2410,6 +2412,8 @@ impl SessionActor {
         let stats = super::stats::SessionStats::opened(state.header.get("usageReadout"));
         #[cfg(any(test, feature = "test-support"))]
         let (prompt_marks, record_marks) = (cell.prompt_marks.clone(), cell.record_marks.clone());
+        // The idle period of the external agent the thread kept while unloaded goes on, on this load's clock.
+        let agent_idle_at = ch.directory.upgrade().and_then(|directory| directory.take_agent_idle_due(&id));
         Self {
             goal_watch,
             surface,
@@ -2547,7 +2551,7 @@ impl SessionActor {
             opened: None,
             idle_evict_at: None,
             rest_at: None,
-            agent_idle_at: None,
+            agent_idle_at,
             only_read: false,
             receipts_asked: None,
             receipts_shed_at: None,
@@ -6288,7 +6292,7 @@ impl SessionActor {
             Inbox::QuotaFacts { tx } => {
                 let _ = tx.send(self.resume_check());
             }
-            Inbox::WindowDemand { params, cancel, tx } => self.unit_job(units::UnitJob::Demand(Box::new(units::WindowAsk { params, cancel, tx }))),
+            Inbox::WindowDemand { params, cancel, tx } => self.unit_job(units::UnitJob::Demand(Box::new(units::WindowAsk::new(params, cancel, tx)))),
             Inbox::TailReady { tx } => self.tail_ready(tx),
             Inbox::UpdateTurnEndChanges { patch, tx } => self.update_turn_end_changes(patch, tx),
             Inbox::QuotaCancelled { tx } => {

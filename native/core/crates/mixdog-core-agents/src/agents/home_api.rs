@@ -124,28 +124,11 @@ pub trait MemoryRuntime: Send + Sync {
 
 /// `routeParams(route)`: the create-call route fields of an agent's catalog route.
 pub fn route_params(route: &Value) -> Map<String, Value> {
-    let leaf = route.as_array().map_or(route, |list| list.first().unwrap_or(&Value::Null));
-    let text = |key: &str| leaf.get(key).and_then(Value::as_str).filter(|text| !text.is_empty());
-    let (Some(provider), Some(model)) = (text("provider"), text("model")) else {
-        return Map::new();
-    };
-    let mut out = Map::new();
-    out.insert("provider".into(), json!(provider));
-    out.insert("model".into(), json!(model));
-    if let Some(effort) = text("effort") {
-        out.insert("effort".into(), json!(effort));
-    }
-    if let Some(fast) = leaf.get("fast").filter(|value| value.is_boolean()) {
-        out.insert("fast".into(), fast.clone());
-    }
-    mixdog_ai::effort::EffortAuto::carry_field(leaf, &mut out);
-    if let Some(parameters) = leaf.get("modelParameters").filter(|value| value.is_object() || value.is_array()) {
-        out.insert("modelParameters".into(), parameters.clone());
-    }
-    out
+    mixdog_ai::service::admin_route::catalog_route_params(route)
 }
 
-/// `routeChange(definition, snapshot)`: the definition's route when the thread runs on another one.
+/// `routeChange(definition, snapshot)`: the definition's route when the thread runs on another one,
+/// or on the same model through another account pin.
 fn route_changed(definition: &Map<String, Value>, snapshot: &Value) -> bool {
     if !truthy(definition.get("provider")) || !snapshot.is_object() {
         return false;
@@ -153,6 +136,7 @@ fn route_changed(definition: &Map<String, Value>, snapshot: &Value) -> bool {
     definition.get("provider") != snapshot.get("provider")
         || definition.get("model") != snapshot.get("model")
         || (definition.contains_key("effort") && definition.get("effort") != snapshot.get("effort"))
+        || definition.get("account") != snapshot.get("account")
 }
 
 /// `contactAgentRows(agents)`: the catalog rows of the contacts, `custom`, not switched off, `kind: bot`.

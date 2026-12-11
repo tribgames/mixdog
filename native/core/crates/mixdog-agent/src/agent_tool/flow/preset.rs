@@ -149,6 +149,10 @@ pub fn normalize_agent_route(route: Option<&Value>) -> Option<Obj> {
     if let Some(tokens) = normalize_context_tokens(route.get("contextTokens")) {
         out.insert("contextTokens".into(), jnum(tokens));
     }
+    let account = clean(route.get("account"));
+    if !account.is_empty() {
+        out.insert("account".into(), account.into());
+    }
     Some(out)
 }
 
@@ -216,8 +220,18 @@ pub fn resolve_agent_spawn_preset(config: &Obj, args: &Value, candidates: &[Valu
         }
         execution_fallbacks(&for_chain)
     };
-    let fallbacks_of =
-        |fallbacks: &[Value]| -> Vec<Value> { fallbacks.iter().map(|f| normalize_agent_route(Some(f)).map_or(Value::Null, Value::Object)).collect() };
+    // An account pin is the primary's alone.
+    let fallbacks_of = |fallbacks: &[Value]| -> Vec<Value> {
+        fallbacks
+            .iter()
+            .map(|f| {
+                normalize_agent_route(Some(f)).map_or(Value::Null, |mut route| {
+                    route.shift_remove("account");
+                    Value::Object(route)
+                })
+            })
+            .collect()
+    };
     // The agent's stored fallbacks, as they run behind the agent's own model.
     let agent_chain = match (&agent_route, stored) {
         (Some(route), Some(candidate)) => Some(stored_chain(&Value::Object(route.clone()), candidate)?),
@@ -262,7 +276,7 @@ pub fn resolve_agent_spawn_preset(config: &Obj, args: &Value, candidates: &[Valu
                 preset.insert("effort".into(), effort.into());
             }
             preset.insert("fast".into(), fast.map_or_else(|| route["fast"].clone(), Value::from));
-            for key in ["modelParameters", "contextPercent", "contextTokens"] {
+            for key in ["modelParameters", "contextPercent", "contextTokens", "account"] {
                 if let Some(v) = route.get(key) {
                     preset.insert(key.into(), v.clone());
                 }
@@ -459,6 +473,11 @@ pub fn bound_preset_for_session(planned: &Value, session: &Value) -> Value {
     } else if route_changed {
         bound.shift_remove("modelParameters");
     }
+    // The session holds the pin only while it runs on its pinned primary.
+    match session.get("account").filter(|v| truthy(Some(v))) {
+        Some(account) => bound.insert("account".into(), account.clone()),
+        None => bound.shift_remove("account"),
+    };
     for key in ["contextPercent", "contextTokens"] {
         match session.get(key) {
             Some(v) if truthy(Some(v)) => {
@@ -600,6 +619,30 @@ mod auto_effort_tests {
         let override_effort =
             resolve_agent_spawn_preset(&on, &json!({ "agent": "worker", "provider": "openai", "model": "gpt-5", "effort": "low" }), &candidates).unwrap();
         assert_eq!((&override_effort.preset["effort"], &override_effort.preset["effortAuto"]), (&json!("low"), &json!(false)));
+    }
+
+    /// A sub-agent sends through its own route's account pin: the spawned preset carries it, its fallbacks never do,
+    /// and a session that left the pinned model keeps no pin.
+    #[test]
+    fn a_sub_agent_carries_its_own_routes_account_pin_on_the_primary_only() {
+        let config = Obj::new();
+        let candidate = json!({
+            "provider": "openai-oauth", "model": "gpt-5", "account": "acct-b",
+            "fallbacks": [{ "provider": "anthropic-oauth", "model": "opus", "account": "acct-x" }],
+        });
+        let resolved = resolve_agent_spawn_preset(&config, &json!({ "agent": "worker" }), &[candidate]).expect("resolved");
+        assert_eq!(resolved.preset["account"], json!("acct-b"));
+        let fallbacks = resolved.preset["fallbacks"].as_array().expect("fallbacks");
+        assert!(!fallbacks.is_empty() && fallbacks.iter().all(|f| f.get("account").is_none()), "{fallbacks:?}");
+
+        let unpinned =
+            resolve_agent_spawn_preset(&config, &json!({ "agent": "worker" }), &[json!({ "provider": "openai-oauth", "model": "gpt-5" })]).expect("resolved");
+        assert!(unpinned.preset.get("account").is_none(), "an unpinned agent states no account");
+
+        let same = bound_preset_for_session(&resolved.preset, &json!({ "provider": "openai-oauth", "model": "gpt-5", "account": "acct-b" }));
+        assert_eq!(same["account"], json!("acct-b"));
+        let moved = bound_preset_for_session(&resolved.preset, &json!({ "provider": "anthropic-oauth", "model": "opus" }));
+        assert!(moved.get("account").is_none(), "a fallback session keeps no pin");
     }
 
     #[test]

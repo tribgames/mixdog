@@ -372,6 +372,19 @@ mod tests {
         assert_eq!(waiter.await.unwrap().unwrap().bytes, 1, "the first walk's own result");
         assert_eq!(again.await.unwrap().unwrap().bytes, 2);
     }
+    /// A list's first measure of a checkout is waited for: it answers while background work holds the maintenance lane full.
+    #[tokio::test]
+    async fn a_requests_first_measure_answers_while_the_maintenance_lane_is_full() {
+        let tokens = mixdog_rt::testing::tokens();
+        let cache = Arc::new(SizeCache::default());
+        let measure: Measure = Arc::new(|_| (9, true));
+        let path = Path::new("/virtual/worktree-size-request-lane");
+        let _full = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::MaintenanceIo);
+        let cancel = CancellationToken::new();
+        let read = cache.get(tokens.maintenance_io, path, FOLDER_SIZE_TTL, measure, &cancel);
+        let measured = crate::repo::serving(tokens.interactive_io, read).await;
+        assert_eq!(measured.expect("the first measure").bytes, 9);
+    }
     #[tokio::test]
     async fn sizes_are_measured_once_refreshed_in_the_background_when_stale_and_forgotten_on_removal() {
         use std::sync::atomic::AtomicUsize;
@@ -473,11 +486,13 @@ impl SizeCache {
     }
 
     /// Runs the walk on its own task: it settles the slot and publishes to `flight` on every outcome,
-    /// and a refresh's `turn` is given back when the walk on the lane ends or is never run.
+    /// and a refresh's `turn` is given back when the walk on the lane ends or is never run. A first measure is awaited by the
+    /// read that starts it and runs on that read's lane; a refresh, which nobody waits for, stays on the maintenance lane.
     #[allow(clippy::too_many_arguments, reason = "the walk's slot identity, its measure and its result channel are independent inputs")]
     fn start(self: &Arc<Self>, lane: MaintenanceIo, path: &Path, key: String, token: u64, measure: Measure, flight: Flight, turn: Option<RefreshTurn>) {
         let (cache, folder) = (self.clone(), path.to_path_buf());
-        tokio::spawn(async move {
+        let awaited = turn.is_none();
+        let task = async move {
             // The walk itself holds the turn: a lane job runs on after the task awaiting it is dropped.
             let walk = move || {
                 let _turn = turn;
@@ -487,7 +502,12 @@ impl SizeCache {
             let result = walked.map(|(bytes, complete)| Measured { bytes, complete, at: epoch_ms() });
             cache.finish(&key, token, result.as_ref().ok().copied());
             flight.send_replace(Some(result));
-        });
+        };
+        if awaited {
+            tokio::spawn(crate::repo::carried(task));
+        } else {
+            tokio::spawn(task);
+        }
     }
 
     pub async fn get(

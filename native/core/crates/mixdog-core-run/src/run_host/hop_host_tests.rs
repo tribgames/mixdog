@@ -1133,7 +1133,7 @@ impl RouteFacts for Stopped {
     }
     fn agent_quota_stop(&self, provider: &str, _: &str) -> Option<mixdog_core_ports::ports::route_facts::AgentQuotaStop> {
         (provider == AGENT).then(|| mixdog_core_ports::ports::route_facts::AgentQuotaStop {
-            info: mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at: Some(self.0), limit_scope: None },
+            info: mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at: Some(self.0), limit_scope: None, hold: None },
             said: "Usage Limit Reached".to_owned(),
         })
     }
@@ -1145,14 +1145,14 @@ impl RouteFacts for Stopped {
 async fn an_agent_routes_quota_stop_is_its_eligibility_until_the_reset() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     let ahead = RegisteredEligibility(Arc::new(Stopped(now + 3_600_000)));
-    assert_eq!(ahead.eligibility(AGENT, "default").await, RouteEligibility::Exhausted);
-    assert_eq!(ahead.exhaustion_info(AGENT, "default").await.and_then(|info| info.reset_at), Some(now + 3_600_000));
+    assert_eq!(ahead.eligibility(AGENT, "default", None).await, RouteEligibility::Exhausted);
+    assert_eq!(ahead.exhaustion_info(AGENT, "default", None).await.and_then(|info| info.reset_at), Some(now + 3_600_000));
     assert_eq!(ahead.exhaustion_notice(AGENT, "default").as_deref(), Some("Usage Limit Reached"), "the agent's words of the stop are kept");
-    assert_eq!(ahead.eligibility("openai", "gpt").await, RouteEligibility::Unknown, "a provider no agent serves has no stop");
+    assert_eq!(ahead.eligibility("openai", "gpt", None).await, RouteEligibility::Unknown, "a provider no agent serves has no stop");
 
     let passed = RegisteredEligibility(Arc::new(Stopped(now - 60_000)));
-    assert_eq!(passed.eligibility(AGENT, "default").await, RouteEligibility::Eligible);
-    assert!(passed.exhaustion_info(AGENT, "default").await.is_none());
+    assert_eq!(passed.eligibility(AGENT, "default", None).await, RouteEligibility::Eligible);
+    assert!(passed.exhaustion_info(AGENT, "default", None).await.is_none());
     assert!(passed.exhaustion_notice(AGENT, "default").is_none());
 }
 

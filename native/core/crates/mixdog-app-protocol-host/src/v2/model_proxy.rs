@@ -264,6 +264,9 @@ pub struct ProxyOptions {
     /// releases it when the request ends.
     #[serde(default)]
     pub forked_transport_scope: bool,
+    /// The account of this PC's roster the session's route is pinned to; a peer that predates it sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_pin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -570,6 +573,9 @@ pub struct ProxyTraits {
     pub takes_images: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_response_budget: Option<ProxyBudget>,
+    // The PC sends through the account `ProxyOptions::account_pin` names; a PC that predates pins states nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_pins: Option<bool>,
 }
 
 /// What a server learns of one PC provider: usable or not, and its traits.
@@ -1141,6 +1147,12 @@ pub struct ProxyFailure {
     pub quota_limit: Option<String>,
     /// The display-only notices the failed call raised before it failed (`ProviderError::notices`).
     pub notices: Vec<ProxyNotice>,
+    // `ProviderError::quota_limit_scope` and `quota_hold` as their own JSON: a peer that predates them sends none, and a
+    // shape this side does not know reads as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_limit_scope: Option<JsonValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_hold: Option<JsonValue>,
 }
 
 /// Structured localization payload carried on a display-only notice (`NoticePayload`).

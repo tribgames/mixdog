@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::dreamina::{self, DREAMINA_LANE, Dreamina};
-use super::jobs::{MAX_GENERATED_MEDIA_BYTES, MAX_REFERENCE_BYTES, MediaFailure, MediaJobs};
+use super::jobs::{CHOICES, MAX_GENERATED_MEDIA_BYTES, MAX_REFERENCE_BYTES, MediaFailure, MediaJobs};
 use super::lanes::MEDIA_KINDS;
 use super::store::MediaStore;
 use crate::lane::{in_lane, io_in_lane, on_lane};
@@ -776,7 +776,12 @@ fn list_media_catalog(lanes: &[Value], kind: &str, lane: &str, model: &str, pin:
                     "id": entry["id"], "label": entry["label"], "defaultModel": entry[kind]["defaultModel"],
                     "models": models_of(entry, kind).iter().map(|m| m["id"].clone()).collect::<Vec<_>>(),
                 });
-                let reworks = if text(entry, "id") == DREAMINA_LANE { dreamina::edit_offers(kind) } else { Vec::new() };
+                // Every Dreamina model of a kind lists the same reworks: what the installed CLI runs.
+                let reworks = if text(entry, "id") == DREAMINA_LANE {
+                    dreamina::edit_offers(kind, models_of(entry, kind).first().map_or(&Value::Null, |model| &model["controls"]))
+                } else {
+                    Vec::new()
+                };
                 if !reworks.is_empty() {
                     row["reworks"] = Value::Array(reworks);
                 }
@@ -900,24 +905,9 @@ fn validate_choice(controls: &Value, key: &str, value: &str, label: &str) -> Don
     Err(ToolFailure::new(format!("{label} \"{value}\" is not supported by this model{hint}")))
 }
 
-/// Each choice an option names: its key, and the control listing the values the model takes.
-const CHOICES: [(&str, &str); 11] = [
-    ("aspectRatio", "aspectRatio"),
-    ("resolution", "resolution"),
-    ("size", "size"),
-    ("quality", "quality"),
-    ("background", "background"),
-    ("thinking", "thinking"),
-    ("audio", "audio"),
-    ("format", "format"),
-    ("search", "search"),
-    ("referenceMode", "referenceModes"),
-    ("videoOperation", "videoOperations"),
-];
-
 /// The options beside the choices: speech's voice or a video's voices, how many results, a GIF's frames, the seconds,
-/// and a rework's frame rate.
-const SETTINGS: [&str; 6] = ["voice", "voices", "count", "frames", "duration", "fps"];
+/// and a rework's own: the frame rate and an upscale's mode, detail and model.
+const SETTINGS: [&str; 9] = ["voice", "voices", "count", "frames", "duration", "fps", "mode", "detail", "upscaleModel"];
 
 fn whole_within(value: f64, low: f64, high: f64) -> bool {
     value.fract() == 0.0 && value >= low && value <= high
@@ -1168,6 +1158,9 @@ fn build_options(kind: &str, model: &str, controls: &Value, settings: &Value, co
     if !clean(settings.get("fps")).is_empty() {
         return Err(ToolFailure::new("fps is for Dreamina's edit:interpolate rework"));
     }
+    if let Some(key) = ["mode", "detail", "upscaleModel"].into_iter().find(|key| !clean(settings.get(*key)).is_empty()) {
+        return Err(ToolFailure::new(format!("{key} is for Dreamina's edit:upscale rework")));
+    }
     // What the way needs before it runs (Studio's `studioWayMissing`): a rework its video, any other way the pictures
     // a model that starts from one asks for.
     if reworks_video(controls, &way) {
@@ -1237,11 +1230,12 @@ fn next_action(verb: &str, job: &str, path: &str) -> String {
     }
 }
 
-/// A Dreamina rework's one option, `resolution` or `fps`, as given: the rework names the values it takes.
+/// A Dreamina rework's options as given (`resolution`, `fps`, an upscale's `mode`, `detail` and `upscaleModel`): the
+/// rework checks them against what the installed CLI accepts.
 fn rework_options(model: &str, settings: &Value) -> Done<Value> {
     let mut options = Map::new();
     check_count(model, None, settings, &mut options)?;
-    for key in ["resolution", "fps"] {
+    for key in ["resolution", "fps", "mode", "detail", "upscaleModel"] {
         let value = clean(settings.get(key));
         if !value.is_empty() {
             options.insert(key.into(), json!(value));

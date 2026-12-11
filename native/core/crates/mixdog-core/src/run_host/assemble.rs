@@ -288,6 +288,7 @@ fn apply_route_options(options: &mut mixdog_core_api::domain::provider::RequestO
     options.fast = header.get("fast").and_then(Value::as_bool) == Some(true);
     options.prompt_cache_key = Some(text(header, "promptCacheKey").to_owned()).filter(|k| !k.is_empty());
     options.model_parameters = header.get("modelParameters").filter(|v| v.is_object()).cloned();
+    options.account_pin = Some(text(header, "account").to_owned()).filter(|account| !account.is_empty());
     apply_cache_opts(options, header);
     apply_selected_window(options, header);
     options.wire_pin = wire_pin_of(header.get("wireRoute"));
@@ -402,8 +403,8 @@ fn preflight_failure_error(failure: PreflightFailure, notice: Option<mixdog_agen
         mixdog_core_session::session::failure_record::attach_failure_notice(&mut data, &notice);
     }
     match failure.reason {
-        PreflightReason::QuotaExhausted { reset_at, scope, .. } => {
-            mixdog_core_session::session::failure_record::quota_turn_error(message, &failure.provider, &failure.model, reset_at, scope, data)
+        PreflightReason::QuotaExhausted { reset_at, scope, hold, .. } => {
+            mixdog_core_session::session::failure_record::held_quota_turn_error(message, &failure.provider, &failure.model, reset_at, scope, hold, data)
         }
         PreflightReason::Unauthenticated { .. } => mixdog_core_session::session::failure_record::auth_turn_error(message, &failure.provider, data),
         PreflightReason::Unavailable { .. } => TurnError { message, data, provider_error: None },
@@ -2211,6 +2212,7 @@ mod tests {
                     refusal: "No applicable account has quota for this model.".into(),
                     reset_at: Some(1_900_000_000_000),
                     scope: Some(QuotaLimitScope::Account),
+                    hold: None,
                 },
                 provider: "anthropic-oauth".into(),
                 model: "claude-opus-4-6".into(),

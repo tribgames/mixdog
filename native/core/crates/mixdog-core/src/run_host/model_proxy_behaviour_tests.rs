@@ -521,11 +521,22 @@ async fn each_provider_is_advertised_with_the_traits_its_adapter_declares_and_th
     ];
     let advertised = advertised_by(&pc_over_fixed(config, registry, Arc::new(Auth(Mutex::new("present"))))).await;
     let traits = |name: &str| advertised[name]["modelProxy"].clone();
-    assert_eq!(traits("openai"), json!({ "inputExcludesCache": false, "nativePdf": true, "firstResponseBudget": { "transportMs": 100, "semanticMs": 200 } }));
-    assert_eq!(traits("anthropic"), json!({ "inputExcludesCache": true, "nativePdf": true }), "the anthropic family reports input without its cache reads");
-    assert_eq!(traits("cursor-oauth"), json!({ "inputExcludesCache": false, "nativePdf": false, "consumesReadWindows": true }));
-    assert_eq!(traits("mixdog-local"), json!({ "inputExcludesCache": false, "nativePdf": false, "takesImages": false }), "the local runtime reads text only");
-    assert_eq!(traits("custom-a"), json!({ "inputExcludesCache": true, "nativePdf": true }));
+    assert_eq!(
+        traits("openai"),
+        json!({ "inputExcludesCache": false, "nativePdf": true, "firstResponseBudget": { "transportMs": 100, "semanticMs": 200 }, "accountPins": true })
+    );
+    assert_eq!(
+        traits("anthropic"),
+        json!({ "inputExcludesCache": true, "nativePdf": true, "accountPins": true }),
+        "the anthropic family reports input without its cache reads"
+    );
+    assert_eq!(traits("cursor-oauth"), json!({ "inputExcludesCache": false, "nativePdf": false, "consumesReadWindows": true, "accountPins": true }));
+    assert_eq!(
+        traits("mixdog-local"),
+        json!({ "inputExcludesCache": false, "nativePdf": false, "takesImages": false, "accountPins": true }),
+        "the local runtime reads text only"
+    );
+    assert_eq!(traits("custom-a"), json!({ "inputExcludesCache": true, "nativePdf": true, "accountPins": true }), "every built provider keeps a pin");
 }
 
 #[tokio::test]

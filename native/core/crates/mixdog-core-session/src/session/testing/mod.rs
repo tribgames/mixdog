@@ -2629,12 +2629,28 @@ pub struct Deletes(
     pub Mutex<Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>>,
     /// Simulated running external (ACP) agent processes by session id: `true` = idle/releasable, `false` = busy.
     pub Mutex<std::collections::HashMap<String, bool>>,
+    /// The busy agents of `.7` let go of: each is ended once it goes idle ([`Deletes::agent_goes_idle`]).
+    pub Mutex<std::collections::HashSet<String>>,
+    /// When set, the process tree of an agent let go of exits only once it fires; unset, at once.
+    pub Mutex<Option<tokio_util::sync::CancellationToken>>,
 );
 
 impl Deletes {
     fn note(&self, step: String) {
         lock(&self.0).push(step);
         self.1.notify_waiters();
+    }
+
+    /// The busy agent of `session_id` goes idle: one let go of meanwhile is ended then.
+    pub fn agent_goes_idle(&self, session_id: &str) {
+        let mut agents = lock(&self.7);
+        if lock(&self.8).remove(session_id) {
+            agents.remove(session_id);
+            drop(agents);
+            self.note(format!("agentEndedOnceIdle:{session_id}"));
+        } else if let Some(idle) = agents.get_mut(session_id) {
+            *idle = true;
+        }
     }
 }
 
@@ -2675,14 +2691,26 @@ impl super::delete::DeleteSeams for Deletes {
         lock(&self.7).contains_key(session_id)
     }
     fn release_idle_agent_process(&self, session_id: &str) {
+        let mut agents = lock(&self.7);
+        match agents.get(session_id) {
+            Some(true) => {
+                agents.remove(session_id);
+            }
+            Some(false) => {
+                lock(&self.8).insert(session_id.to_owned());
+            }
+            None => {}
+        }
+        drop(agents);
         self.note(format!("releaseIdleAgentProcess:{session_id}"));
     }
     fn release_idle_loaded_agent_process(&self, session_id: &str) -> bool {
         let mut agents = lock(&self.7);
         match agents.get(session_id).copied() {
             Some(false) => {
+                lock(&self.8).insert(session_id.to_owned());
                 self.note(format!("releaseIdleLoadedAgentProcessBusy:{session_id}"));
-                false
+                true
             }
             Some(true) => {
                 agents.remove(session_id);
@@ -2694,6 +2722,12 @@ impl super::delete::DeleteSeams for Deletes {
     }
     fn agent_process_unloaded(&self, session_id: &str) {
         self.note(format!("agentProcessUnloaded:{session_id}"));
+    }
+    async fn agent_process_exited(&self, _session_id: &str) {
+        let exit = lock(&self.9).clone();
+        if let Some(exit) = exit {
+            exit.cancelled().await;
+        }
     }
     fn release_unloaded_runtime(&self, session_id: &str) {
         self.note(format!("unloadMcpScope:{session_id}"));

@@ -173,6 +173,7 @@ fn request_of(call: &HostedSearchCall, session_id: &str) -> ModelRequest {
             tool_choice: Some(call.tool_choice.to_owned()),
             model_parameters: Some(candidate.model_parameters.clone()),
             hosted_tools: vec![hosted_tool(call)],
+            account_pin: candidate.account.clone(),
             ..RequestOptions::default()
         },
     }

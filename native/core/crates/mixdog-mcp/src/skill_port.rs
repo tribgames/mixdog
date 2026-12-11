@@ -18,6 +18,7 @@ use crate::skill_catalog::SkillCatalog;
 use crate::skill_catalog::SkillLoad;
 use crate::skill_deps::SkillToolDependencies;
 use crate::skill_state::body_present;
+use crate::skills::SkillRefusal;
 use crate::skills::SkillSource;
 
 /// Makes a loaded skill's tool dependencies available to the thread (the deferred tools it
@@ -38,15 +39,24 @@ pub trait TranscriptTexts: Send + Sync {
     async fn user_texts(&self, thread: &ThreadId) -> Result<Vec<String>, PortError>;
 }
 
+/// The session's own record of the skills its user invoked: a skill reserved for the user stays loadable by the model for
+/// the rest of a conversation whose user invoked it, through compaction and resume.
+#[async_trait]
+pub trait UserInvocations: Send + Sync {
+    async fn invoked(&self, thread: &ThreadId) -> Result<Vec<String>, PortError>;
+    async fn record(&self, thread: &ThreadId, name: &str) -> Result<(), PortError>;
+}
+
 pub struct CatalogSkillPort {
     catalog: Arc<SkillCatalog>,
     arm: Arc<dyn DeferredToolArm>,
     transcript: Arc<dyn TranscriptTexts>,
+    invocations: Arc<dyn UserInvocations>,
 }
 
 impl CatalogSkillPort {
-    pub fn new(catalog: Arc<SkillCatalog>, arm: Arc<dyn DeferredToolArm>, transcript: Arc<dyn TranscriptTexts>) -> Self {
-        Self { catalog, arm, transcript }
+    pub fn new(catalog: Arc<SkillCatalog>, arm: Arc<dyn DeferredToolArm>, transcript: Arc<dyn TranscriptTexts>, invocations: Arc<dyn UserInvocations>) -> Self {
+        Self { catalog, arm, transcript, invocations }
     }
 }
 
@@ -68,12 +78,21 @@ fn source_name(source: SkillSource) -> &'static str {
 
 #[async_trait]
 impl SkillPort for CatalogSkillPort {
-    async fn load(&self, thread: &ThreadId, name: &str, cwd: &AbsPath) -> Result<SkillLookup, PortError> {
+    /// A skill reserved for the user loads on the model's call only once the user invoked it in this conversation, as
+    /// the session recorded.
+    async fn load(&self, thread: &ThreadId, name: &str, cwd: &AbsPath, by_user: bool) -> Result<SkillLookup, PortError> {
         Ok(match self.catalog.load(name, cwd.as_path()).await.map_err(port_error)? {
             SkillLoad::Refused(refusal) => SkillLookup::Refused(refusal.to_string()),
             SkillLoad::NotFound => SkillLookup::NotFound,
             SkillLoad::Loaded(resource) => {
+                let user_only = self.catalog.user_only(&resource.skill);
+                if user_only && !by_user && !self.invocations.invoked(thread).await?.contains(&resource.skill.name) {
+                    return Ok(SkillLookup::Refused(SkillRefusal::UserOnly(name.to_owned()).to_string()));
+                }
                 let notice = self.arm.arm(thread, &resource.skill.tool_dependencies).await?;
+                if user_only && by_user {
+                    self.invocations.record(thread, &resource.skill.name).await?;
+                }
                 SkillLookup::Loaded(LoadedSkill {
                     content: resource.body,
                     dir: Some(resource.dir),

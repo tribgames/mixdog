@@ -34,6 +34,7 @@ mod hist;
 mod pool;
 mod priority;
 pub(crate) mod tasks;
+mod threads;
 
 pub use hist::HistSummary;
 pub use pool::LaneSnapshot;
@@ -42,12 +43,14 @@ pub use priority::Priority;
 pub use tasks::ActivePoll;
 pub use tasks::PollViolation;
 pub use tasks::TaskSnapshot;
+pub use threads::WorkerThread;
 
 use pool::LaneExec;
 use pool::apply_priority;
 pub(crate) use priority::start_thread;
 use tasks::ActivePolls;
 use tasks::TaskRegistry;
+use threads::WorkerThreads;
 
 const LANES: [LaneKind; 7] =
     [LaneKind::CpuInteractive, LaneKind::CpuBulk, LaneKind::InteractiveIo, LaneKind::DurabilityIo, LaneKind::MaintenanceIo, LaneKind::SpawnIo, LaneKind::PtyIo];
@@ -210,6 +213,8 @@ pub struct Executors {
     tasks: TaskRegistry,
     control_polls: ActivePolls,
     work_polls: ActivePolls,
+    control_threads: WorkerThreads,
+    work_threads: WorkerThreads,
     threads_entered: [AtomicU64; THREAD_KINDS.len()],
     priority_failures: Arc<AtomicU64>,
 }
@@ -230,11 +235,12 @@ impl Executors {
         };
         #[cfg(not(feature = "virtual-clock"))]
         let virtual_runtimes: Option<(Handle, Handle)> = None;
+        let (control_threads, work_threads) = (WorkerThreads::new(), WorkerThreads::new());
         let (control, work, control_runtime, work_runtime) = match virtual_runtimes {
             Some((control, work)) => (control, work, None, None),
             None => {
-                let control_runtime = runtime("mixdog-rt-c", config.control_threads, CONTROL_PRIORITY, &priority_failures)?;
-                let work_runtime = runtime("mixdog-rt-w", config.work_threads, WORK_PRIORITY, &priority_failures)?;
+                let control_runtime = runtime("mixdog-rt-c", config.control_threads, CONTROL_PRIORITY, &priority_failures, &control_threads)?;
+                let work_runtime = runtime("mixdog-rt-w", config.work_threads, WORK_PRIORITY, &priority_failures, &work_threads)?;
                 (control_runtime.handle().clone(), work_runtime.handle().clone(), Some(control_runtime), Some(work_runtime))
             }
         };
@@ -270,6 +276,8 @@ impl Executors {
             tasks: TaskRegistry::new(),
             control_polls: ActivePolls::new(),
             work_polls: ActivePolls::new(),
+            control_threads,
+            work_threads,
             threads_entered: std::array::from_fn(|_| AtomicU64::new(0)),
             priority_failures,
         })
@@ -281,6 +289,15 @@ impl Executors {
         match class {
             TaskClass::Control => self.control_polls.snapshot(),
             TaskClass::Work => self.work_polls.snapshot(),
+        }
+    }
+
+    /// The worker threads of `class`, parked or not, with their CPU time ([`WorkerThread`]). Lock-free, as
+    /// [`Self::active_polls`].
+    pub fn worker_threads(&self, class: TaskClass) -> Vec<WorkerThread> {
+        match class {
+            TaskClass::Control => self.control_threads.snapshot(),
+            TaskClass::Work => self.work_threads.snapshot(),
         }
     }
 
@@ -395,9 +412,22 @@ impl Backend for Executors {
     }
 }
 
-fn runtime(name: &str, threads: usize, priority: Priority, failures: &Arc<AtomicU64>) -> io::Result<Runtime> {
+fn runtime(name: &str, threads: usize, priority: Priority, failures: &Arc<AtomicU64>, workers: &WorkerThreads) -> io::Result<Runtime> {
     let failures = failures.clone();
-    Builder::new_multi_thread().worker_threads(threads).thread_name(name).enable_all().on_thread_start(move || apply_priority(priority, &failures)).build()
+    let (started, stopped, parked, unparked) = (workers.clone(), workers.clone(), workers.clone(), workers.clone());
+    Builder::new_multi_thread()
+        .worker_threads(threads)
+        .thread_name(name)
+        .enable_all()
+        .on_thread_start(move || {
+            apply_priority(priority, &failures);
+            started.enter();
+        })
+        .on_thread_stop(move || stopped.leave())
+        .on_thread_park(move || parked.parked())
+        .on_thread_unpark(move || unparked.unparked())
+        .build()
+        .inspect(|_| workers.workers_started(threads))
 }
 
 /// Everything the diagnostics method reports about the executors.

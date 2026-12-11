@@ -248,16 +248,17 @@ pub(super) async fn build(inputs: &DomainInputs, config: &Config) -> Result<Loca
     renditions.enable_video_posters(processes.clone(), move || {
         mixdog_services::media::managed_ffmpeg(poster_env("MIXDOG_FFMPEG_PATH").as_deref(), &poster_dir, &poster_manifest)
     });
+    let voice_settings = Arc::new(ConfigVoiceSettings::new(config.clone()));
     let pipeline = Arc::new(VoicePipeline::new(
         data_dir.to_owned(),
         manifest,
-        Arc::new(ConfigVoiceSettings::new(config.clone())),
+        voice_settings.clone(),
         Arc::new(WhisperServer::with_defaults(&processes)),
         Arc::new(ProcessAudioTools(processes)),
         tokens.durability_io,
     ));
     let setup = Arc::new(VoiceSetup::new(pipeline.clone(), Arc::new(ConfigVoiceEnabled::new(config.clone())), seams.voice_installer.clone()));
-    let mut voice_service = VoiceService::new(pipeline, setup.clone(), seams.voice_progress.clone());
+    let mut voice_service = VoiceService::new(pipeline, setup.clone(), seams.voice_progress.clone()).with_vocabulary_store(voice_settings);
     if let Some(prompt_source) = seams.voice_prompt.clone() {
         voice_service = voice_service.with_prompt_source(prompt_source);
     }

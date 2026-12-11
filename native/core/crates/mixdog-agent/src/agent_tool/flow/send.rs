@@ -55,7 +55,7 @@ use crate::agent_tool::scope::normalize_agent_name;
 use crate::agent_tool::views::JobViews;
 
 /// `AGENT_ROUTE_KEYS` (`agent-profile-changes.mjs`).
-const AGENT_ROUTE_KEYS: [&str; 8] = ["provider", "model", "effort", "fast", "effortAuto", "modelParameters", "contextPercent", "contextTokens"];
+const AGENT_ROUTE_KEYS: [&str; 9] = ["provider", "model", "effort", "fast", "effortAuto", "modelParameters", "contextPercent", "contextTokens", "account"];
 
 fn text(session: &Value, key: &str) -> Option<String> {
     session.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
@@ -131,7 +131,7 @@ fn route_field_matches(key: &str, preset: &Value, target: &Value, config: &Obj) 
             mixdog_ai::service::routes::canonical_route_provider(&clean(preset.get("provider")))
                 == mixdog_ai::service::routes::canonical_route_provider(&clean(target.get("provider")))
         }
-        "model" | "effort" => clean(preset.get(key)) == clean(target.get(key)),
+        "model" | "effort" | "account" => clean(preset.get(key)) == clean(target.get(key)),
         "fast" => (preset.get("fast") == Some(&Value::Bool(true))) == (target.get("fast") == Some(&Value::Bool(true))),
         "effortAuto" => {
             let legacy_switch_on = mixdog_ai::service::admin_route::config_default_auto_effort(config);
@@ -373,7 +373,7 @@ impl SendFlowImpl {
             return Err(format!("agent send: session \"{session_id}\" is closed"));
         };
         let cwd = text(&session, "cwd").unwrap_or_else(|| self.default_cwd.clone());
-        let prompt = resolve_prompt(args, &cwd, &*self.env).await?;
+        let prompt = resolve_prompt(args, scope.caller_session_id.as_deref().unwrap_or_default(), &cwd, &*self.env).await?;
         Ok(Prepared { args: args.clone(), session: facts_of(&session), session_id, prompt: Some(prompt), route: requested_route(args) })
     }
 
@@ -420,7 +420,7 @@ impl SendFlowImpl {
         }
         let set: Vec<&str> = AGENT_ROUTE_KEYS
             .into_iter()
-            .filter(|key| *key == "fast" || *key == "effortAuto" || !matches!(preset.get(*key), None | Some(Value::Null)))
+            .filter(|key| matches!(*key, "fast" | "effortAuto" | "account") || !matches!(preset.get(*key), None | Some(Value::Null)))
             .collect();
         let mut compare_keys = set.clone();
         if !compare_keys.contains(&"contextTokens") {

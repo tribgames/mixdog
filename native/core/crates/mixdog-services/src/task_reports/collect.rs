@@ -4,6 +4,7 @@
 //! goes through the statefile lane functions, so the caller runs [`collect_turn_artifacts`] inside
 //! a lane job and hands it a `store` for the attachment bytes (see [`store_attachment`]).
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
@@ -525,6 +526,39 @@ mod tests {
         ]);
         assert_eq!(roots, [real, inner]);
     }
+    /// A file the caller names is admitted inside the session's folders whatever its `read` answers, and outside them
+    /// only where that `read` opens it unasked, refused with the reason elsewhere; `~/` names the home folder, as it
+    /// does to `read`.
+    #[test]
+    fn a_named_file_outside_the_folders_is_admitted_only_where_read_runs_unasked() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = mixdog_workspace::pathguard::canonical(dir.path()).unwrap();
+        let (root, other) = (base.join("proj"), base.join("other"));
+        let (a, b) = (root.clone(), other.clone());
+        on_lane(move |lane| {
+            mixdog_statefile::create_private_dir_all(lane, &a.join("~")).unwrap();
+            mixdog_statefile::create_private_dir_all(lane, &b).unwrap();
+            mixdog_statefile::append_file(lane, &a.join("inside.md"), b"x").unwrap();
+            mixdog_statefile::append_file(lane, &a.join("~").join("notes.md"), b"x").unwrap();
+            mixdog_statefile::append_file(lane, &b.join("outside.md"), b"x").unwrap();
+        });
+        let options = Options { cwd: root.to_string_lossy().into_owned(), roots: vec![root.clone()], scopes: Vec::new() };
+        let outside = other.join("outside.md").to_string_lossy().into_owned();
+        let verdicts = |verdict: Result<(), String>| {
+            OutsideReads::from([(outside.clone(), verdict.clone()), ("inside.md".to_owned(), verdict.clone()), ("~/notes.md".to_owned(), verdict)])
+        };
+        let (free, asks) = (verdicts(Ok(())), verdicts(Err("Error: tool \"read\" denied by hook: no".to_owned())));
+        assert!(admit_named(&outside, &options, &free, "file").is_ok());
+        assert_eq!(
+            admit_named(&outside, &options, &asks, "file"),
+            Err(format!(
+                "file \"{outside}\" is outside this session's folders, and this session's `read` does not open it without asking: tool \"read\" denied by hook: no"
+            ))
+        );
+        assert!(admit_named("inside.md", &options, &asks, "file").is_ok());
+        let home = admit_named("~/notes.md", &options, &free, "file").unwrap();
+        assert!(!home.starts_with(&root), "{}", home.display());
+    }
 }
 
 /// What a caller gives `collect_turn_artifacts` besides the messages.
@@ -591,14 +625,48 @@ fn same_path_and_handle<L: IoLane>(lane: &InLane<L>, real: &Path, opened: &Ident
     }
     false
 }
-/// `readContained`: one file inside the roots, read once; `Err` is the reason it was left out, in Node's words without
+/// For each file a caller named, keyed by the name as given (trimmed): whether the caller's session lets `read` open it
+/// without asking; `Err` is why not. Consulted only for a file outside the session's folders.
+pub type OutsideReads = HashMap<String, Result<(), String>>;
+/// Which files a read may reach.
+#[derive(Clone, Copy)]
+enum Reach<'a> {
+    /// Only files inside [`Options::roots`]: what is collected without being named.
+    Roots,
+    /// A file the caller named ([`admit_named`]).
+    Named(&'a OutsideReads),
+}
+/// `raw`, a file the caller named for a handoff, from `options.cwd`: resolved and refused as the `read` tool resolves and
+/// refuses it, and outside `options.roots` admitted only where `outside` lets the caller's session `read` it unasked;
+/// `what` names it in a refusal. Reads the file system: run it in a lane job.
+pub fn admit_named(raw: &str, options: &Options, outside: &OutsideReads, what: &str) -> Result<PathBuf, String> {
+    let value = js_trim(raw);
+    // Judged before the first touch: a refused share is never contacted.
+    let absolute = mixdog_tools::fs::admit_read_path(&base_dir(&options.cwd), value)
+        .map_err(|refusal| format!("{what} \"{value}\" cannot be read in this session: {}", refusal.strip_prefix("Error: ").unwrap_or(&refusal)))?;
+    // A missing file is judged where it would be; its read then fails on its own.
+    let real = mixdog_workspace::pathguard::canonical(&absolute).unwrap_or_else(|_| absolute.clone());
+    if !options.roots.iter().any(|root| within(root, &real)) {
+        let why = match outside.get(value) {
+            Some(Ok(())) => return Ok(absolute),
+            Some(Err(why)) => why.strip_prefix("Error: ").unwrap_or(why).to_owned(),
+            None => "it was not judged".to_owned(),
+        };
+        return Err(format!("{what} \"{value}\" is outside this session's folders, and this session's `read` does not open it without asking: {why}"));
+    }
+    Ok(absolute)
+}
+/// `readContained`: one file within `reach`, read once; `Err` is the reason it was left out, in Node's words without
 /// the surface that leads them (`handoffError`).
-fn read_contained<L: IoLane>(lane: &InLane<L>, raw: &str, options: &Options) -> Result<ContainedFile, String> {
+fn read_contained<L: IoLane>(lane: &InLane<L>, raw: &str, options: &Options, reach: Reach<'_>) -> Result<ContainedFile, String> {
     let value = js_trim(raw);
     if value.is_empty() || value.contains('\0') {
         return Err("an attachment path is empty or invalid".to_owned());
     }
-    let absolute = resolve(&base_dir(&options.cwd), value);
+    let absolute = match reach {
+        Reach::Roots => resolve(&base_dir(&options.cwd), value),
+        Reach::Named(outside) => admit_named(value, options, outside, "attachment")?,
+    };
     let missing = || format!("attachment \"{value}\" does not exist");
     let info = metadata(lane, &absolute).map_err(|_| missing())?;
     if !info.is_file() {
@@ -606,7 +674,7 @@ fn read_contained<L: IoLane>(lane: &InLane<L>, raw: &str, options: &Options) -> 
     }
     let opened = identity(&info);
     let real = mixdog_workspace::pathguard::canonical(&absolute).map_err(|_| missing())?;
-    if !options.roots.iter().any(|root| within(root, &real)) {
+    if matches!(reach, Reach::Roots) && !options.roots.iter().any(|root| within(root, &real)) {
         return Err(format!("attachment \"{value}\" is outside this session's folders"));
     }
     if sensitive::is_sensitive(&absolute, &options.scopes) || sensitive::is_sensitive(&real, &options.scopes) {
@@ -643,7 +711,7 @@ fn readable_candidates<L: IoLane>(lane: &InLane<L>, candidates: &[String], optio
         if !seen.insert(lexical.clone()) {
             continue;
         }
-        let Ok(file) = read_contained(lane, candidate, options) else { continue };
+        let Ok(file) = read_contained(lane, candidate, options, Reach::Roots) else { continue };
         let key = same_platform_path(&file.path.to_string_lossy());
         if key != lexical && seen.contains(&key) {
             continue;
@@ -737,17 +805,31 @@ fn handoff_references(refs: &Value) -> Result<Vec<&str>, String> {
     Ok(list)
 }
 
+/// The attachment of `known` a reference names: by its id, or the newest of that file name (an upload the model knows
+/// only by the name its prompt showed).
+fn shown_attachment<'a>(known: &'a [Shown], reference: &str) -> Option<&'a Shown> {
+    if is_attachment_id(reference) { known.iter().find(|s| s.id == reference) } else { known.iter().rev().find(|s| s.name == reference) }
+}
+/// The references of `refs` that [`resolve_handoff_attachments`] reads as files: those the caller's conversation
+/// (`messages`) shows no attachment for.
+pub fn handoff_paths(refs: &Value, messages: &Value) -> Vec<String> {
+    let Ok(list) = handoff_references(refs) else { return Vec::new() };
+    let known = conversation_attachments(messages);
+    list.into_iter().filter(|reference| !is_attachment_id(reference) && shown_attachment(&known, reference).is_none()).map(str::to_owned).collect()
+}
 /// `resolveHandoffAttachments(refs,{ messages, roots, cwd, surface })`: the prompt parts for the `attachments` of a
 /// `session` or `agent` call. Each reference is an attachment the caller's conversation shows (`messages`), by its id or
-/// by its file name (the newest of that name), or a file path inside the roots, which is read once and stored through
-/// `store`. `stored_len` answers the size of a stored attachment (`readAttachmentBuffer(id).length`), `None` when the
-/// store no longer holds it. `Err` is the text Node throws: an unknown id, a path outside the roots, a secret file, an
-/// unsupported type or a limit, naming the reference.
+/// by its file name (the newest of that name), or a file the caller names ([`admit_named`] against `outside`), which is
+/// read once and stored through `store`. `stored_len` answers the size of a stored attachment
+/// (`readAttachmentBuffer(id).length`), `None` when the store no longer holds it. `Err` is the text Node throws: an
+/// unknown id, a path `read` refuses, a secret file, an unsupported type or a limit, naming the reference.
+#[allow(clippy::too_many_arguments, reason = "one resolution, its inputs as Node's call passes them")]
 pub fn resolve_handoff_attachments<L: IoLane>(
     lane: &InLane<L>,
     refs: &Value,
     messages: &Value,
     options: &Options,
+    outside: &OutsideReads,
     surface: &str,
     stored_len: &dyn Fn(&str) -> Option<u64>,
     store: &dyn Fn(&[u8]) -> Result<String, String>,
@@ -761,9 +843,8 @@ pub fn resolve_handoff_attachments<L: IoLane>(
     let mut budget = Budget::default();
     let mut out = Handoff::default();
     for reference in list {
-        // An upload the model knows only by the name its prompt showed: the newest attachment of that name.
         let by_id = is_attachment_id(reference);
-        let shown = if by_id { known.iter().find(|s| s.id == reference) } else { known.iter().rev().find(|s| s.name == reference) };
+        let shown = shown_attachment(&known, reference);
         if by_id && shown.is_none() {
             return Err(refused(format!("attachment {reference} is not in this conversation")));
         }
@@ -773,7 +854,7 @@ pub fn resolve_handoff_attachments<L: IoLane>(
                 (shown.id.clone(), shown.kind, shown.name.clone(), shown.mime.clone(), size)
             }
             None => {
-                let file = read_contained(lane, reference, options).map_err(refused)?;
+                let file = read_contained(lane, reference, options, Reach::Named(outside)).map_err(refused)?;
                 let Some(typ) = file.typ else {
                     return Err(refused(format!("attachment \"{reference}\" is not an image, PDF, Office or text file")));
                 };

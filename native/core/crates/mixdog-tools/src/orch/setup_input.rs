@@ -41,7 +41,7 @@ fn check_route(action: &str, route: &Map<String, Value>) -> Result<(), ToolError
     if has("fallbacks") && !["set_route", "set_agent_route", "set_web_search_route"].contains(&action) {
         return Err(refuse("route.fallbacks is only accepted by set_route, set_agent_route and set_web_search_route".to_owned()));
     }
-    for field in ["contextPercent", "contextTokens", "autoEffort"] {
+    for field in ["contextPercent", "contextTokens", "autoEffort", "account"] {
         if action != "set_route" && action != "set_agent_route" && has(field) {
             return Err(refuse(format!("route.{field} is only accepted by set_route and set_agent_route")));
         }
@@ -210,6 +210,21 @@ mod tests {
         for args in [json!({"action": "install_local_model", "modelId": " m1 "}), json!({"action": "status"})] {
             assert!(validate(&args, &def["inputSchema"]).is_ok(), "{args}");
         }
+    }
+
+    /// The route pin and the account usage cap are settings the tool takes.
+    #[test]
+    fn a_route_account_pin_and_an_account_usage_cap_are_accepted() {
+        let def: Value = serde_json::from_str(include_str!("defs/setup.json")).unwrap();
+        for args in [
+            json!({"action": "set_route", "route": {"provider": "openai-oauth", "model": "gpt-5", "account": "acct-b"}}),
+            json!({"action": "set_agent_route", "agent": "worker", "route": {"account": null}}),
+            json!({"action": "set_provider_account", "name": "openai-oauth", "providerAccount": {"usageCap": {"id": "acct-b", "percent": 80}}}),
+            json!({"action": "set_provider_account", "name": "openai-oauth", "providerAccount": {"usageCap": {"id": "acct-b", "percent": null}}}),
+        ] {
+            assert!(validate(&args, &def["inputSchema"]).is_ok(), "{args}");
+        }
+        assert!(validate(&json!({"action": "set_route", "route": {"account": 3}}), &def["inputSchema"]).is_err());
     }
 
     #[test]

@@ -589,6 +589,20 @@ async fn a_stop_while_a_message_is_taken_in_cancels_its_route() {
     tokio::task::yield_now().await;
     assert!(runner.seen.lock().unwrap().is_empty(), "a stopped message routes to no member");
 }
+/// A member whose route is pinned to B: its room session is created on the member's model through B; a fallback's
+/// account is not the member's.
+#[tokio::test]
+async fn a_member_session_keeps_the_members_account_pin() {
+    let rig = rig(&["a"]).await;
+    rig.live.bind_relays(Arc::new(|_: &str, _: &str| {}));
+    let host = rig.live.host("room01").unwrap();
+    let route = json!([{ "provider": "p", "model": "m", "account": "acct-b" }, { "provider": "q", "model": "n", "account": "acct-x" }]);
+    let pinned = MemberLabel { id: "a".into(), name: "A".into(), route, description: String::new(), disabled: false };
+    host.member_session(&pinned).await.unwrap();
+    let made = rig.sessions.made.lock().unwrap().clone();
+    assert_eq!((made[0].1["model"].clone(), made[0].1["account"].clone()), (json!("m"), json!("acct-b")));
+}
+
 #[tokio::test]
 async fn a_member_session_is_made_once_for_a_member_and_never_for_a_stranger() {
     let rig = rig(&["a", MIXY_AGENT_ID]).await;

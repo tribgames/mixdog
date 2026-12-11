@@ -78,7 +78,8 @@ impl EditId {
     }
 }
 
-/// One edit as a start request names it: `edit: { id, assetId, resolution?, ratio?, instruction?, mask? }`.
+/// One edit as a start request names it:
+/// `edit: { id, assetId, resolution?, mode?, detail?, upscaleModel?, ratio?, instruction?, mask? }`.
 #[derive(Debug, Clone)]
 pub struct EditRequest {
     pub id: EditId,
@@ -86,6 +87,11 @@ pub struct EditRequest {
     pub asset_id: String,
     /// The size an upscale reaches.
     pub resolution: String,
+    /// A Dreamina upscale's kind (`normal`, which keeps the size, or `pro`), its detail strength and the
+    /// upscale model it names instead of one: empty for the rework's own choice.
+    pub mode: String,
+    pub detail: String,
+    pub upscale_model: String,
     /// The aspect ratio a widened frame takes.
     pub ratio: String,
     /// What changes in the area.
@@ -118,9 +124,23 @@ impl EditRequest {
         if asset_id.is_empty() {
             return Err(invalid("The edit names no picture."));
         }
-        let edit = Self { id, asset_id, resolution: text("resolution"), ratio: text("ratio"), instruction: text("instruction"), mask: Vec::new() };
+        let detail = match value.get("detail") {
+            Some(Value::Number(number)) => number.to_string(),
+            _ => text("detail"),
+        };
+        let edit = Self {
+            id,
+            asset_id,
+            resolution: text("resolution"),
+            mode: text("mode"),
+            detail,
+            upscale_model: text("upscaleModel"),
+            ratio: text("ratio"),
+            instruction: text("instruction"),
+            mask: Vec::new(),
+        };
         match id {
-            EditId::Upscale if edit.resolution.is_empty() => Err(invalid("An upscale needs the size to reach.")),
+            EditId::Upscale if edit.resolution.is_empty() && edit.mode != "normal" => Err(invalid("An upscale needs the size to reach.")),
             EditId::Expand if ratio_of(&edit.ratio).is_none() => Err(invalid("Widening needs an aspect ratio such as 16:9.")),
             EditId::Retouch if edit.instruction.is_empty() => Err(invalid("Say what to change in the picture.")),
             EditId::Area => {
@@ -137,7 +157,14 @@ impl EditRequest {
     /// What the saved result keeps of the edit that made it: all of it but the painted area.
     pub fn meta(&self) -> Value {
         let mut meta = json!({ "id": self.id.name(), "assetId": self.asset_id });
-        for (key, value) in [("resolution", &self.resolution), ("ratio", &self.ratio), ("instruction", &self.instruction)] {
+        for (key, value) in [
+            ("resolution", &self.resolution),
+            ("mode", &self.mode),
+            ("detail", &self.detail),
+            ("upscaleModel", &self.upscale_model),
+            ("ratio", &self.ratio),
+            ("instruction", &self.instruction),
+        ] {
             if !value.is_empty() {
                 meta[key] = json!(value);
             }
@@ -159,11 +186,16 @@ fn ratio_of(value: &str) -> Option<f64> {
     (width > 0.0 && height > 0.0).then(|| width / height)
 }
 
-/// Width over height of a size such as `1536x1024`.
-fn size_ratio(value: &str) -> Option<f64> {
+/// The width and height of a size such as `1536x1024`.
+fn size_of(value: &str) -> Option<(f64, f64)> {
     let (width, height) = value.split_once('x')?;
     let (width, height) = (width.parse::<f64>().ok()?, height.parse::<f64>().ok()?);
-    (width > 0.0 && height > 0.0).then(|| width / height)
+    (width > 0.0 && height > 0.0).then_some((width, height))
+}
+
+/// Width over height of a size such as `1536x1024`.
+fn size_ratio(value: &str) -> Option<f64> {
+    size_of(value).map(|(width, height)| width / height)
 }
 
 fn values(controls: &Value, key: &str) -> Vec<String> {
@@ -180,8 +212,9 @@ fn picture_room(controls: &Value) -> u64 {
     controls.get("maxReferences").and_then(Value::as_f64).map_or(5, |room| room.max(0.0) as u64)
 }
 
-/// The edits a model of `lane` offers by its effective controls:
-/// `{ cutout?: {}, upscale?: { resolutions }, area?: {}, retouch?: {}, expand?: { ratios } }`.
+/// The edits a model of `lane` offers by its effective controls: `{ cutout?: {}, upscale?: { resolutions, modes?,
+/// detail?, models? }, area?: {}, retouch?: {}, expand?: { ratios } }`; a Dreamina upscale offers what the installed
+/// CLI's upscale accepts.
 pub fn offered(lane: &str, controls: &Value) -> Value {
     let mut edits = Map::new();
     let dreamina = lane == DREAMINA_LANE;
@@ -189,15 +222,15 @@ pub fn offered(lane: &str, controls: &Value) -> Value {
     if dreamina || (takes_picture && values(controls, "background").iter().any(|value| value == "transparent")) {
         edits.insert("cutout".into(), json!({}));
     }
-    let resolutions: Vec<String> = if dreamina {
-        dreamina::edit_values(EDIT_UPSCALE, "image").iter().map(|value| (*value).to_owned()).collect()
+    if dreamina {
+        if let Some(upscale) = dreamina::upscale_edit(controls) {
+            edits.insert("upscale".into(), upscale);
+        }
     } else if takes_picture {
-        values(controls, "resolution").into_iter().filter(|value| upscales(value)).collect()
-    } else {
-        Vec::new()
-    };
-    if !resolutions.is_empty() {
-        edits.insert("upscale".into(), json!({ "resolutions": resolutions }));
+        let resolutions: Vec<String> = values(controls, "resolution").into_iter().filter(|value| upscales(value)).collect();
+        if !resolutions.is_empty() {
+            edits.insert("upscale".into(), json!({ "resolutions": resolutions }));
+        }
     }
     if takes_picture {
         edits.insert("area".into(), json!({}));
@@ -210,13 +243,26 @@ pub fn offered(lane: &str, controls: &Value) -> Value {
     Value::Object(edits)
 }
 
-/// Whether `offered` holds the edit as asked, an upscale's size and a widening's ratio among its own.
+/// Whether `offered` holds the edit as asked: an upscale's size (none for a `normal` one), kind, detail strength
+/// and upscale model, and a widening's ratio, among its own.
 pub fn offers(offered: &Value, edit: &EditRequest) -> bool {
     let entry = &offered[edit.id.name()];
     let holds = |key: &str, value: &str| entry[key].as_array().is_some_and(|values| values.iter().any(|v| v.as_str() == Some(value)));
+    let detail_holds = || {
+        let range = &entry["detail"];
+        edit.detail.parse::<i64>().is_ok_and(|detail| {
+            range.is_object() && range["min"].as_i64().is_none_or(|min| detail >= min) && range["max"].as_i64().is_none_or(|max| detail <= max)
+        })
+    };
     match edit.id {
         _ if entry.is_null() => false,
-        EditId::Upscale => holds("resolutions", &edit.resolution),
+        EditId::Upscale => {
+            let sized = if edit.mode == "normal" { edit.resolution.is_empty() } else { holds("resolutions", &edit.resolution) };
+            sized
+                && (edit.mode.is_empty() || holds("modes", &edit.mode))
+                && (edit.detail.is_empty() || detail_holds())
+                && (edit.upscale_model.is_empty() || holds("models", &edit.upscale_model))
+        }
         EditId::Expand => holds("ratios", &edit.ratio),
         _ => true,
     }
@@ -229,7 +275,15 @@ pub fn dreamina_rework(lane: &str, edit: &EditRequest) -> Option<(&'static str, 
     }
     match edit.id {
         EditId::Cutout => Some((EDIT_CUTOUT, json!({}))),
-        EditId::Upscale => Some((EDIT_UPSCALE, json!({ "resolution": edit.resolution }))),
+        EditId::Upscale => {
+            let mut options = Map::new();
+            for (key, value) in [("resolution", &edit.resolution), ("mode", &edit.mode), ("detail", &edit.detail), ("upscaleModel", &edit.upscale_model)] {
+                if !value.is_empty() {
+                    options.insert(key.into(), json!(value));
+                }
+            }
+            Some((EDIT_UPSCALE, Value::Object(options)))
+        }
         EditId::Area | EditId::Retouch | EditId::Expand => None,
     }
 }
@@ -262,7 +316,7 @@ pub fn prepare(edit: &EditRequest, controls: &Value, max_pictures: usize, source
     let (prompt, pictures, finish) = match edit.id {
         EditId::Cutout => {
             options.insert("background".into(), json!("transparent"));
-            nearest_frame(controls, width as f64 / height as f64, &mut options);
+            cutout_frame(controls, (width, height), &mut options);
             (CUTOUT_PROMPT.to_owned(), vec![jpeg(&picture)?], Finish::Keep)
         }
         EditId::Upscale => {
@@ -356,6 +410,44 @@ fn nearest_frame(controls: &Value, shape: f64, options: &mut Map<String, Value>)
     } else if let Some(size) = nearest(values(controls, "size").into_iter().filter_map(|value| size_ratio(&value).map(|ratio| (value, ratio))).collect()) {
         options.insert("size".into(), json!(size));
     }
+}
+
+/// A cutout's frame: the shape [`nearest_frame`] picks, at the smallest output size whose longer side is not shorter
+/// than the `width` by `height` picture's, else the largest. A fixed size (`1536x1024`) is that many pixels, chosen
+/// among the sizes of the picked shape. A resolution (`2K`, or `512` pixels) is defined by area, about as many pixels
+/// as a square K × 1024 on a side, so at ratio r its longer side is that side × √max(r, 1/r).
+fn cutout_frame(controls: &Value, (width, height): (u32, u32), options: &mut Map<String, Value>) {
+    let shape = f64::from(width) / f64::from(height);
+    let longer = f64::from(width.max(height));
+    nearest_frame(controls, shape, options);
+    let covering = |candidates: Vec<(String, f64)>| {
+        let enough = candidates.iter().filter(|(_, side)| *side >= longer).min_by(|a, b| a.1.total_cmp(&b.1));
+        enough.or_else(|| candidates.iter().max_by(|a, b| a.1.total_cmp(&b.1))).map(|(value, _)| value.clone())
+    };
+    if let Some((picked_width, picked_height)) = options.get("size").and_then(Value::as_str).and_then(size_of) {
+        let sizes = values(controls, "size")
+            .into_iter()
+            .filter_map(|value| size_of(&value).filter(|(w, h)| w * picked_height == h * picked_width).map(|(w, h)| (value, w.max(h))))
+            .collect();
+        if let Some(size) = covering(sizes) {
+            options.insert("size".into(), json!(size));
+        }
+    }
+    let ratio = options.get("aspectRatio").and_then(Value::as_str).and_then(ratio_of).unwrap_or(shape);
+    let stretch = ratio.max(ratio.recip()).sqrt();
+    let resolutions = values(controls, "resolution").into_iter().filter_map(|value| square_side(&value).map(|side| (value, side * stretch))).collect();
+    if let Some(resolution) = covering(resolutions) {
+        options.insert("resolution".into(), json!(resolution));
+    }
+}
+
+/// The side of the square a resolution holds as many pixels as (`2K` → 2048, `512` → 512); `None` for `auto`.
+fn square_side(value: &str) -> Option<f64> {
+    let side = match value.strip_suffix(['K', 'k']) {
+        Some(thousands) => thousands.parse::<f64>().ok()? * 1024.0,
+        None => value.parse::<f64>().ok()?,
+    };
+    (side > 0.0 && side.is_finite()).then_some(side)
 }
 
 /// The soft edge an area fades over: a 256th of the picture's shorter side, a pixel at least.
@@ -521,7 +613,17 @@ mod tests {
     }
 
     fn edit(id: EditId) -> EditRequest {
-        EditRequest { id, asset_id: "a".into(), resolution: String::new(), ratio: String::new(), instruction: String::new(), mask: Vec::new() }
+        EditRequest {
+            id,
+            asset_id: "a".into(),
+            resolution: String::new(),
+            mode: String::new(),
+            detail: String::new(),
+            upscale_model: String::new(),
+            ratio: String::new(),
+            instruction: String::new(),
+            mask: Vec::new(),
+        }
     }
 
     #[test]
@@ -535,15 +637,76 @@ mod tests {
         );
         let text_only = json!({ "aspectRatio": ["1:1"], "resolution": ["1K", "2K"], "background": ["transparent"], "maxReferences": 0 });
         assert_eq!(offered("openrouter", &text_only), json!({}), "no picture in, so no edits at all");
-        let dreamina = json!({ "aspectRatio": ["1:1", "21:9"], "resolution": ["1K"], "maxReferences": 16 });
+        let dreamina = json!({ "aspectRatio": ["1:1", "21:9"], "resolution": ["1K"], "maxReferences": 16, "reworks": [
+            { "model": "edit:upscale", "resolution": ["2K", "4K", "8K"], "mode": ["normal", "pro"], "detail": { "min": 1, "max": 100, "default": 50 },
+              "upscaleModel": ["image_upscale_paz"] },
+            { "model": "edit:cutout" }
+        ] });
         assert_eq!(
             offered(DREAMINA_LANE, &dreamina),
-            json!({ "cutout": {}, "upscale": { "resolutions": ["2K", "4K", "8K"] }, "area": {}, "retouch": {}, "expand": { "ratios": ["1:1", "21:9"] } })
+            json!({ "cutout": {}, "upscale": { "resolutions": ["2K", "4K", "8K"], "modes": ["normal", "pro"], "detail": { "min": 1, "max": 100, "default": 50 },
+                "models": ["image_upscale_paz"] }, "area": {}, "retouch": {}, "expand": { "ratios": ["1:1", "21:9"] } })
         );
         let mut upscale = edit(EditId::Upscale);
         upscale.resolution = "8K".into();
         assert!(!offers(&offered("gemini", &gemini), &upscale), "a size the model does not make");
         assert!(!offers(&offered("gemini", &gemini), &edit(EditId::Cutout)));
+        let on_dreamina = offered(DREAMINA_LANE, &dreamina);
+        upscale.detail = "70".into();
+        assert!(offers(&on_dreamina, &upscale));
+        upscale.detail = "101".into();
+        assert!(!offers(&on_dreamina, &upscale), "a detail strength above the CLI's range");
+        upscale.detail.clear();
+        upscale.upscale_model = "image_upscale_other".into();
+        assert!(!offers(&on_dreamina, &upscale), "an upscale model the CLI does not name");
+        assert!(!offers(&offered("gemini", &gemini), &EditRequest { upscale_model: "image_upscale_paz".into(), ..upscale.clone() }), "Gemini names none");
+        let plain = EditRequest { mode: "normal".into(), ..edit(EditId::Upscale) };
+        assert!(offers(&on_dreamina, &plain), "a plain upscale keeps its size");
+        assert!(!offers(&on_dreamina, &EditRequest { resolution: "4K".into(), ..plain }), "a plain upscale takes no size");
+        assert!(offers(&offered(DREAMINA_LANE, &json!({ "maxReferences": 16 })), &edit(EditId::Cutout)));
+        assert!(offered(DREAMINA_LANE, &json!({ "maxReferences": 16 }))["upscale"].is_null(), "no upscale where the CLI names none");
+    }
+
+    #[test]
+    fn a_cutout_asks_for_the_smallest_size_that_covers_the_picture() {
+        let banana = json!({
+            "aspectRatio": ["auto", "1:1", "16:9"],
+            "resolution": ["auto", "1K", "2K", "4K"],
+            "background": ["auto", "transparent", "opaque"],
+            "maxReferences": 14
+        });
+        let chatgpt = crate::media::lanes::chatgpt_image_controls();
+        let framed = |controls: &Value, width: u32, height: u32| {
+            let mut options = Map::new();
+            cutout_frame(controls, (width, height), &mut options);
+            Value::Object(options)
+        };
+        assert_eq!(framed(&banana, 3840, 2160), json!({ "aspectRatio": "16:9", "resolution": "4K" }), "Google's 2K at 16:9 is 2720x1530");
+        assert_eq!(framed(&banana, 2720, 1530), json!({ "aspectRatio": "16:9", "resolution": "2K" }), "Google's own 2K picture at 16:9");
+        assert_eq!(framed(&banana, 2048, 2048), json!({ "aspectRatio": "1:1", "resolution": "2K" }));
+        assert_eq!(framed(&banana, 8192, 8192), json!({ "aspectRatio": "1:1", "resolution": "4K" }), "the largest when none covers it");
+        assert_eq!(framed(&chatgpt, 3840, 2160), json!({ "size": "3840x2160" }));
+        assert_eq!(framed(&chatgpt, 2048, 2048), json!({ "size": "2048x2048" }));
+        assert_eq!(framed(&chatgpt, 1000, 1000), json!({ "size": "1024x1024" }));
+        assert!(offers(&offered("gemini", &banana), &edit(EditId::Cutout)));
+        let prepared = prepare(&edit(EditId::Cutout), &banana, 14, &png(&solid(64, 64, [0, 128, 0, 255]))).unwrap();
+        assert_eq!(prepared.options, json!({ "background": "transparent", "aspectRatio": "1:1", "resolution": "1K" }));
+    }
+
+    #[test]
+    fn area_retouch_and_upscale_ask_for_no_size_beyond_the_users() {
+        let banana = json!({ "aspectRatio": ["auto", "1:1", "16:9"], "resolution": ["auto", "1K", "2K", "4K"], "maxReferences": 14 });
+        let source = png(&solid(64, 64, [0, 128, 0, 255]));
+        let mut retouch = edit(EditId::Retouch);
+        retouch.instruction = "make it warmer".into();
+        assert_eq!(prepare(&retouch, &banana, 14, &source).unwrap().options, json!({ "aspectRatio": "1:1" }));
+        let mut area = edit(EditId::Area);
+        area.instruction = "make it blue".into();
+        area.mask = png(&solid(64, 64, [255, 255, 255, 255]));
+        assert_eq!(prepare(&area, &banana, 14, &source).unwrap().options, json!({ "aspectRatio": "1:1" }));
+        let mut upscale = edit(EditId::Upscale);
+        upscale.resolution = "4K".into();
+        assert_eq!(prepare(&upscale, &banana, 14, &source).unwrap().options, json!({ "resolution": "4K", "aspectRatio": "1:1" }));
     }
 
     #[test]

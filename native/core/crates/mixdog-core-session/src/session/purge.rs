@@ -426,11 +426,15 @@ pub trait SessionAgentProcesses: Send + Sync {
     /// Lets go of the session's agent process where its agent is idle, keeping what the session approved and holds so its
     /// next turn reopens it; an agent that is not idle keeps running.
     fn release_idle(&self, session_id: &str);
-    /// Lets go of the session's agent process while its Mixdog session stays loaded; returns `true` when no agent
-    /// process remains running for `session_id`, and `false` when the agent is busy so the caller can retry later.
+    /// Lets go of the session's agent process while its Mixdog session stays loaded, a busy agent's once it is idle;
+    /// `false` only while the agent's session is still opening, so the caller can retry later.
     fn release_idle_loaded(&self, session_id: &str) -> bool {
         self.release_idle(session_id);
         true
+    }
+    /// Resolves once the process tree of the session's agent let go of has exited; at once where none is exiting.
+    fn released_exit<'a>(&'a self, _session_id: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(std::future::ready(()))
     }
     /// The session's runtime unloaded while its agent process stays: the agent is not reopened before the session's
     /// next turn.
@@ -497,6 +501,12 @@ impl DeleteSeams for SessionDeletion {
 
     fn release_idle_loaded_agent_process(&self, session_id: &str) -> bool {
         self.agent_processes.as_ref().is_none_or(|agents| agents.release_idle_loaded(session_id))
+    }
+
+    async fn agent_process_exited(&self, session_id: &str) {
+        if let Some(agents) = &self.agent_processes {
+            agents.released_exit(session_id).await;
+        }
     }
 
     fn agent_process_unloaded(&self, session_id: &str) {

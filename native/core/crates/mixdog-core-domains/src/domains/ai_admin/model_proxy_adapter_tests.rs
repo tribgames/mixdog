@@ -169,6 +169,35 @@ async fn a_single_wire_model_is_asked_its_route_once() {
     assert_eq!(link.calls.load(Ordering::SeqCst), 1);
 }
 
+/// A pinned send goes to the PC only when the PC states it keeps pins; one that predates them would send through its
+/// selected account, so the send stops as a pin to a missing account and the PC is never called.
+#[tokio::test]
+async fn a_pinned_send_reaches_only_a_pc_that_keeps_pins() {
+    let mut pinned = hi();
+    pinned.options.account_pin = Some("acct-b".into());
+    let pinned = Arc::new(pinned);
+
+    let older = Arc::new(pc(Vec::new(), Some(ProxyError::Cancelled)));
+    struct Shared(Arc<Pc>);
+    #[async_trait]
+    impl ModelProxyTransport for Shared {
+        async fn execute(&self, call: Value, events: &mut (dyn FnMut(Value) + Send), cancel: &CancellationToken) -> Result<Value, ProxyError> {
+            self.0.execute(call, events, cancel).await
+        }
+    }
+    let Err(refused) = stand_in(Shared(older.clone())).attempt(pinned.clone()).await else { panic!("an older PC cannot keep the pin") };
+    assert_eq!((refused.kind, refused.quota_hold), (p::ErrorKind::QuotaExhausted, Some(p::QuotaHold::PinMissing)));
+    assert_eq!(older.calls.load(Ordering::SeqCst), 0, "nothing is sent through the PC's selected account");
+
+    let keeping = Arc::new(pc(Vec::new(), Some(ProxyError::Cancelled)));
+    let adapter =
+        ProxiedAdapter::new("mock", w::ProxyTraits { account_pins: Some(true), ..Default::default() }, Arc::new(Shared(keeping.clone())), Arc::new(NoStore));
+    let _ = adapter.attempt(pinned).await;
+    assert_eq!(keeping.calls.load(Ordering::SeqCst), 1, "a PC that keeps pins is asked");
+    let _ = stand_in(Shared(older.clone())).attempt(Arc::new(hi())).await;
+    assert_eq!(older.calls.load(Ordering::SeqCst), 1, "an unpinned send goes to any PC as before");
+}
+
 #[tokio::test]
 async fn proxied_adapter_resolves_vision_policy_from_pc_traits() {
     let vision = stand_in(pc(Vec::new(), None));

@@ -49,6 +49,8 @@ pub struct SearchCandidate {
     pub model_parameters: Value,
     /// A hosted tool type the route names; the family default otherwise.
     pub tool_type: Option<String>,
+    /// The account the search must send through: Main's pin when the search follows Main.
+    pub account: Option<String>,
 }
 
 /// Outcome of resolving web-search routes for one search.

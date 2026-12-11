@@ -582,10 +582,8 @@ impl SessionPort for DirectorySessionPort {
                 message: format!("{surface}: attachments cannot be resolved in this runtime"),
             });
         };
-        // `rt.session`: a caller whose record cannot be read has no folders but the call's own.
-        let header = self.header(thread).await.unwrap_or_default();
         attachments
-            .resolve(thread, &header, names, &cwd.as_path().to_string_lossy(), surface)
+            .resolve(thread, names, &cwd.as_path().to_string_lossy(), surface)
             .await
             .map_err(|message| PortError::Failed { capability: "attachments".to_owned(), message })
     }

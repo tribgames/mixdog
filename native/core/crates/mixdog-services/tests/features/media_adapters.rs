@@ -934,6 +934,16 @@ async fn a_gemini_image_request_asks_for_text_and_image_and_names_the_aspect_onl
     assert_eq!(thinking["generationConfig"]["thinkingConfig"], json!({"thinkingLevel": "HIGH"}));
 }
 
+#[test]
+fn a_chosen_gemini_background_is_sent_in_the_image_config() {
+    let transparent = gemini_image_request_body("an apple", &json!({"aspectRatio": "1:1", "resolution": "2K", "background": "transparent"}), &[]);
+    assert_eq!(transparent["generationConfig"]["imageConfig"], json!({"aspectRatio": "1:1", "imageSize": "2K", "background": "TRANSPARENT"}));
+    let opaque = gemini_image_request_body("an apple", &json!({"background": "opaque"}), &[]);
+    assert_eq!(opaque["generationConfig"]["imageConfig"], json!({"background": "OPAQUE"}));
+    let auto = gemini_image_request_body("an apple", &json!({"background": "auto"}), &[]);
+    assert!(auto["generationConfig"].get("imageConfig").is_none(), "Auto leaves the background to the model");
+}
+
 #[tokio::test]
 async fn a_gemini_picture_grounded_in_search_comes_back_with_the_suggestions_to_show() {
     let tools = |search: &str| gemini_image_request_body("a bird", &json!({"search": search}), &[]).get("tools").cloned();

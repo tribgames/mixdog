@@ -21,6 +21,9 @@ use mixdog_protocol::ProcessHandle;
 /// applies today). It is applied when a state is built, so expiry needs no timer.
 pub const FINISHED_RETENTION_MS: u64 = 30 * 60 * 1000;
 
+/// What a runtime worker waiting for the registry's lock is serving, as the stall record names it.
+pub const LOCK_WAIT_LABEL: &str = "shell-tasks.lock";
+
 /// The exit code a task reports when its run limit ended it.
 pub const TIME_LIMIT_EXIT_CODE: i32 = 124;
 /// The exit code a task reports when it was stopped.
@@ -249,7 +252,14 @@ impl TaskRegistry {
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
+        let _waiting = mixdog_rt::poll_label(LOCK_WAIT_LABEL);
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Holds the registry's lock until the returned guard drops: a test's stand-in for a registry call that does not return.
+    #[cfg(feature = "core-test")]
+    pub fn hold_lock(&self) -> impl Sized + '_ {
+        self.lock()
     }
 
     fn emit(&self, publish: Option<StripPublish>) {

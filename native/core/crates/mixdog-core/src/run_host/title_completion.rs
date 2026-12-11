@@ -56,6 +56,7 @@ enum Route {
         model: String,
         effort: String,
         fast: bool,
+        account: Option<String>,
     },
 }
 
@@ -77,11 +78,18 @@ fn candidate_route(config: &Map<String, Value>, candidate: &Value) -> Option<Rou
     match candidate {
         Value::Array(_) => Some(Route::Incomplete),
         Value::Object(route) => {
+            let route = mixdog_ai::service::admin_route::primary_route_fields(route);
             let (provider, model) = (trimmed(route.get("provider")), trimmed(route.get("model")));
             if provider.is_empty() || model.is_empty() {
                 return None;
             }
-            Some(Route::Complete { provider, model, effort: trimmed(route.get("effort")), fast: route.get("fast") == Some(&Value::Bool(true)) })
+            Some(Route::Complete {
+                provider,
+                model,
+                effort: trimmed(route.get("effort")),
+                fast: route.get("fast") == Some(&Value::Bool(true)),
+                account: route.get("account").and_then(Value::as_str).map(str::to_owned),
+            })
         }
         named => mixdog_core_config::config::agent_routes::route_of(config, named).filter(Value::is_object).and_then(|route| candidate_route(config, &route)),
     }
@@ -157,10 +165,10 @@ impl TitleModel for TitleCompletion {
         }
         let deps = &self.deps;
         let config = (deps.config)();
-        let (provider_name, model, effort, fast) = match title_route(&config) {
+        let (provider_name, model, effort, fast, account) = match title_route(&config) {
             Route::None => return Err(TitleError::RouteUnresolved),
             Route::Incomplete => return Err(TitleError::Failed("Error: Session title maintenance route requires provider and model.".into())),
-            Route::Complete { provider, model, effort, fast } => (provider, model, effort, fast),
+            Route::Complete { provider, model, effort, fast, account } => (provider, model, effort, fast, account),
         };
         let provider = match deps.facts.sender(Some(&Map::new()), &provider_name).await.map_err(TitleError::Failed)? {
             Some(RouteSender::Provider(provider)) => provider,
@@ -187,7 +195,7 @@ impl TitleModel for TitleCompletion {
         };
         let tool_env = title_tool_env(deps, session_id);
         let wire = call_wire(&*provider, &model).await;
-        let options = title_options(&provider_name, &model, wire.as_deref(), session_id);
+        let options = RequestOptions { account_pin: account, ..title_options(&provider_name, &model, wire.as_deref(), session_id) };
         let one_shot = OneShot::standalone(
             deps.clock.clone(),
             Arc::new(RandomJitter),
@@ -250,6 +258,7 @@ mod tests {
             model: model.into(),
             effort: effort.into(),
             fast,
+            account: None,
         };
         assert_eq!(title_route(&config(json!({}))), Route::None);
         assert_eq!(title_route(&config(json!({ "agents": { "maintainer": stored } }))), complete("openai", "gpt-x", "high", true));
@@ -260,6 +269,19 @@ mod tests {
         assert_eq!(title_route(&config(json!({ "default": { "provider": "anthropic", "model": " " } }))), Route::None);
         assert_eq!(title_route(&config(json!({ "default": "no-such-preset" }))), Route::None);
         assert_eq!(title_route(&config(json!({ "default": [1] }))), Route::Incomplete);
+    }
+
+    /// The Maintainer pinned to B, or a default pinned to B, titles through B; a fallback's account is not the title's.
+    #[test]
+    fn an_automatic_title_keeps_its_routes_account_pin() {
+        let account = |route: Route| match route {
+            Route::Complete { account, .. } => account,
+            _ => None,
+        };
+        let pinned = json!({ "provider": "openai-oauth", "model": "gpt-x", "account": " acct-b ", "fallbacks": [{ "provider": "anthropic", "model": "haiku", "account": "acct-x" }] });
+        assert_eq!(account(title_route(&config(json!({ "agents": { "maintainer": pinned.clone() } })))), Some("acct-b".to_owned()));
+        assert_eq!(account(title_route(&config(json!({ "default": pinned })))), Some("acct-b".to_owned()));
+        assert_eq!(account(title_route(&config(json!({ "default": { "provider": "openai-oauth", "model": "gpt-x" } })))), None);
     }
 
     #[test]

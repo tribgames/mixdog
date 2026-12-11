@@ -168,6 +168,28 @@ fn disabled_skills(value: Option<&Value>) -> Vec<String> {
     names
 }
 
+/// The stored `skills` section: the disabled list and the `userOnly` switch of each skill key that holds a boolean; `None`
+/// when neither has an entry.
+fn skills_section(value: Option<&Value>) -> Option<Value> {
+    let mut section = Doc::new();
+    let disabled = disabled_skills(value);
+    if !disabled.is_empty() {
+        section.insert("disabled".into(), json!(disabled));
+    }
+    let user_only: Doc = value
+        .and_then(|skills| skills.get("userOnly"))
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(key, flag)| !js_trim(key).is_empty() && flag.is_boolean())
+        .map(|(key, flag)| (js_trim(key).to_owned(), flag.clone()))
+        .collect();
+    if !user_only.is_empty() {
+        section.insert("userOnly".into(), Value::Object(user_only));
+    }
+    (!section.is_empty()).then_some(Value::Object(section))
+}
+
 /// `normalizeExtensionScopes(value)` kept only when it holds an entry.
 fn extension_scopes(value: &Value) -> Option<Value> {
     let scopes = mixdog_mcp::scopes::ExtensionScopes::from_config(value).to_config();
@@ -249,8 +271,8 @@ pub(super) fn canonical_agent_storage(value: &Doc, catalog: &[Value], now_ms: i6
         next.insert("profile".into(), Value::Object(profile));
     }
     if next.contains_key("skills") {
-        let disabled = disabled_skills(next.get("skills"));
-        set_or_delete(&mut next, "skills", (!disabled.is_empty()).then(|| json!({ "disabled": disabled })));
+        let section = skills_section(next.get("skills"));
+        set_or_delete(&mut next, "skills", section);
     }
     if next.contains_key("extensionScopes") {
         let scopes = extension_scopes(&next["extensionScopes"]);
@@ -363,5 +385,25 @@ mod saved_catalog_tests {
 
         write(dir.path(), &keyed("acct-a"), &roster("acct-a", 7, "a-model"));
         assert_eq!(saved_catalog(dir.path()).unwrap()[0]["id"], "a-model");
+    }
+}
+
+#[cfg(test)]
+mod skills_section_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// The stored `skills` section keeps each skill's `userOnly` switch beside the disabled list; a switch that is not a
+    /// boolean is dropped, and a section with neither is not stored.
+    #[test]
+    fn the_stored_skills_section_keeps_the_user_only_switches() {
+        let stored = |skills: Value| canonical_agent_storage(&json!({ "skills": skills }).as_object().unwrap().clone(), &[], 0).get("skills").cloned();
+        assert_eq!(
+            stored(json!({"disabled": [" b ", "a"], "userOnly": {" global:deploy ": true, "global:lint": false, "global:x": "yes"}})),
+            Some(json!({"disabled": ["a", "b"], "userOnly": {"global:deploy": true, "global:lint": false}}))
+        );
+        assert_eq!(stored(json!({"userOnly": {"global:deploy": true}})), Some(json!({"userOnly": {"global:deploy": true}})));
+        assert_eq!(stored(json!({"disabled": [], "userOnly": {}})), None);
     }
 }

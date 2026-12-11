@@ -46,6 +46,7 @@ pub const PROJECTED_FIELDS: &[&str] = &[
     "effort",
     "provider",
     "model",
+    "accountPin",
     "turnEffort",
     "effortOptions",
     "cwd",

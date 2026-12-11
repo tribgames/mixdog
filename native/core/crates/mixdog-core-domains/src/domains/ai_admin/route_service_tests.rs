@@ -304,6 +304,128 @@ async fn a_control_session_starts_on_a_lead_route_that_cannot_be_readied() {
     assert_eq!(writer.route(&thread), obj(&case["live"]), "the route stands as it is");
 }
 
+fn lead_preset(config: &Obj) -> Value {
+    mixdog_ai::service::admin_route::find_preset(config, config.get("default")).cloned().unwrap_or(Value::Null)
+}
+
+/// Issue #544: a model picked in a New task is that task's; the configured Lead (its model, effort and fallback chain) stays,
+/// and a next task without a pick starts on it.
+#[tokio::test]
+async fn a_new_tasks_pick_runs_that_task_and_leaves_the_configured_lead_default() {
+    let thread = ThreadId::from("t");
+    let lead = json!({
+        "id": "workflow-lead", "name": "WORKFLOW LEAD", "type": "agent", "tools": "full",
+        "provider": "openai", "model": "gpt-5", "effort": "high",
+        "fallbacks": [{ "provider": "anthropic", "model": "claude-sonnet" }]
+    });
+    let case = json!({
+        "config": { "presets": [lead.clone()], "default": "workflow-lead" },
+        "live": { "provider": "openai", "model": "gpt-5", "effort": "high" }
+    });
+    let (service, writer, _log, _dir) = rig(&case).await;
+    let pick = obj(&json!({ "provider": "anthropic-oauth", "model": "claude-x", "effort": "low" }));
+    service.adopt_draft(&thread, &pick).await.expect("the pick is adopted");
+
+    let route = writer.route(&thread);
+    assert_eq!(
+        (&route["provider"], &route["model"], &route["effort"]),
+        (&json!("anthropic-oauth"), &json!("claude-x"), &json!("low")),
+        "the task runs on its pick"
+    );
+    let config = service.config.agent();
+    assert_eq!(config.get("default"), Some(&json!("workflow-lead")));
+    let stored = lead_preset(&config);
+    assert_eq!((&stored["provider"], &stored["model"], &stored["effort"]), (&lead["provider"], &lead["model"], &lead["effort"]), "the Lead keeps its model");
+    assert_eq!(stored["fallbacks"], lead["fallbacks"], "the Lead keeps its chain");
+    let next = mixdog_ai::service::admin_route::resolve_route(&config, &Obj::new(), &|_, _| true).unwrap();
+    assert_eq!((&next["provider"], &next["model"]), (&json!("openai"), &json!("gpt-5")), "a next task without a pick starts on the Lead");
+}
+
+/// A first install has no Lead: the first New task pick becomes it, so later tasks have a default to start on.
+#[tokio::test]
+async fn a_new_tasks_pick_becomes_the_lead_while_none_is_configured() {
+    let thread = ThreadId::from("t");
+    let case = json!({ "config": {}, "live": { "provider": "anthropic-oauth", "model": "" } });
+    let (service, writer, _log, _dir) = rig(&case).await;
+    let pick = obj(&json!({ "provider": "anthropic-oauth", "model": "claude-x", "effort": "low" }));
+    service.adopt_draft(&thread, &pick).await.expect("the pick is adopted");
+
+    assert_eq!(writer.route(&thread)["model"], json!("claude-x"));
+    let stored = lead_preset(&service.config.agent());
+    assert_eq!((&stored["provider"], &stored["model"], &stored["effort"]), (&json!("anthropic-oauth"), &json!("claude-x"), &json!("low")));
+}
+
+/// A pick of the Lead's own model with another effort and Fast, in a New task or an established session, leaves what an
+/// unpicked task runs on as the Lead configures it; a pick of another model is still remembered for that model.
+#[tokio::test]
+async fn a_pick_of_the_leads_model_leaves_the_leads_effort_and_fast() {
+    let thread = ThreadId::from("t");
+    let lead = json!({ "id": "workflow-lead", "name": "WORKFLOW LEAD", "type": "agent", "tools": "full", "provider": "openai", "model": "gpt-5", "effort": "high", "fast": false });
+    let case = json!({ "config": { "presets": [lead], "default": "workflow-lead" }, "live": { "provider": "openai", "model": "gpt-5", "effort": "high" } });
+    let (service, writer, _log, _dir) = rig(&case).await;
+    let pick = obj(&json!({ "provider": "openai", "model": "gpt-5", "effort": "low", "fast": true }));
+    service.adopt_draft(&thread, &pick).await.expect("the draft pick is adopted");
+    let route = writer.route(&thread);
+    assert_eq!((&route["effort"], &route["fast"]), (&json!("low"), &json!(true)), "the task runs on its pick");
+    service.set_route(&thread, &pick, &super::route_service::SetRouteOptions::default()).await.expect("the session pick is adopted");
+    let other = obj(&json!({ "provider": "anthropic", "model": "claude-x", "effort": "medium" }));
+    service.set_route(&thread, &other, &super::route_service::SetRouteOptions::default()).await.expect("another model is picked");
+
+    let config = service.config.agent();
+    let next = mixdog_ai::service::admin_route::resolve_route(&config, &Obj::new(), &|_, _| true).unwrap();
+    assert_eq!((&next["model"], &next["effort"], &next["fast"]), (&json!("gpt-5"), &json!("high"), &json!(false)), "an unpicked task runs on the Lead");
+    assert_eq!(config["modelSettings"]["anthropic/claude-x"]["effort"], json!("medium"), "another model's pick is remembered");
+}
+
+/// The first-run seed is decided where it is saved: a Lead another writer stored after this runtime read its config stays,
+/// and the task still runs on its pick.
+#[tokio::test]
+async fn a_new_tasks_seed_loses_to_a_lead_stored_before_its_save() {
+    let thread = ThreadId::from("t");
+    let theirs = json!({ "default": "theirs", "presets": [{ "id": "theirs", "provider": "anthropic", "model": "claude-sonnet" }] });
+    let case = json!({ "config": {}, "fileOverride": theirs, "live": { "provider": "anthropic-oauth", "model": "" } });
+    let (service, writer, _log, _dir) = rig(&case).await;
+    let pick = obj(&json!({ "provider": "openai", "model": "gpt-5", "effort": "low" }));
+    service.adopt_draft(&thread, &pick).await.expect("the pick is adopted");
+
+    assert_eq!(writer.route(&thread)["model"], json!("gpt-5"), "the task runs on its pick");
+    let config = service.config.reload_full_config().await.unwrap();
+    assert_eq!(config.get("default"), Some(&json!("theirs")));
+    assert_eq!(lead_preset(&config)["model"], json!("claude-sonnet"), "the stored Lead stays");
+}
+
+/// A Lead another window moved onto the picked model before the pick's save keeps its own effort and Fast.
+#[tokio::test]
+async fn a_pick_saved_after_the_lead_moved_onto_its_model_leaves_the_new_leads_settings() {
+    let thread = ThreadId::from("t");
+    let lead = |provider: &str, model: &str| json!({ "default": "workflow-lead", "presets": [{ "id": "workflow-lead", "name": "WORKFLOW LEAD", "type": "agent", "tools": "full", "provider": provider, "model": model, "effort": "high", "fast": false }] });
+    let case = json!({ "config": lead("openai", "gpt-5"), "fileOverride": lead("anthropic", "claude-x"), "live": { "provider": "openai", "model": "gpt-5", "effort": "high" } });
+    let (service, writer, _log, _dir) = rig(&case).await;
+    let pick = obj(&json!({ "provider": "anthropic", "model": "claude-x", "effort": "low", "fast": true }));
+    service.set_route(&thread, &pick, &super::route_service::SetRouteOptions::default()).await.expect("the pick is adopted");
+
+    let route = writer.route(&thread);
+    assert_eq!((&route["model"], &route["effort"], &route["fast"]), (&json!("claude-x"), &json!("low"), &json!(true)), "the session runs its pick");
+    let config = service.config.reload_full_config().await.unwrap();
+    let next = mixdog_ai::service::admin_route::resolve_route(&config, &Obj::new(), &|_, _| true).unwrap();
+    assert_eq!((&next["model"], &next["effort"], &next["fast"]), (&json!("claude-x"), &json!("high"), &json!(false)), "the new Lead keeps its settings");
+}
+
+/// A first-run seed runs, and saves as the default, the effort picked, not one remembered for that model.
+#[tokio::test]
+async fn a_seeded_pick_runs_and_saves_its_effort_over_a_remembered_one() {
+    let thread = ThreadId::from("t");
+    let case = json!({ "config": { "modelSettings": { "openai/gpt-5": { "effort": "high" } } }, "live": { "provider": "anthropic-oauth", "model": "" } });
+    let (service, writer, _log, _dir) = rig(&case).await;
+    let pick = obj(&json!({ "provider": "openai", "model": "gpt-5", "effort": "low" }));
+    service.adopt_draft(&thread, &pick).await.expect("the pick is adopted");
+
+    assert_eq!(writer.route(&thread)["effort"], json!("low"), "the task runs its pick");
+    let config = service.config.reload_full_config().await.unwrap();
+    let next = mixdog_ai::service::admin_route::resolve_route(&config, &Obj::new(), &|_, _| true).unwrap();
+    assert_eq!((&next["model"], &next["effort"]), (&json!("gpt-5"), &json!("low")), "the seeded default is the pick");
+}
+
 #[tokio::test]
 async fn session_only_route_resolution_preserves_route_fallbacks_and_source_including_clears() {
     let thread = ThreadId::from("t");

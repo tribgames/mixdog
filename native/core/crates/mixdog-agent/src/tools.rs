@@ -1926,6 +1926,7 @@ fn tool_context(
             computer_coordinate_space: env.computer_coordinate_space,
             parent_task_id: None,
             defer_edit_syntax_check: spec.name == "edit",
+            user_invoked: false,
         },
         review: env.tool_env.review.clone(),
     }

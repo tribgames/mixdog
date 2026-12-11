@@ -795,7 +795,7 @@ mod tests {
             fn release_send(&self, group: &str) {
                 self.0.release_send(group);
             }
-            async fn quota_eligibility(&self, _: &str) -> Option<bool> {
+            async fn quota_eligibility(&self, _: &str, _: Option<&str>) -> Option<bool> {
                 Some(false)
             }
         }
@@ -1060,7 +1060,7 @@ mod tests {
         async fn a_spawned_child_out_of_quota_starts_on_its_first_ready_route() {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
             let held = AgentQuotaStop {
-                info: mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at: Some(now + 3_600_000), limit_scope: None },
+                info: mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at: Some(now + 3_600_000), limit_scope: None, hold: None },
                 said: "Usage Limit Reached".to_owned(),
             };
             for (stop, started_on, model) in [(Some(held), "primary", "p1"), (None, AGENT, "default")] {

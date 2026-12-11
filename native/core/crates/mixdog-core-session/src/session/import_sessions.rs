@@ -214,6 +214,15 @@ mod tests {
         ImportedSession { conversation, origin, project_path: project.map(str::to_owned) }
     }
 
+    /// Lead pinned to B: an imported conversation continues on the Lead model through B; an unpinned Lead states no account.
+    #[test]
+    fn an_imported_session_keeps_the_lead_routes_account_pin() {
+        let pinned = imported_header(&json!({ "provider": "p", "model": "m", "account": "acct-b" }), &session(None, None), 100);
+        assert_eq!((pinned["provider"].as_str(), pinned["model"].as_str(), pinned.get("account")), (Some("p"), Some("m"), Some(&json!("acct-b"))));
+        let unpinned = imported_header(&json!({ "provider": "p", "model": "m" }), &session(None, None), 100);
+        assert_eq!(unpinned.get("account"), None);
+    }
+
     #[test]
     fn the_header_is_a_lead_session_with_provenance_and_no_host_pid() {
         let route = json!({ "provider": "p", "model": "m" });

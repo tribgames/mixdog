@@ -1,6 +1,6 @@
 //! The config-backed implementations of the ports other packages read their settings through:
 //! `mixdog-scm`'s [`FeatureGate`] and [`SettingsSource`], the voice service's
-//! [`VoiceSettingsSource`] and [`VoiceEnabledStore`], and the local provider's
+//! [`VoiceSettingsSource`], [`VoiceEnabledStore`] and [`VoiceVocabularyStore`], and the local provider's
 //! [`LocalProviderSettings`]. Each reads the live document at use time and writes through the
 //! same `Config` transaction as every other writer.
 
@@ -14,6 +14,7 @@ use mixdog_scm::worktree::settings::normalize;
 use mixdog_services::local_provider::service::LocalProviderSettings;
 use mixdog_services::voice::VoiceEnabledStore;
 use mixdog_services::voice::VoiceSettingsSource;
+use mixdog_services::voice::VoiceVocabularyStore;
 use serde_json::Map;
 use serde_json::Value;
 use tokio::sync::Semaphore;
@@ -83,6 +84,21 @@ impl ConfigVoiceSettings {
 impl VoiceSettingsSource for ConfigVoiceSettings {
     fn voice_section(&self) -> Value {
         self.config.get("voice").unwrap_or_else(|| Value::Object(Map::new()))
+    }
+}
+
+#[async_trait]
+impl VoiceVocabularyStore for ConfigVoiceSettings {
+    async fn write_vocabulary(&self, terms: Vec<String>) -> Result<(), String> {
+        self.config
+            .update(move |doc| {
+                let voice = object_at(doc, "voice");
+                voice.insert("vocabulary".into(), Value::from(terms));
+                Ok(())
+            })
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 }
 

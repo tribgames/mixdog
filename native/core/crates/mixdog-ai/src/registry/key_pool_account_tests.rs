@@ -446,11 +446,63 @@ fn a_local_exhaustion_refusal_keeps_the_proven_reset() {
     use crate::accounts::rotation::{Cause, PoolError, QuotaExhausted};
     let refusal = pool_error(PoolError {
         cause: Cause::AccountsExhausted { use_credits: false },
-        quota_exhausted: Some(QuotaExhausted { provider: "p".into(), model: "m".into(), reset_at: Some(1_900_000_000_000), limit_scope: None }),
+        quota_exhausted: Some(QuotaExhausted { provider: "p".into(), model: "m".into(), reset_at: Some(1_900_000_000_000), limit_scope: None, hold: None }),
     });
     assert_eq!(refusal.kind, ErrorKind::QuotaExhausted);
     assert_eq!(refusal.delivery, DeliveryState::NotSent);
     assert_eq!(refusal.reset_at, Some(std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_900_000_000_000)));
+}
+
+/// A custom provider whose last additional key was removed sends on its primary key alone: a route pinned to the
+/// removed key is told its account is gone, before the wire and in the hop's verdict, and the primary key sends nothing.
+#[tokio::test]
+async fn a_pin_to_a_removed_additional_key_is_missing_not_sent_on_the_primary_key() {
+    use mixdog_core_api::domain::provider::QuotaHold;
+    let dir = tempfile::tempdir().unwrap();
+    let (_, rotation) = roster(&dir).await;
+    let primary = engine("primary", None);
+    let pool = KeyPoolAdapter::new("custom-x", engine("unused", None), Arc::new(Own(primary.clone())), Vec::new(), rotation);
+    let pinned = |account: &str| {
+        let mut request = (*request_with(None)).clone();
+        request.options.account_pin = Some(account.to_owned());
+        Arc::new(request)
+    };
+    let Err(refused) = pool.attempt(pinned("key-2")).await else { panic!("a pin to a removed key is refused") };
+    assert_eq!((refused.kind, refused.quota_hold), (ErrorKind::QuotaExhausted, Some(QuotaHold::PinMissing)));
+    assert!(primary.histories.lock().unwrap().is_empty(), "the primary key sends nothing");
+    assert_eq!(pool.quota_eligibility("m", Some("key-2")).await, Some(false));
+    assert_eq!(pool.quota_exhaustion_info("m", Some("key-2")).await.and_then(|info| info.hold), Some(QuotaHold::PinMissing));
+    drain(pool.attempt(pinned("default")).await.expect("a pin to the primary key sends on it")).await;
+    assert_eq!(primary.histories.lock().unwrap().len(), 1);
+}
+
+/// A provider whose meters do not prove its limits still knows the caps its user set: with every account at its cap the
+/// route is not eligible and the hold is the cap, so a ready fallback is taken; with one account under its cap nothing is
+/// claimed.
+#[tokio::test]
+async fn caps_holding_every_account_rule_out_a_provider_whose_meters_prove_nothing() {
+    use crate::accounts::AccountChange;
+    use crate::accounts::QuotaWindowInput;
+    use mixdog_core_api::domain::provider::QuotaHold;
+    const OPENAI: &str = "openai-oauth";
+    let tokens = mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let store = AccountStore::new(dir.path().to_path_buf(), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+    let now = 1_800_000_000_000_i64;
+    let pace = Arc::new(FakePace { now: std::sync::atomic::AtomicU64::new(now as u64), ..FakePace::default() });
+    let reading = |used: f64| vec![QuotaWindowInput { label: "5H".into(), used_pct: Some(used), reset_at: Some(now + 600_000), ..QuotaWindowInput::default() }];
+    for id in [ID_A, ID_B] {
+        store.register(OPENAI, id, id, false).await.unwrap();
+        store.change(OPENAI, AccountChange { usage_cap: Some((id.into(), Some(80))), ..AccountChange::default() }).await.unwrap();
+        store.record_usage(OPENAI, id, reading(85.0)).await.unwrap();
+    }
+    let (a, b) = (engine("a", None), engine("b", None));
+    let rotation = AccountRotation::new(store.clone(), Arc::new(NoMeter), pace);
+    let pool = KeyPoolAdapter::with_engines(OPENAI, engine("primary", None), engines(Some(rotation), &[(ID_A, &a), (ID_B, &b)]));
+    assert_eq!(pool.quota_eligibility("gpt-5", None).await, Some(false));
+    assert_eq!(pool.quota_exhaustion_info("gpt-5", None).await.and_then(|info| info.hold), Some(QuotaHold::Cap { percent: 80 }));
+    store.record_usage(OPENAI, ID_B, reading(40.0)).await.unwrap();
+    assert_eq!(pool.quota_eligibility("gpt-5", None).await, None, "an account under its cap leaves the verdict to the send");
 }
 
 fn slot(state: &Option<ProviderState>) -> Option<&str> {

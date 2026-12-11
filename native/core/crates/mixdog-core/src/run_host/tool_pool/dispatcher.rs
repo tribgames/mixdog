@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -9,6 +10,8 @@ use mixdog_agent::env::PolicyGateParts;
 use mixdog_agent::env::ToolHooks;
 use mixdog_agent::tools::Pipeline;
 use mixdog_agent::tools::run_nested;
+use mixdog_core_api::domain::approval::ApprovalAsk;
+use mixdog_core_api::domain::approval::ApprovalGate;
 use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_core_api::domain::tool::ToolError;
 use mixdog_core_api::domain::tool::ToolErrorCode;
@@ -18,6 +21,8 @@ use mixdog_core_ports::ports::gate::GateEnv;
 use mixdog_core_ports::ports::gate::LiveHeader;
 use mixdog_core_ports::ports::gate::SessionGate;
 use mixdog_core_session::session::SessionDirectory;
+use mixdog_protocol::ApprovalResolution;
+use mixdog_rt::CancellationToken;
 use mixdog_tools::orch::bridge::ToolDispatcher;
 use mixdog_tools::policy::ConnectorPermissions;
 use mixdog_tools::policy::SessionGrants;
@@ -32,6 +37,9 @@ use crate::run_host::hooks::SessionToolHooks;
 use crate::run_host::session_tools::header_scope;
 use crate::run_host::turn_settings::SettingsMcp;
 use crate::run_host::turn_settings::TurnSettings;
+
+use super::session_attachments::CallerReads;
+use super::session_attachments::session_folders;
 
 /// What the policy reads of a running session.
 pub struct LiveSession {
@@ -84,6 +92,48 @@ impl PipelineDispatcher {
     ) -> Self {
         Self { sessions, policy, connectors, tools, gate_env, post_tool, mcp: None }
     }
+
+    /// The gate a call of the running session `live` passes, as its turn's own gate judges it.
+    fn gate(&self, live: LiveSession, thread: &ThreadId, cwd: &Path, approvals: Arc<dyn ApprovalGate>, cancel: CancellationToken) -> PolicyGate {
+        PolicyGate::new(PolicyGateParts {
+            policy: self.policy.clone(),
+            connectors: self.connectors.clone(),
+            session: Arc::new(SessionGate::new(thread.clone(), live.header, live.surface, self.gate_env.clone())),
+            tools: self.tools.clone(),
+            grants: live.grants,
+            approvals,
+            observer: Arc::new(NullObserver),
+            guards: Arc::new(NoGuards),
+            thread_id: thread.clone(),
+            cwd: cwd.to_path_buf(),
+            cancel,
+        })
+    }
+}
+
+/// The approval surface of a judgement that never asks.
+struct NeverAsked;
+
+#[async_trait]
+impl ApprovalGate for NeverAsked {
+    async fn request(&self, _ask: ApprovalAsk) -> ApprovalResolution {
+        ApprovalResolution::Unavailable { at: 0 }
+    }
+}
+
+#[async_trait]
+impl CallerReads for PipelineDispatcher {
+    async fn folders(&self, thread: &ThreadId) -> Vec<String> {
+        self.sessions.session(thread).map(|live| session_folders(&live.header.header())).unwrap_or_default()
+    }
+
+    async fn read_unasked(&self, thread: &ThreadId, cwd: &Path, path: &str) -> Result<(), String> {
+        let Some(live) = self.sessions.session(thread) else {
+            return Err(format!("session {} is not running", thread.as_str()));
+        };
+        let gate = self.gate(live, thread, cwd, Arc::new(NeverAsked), CancellationToken::new());
+        gate.runs_unasked(&format!("handoff-read-{}", uuid::Uuid::now_v7()), "read", serde_json::json!({ "file_path": path }), cwd).await
+    }
 }
 
 #[async_trait]
@@ -99,20 +149,7 @@ impl ToolDispatcher for PipelineDispatcher {
         let guards = Arc::new(NoGuards);
         // The calling session's MCP scope: a nested MCP call resolves against its own servers.
         let scope = header_scope(&live.header.header()).map(str::to_owned);
-        let session = Arc::new(SessionGate::new(ctx.thread_id.clone(), live.header, live.surface, self.gate_env.clone()));
-        let gate = PolicyGate::new(PolicyGateParts {
-            policy: self.policy.clone(),
-            connectors: self.connectors.clone(),
-            session,
-            tools: self.tools.clone(),
-            grants: live.grants,
-            approvals: ctx.approvals.clone(),
-            observer: observer.clone(),
-            guards: guards.clone(),
-            thread_id: ctx.thread_id.clone(),
-            cwd: ctx.cwd.as_path().to_path_buf(),
-            cancel: ctx.cancel.clone(),
-        });
+        let gate = self.gate(live, &ctx.thread_id, ctx.cwd.as_path(), ctx.approvals.clone(), ctx.cancel.clone());
         let hooks = SessionToolHooks::new(ctx.thread_id.as_str(), ctx.cwd.as_path(), self.post_tool.clone(), true);
         let hooks: Arc<dyn ToolHooks> = Arc::new(hooks);
         let mcp = self.mcp.clone().map(|settings| Arc::new(SettingsMcp { settings, thread: ctx.thread_id.clone() }) as Arc<dyn McpCatalog>);

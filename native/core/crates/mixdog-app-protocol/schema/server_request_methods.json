@@ -5701,12 +5701,14 @@
             }
           ]
         },
+        "quotaHold": true,
         "quotaLimit": {
           "type": [
             "string",
             "null"
           ]
         },
+        "quotaLimitScope": true,
         "quotaScope": {
           "anyOf": [
             {
@@ -6532,6 +6534,13 @@
     "ProxyOptions": {
       "description": "`RequestOptions` field for field. The connection scope and the model's output ceiling are the PC's to derive, so they are not carried.",
       "properties": {
+        "accountPin": {
+          "description": "The account of this PC's roster the session's route is pinned to; a peer that predates it sends none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "effort": {
           "type": [
             "string",
@@ -7261,6 +7270,12 @@
     "ProxyTraits": {
       "description": "The adapter traits of a PC provider its stand-in needs.",
       "properties": {
+        "accountPins": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "consumesReadWindows": {
           "type": [
             "boolean",

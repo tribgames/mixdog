@@ -109,7 +109,9 @@ fn unavailable(error: RouteReadUnavailable) -> PortError {
 
 /// `ROUTE_FIELDS`, and `routeFields(input)`: only route fields cross, provider and model required.
 fn route_fields(input: Option<&Obj>) -> Result<Obj, PortError> {
-    const ROUTE_FIELDS: [&str; 9] = ["provider", "model", "effort", "fast", "autoEffort", "effortAuto", "modelParameters", "contextPercent", "contextTokens"];
+    // The account pin crosses with the model: a session set back to a pinned primary is billed to that account.
+    const ROUTE_FIELDS: [&str; 10] =
+        ["provider", "model", "effort", "fast", "autoEffort", "effortAuto", "modelParameters", "contextPercent", "contextTokens", "account"];
     let mut route = Obj::new();
     for key in ROUTE_FIELDS {
         if let Some(value) = input.and_then(|i| i.get(key)).filter(|v| !v.is_null()) {

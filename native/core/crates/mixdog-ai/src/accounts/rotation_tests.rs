@@ -99,6 +99,7 @@ fn ctx() -> SendContext {
         cancel: CancellationToken::new(),
         implicit_plan_usage: None,
         plan_meters_apply: true,
+        account_pin: None,
     }
 }
 
@@ -118,6 +119,126 @@ async fn a_quota_refusal_blocks_the_account_rotates_and_commits_the_fallback() {
     let stages = script.stages.lock().unwrap();
     assert!(stages.iter().any(|s| matches!(s, Stage::AccountChanged { account_id, .. } if account_id == ID_B)));
     assert!(stages.iter().any(|s| matches!(s, Stage::Reconnecting { message, .. } if message.starts_with("Quota exhausted"))));
+}
+
+fn pinned(id: &str) -> SendContext {
+    SendContext { account_pin: Some(id.to_owned()), ..ctx() }
+}
+
+/// A pinned route sends on its account alone: a refusal there is the route's stop, never a hop to the sibling, and
+/// neither an answer nor a refusal moves the provider's selected account.
+#[tokio::test]
+async fn a_pinned_send_never_borrows_a_sibling_nor_moves_the_selection() {
+    mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let (rotation, s) = rotation(&dir, clock()).await;
+    let selected = s.pool(PROVIDER).await.unwrap().selected_id;
+    let script = Script::new(vec![(ID_B, vec![Ok("answer"), Err(refusal(ErrorKind::QuotaExhausted, 429))]), (ID_A, vec![Ok("unused")])]);
+    assert_eq!(rotation.pool_send(PROVIDER, &pinned(ID_B), &script).await.unwrap(), "answer@22/22");
+    let err = rotation.pool_send(PROVIDER, &pinned(ID_B), &script).await.unwrap_err();
+    assert!(err.quota_exhausted.is_some(), "the pinned account's refusal is the route's quota stop");
+    assert_eq!(script.calls(), [ID_B, ID_B], "the sibling is never tried");
+    assert_eq!(s.pool(PROVIDER).await.unwrap().selected_id, selected, "the pool's selection is untouched");
+    assert!(!script.stages.lock().unwrap().iter().any(|stage| matches!(stage, Stage::AccountChanged { .. })));
+}
+
+/// A pin naming an account the roster no longer has stops the route as an exhausted one does, saying why, and sends
+/// nothing on any account; the read-only verdict the hop asks agrees.
+#[tokio::test]
+async fn a_pin_to_a_removed_account_stops_the_route_without_sending() {
+    mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let (rotation, _) = rotation(&dir, clock()).await;
+    let gone = pinned("33333333-3333-4333-8333-333333333333");
+    let script = Script::new(vec![]);
+    let err = rotation.pool_send(PROVIDER, &gone, &script).await.unwrap_err();
+    assert!(matches!(err.cause, Cause::PinMissing));
+    assert_eq!(err.quota_exhausted.and_then(|proof| proof.hold), Some(mixdog_core_api::domain::provider::QuotaHold::PinMissing));
+    assert!(script.calls().is_empty());
+    assert_eq!(rotation.quota_eligibility(PROVIDER, &gone).await, Some(false));
+    assert_eq!(
+        rotation.quota_exhaustion_info(PROVIDER, &gone).await.and_then(|info| info.hold),
+        Some(mixdog_core_api::domain::provider::QuotaHold::PinMissing)
+    );
+}
+
+/// An account at its cap is passed over like a spent one; with every account at its cap the stop is the cap's.
+#[tokio::test]
+async fn an_account_at_its_cap_is_skipped_and_all_capped_stop_on_the_cap() {
+    mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let pace = clock();
+    let now = pace.now_ms() as i64;
+    let (rotation, s) = rotation(&dir, pace).await;
+    let reading = |used: f64| vec![QuotaWindowInput { label: "5H".into(), used_pct: Some(used), reset_at: Some(now + 600_000), ..QuotaWindowInput::default() }];
+    s.change(PROVIDER, AccountChange { usage_cap: Some((ID_A.into(), Some(80))), ..AccountChange::default() }).await.unwrap();
+    s.record_usage(PROVIDER, ID_A, reading(85.0)).await.unwrap();
+    s.record_usage(PROVIDER, ID_B, reading(10.0)).await.unwrap();
+    let script = Script::new(vec![(ID_B, vec![Ok("answer")])]);
+    assert_eq!(rotation.pool_send(PROVIDER, &ctx(), &script).await.unwrap(), "answer@22/22");
+    assert_eq!(script.calls(), [ID_B], "the capped account is not tried");
+
+    s.change(PROVIDER, AccountChange { usage_cap: Some((ID_B.into(), Some(90))), ..AccountChange::default() }).await.unwrap();
+    s.record_usage(PROVIDER, ID_B, reading(95.0)).await.unwrap();
+    let err = rotation.pool_send(PROVIDER, &ctx(), &Script::new(vec![])).await.unwrap_err();
+    let proof = err.quota_exhausted.expect("quota proof");
+    assert_eq!(proof.hold, Some(mixdog_core_api::domain::provider::QuotaHold::Cap { percent: 80 }));
+    assert_eq!(proof.reset_at, Some(now + 600_000));
+}
+
+/// A pinned account at the provider's limit stops its route as the pinned account's limit, though a sibling has room.
+#[tokio::test]
+async fn a_pinned_accounts_limit_stops_the_route_as_the_pins_own() {
+    use mixdog_core_api::domain::provider::QuotaHold;
+    mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let (rotation, s) = rotation(&dir, clock()).await;
+    // The read-only verdict holds only for an account that is signed in.
+    let sign_in = serde_json::json!({ "access_token": "tok-b", "refresh_token": "ref-b" });
+    s.credential_file(PROVIDER, ID_B).unwrap().save(&sign_in).await.unwrap();
+    let script = Script::new(vec![(ID_B, vec![Err(refusal(ErrorKind::QuotaExhausted, 429))])]);
+    let err = rotation.pool_send(PROVIDER, &pinned(ID_B), &script).await.unwrap_err();
+    assert_eq!(err.quota_exhausted.and_then(|proof| proof.hold), Some(QuotaHold::PinnedLimit));
+    assert_eq!(rotation.quota_exhaustion_info(PROVIDER, &pinned(ID_B)).await.and_then(|info| info.hold), Some(QuotaHold::PinnedLimit));
+    assert_eq!(rotation.quota_exhaustion_info(PROVIDER, &ctx()).await, None, "unpinned, the sibling with room serves");
+}
+
+/// A probe whose fresh reading of A shows `used` percent of its window.
+struct ReadsA {
+    store: AccountStore,
+    used: f64,
+    reset_at: i64,
+}
+
+#[async_trait]
+impl UsageProbe for ReadsA {
+    async fn measure(&self, provider: &str, account_id: &str, _force: bool) {
+        if account_id == ID_A {
+            let window = QuotaWindowInput { label: "5H".into(), used_pct: Some(self.used), reset_at: Some(self.reset_at), ..QuotaWindowInput::default() };
+            self.store.record_usage(provider, account_id, vec![window]).await.unwrap();
+        }
+    }
+}
+
+/// A plain 429 whose fresh reading first shows the cap crossed is the cap's hold, not the provider's refusal: the send
+/// moves on, and no block outlives a raised cap.
+#[tokio::test]
+async fn a_rate_limit_that_reveals_a_crossed_cap_holds_on_the_cap_and_keeps_no_block() {
+    mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let pace = clock();
+    let now = pace.now_ms() as i64;
+    let s = store(&dir);
+    s.register(PROVIDER, ID_A, "A", false).await.unwrap();
+    s.register(PROVIDER, ID_B, "B", false).await.unwrap();
+    s.change(PROVIDER, AccountChange { usage_cap: Some((ID_A.into(), Some(80))), ..AccountChange::default() }).await.unwrap();
+    let rotation = AccountRotation::new(s.clone(), Arc::new(ReadsA { store: s.clone(), used: 85.0, reset_at: now + 600_000 }), pace);
+    let script = Script::new(vec![(ID_A, vec![Err(refusal(ErrorKind::RateLimited, 429))]), (ID_B, vec![Ok("answer")])]);
+    assert_eq!(rotation.pool_send(PROVIDER, &ctx(), &script).await.unwrap(), "answer@22/22");
+    assert!(s.pool(PROVIDER).await.unwrap().account(ID_A).unwrap().blocks().is_empty(), "the cap holds A, no refusal block");
+    s.change(PROVIDER, AccountChange { usage_cap: Some((ID_A.into(), None)), ..AccountChange::default() }).await.unwrap();
+    let a = s.pool(PROVIDER).await.unwrap().account(ID_A).unwrap().clone();
+    assert!(!policy::account_exhausted(&a, now, "grok-4", false), "raising the cap frees A at once");
 }
 
 #[tokio::test]
@@ -968,6 +1089,7 @@ async fn quota_exhaustion_info_carries_earliest_reset_time_and_scope() {
         Some(QuotaExhaustionInfo {
             reset_at: Some(early_reset as u64),
             limit_scope: Some(QuotaLimitScope::Model { models: vec!["opus".into()], except: Vec::new() }),
+            hold: None,
         })
     );
 }

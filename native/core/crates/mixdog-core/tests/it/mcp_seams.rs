@@ -540,7 +540,7 @@ async fn explicit_selection_loads_each_mentioned_skill_and_adds_its_result_and_b
         let label = format!("{prompt}");
         let (selector, tool) = selector(&golden, None, false);
         let mut transcript = Vec::new();
-        let got_applied = selector.select(&content_of(&prompt), true, &mut transcript).await;
+        let got_applied = selector.select(&content_of(&prompt), true, true, &mut transcript).await;
         assert_eq!(*tool.calls.lock().unwrap(), calls, "{label}: skills loaded");
         assert_eq!(got_applied, applied, "{label}: skills applied");
         let got: Vec<(String, Value)> = transcript.iter().map(shown).collect();
@@ -553,7 +553,7 @@ async fn no_more_than_five_skills_are_loaded_for_one_prompt() {
     let golden = golden();
     let (selector, tool) = selector(&golden, None, false);
     let mut transcript = Vec::new();
-    let applied = selector.select(&Content::Text("$skill-1 $skill-2 $skill-3 $skill-4 $skill-5 $skill-6".to_owned().into()), true, &mut transcript).await;
+    let applied = selector.select(&Content::Text("$skill-1 $skill-2 $skill-3 $skill-4 $skill-5 $skill-6".to_owned().into()), true, true, &mut transcript).await;
     assert_eq!(applied, ["skill-1", "skill-2", "skill-3", "skill-4", "skill-5"]);
     assert_eq!(tool.calls.lock().unwrap().len(), 5);
 }
@@ -567,7 +567,7 @@ async fn a_native_tool_search_skill_result_loads_the_deferred_tools() {
     golden["answers"] = json!({ "alpha": payload });
     let (selector, _) = selector(&golden, None, false);
     let mut transcript = Vec::new();
-    let applied = selector.select(&Content::Text("$alpha".to_owned().into()), true, &mut transcript).await;
+    let applied = selector.select(&Content::Text("$alpha".to_owned().into()), true, true, &mut transcript).await;
     assert_eq!(applied, ["alpha"]);
     assert_eq!(transcript.len(), 2);
     assert_eq!(transcript[0].message.tool_calls[0].name, "Skill");
@@ -578,7 +578,7 @@ async fn a_native_tool_search_skill_result_loads_the_deferred_tools() {
     assert_ne!(transcript[0].message.tool_calls[0].id, "skill-selection-0");
 
     // Once the history defines those tools, a later selection is the summary as a reminder (`nativeDefinitionsPresent`).
-    let applied = selector.select(&Content::Text("$alpha".to_owned().into()), true, &mut transcript).await;
+    let applied = selector.select(&Content::Text("$alpha".to_owned().into()), true, true, &mut transcript).await;
     assert_eq!(applied, ["alpha"]);
     assert_eq!(transcript.len(), 3);
     assert_eq!(
@@ -600,13 +600,13 @@ async fn a_trusted_selection_replaces_the_prompt_even_when_empty() {
     let (selector, tool) = selector(&golden, None, false);
     let selector = selector.with_selection(Some("$alpha".to_owned()));
     let mut transcript = Vec::new();
-    selector.select(&Content::Text("no mention here".to_owned().into()), true, &mut transcript).await;
+    selector.select(&Content::Text("no mention here".to_owned().into()), true, true, &mut transcript).await;
     assert_eq!(*tool.calls.lock().unwrap(), ["alpha"]);
 
     let (selector, tool) = self::selector(&golden, None, false);
     let selector = selector.with_selection(Some(String::new()));
     let mut transcript = Vec::new();
-    selector.select(&Content::Text("$alpha".to_owned().into()), true, &mut transcript).await;
+    selector.select(&Content::Text("$alpha".to_owned().into()), true, true, &mut transcript).await;
     assert!(transcript.is_empty() && tool.calls.lock().unwrap().is_empty());
 }
 #[tokio::test(flavor = "multi_thread")]
@@ -614,7 +614,7 @@ async fn a_session_that_cannot_call_skill_selects_nothing() {
     let golden = golden();
     let (selector, tool) = selector(&golden, Some("Skill is not available here"), false);
     let mut transcript = Vec::new();
-    selector.select(&Content::Text("$alpha".to_owned().into()), false, &mut transcript).await;
+    selector.select(&Content::Text("$alpha".to_owned().into()), false, true, &mut transcript).await;
     assert!(transcript.is_empty() && tool.calls.lock().unwrap().is_empty());
 }
 #[tokio::test(flavor = "multi_thread")]
@@ -622,7 +622,7 @@ async fn an_unreadable_catalog_selects_nothing() {
     let golden = golden();
     let (selector, tool) = selector(&golden, None, true);
     let mut transcript = Vec::new();
-    selector.select(&Content::Text("$alpha".to_owned().into()), false, &mut transcript).await;
+    selector.select(&Content::Text("$alpha".to_owned().into()), false, true, &mut transcript).await;
     assert!(transcript.is_empty() && tool.calls.lock().unwrap().is_empty());
 }
 /// `appendSkillUpdateNotices` (`skill-update-notice.mjs`) over the real skill catalog: a turn's selector compares the body
@@ -713,4 +713,115 @@ async fn a_loaded_skills_changes_are_announced_from_the_catalog() {
         })]
     );
     assert!(told_in(&selector, &mut transcript).await.is_empty());
+}
+
+/// A skill whose SKILL.md sets `disable-model-invocation: true` is missing from the model's skill list, its name and text with
+/// it; the model's own call and a message the person did not type (another agent's, the runtime's) naming it are refused with
+/// the reason, while the user's explicit selection in a message they typed loads it through the real `Skill` tool, after which
+/// the model may reload it in that conversation. An unmarked skill is listed as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_only_skill_loads_only_on_the_users_explicit_invocation() {
+    use mixdog_core::run_host::prompt_rebuild::CatalogPromptSkills;
+    use mixdog_core::run_host::prompt_rebuild::PromptSkills;
+    use mixdog_core_api::domain::tool::CallOptions;
+    use mixdog_mcp::skill_catalog::SkillSettings;
+    use mixdog_mcp::skill_catalog::SkillSettingsSource;
+    use mixdog_mcp::skill_deps::SkillToolDependencies;
+    use mixdog_mcp::skill_port::CatalogSkillPort;
+    use mixdog_mcp::skill_port::DeferredToolArm;
+    use mixdog_mcp::skill_port::TranscriptTexts;
+    use mixdog_mcp::skill_port::UserInvocations;
+    use mixdog_mcp::skills::SkillRoot;
+    use mixdog_mcp::skills::SkillSource;
+    use mixdog_mcp::skills_watch::SkillsWatch;
+    use mixdog_tools::orch::skill::ArmNotice;
+    use mixdog_tools::orch::util::PortError;
+
+    struct NoSettings;
+    impl SkillSettingsSource for NoSettings {
+        fn current(&self) -> SkillSettings {
+            SkillSettings::default()
+        }
+    }
+    struct NoArm;
+    #[async_trait]
+    impl DeferredToolArm for NoArm {
+        async fn arm(&self, _: &ThreadId, _: &SkillToolDependencies) -> Result<ArmNotice, PortError> {
+            Ok(ArmNotice::default())
+        }
+    }
+    struct NoTranscript;
+    #[async_trait]
+    impl TranscriptTexts for NoTranscript {
+        async fn user_texts(&self, _: &ThreadId) -> Result<Vec<String>, PortError> {
+            Ok(Vec::new())
+        }
+    }
+    #[derive(Default)]
+    struct Invoked(std::sync::Mutex<Vec<String>>);
+    #[async_trait]
+    impl UserInvocations for Invoked {
+        async fn invoked(&self, _: &ThreadId) -> Result<Vec<String>, PortError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        async fn record(&self, _: &ThreadId, name: &str) -> Result<(), PortError> {
+            self.0.lock().unwrap().push(name.to_owned());
+            Ok(())
+        }
+    }
+
+    let tokens = mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let skills = dir.path().join("skills");
+    write_file(
+        &skills.join("deploy").join("SKILL.md"),
+        b"---\nname: deploy\ndescription: Ships the release.\ndisable-model-invocation: true\n---\n\nShip it.\n",
+    )
+    .await;
+    write_file(&skills.join("lint").join("SKILL.md"), b"---\nname: lint\ndescription: Checks the style.\n---\n\nLint it.\n").await;
+    let skill_root = SkillRoot { dir: skills, source: SkillSource::Global, plugin: None };
+    let catalog = SkillCatalog::new(
+        dir.path().to_path_buf(),
+        tokens.maintenance_io,
+        Arc::new(move |_lane| vec![skill_root.clone()]),
+        Arc::new(NoSettings),
+        &SkillsWatch::new(),
+    );
+    let env = tool_env();
+    let manifest = CatalogPromptSkills(catalog.clone()).manifest(&env.cwd.as_path().to_string_lossy()).await.unwrap();
+    assert!(manifest.contains("- lint: Checks the style.") && !manifest.contains("deploy") && !manifest.contains("Ships the release"), "{manifest}");
+
+    let port = Arc::new(CatalogSkillPort::new(catalog.clone(), Arc::new(NoArm), Arc::new(NoTranscript), Arc::new(Invoked::default())));
+    let tool: Arc<dyn Tool> = Arc::new(mixdog_tools::orch::skill::SkillTool::new(port));
+    let selector = ExplicitSkillSelector::new(catalog.clone(), tool.clone(), Arc::new(Gate { deny: None }), tool_env(), CancellationToken::new());
+    let refusal = "Error: skill \"deploy\" runs only when the user invokes it";
+    let model_call = ToolContext {
+        call_id: mixdog_protocol::ToolCallId::from("c1"),
+        thread_id: env.thread_id.clone(),
+        turn_id: env.turn_id.clone(),
+        tool: "Skill".to_owned(),
+        cwd: env.cwd.clone(),
+        surface: env.surface,
+        cancel: CancellationToken::new(),
+        deadline: None,
+        progress: env.progress.clone(),
+        io: env.io,
+        approvals: env.approvals.clone(),
+        files: env.files.clone(),
+        processes: env.processes.clone(),
+        options: CallOptions::default(),
+        review: None,
+    };
+    assert_eq!(tool.call(&model_call, json!({"name": "deploy"})).await.expect_err("refused").message_for_model, refusal);
+    assert!(tool.call(&model_call, json!({"name": "lint"})).await.is_ok(), "an unmarked skill loads for the model");
+
+    let mut transcript = Vec::new();
+    assert!(selector.select(&Content::Text("use $deploy".to_owned().into()), true, false, &mut transcript).await.is_empty());
+    assert!(transcript.iter().any(|message| message.text().contains(refusal)), "a message the person did not type does not invoke it");
+
+    let mut transcript = Vec::new();
+    let applied = selector.select(&Content::Text("Skill: \"deploy\"\n\nship it".to_owned().into()), true, true, &mut transcript).await;
+    assert_eq!(applied, ["deploy"]);
+    assert!(transcript.iter().any(|message| message.text().contains("<name>deploy</name>") && message.text().contains("Ship it.")), "the body joins the turn");
+    assert!(tool.call(&model_call, json!({"name": "deploy"})).await.is_ok(), "the model reloads what the user invoked in this conversation");
 }

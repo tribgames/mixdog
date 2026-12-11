@@ -270,6 +270,7 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
     ("usage/getUsageStats", "getUsageStats", &[]),
     ("voice/getVoiceStatus", "getVoiceStatus", &[]),
     ("voice/prepareTranscription", "prepareTranscription", &[]),
+    ("voice/setVoiceVocabulary", "setVoiceVocabulary", &["terms"]),
     ("voice/toggleVoice", "toggleVoice", &["enabled"]),
     ("voice/transcribeAudio", "transcribeAudio", &["input"]),
 ];

@@ -344,6 +344,20 @@ impl SessionActor {
         });
     }
 
+    /// The thread unloaded with its external agent's idle deadline `at` still to come: at `at` the process is let go of
+    /// where the thread is still unloaded, runs nothing, and `at` still ends its agent's idle period (a load takes the period
+    /// over on its own clock, and a later unload keeps the period of its own).
+    fn release_agent_process_at(&self, at: tokio::time::Instant, directory: &Arc<super::super::directory::DirInner>) {
+        let (directory, latches, deletion, thread) = (Arc::downgrade(directory), self.cell.stop_latches.clone(), self.deps.deletion.clone(), self.id.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep_until(at).await;
+            let Some(directory) = directory.upgrade() else { return };
+            latches.while_idle(&thread, || {
+                (directory.loaded(&thread).is_none() && directory.agent_idle_ends(&thread, at)).then(|| deletion.release_idle_agent_process(thread.as_str()))
+            });
+        });
+    }
+
     /// Background-work check for releasing an idle external agent process answered.
     pub(super) fn agent_process_idle_checked(&mut self, working: bool) {
         if self.agent_idle_at.is_some() || self.tombstoned || self.shutting_down || self.cell.closed.load(SeqCst) {
@@ -356,6 +370,7 @@ impl SessionActor {
             self.arm_agent_idle();
             return;
         }
+        // A busy agent is ended by the end of what keeps it busy; only one still opening is asked again.
         if !self.deps.deletion.release_idle_loaded_agent_process(self.id.as_str()) {
             self.arm_agent_idle();
         }
@@ -500,18 +515,32 @@ impl SessionActor {
             self.answer_idle();
             return;
         };
+        // A worker unloads before its agent's idle period has passed: the process stays for a follow-up until it has. The
+        // period is kept before the slot goes, so the thread's next load finds it.
+        let kept_until = self.agent_idle_at.filter(|at| *at > tokio::time::Instant::now());
+        if let Some(at) = kept_until {
+            directory.keep_agent_until(&self.id, at);
+        }
         // Left, or a subscriber / `for_use` open came back and it stays: either way a close has its answer.
         let stopped = directory.unload(&self.id, &self.cell, self.close_work("other"), only_unused);
         tracing::debug!(thread = %self.id, unloaded = stopped.is_some(), "an idle thread's unload");
         if let Some(stopped) = stopped {
+            mixdog_rt::turn_trace!(
+                "[session-unload] session={} owner={} reason={}",
+                self.id,
+                super::super::close::owner_named(&self.acked.header),
+                if only_unused { "cold-release" } else { "quiet" },
+            );
             self.unload_stopped = Some(stopped);
             // The session's warm chain outlives it: from here each warm reads the request it repeats from what is stored.
             self.deps.warm.unloaded(&self.id);
             self.deps.deletion.release_unloaded_runtime(self.id.as_str());
-            if super::super::close::is_worker(&self.acked.header) {
-                self.deps.deletion.agent_process_unloaded(self.id.as_str());
-            } else {
-                self.deps.deletion.release_idle_agent_process(self.id.as_str());
+            match kept_until {
+                Some(at) => {
+                    self.deps.deletion.agent_process_unloaded(self.id.as_str());
+                    self.release_agent_process_at(at, &directory);
+                }
+                None => self.deps.deletion.release_idle_agent_process(self.id.as_str()),
             }
             // A side question after the reload forks the next turn's request, not the old runtime's. An unload, as a close, keeps
             // the prompt-cache touch for the restart re-arm (`forgetSideQuestion(id, { cancel: true })`).
@@ -519,8 +548,14 @@ impl SessionActor {
             // Its book is on disk (committed above): it is no longer open, released here while no other load of the thread
             // can have begun, and is read back from the header on the next use.
             self.deps.cache_tail.release(self.id.as_str());
-        } else if only_unused {
-            self.arm_idle_evict();
+        } else {
+            // It stays: its own clock keeps its agent's idle period.
+            if let Some(at) = kept_until {
+                directory.agent_idle_ends(&self.id, at);
+            }
+            if only_unused {
+                self.arm_idle_evict();
+            }
         }
         self.answer_closes();
         self.answer_idle();

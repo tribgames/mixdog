@@ -74,7 +74,7 @@ fn providers() -> Value {
             "enabled": true, "apiKey": "sk-leaky-leaky-leaky", "baseURL": "https://private.example", "label": "work", "models": [{ "id": "gpt" }],
             "accounts": [{ "id": "me@example.com" }], "authState": "present",
             "modelProxy": { "inputExcludesCache": true, "nativePdf": false, "consumesReadWindows": true, "takesImages": false,
-                "firstResponseBudget": { "transportMs": 1000, "semanticMs": 2000 }, "internal": 1 }
+                "firstResponseBudget": { "transportMs": 1000, "semanticMs": 2000 }, "accountPins": true, "internal": 1 }
         },
         "anthropic-oauth": { "enabled": true },
         "mine": {
@@ -94,7 +94,7 @@ fn a_server_learns_of_a_provider_only_what_the_public_config_lists() {
         json!({
             "enabled": true, "authState": "present",
             "modelProxy": { "inputExcludesCache": true, "nativePdf": false, "consumesReadWindows": true, "takesImages": false,
-                "firstResponseBudget": { "transportMs": 1000, "semanticMs": 2000 } }
+                "firstResponseBudget": { "transportMs": 1000, "semanticMs": 2000 }, "accountPins": true }
         }),
         "no key, base URL, label, model list or account"
     );

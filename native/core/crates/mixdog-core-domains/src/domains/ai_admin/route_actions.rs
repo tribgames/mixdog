@@ -58,7 +58,7 @@ pub struct RouteActions {
 /// The setup actions [`RouteActions`] serves.
 pub const ACTIONS: [&str; 6] = ["set_route", "set_agent_route", "reset_route_fallback", "continue_in_model", "schedule_quota_resume", "cancel_quota_resume"];
 
-const LEAF_FIELDS: [&str; 7] = ["effort", "fast", "autoEffort", "effortAuto", "modelParameters", "contextPercent", "contextTokens"];
+const LEAF_FIELDS: [&str; 8] = ["effort", "fast", "autoEffort", "effortAuto", "modelParameters", "contextPercent", "contextTokens", "account"];
 
 fn fail(message: impl Into<String>) -> PortError {
     PortError::Failed { capability: "route".into(), message: message.into() }
@@ -89,7 +89,7 @@ fn route_input(source: &Value) -> Obj {
     if has("modelParameters") {
         next.insert("modelParameters".into(), source["modelParameters"].clone());
     }
-    for key in ["contextPercent", "contextTokens", "disabled"] {
+    for key in ["contextPercent", "contextTokens", "disabled", "account"] {
         if has(key) {
             next.insert(key.into(), source[key].clone());
         }

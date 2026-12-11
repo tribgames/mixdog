@@ -494,10 +494,14 @@ fn google_image_label(id: &str) -> Option<&'static str> {
 /// What a Gemini image model takes beyond the lane's set, read from its family so a new generation of
 /// one is offered what its line draws: the output sizes (`imageConfig.imageSize`; Auto is the model's
 /// own, 1K or the size of the image it edits), the extra-wide and extra-tall ratios of the Flash line,
-/// the fourteen reference images of the newer models and, on the API, their thinking levels and the
-/// Google Search they can ground a picture in (image search on the Flash line).
+/// the fourteen reference images of the newer models and, on the API, their thinking levels, the
+/// Google Search they can ground a picture in (image search on the Flash line) and, on Nano Banana 3
+/// and its preview or dated releases only, the documented transparent or opaque background
+/// (`imageConfig.background`). The gateway is not known to pass the background on, so it is not
+/// offered there.
 fn google_image_controls(lane: &str, id: &str) -> Value {
     static NANO_BANANA: LazyLock<Regex> = LazyLock::new(|| re(r"^gemini-nano-banana(?:-|$)"));
+    static NANO_BANANA_3: LazyLock<Regex> = LazyLock::new(|| re(r"^gemini-nano-banana-3(?:-(?:preview|[0-9][0-9-]*))*$"));
     static FLASH: LazyLock<Regex> = LazyLock::new(|| re(r"^gemini-([0-9]+(?:\.[0-9]+)?)-flash-image(?:-|$)"));
     static FLASH_LITE: LazyLock<Regex> = LazyLock::new(|| re(r"^gemini-([0-9]+(?:\.[0-9]+)?)-flash-lite-image(?:-|$)"));
     static PRO: LazyLock<Regex> = LazyLock::new(|| re(r"^gemini-([0-9]+(?:\.[0-9]+)?)-pro-image(?:-|$)"));
@@ -532,6 +536,9 @@ fn google_image_controls(lane: &str, id: &str) -> Value {
         }
         if !search.is_null() {
             controls["search"] = search;
+        }
+        if NANO_BANANA_3.is_match(id) {
+            controls["background"] = json!(["auto", "transparent", "opaque"]);
         }
     }
     controls
@@ -918,5 +925,42 @@ mod tests {
 
         let gemini = project_media_models("gemini", &[json!({"name": "models/gemini-omni-flash"})]);
         assert_eq!(gemini.video[0].controls["firstLastFrameDurationRange"], json!([3, 10]));
+    }
+
+    #[test]
+    fn only_nano_banana_3_on_the_api_key_lane_offers_a_background_and_its_cutout() {
+        let ids = [
+            "gemini-nano-banana-3",
+            "gemini-nano-banana-2.1",
+            "gemini-nano-banana-4",
+            "gemini-nano-banana-3.5",
+            "gemini-nano-banana-3-lite",
+            "gemini-3.1-flash-image",
+            "gemini-3-pro-image",
+            "gemini-nano-banana-3-preview",
+            "gemini-nano-banana-3-preview-12-2026",
+            "gemini-nano-banana-3-001",
+        ];
+        let rows = ids.map(|id| json!({"name": format!("models/{id}"), "supportedGenerationMethods": ["generateContent"]}));
+        let effective = |lane: &str, id: &str| {
+            let mut controls = crate::media::lanes::gemini_image_controls();
+            let projected = project_media_models(lane, &rows);
+            for (key, value) in projected.image.iter().find(|m| m.id == id).unwrap().controls.as_object().unwrap() {
+                controls[key] = value.clone();
+            }
+            controls
+        };
+        let banana = effective("gemini", "gemini-nano-banana-3");
+        assert_eq!(banana["background"], json!(["auto", "transparent", "opaque"]));
+        assert!(super::super::edits::offered("gemini", &banana).get("cutout").is_some());
+        for id in &ids[1..7] {
+            assert!(effective("gemini", id).get("background").is_none(), "{id} has no background setting");
+        }
+        for id in &ids[7..] {
+            assert_eq!(effective("gemini", id)["background"], banana["background"], "{id} is a release of Nano Banana 3");
+        }
+        let gateway = effective("antigravity-oauth", "gemini-nano-banana-3");
+        assert!(gateway.get("background").is_none(), "the gateway is not known to pass the background on");
+        assert!(super::super::edits::offered("antigravity-oauth", &gateway).get("cutout").is_none());
     }
 }

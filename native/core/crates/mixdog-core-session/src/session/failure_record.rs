@@ -52,6 +52,8 @@ pub struct QuotaProof {
     pub reset_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<mixdog_core_api::domain::provider::QuotaHold>,
 }
 
 /// `error.timeoutPhase` of a provider timeout (`provider-timeout-phase.mjs`).
@@ -207,6 +209,8 @@ pub struct ProviderFacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_limit_scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_hold: Option<mixdog_core_api::domain::provider::QuotaHold>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<TimeoutFacts>,
     /// `error.transport`: what ended the link or stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -289,6 +293,7 @@ pub fn provider_turn_error(error: &ProviderError, provider: &str, data: Value) -
         reset_at: descriptor.reset_at,
         quota_exhausted: None,
         quota_limit_scope: error.quota_limit_scope.clone(),
+        quota_hold: error.quota_hold,
         timeout: error.timeout_phase.map(|phase| TimeoutFacts {
             phase: match phase {
                 StreamTimeoutPhase::Headers => TimeoutKind::Headers,
@@ -343,7 +348,20 @@ pub fn quota_turn_error(
     limit_scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope>,
     data: Value,
 ) -> TurnError {
-    let proof = QuotaProof { provider: Some(provider.to_owned()), model: Some(model.to_owned()), reset_at, limit_scope };
+    held_quota_turn_error(message, provider, model, reset_at, limit_scope, None, data)
+}
+
+/// [`quota_turn_error`] of a stop the user's own setting made (`hold`).
+pub fn held_quota_turn_error(
+    message: String,
+    provider: &str,
+    model: &str,
+    reset_at: Option<u64>,
+    limit_scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope>,
+    hold: Option<mixdog_core_api::domain::provider::QuotaHold>,
+    data: Value,
+) -> TurnError {
+    let proof = QuotaProof { provider: Some(provider.to_owned()), model: Some(model.to_owned()), reset_at, limit_scope, hold };
     let facts = ProviderFacts { quota_exhausted: Some(proof), ..ProviderFacts::default() };
     let detail = ProviderErrorDetail { provider: provider.to_owned(), status: None, kind: "quota_exhausted".to_owned(), delivery: None };
     TurnError { message, data: facts.into_data(data), provider_error: Some(detail) }
@@ -573,6 +591,7 @@ fn quota_record(
     proof: Option<&QuotaProof>,
     reset_at: Option<u64>,
     limit_scope: Option<&mixdog_core_api::domain::provider::QuotaLimitScope>,
+    hold: Option<mixdog_core_api::domain::provider::QuotaHold>,
     route: &Route<'_>,
 ) -> Value {
     let named = |own: Option<&String>, route: &str| own.filter(|name| !name.is_empty()).map_or_else(|| route.to_owned(), Clone::clone);
@@ -582,6 +601,9 @@ fn quota_record(
     obj.insert("resetAt".into(), json!(proof.and_then(|p| p.reset_at).or(reset_at)));
     if let Some(scope) = proof.and_then(|p| p.limit_scope.as_ref()).or(limit_scope) {
         obj.insert("scope".into(), serde_json::to_value(scope).expect("quota limit scope serializes"));
+    }
+    if let Some(hold) = proof.and_then(|p| p.hold).or(hold) {
+        obj.insert("hold".into(), serde_json::to_value(hold).expect("quota hold serializes"));
     }
     Value::Object(obj)
 }
@@ -600,6 +622,17 @@ fn presented_delivery(delivery: mixdog_protocol::DeliveryState) -> DeliveryState
         mixdog_protocol::DeliveryState::NotSent => DeliveryState::NotSent,
         mixdog_protocol::DeliveryState::Ambiguous => DeliveryState::Ambiguous,
         mixdog_protocol::DeliveryState::Accepted => DeliveryState::Accepted,
+    }
+}
+
+/// A quota stop on a route pinned to an account of the stopped provider names that account: the pin's own stop, which
+/// changing or clearing the pin escapes.
+pub(crate) fn name_pinned_account(record: &mut Map<String, Value>, provider: &str, account: Option<&str>) {
+    let Some(account) = account.filter(|account| !account.is_empty()) else { return };
+    if let Some(quota) = record.get_mut("quota").and_then(Value::as_object_mut)
+        && quota.get("provider").and_then(Value::as_str) == Some(provider)
+    {
+        quota.insert("account".into(), json!(account));
     }
 }
 
@@ -644,7 +677,7 @@ pub(crate) fn failure_record(error: &TurnError, route: &Route<'_>) -> Result<Map
     }
     // `turnFailureRecord`: a quota stop is the pool's proof, or an exhausted quota with the reset or limit scope the provider named.
     if proof.is_some() || (kind == "quota_exhausted" && (reset_at.is_some() || facts.quota_limit_scope.is_some())) {
-        out.insert("quota".into(), quota_record(proof, reset_at, facts.quota_limit_scope.as_ref(), route));
+        out.insert("quota".into(), quota_record(proof, reset_at, facts.quota_limit_scope.as_ref(), facts.quota_hold, route));
     }
     let descriptor =
         (provider.is_some() || proof.is_some()).then(|| Descriptor { kind: kind.to_owned(), code: code.clone(), status, retry_after_ms, reset_at });
@@ -823,6 +856,34 @@ pub(crate) fn failed_completion(record: &Map<String, Value>, facts: &Facts<'_>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pinned route's quota stop names its account, so a client can tell a later pin change escapes it; an unpinned stop,
+    /// or one on another provider than the pin's, names none.
+    #[test]
+    fn a_pinned_routes_quota_stop_names_its_account() {
+        let route = Route { provider: "openai-oauth", model: "gpt" };
+        let stop = || {
+            let error = held_quota_turn_error(
+                "limit".into(),
+                "openai-oauth",
+                "gpt",
+                None,
+                None,
+                Some(mixdog_core_api::domain::provider::QuotaHold::PinnedLimit),
+                Value::Null,
+            );
+            failure_record(&error, &route).unwrap()
+        };
+        let mut pinned = stop();
+        name_pinned_account(&mut pinned, "openai-oauth", Some("acct-b"));
+        assert_eq!(pinned["quota"]["account"], json!("acct-b"));
+        let mut unpinned = stop();
+        name_pinned_account(&mut unpinned, "openai-oauth", None);
+        assert!(unpinned["quota"].get("account").is_none());
+        let mut elsewhere = stop();
+        name_pinned_account(&mut elsewhere, "anthropic-oauth", Some("acct-b"));
+        assert!(elsewhere["quota"].get("account").is_none());
+    }
 
     /// `providerKind` is the classified kind; an untyped error's usage-limit or billing wording reads as that kind
     /// (`legacyQuotaWording`), but never an error with a status, a code or retry advice.

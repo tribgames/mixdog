@@ -73,6 +73,41 @@ impl TermCollector {
         self.terms.len() >= MAX_PROMPT_TERMS || self.bytes >= MAX_PROMPT_BYTES
     }
 
+    /// Account for `", "` between terms and trailing `"."`.
+    fn cost(&self, term: &str) -> usize {
+        if self.terms.is_empty() { term.len() + 1 } else { term.len() + 2 }
+    }
+
+    fn take(&mut self, term: &str, key: String) {
+        self.bytes += self.cost(term);
+        self.seen.insert(key);
+        self.terms.push(term.to_owned());
+    }
+
+    /// Takes the vocabulary's terms whole, top line first, until one does not fit; that term and every
+    /// line under it are returned as dropped. Blank lines and repeats (any case) are skipped.
+    fn take_vocabulary(&mut self, lines: &[String]) -> Vec<String> {
+        let mut dropped = Vec::new();
+        let mut dropped_keys = HashSet::new();
+        for line in lines {
+            let term = line.trim();
+            if term.is_empty() {
+                continue;
+            }
+            let key = term.to_lowercase();
+            if self.seen.contains(&key) || dropped_keys.contains(&key) {
+                continue;
+            }
+            if dropped.is_empty() && self.terms.len() < MAX_PROMPT_TERMS && self.bytes + self.cost(term) <= MAX_PROMPT_BYTES {
+                self.take(term, key);
+            } else {
+                dropped_keys.insert(key);
+                dropped.push(term.to_owned());
+            }
+        }
+        dropped
+    }
+
     fn push(&mut self, raw: &str) {
         if self.is_full() {
             return;
@@ -89,25 +124,39 @@ impl TermCollector {
         if self.seen.contains(&key) {
             return;
         }
-        // Account for `", "` between terms and trailing `"."`.
-        let term_bytes = term.len();
-        let extra = if self.terms.is_empty() { term_bytes + 1 } else { term_bytes + 2 };
-        if self.bytes + extra > MAX_PROMPT_BYTES {
+        if self.bytes + self.cost(term) > MAX_PROMPT_BYTES {
             return;
         }
-        self.seen.insert(key);
-        self.bytes += extra;
-        self.terms.push(term.to_owned());
+        self.take(term, key);
     }
 }
 
-/// Builds a plain comma-separated vocabulary hint ending with a period,
-/// ordering the highest-priority session terms last because Whisper keeps
-/// the tail of `initial_prompt` when truncating and weights recency strongest.
-/// Returns `None` when the session has no grounded terms (avoids prompting on
-/// unrelated takes and eliminates always-on prompt-echo risk).
-pub fn build_prompt_hint(context: &PromptContext) -> Option<String> {
+/// The user's dictation vocabulary against the hint budget: the terms the hint carries, in entered
+/// order, and the distinct terms left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VocabularyFit {
+    pub used: Vec<String>,
+    pub dropped: Vec<String>,
+}
+
+/// The vocabulary terms every hint carries whole, the same fit [`build_prompt_hint`] makes.
+pub fn fit_vocabulary(lines: &[String]) -> VocabularyFit {
     let mut collector = TermCollector::new();
+    let dropped = collector.take_vocabulary(lines);
+    VocabularyFit { used: collector.terms, dropped }
+}
+
+/// Builds a plain comma-separated vocabulary hint ending with a period. The
+/// user's `vocabulary` comes first, whole terms in entered order while they
+/// fit; session terms fill only the room left. Terms are placed lowest
+/// priority first, so the top vocabulary term ends the hint, because Whisper
+/// keeps the tail of `initial_prompt` when truncating and weights recency
+/// strongest. Returns `None` when there is no vocabulary and the session has
+/// no grounded terms (avoids prompting on unrelated takes and eliminates
+/// always-on prompt-echo risk).
+pub fn build_prompt_hint(context: &PromptContext, vocabulary: &[String]) -> Option<String> {
+    let mut collector = TermCollector::new();
+    collector.take_vocabulary(vocabulary);
 
     if let Some(path) = context.project_path.as_deref() {
         collect_project_terms(path, &mut collector);
@@ -363,12 +412,15 @@ mod tests {
     /// Defect caught: Korean particles attached to English tech terms prevent vocabulary extraction.
     #[test]
     fn extracts_english_technical_terms_from_korean_particle_suffixed_conversation() {
-        let prompt = build_prompt_hint(&PromptContext {
-            project_path: Some(r"C:\dev\mixdog-core".into()),
-            session_title: Some("whisper-server 정확도 개선".into()),
-            recent_files: vec!["native/core/crates/mixdog-services/src/voice/whisper_server.rs".into()],
-            recent_texts: vec!["TypeScript랑 Rust에서 nextest로 `VoicePipeline` 확인하고 ffmpeg도 봐줘".into()],
-        })
+        let prompt = build_prompt_hint(
+            &PromptContext {
+                project_path: Some(r"C:\dev\mixdog-core".into()),
+                session_title: Some("whisper-server 정확도 개선".into()),
+                recent_files: vec!["native/core/crates/mixdog-services/src/voice/whisper_server.rs".into()],
+                recent_texts: vec!["TypeScript랑 Rust에서 nextest로 `VoicePipeline` 확인하고 ffmpeg도 봐줘".into()],
+            },
+            &[],
+        )
         .expect("prompt");
         for expected in ["mixdog-core", "whisper-server", "VoicePipeline", "nextest", "ffmpeg", "TypeScript", "Rust"] {
             assert!(prompt.contains(expected), "missing {expected:?} in {prompt:?}");
@@ -380,12 +432,15 @@ mod tests {
     #[test]
     fn bounds_prompt_size_and_places_highest_priority_session_terms_last() {
         let many_files: Vec<String> = (0..60).map(|i| format!("src/feature_module_{i}/ComponentAlpha{i}.tsx")).collect();
-        let prompt = build_prompt_hint(&PromptContext {
-            project_path: Some("/workspace/trib-audio-engine".into()),
-            session_title: Some("DictationFix".into()),
-            recent_files: many_files,
-            recent_texts: vec!["SomeVeryLongConversationTerm ".repeat(100)],
-        })
+        let prompt = build_prompt_hint(
+            &PromptContext {
+                project_path: Some("/workspace/trib-audio-engine".into()),
+                session_title: Some("DictationFix".into()),
+                recent_files: many_files,
+                recent_texts: vec!["SomeVeryLongConversationTerm ".repeat(100)],
+            },
+            &[],
+        )
         .expect("prompt");
         assert!(prompt.len() <= MAX_PROMPT_BYTES, "prompt exceeded UTF-8 byte bound: {}", prompt.len());
         let parts: Vec<&str> = prompt.trim_end_matches('.').split(", ").collect();
@@ -395,19 +450,22 @@ mod tests {
 
         // Korean-heavy titles use 3 UTF-8 bytes per Hangul syllable and must still stay under the 224-token byte ceiling.
         let korean_title = (0..40).map(|i| format!("음성인식정확도개선작업{i}")).collect::<Vec<_>>().join(" ");
-        let ko_prompt = build_prompt_hint(&PromptContext { session_title: Some(korean_title), ..Default::default() }).expect("ko prompt");
+        let ko_prompt = build_prompt_hint(&PromptContext { session_title: Some(korean_title), ..Default::default() }, &[]).expect("ko prompt");
         assert!(ko_prompt.len() <= MAX_PROMPT_BYTES, "Korean prompt exceeded UTF-8 byte bound: {}", ko_prompt.len());
     }
 
     /// Defect caught: generic filenames, URLs, and commit hashes pollute the finite prompt slots.
     #[test]
     fn filters_urls_hex_hashes_and_generic_file_stems() {
-        let prompt = build_prompt_hint(&PromptContext {
-            project_path: None,
-            session_title: None,
-            recent_files: vec!["src/index.ts".into(), "src/mod.rs".into(), "src/VoicePipeline.rs".into()],
-            recent_texts: vec!["see https://example.com/foo/bar commit 9518ed619a and `VoicePipeline`".into()],
-        })
+        let prompt = build_prompt_hint(
+            &PromptContext {
+                project_path: None,
+                session_title: None,
+                recent_files: vec!["src/index.ts".into(), "src/mod.rs".into(), "src/VoicePipeline.rs".into()],
+                recent_texts: vec!["see https://example.com/foo/bar commit 9518ed619a and `VoicePipeline`".into()],
+            },
+            &[],
+        )
         .expect("prompt");
         assert!(prompt.contains("VoicePipeline"), "{prompt}");
         assert!(!prompt.contains("https"), "{prompt}");
@@ -418,6 +476,82 @@ mod tests {
     /// Defect caught: an empty session injects an always-on global prompt that risks prompt-echo hallucinations.
     #[test]
     fn empty_context_returns_none_to_avoid_unnecessary_prompt_echo() {
-        assert_eq!(build_prompt_hint(&PromptContext::default()), None);
+        assert_eq!(build_prompt_hint(&PromptContext::default(), &[]), None);
+    }
+
+    fn lines(terms: &[&str]) -> Vec<String> {
+        terms.iter().map(|term| (*term).to_owned()).collect()
+    }
+
+    fn project(path: &str) -> PromptContext {
+        PromptContext { project_path: Some(path.into()), ..Default::default() }
+    }
+
+    /// Defect caught: an empty (or blank-only) vocabulary changes the session hint dictation sent before vocabularies existed.
+    #[test]
+    fn empty_vocabulary_leaves_the_session_hint_unchanged() {
+        // "/repo/mixdog-voice" yields its basename, then its words; the hint lists them lowest priority first.
+        let today = "voice, mixdog, mixdog-voice.";
+        assert_eq!(build_prompt_hint(&project("/repo/mixdog-voice"), &[]).as_deref(), Some(today));
+        assert_eq!(build_prompt_hint(&project("/repo/mixdog-voice"), &lines(&["", "   "])).as_deref(), Some(today));
+        assert_eq!(build_prompt_hint(&PromptContext::default(), &lines(&["", " "])), None);
+    }
+
+    /// Defect caught: a saved vocabulary is not sent when the session has no context of its own.
+    #[test]
+    fn vocabulary_alone_makes_a_hint_with_the_top_term_last() {
+        assert_eq!(build_prompt_hint(&PromptContext::default(), &lines(&["Kubernetes"])).as_deref(), Some("Kubernetes."));
+        assert_eq!(build_prompt_hint(&PromptContext::default(), &lines(&["김서연", "Mixdog"])).as_deref(), Some("Mixdog, 김서연."));
+    }
+
+    /// Defect caught: an oversized vocabulary is cut mid-term, keeps lower lines over higher ones, or overruns the hint budget.
+    #[test]
+    fn oversized_vocabulary_keeps_top_terms_whole_and_drops_from_the_bottom() {
+        // Ten bytes each: the first costs 11 (with the period), every next one 12 (with ", "), so 18 fill 215 of 220 bytes.
+        let entered: Vec<String> = (0..25).map(|i| format!("vocab-{i:04}")).collect();
+        let fit = fit_vocabulary(&entered);
+        assert_eq!(fit.used, entered[..18].to_vec());
+        assert_eq!(fit.dropped, entered[18..].to_vec());
+
+        let hint = build_prompt_hint(&PromptContext::default(), &entered).expect("hint");
+        let mut sent: Vec<&str> = hint.trim_end_matches('.').split(", ").collect();
+        sent.reverse();
+        assert_eq!(sent, entered[..18].iter().map(String::as_str).collect::<Vec<_>>());
+
+        // A term too long for the room left is dropped whole, and every line below it with it.
+        let long = "x".repeat(MAX_PROMPT_BYTES);
+        let fit = fit_vocabulary(&lines(&["alpha", &long, "beta"]));
+        assert_eq!(fit, VocabularyFit { used: lines(&["alpha"]), dropped: lines(&[&long, "beta"]) });
+
+        // The term-count bound holds too.
+        let short: Vec<String> = (0..40).map(|i| format!("t{i:02}")).collect();
+        let fit = fit_vocabulary(&short);
+        assert_eq!(fit.used, short[..MAX_PROMPT_TERMS].to_vec());
+        assert_eq!(fit.dropped, short[MAX_PROMPT_TERMS..].to_vec());
+    }
+
+    /// Defect caught: session terms take room the vocabulary needs, or are not added where room is left.
+    #[test]
+    fn session_terms_fill_only_the_room_the_vocabulary_leaves() {
+        // 18 ten-byte terms leave 5 bytes: no session term of "/repo/mixdog-voice" (12, 6 and 5 bytes, plus ", ") fits.
+        let entered: Vec<String> = (0..18).map(|i| format!("vocab-{i:04}")).collect();
+        let full = build_prompt_hint(&project("/repo/mixdog-voice"), &entered).expect("hint");
+        assert_eq!(full, build_prompt_hint(&PromptContext::default(), &entered).expect("hint"));
+
+        assert_eq!(build_prompt_hint(&project("/repo/mixdog-voice"), &lines(&["Kubernetes"])).as_deref(), Some("voice, mixdog, mixdog-voice, Kubernetes."));
+        // A session term the vocabulary already holds (any case) is not repeated.
+        assert_eq!(build_prompt_hint(&project("/repo/mixdog-voice"), &lines(&["Mixdog-Voice"])).as_deref(), Some("voice, mixdog, Mixdog-Voice."));
+    }
+
+    /// Defect caught: blank lines or repeated terms spend the hint budget or show as unused terms.
+    #[test]
+    fn duplicate_and_blank_vocabulary_lines_are_ignored() {
+        let entered = lines(&["", "Kubernetes", "  ", "kubernetes", " Mixdog ", "Kubernetes"]);
+        assert_eq!(fit_vocabulary(&entered), VocabularyFit { used: lines(&["Kubernetes", "Mixdog"]), dropped: vec![] });
+        assert_eq!(build_prompt_hint(&PromptContext::default(), &entered).as_deref(), Some("Mixdog, Kubernetes."));
+
+        let mut over: Vec<String> = (0..20).map(|i| format!("vocab-{i:04}")).collect();
+        over.push("VOCAB-0019".into());
+        assert_eq!(fit_vocabulary(&over).dropped, lines(&["vocab-0018", "vocab-0019"]));
     }
 }

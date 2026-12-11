@@ -367,6 +367,8 @@ pub struct MainRoute {
     pub effort: Option<String>,
     pub fast: bool,
     pub model_parameters: Value,
+    /// The account Main is pinned to.
+    pub account: Option<String>,
     /// The provider catalog's row for the model (loaded by the caller when
     /// the provider keeps no per-model cache).
     pub catalog_row: Option<Value>,
@@ -383,6 +385,8 @@ pub struct SearchCandidate {
     pub fast: bool,
     pub model_parameters: Value,
     pub tool_type: Option<String>,
+    /// Main's account pin on the candidate that follows Main; a configured route sends unpinned.
+    pub account: Option<String>,
 }
 
 /// Effort-resolution lookups supplied by runtime hosts when resolving web-search candidates.
@@ -476,6 +480,7 @@ fn resolve_candidate(
             fast: main.fast,
             model_parameters,
             tool_type,
+            account: main.account.clone(),
         });
     }
     let provider = normalize_web_search_provider_id(&clean(route.get("provider")));
@@ -508,7 +513,17 @@ fn resolve_candidate(
         model_parameters: Some(&model_parameters),
         ..crate::effort::EffortResolveInput::default()
     });
-    Some(SearchCandidate { key: format!("{provider}\n{model}"), provider, model, source: "web-search-route", effort, fast, model_parameters, tool_type })
+    Some(SearchCandidate {
+        key: format!("{provider}\n{model}"),
+        provider,
+        model,
+        source: "web-search-route",
+        effort,
+        fast,
+        model_parameters,
+        tool_type,
+        account: None,
+    })
 }
 
 /// One fallback `(provider, model)` candidate the host supplies when the

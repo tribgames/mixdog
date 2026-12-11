@@ -252,6 +252,8 @@ fn traits_of(name: &str, adapter: &dyn p::ProviderAdapter) -> Value {
     if let Some(budget) = adapter.first_response_budget("", None).filter(|b| b.transport_ms > 0 && b.semantic_ms > 0) {
         traits.insert("firstResponseBudget".into(), serde_json::json!({ "transportMs": budget.transport_ms, "semanticMs": budget.semantic_ms }));
     }
+    // A run on this PC sends through the account the request's `accountPin` names (`options_in`).
+    traits.insert("accountPins".into(), Value::Bool(true));
     Value::Object(traits)
 }
 

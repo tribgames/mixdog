@@ -193,6 +193,7 @@ fn options_out(o: &p::RequestOptions) -> w::ProxyOptions {
         shared_cache_prefix_count: o.shared_cache_prefix_count.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
         provider_state: o.provider_state.as_ref().map(p::ProviderState::to_json),
         forked_transport_scope: o.transport_scope.is_some(),
+        account_pin: o.account_pin.clone(),
     }
 }
 
@@ -315,6 +316,7 @@ fn options_in(o: w::ProxyOptions) -> Result<p::RequestOptions, Invalid> {
         // The proxy wire does not carry the session's wire pin (Node's `options.session.wireRoute`): this PC's
         // gateway routes the model afresh.
         wire_pin: None,
+        account_pin: o.account_pin,
         // No book of the server's session lives on this PC: a session send's owner judges each POST over the call's link
         // (`ProxyRunner::send` sets it), and a plain send goes out as Node 1.4.5 sent it.
         tail_gate: None,
@@ -660,6 +662,8 @@ pub fn failure_out(e: &p::ProviderError, outcome: w::ProxyOutcome) -> w::ProxyFa
             .iter()
             .map(|n| w::ProxyNotice { message: n.message.clone(), warn: n.warn, notice: n.notice.as_ref().map(notice_payload_out) })
             .collect(),
+        quota_limit_scope: e.quota_limit_scope.as_ref().and_then(|scope| serde_json::to_value(scope).ok()),
+        quota_hold: e.quota_hold.and_then(|hold| serde_json::to_value(hold).ok()),
     }
 }
 
@@ -714,6 +718,8 @@ pub fn failure_in(f: w::ProxyFailure) -> Result<(p::ProviderError, w::ProxyOutco
     e.account_blocked = f.account_blocked;
     e.unsafe_to_retry = f.unsafe_to_retry;
     e.quota_limit = f.quota_limit.map(String::into_boxed_str);
+    e.quota_limit_scope = f.quota_limit_scope.and_then(|scope| serde_json::from_value(scope).ok());
+    e.quota_hold = f.quota_hold.and_then(|hold| serde_json::from_value(hold).ok());
     e.notices = f.notices.into_iter().map(|n| p::ProviderNotice { message: n.message, warn: n.warn, notice: n.notice.map(notice_payload_in) }).collect();
     Ok((e, f.outcome))
 }

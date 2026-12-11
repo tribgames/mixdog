@@ -200,10 +200,29 @@ impl AgentRegistry {
     async fn settle_stale_rows(&self, dead_only: bool, live: &Liveness<'_>) -> Result<bool, String> {
         let rows = Self::pool_rows(self.store.worker_maps().await?);
         let (changed, any) = settle_rows(&rows, dead_only, live);
-        for (session, row) in changed {
+        let watchdog = self.watchdog_exit.get();
+        for (session, mut row) in changed {
+            if let Some((pid, cause)) = watchdog
+                && is_restart_failure(&row)
+                && positive_int(row.get("runtimePid")) == Some(*pid)
+            {
+                let ended = restart_notification_id(&row);
+                row.insert(RESTART_CAUSE.into(), serde_json::json!({ "for": ended, "text": cause }));
+            }
             self.store.write(&session, Some(row));
         }
         Ok(any)
+    }
+
+    /// The previous process `pid` was ended by the stall watchdog: the rows its end fails carry `cause`, and their failure and
+    /// notice say it. Set once, at start, before the rows are settled.
+    pub fn note_watchdog_exit(&self, pid: u64, cause: String) {
+        let _ = self.watchdog_exit.set((pid, cause));
+    }
+
+    /// Resolves once every row write made before the call was put or refused: `Err` when one was not stored.
+    pub async fn worker_rows_stored(&self) -> Result<(), String> {
+        self.store.settled().await
     }
 
     /// `pendingRestartFailures()`: the rows whose turn a restart ended and whose owner has not been told. It reads once the
@@ -244,6 +263,20 @@ impl AgentRegistry {
 
 /// `RESTART_FAILURE_ERROR`.
 const RESTART_FAILURE_ERROR: &str = "process restart: the daemon restarted while this agent task was running";
+
+/// What ended the process a restart failure's turn ran in, when it was known ([`AgentRegistry::note_watchdog_exit`]): `text`,
+/// for the ended task `for` names ([`restart_notification_id`]). A later task of the row's worker writes over the row's other
+/// fields and leaves this one, so it holds only for that task.
+const RESTART_CAUSE: &str = "restartCause";
+
+/// The failure a restart leaves on the row's task: [`RESTART_FAILURE_ERROR`], or the known cause.
+fn restart_failure_error(row: &Row) -> String {
+    let cause = row.get(RESTART_CAUSE).filter(|cause| cause.get("for").and_then(Value::as_str) == Some(restart_notification_id(row).as_str()));
+    match cause.and_then(|cause| cause.get("text")).and_then(Value::as_str).filter(|cause| !cause.is_empty()) {
+        Some(cause) => format!("process restart: {cause}"),
+        None => RESTART_FAILURE_ERROR.to_owned(),
+    }
+}
 
 /// `restartNotificationId(row)`: the stable dedup id of one lost task's notification; a row that never
 /// recorded a task id falls back to its session and settle time.
@@ -286,7 +319,7 @@ pub fn register_failed_task(board: &JobBoard, row: &Row) {
     board.complete(
         &task,
         Completion {
-            error: Some(RESTART_FAILURE_ERROR.into()),
+            error: Some(restart_failure_error(row)),
             notify: false,
             terminal_reason: Some(PROCESS_RESTART_FAILURE.into()),
             ..Completion::new("failed")
@@ -441,7 +474,7 @@ pub async fn notify_restart_failures(registry: &AgentRegistry, notices: &dyn Res
                 &clean(row.get("tag")),
                 "failed",
                 "",
-                RESTART_FAILURE_ERROR,
+                &restart_failure_error(&row),
                 "",
             );
             let owner = ThreadId::from(owner_id.as_str());

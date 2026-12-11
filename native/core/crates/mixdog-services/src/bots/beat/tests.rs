@@ -152,7 +152,8 @@ struct Model {
 
 impl Model {
     fn set_model(&self, model: Option<&str>) {
-        *self.route.lock().unwrap() = model.map(|model| MaintainerRoute { provider: "fake".into(), model: model.into(), effort: String::new(), fast: false });
+        *self.route.lock().unwrap() =
+            model.map(|model| MaintainerRoute { provider: "fake".into(), model: model.into(), effort: String::new(), fast: false, account: None });
     }
 }
 

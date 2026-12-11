@@ -39,6 +39,9 @@ pub fn draft_pick(route: &ModelSelection) -> Map<String, Value> {
     if let Some(tokens) = route.context_tokens {
         pick.insert("contextTokens".into(), Value::from(tokens));
     }
+    if let Some(account) = &route.account {
+        pick.insert("account".into(), account.clone().map_or(Value::Null, Value::String));
+    }
     pick
 }
 
@@ -57,6 +60,9 @@ pub(super) fn record_route(header: &Map<String, Value>, legacy_switch_on: bool) 
     mixdog_ai::effort::EffortAuto::resolve(header, legacy_switch_on).write_to(&mut request);
     let parameters = header.get("modelParameters").filter(|parameters| truthy(Some(parameters))).cloned();
     request.insert("modelParameters".into(), parameters.unwrap_or_else(|| Value::Object(Map::new())));
+    if let Some(account) = header.get("account").filter(|account| truthy(Some(account))) {
+        request.insert("account".into(), account.clone());
+    }
     Some(request)
 }
 
@@ -153,6 +159,20 @@ mod tests {
             json!({ "provider": "p", "model": "m", "effort": "high", "fast": true, "effortAuto": false, "modelParameters": { "context": "1m" } })
         );
         assert_eq!(record_route(&header(json!({ "provider": "p", "model": "" })), true), None);
+    }
+
+    /// A draft or fork selection that names an account pin carries it to the route the thread is seated on, a `null`
+    /// clears it, and a resumed record that holds a pin boots with it.
+    #[test]
+    fn a_selections_account_pin_reaches_the_seated_route() {
+        let pinned: ModelSelection = serde_json::from_value(json!({ "provider": "p", "model": "m", "account": "acct-b" })).expect("selection");
+        assert_eq!(draft_pick(&pinned).get("account"), Some(&json!("acct-b")));
+        let cleared: ModelSelection = serde_json::from_value(json!({ "provider": "p", "model": "m", "account": null })).expect("selection");
+        assert_eq!(draft_pick(&cleared).get("account"), Some(&Value::Null));
+        let unsaid: ModelSelection = serde_json::from_value(json!({ "provider": "p", "model": "m" })).expect("selection");
+        assert_eq!(draft_pick(&unsaid).get("account"), None);
+        let header = json!({ "provider": "p", "model": "m", "account": "acct-b" }).as_object().cloned().expect("header");
+        assert_eq!(record_route(&header, false).expect("a route").get("account"), Some(&json!("acct-b")));
     }
 
     #[test]

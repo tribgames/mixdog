@@ -452,6 +452,26 @@ mod tests {
         assert!(is_uuid_v7(minted.set["codexWireSessionId"].as_str().unwrap()));
     }
 
+    /// The pin rides on the primary route it was seated with: seated by a route that states it, kept by a write that
+    /// stays on the model, and gone once the session hops to a fallback or moves to another model.
+    #[test]
+    fn an_account_pin_is_seated_with_its_route_and_left_behind_when_the_session_leaves_it() {
+        let seated = applied(
+            &obj(json!({ "provider": "openai-oauth", "model": "gpt-a" })),
+            &route_fields(
+                &obj(json!({ "provider": "openai-oauth", "model": "gpt-a" })),
+                &obj(json!({ "provider": "openai-oauth", "model": "gpt-a", "account": "acct-b" })),
+            ),
+        );
+        assert_eq!(seated.get("account"), Some(&json!("acct-b")), "a new task seated on the pinned default keeps the pin");
+        let tuned = applied(&seated, &route_fields(&seated, &obj(json!({ "effort": "high" }))));
+        assert_eq!(tuned.get("account"), Some(&json!("acct-b")), "a tuning write on the same model keeps the pin");
+        let hopped = applied(&seated, &route_fields(&seated, &obj(json!({ "provider": "anthropic", "model": "claude-b", "account": null }))));
+        assert_eq!(hopped.get("account"), None, "a fallback hop leaves the pin behind");
+        let moved = applied(&seated, &route_fields(&seated, &obj(json!({ "provider": "openai-oauth", "model": "gpt-c" }))));
+        assert_eq!(moved.get("account"), None, "a move to another model leaves the pin behind");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn route_fallback_source_is_persisted_and_cleared_on_null() {
         use crate::session::thread_state::SessionThreads;
@@ -971,6 +991,15 @@ fn route_fields(header: &Header, route: &Route) -> HeaderChange {
             unset(&mut change, "routeFallbackSource");
         }
     }
+    // The account pin is the seated primary's: a route stating one seats or clears it, and a move to another model
+    // that states none leaves it behind.
+    let previous: Route = ["provider", "model"].into_iter().filter_map(|key| Some((key.to_owned(), header.get(key)?.clone()))).collect();
+    match route.get("account") {
+        Some(account) if truthy(Some(account)) => set(&mut change, "account", account.clone()),
+        Some(_) if header.contains_key("account") => unset(&mut change, "account"),
+        None if header.contains_key("account") && route_changed(route, &previous) => unset(&mut change, "account"),
+        _ => {}
+    }
     // `ensureCodexWireSessionId`: an `openai-oauth` session carries a UUIDv7 wire id.
     let provider = change.set.get("provider").or_else(|| header.get("provider"));
     if provider.and_then(Value::as_str) == Some("openai-oauth") {
@@ -1014,6 +1043,7 @@ impl SessionRouteAdapter {
         "contextPercent",
         "contextTokens",
         "selectedContextWindow",
+        "account",
         "contextWindow",
         "contextUsageSnapshot",
         "routeFallbacks",
@@ -1182,7 +1212,10 @@ impl SessionRouteAdapter {
                 }
                 let lookups = change.lookups(&header, &route).await;
                 let previous: Route = ["provider", "model"].into_iter().filter_map(|key| Some((key.to_owned(), header.get(key)?.clone()))).collect();
-                moving.store(route_changed(&route, &previous), Ordering::SeqCst);
+                // A request kept for the old seat names the old account: a new pin ends it as a new model does.
+                let pin = |account: Option<&Value>| account.and_then(Value::as_str).map(str::trim).filter(|account| !account.is_empty()).map(str::to_owned);
+                let repinned = route.contains_key("account") && pin(route.get("account")) != pin(header.get("account"));
+                moving.store(route_changed(&route, &previous) || repinned, Ordering::SeqCst);
                 Self::route_write(&*change, &*clock, &header, &route, cross_provider, &lookups, extra, &seen)
             })
         });

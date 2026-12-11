@@ -113,6 +113,8 @@ pub struct VoiceSettings {
     pub thread_count: Option<usize>,
     pub sample_rate: u32,
     pub channels: u32,
+    /// The user's dictation vocabulary, one term per entry, top priority first.
+    pub vocabulary: Vec<String>,
 }
 
 impl VoiceSettings {
@@ -127,6 +129,11 @@ impl VoiceSettings {
             thread_count: number("threadCount").map(|n| n.max(1.0) as usize),
             sample_rate: number("sampleRate").map_or(16000, |n| n as u32),
             channels: number("channels").map_or(1, |n| n as u32),
+            vocabulary: section
+                .get("vocabulary")
+                .and_then(Value::as_array)
+                .map(|terms| terms.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_default(),
         }
     }
 

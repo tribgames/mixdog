@@ -20,6 +20,7 @@ use mixdog_ai::service::admin_models::developer_option_enabled;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::ToolCall;
+use mixdog_core_api::domain::tool::CallOptions;
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_core_api::domain::tool::ToolPart;
@@ -173,7 +174,7 @@ impl ExplicitSkillSelector {
         self
     }
 
-    fn context(&self, id: &str) -> ToolContext {
+    fn context(&self, id: &str, user_invoked: bool) -> ToolContext {
         let env = &self.env;
         ToolContext {
             call_id: ToolCallId::from(id),
@@ -189,7 +190,7 @@ impl ExplicitSkillSelector {
             approvals: Arc::clone(&env.approvals),
             files: Arc::clone(&env.files),
             processes: Arc::clone(&env.processes),
-            options: Default::default(),
+            options: CallOptions { user_invoked, ..CallOptions::default() },
             review: None,
         }
     }
@@ -244,7 +245,7 @@ Explicit skill selection result:
 
 #[async_trait]
 impl SkillSelector for ExplicitSkillSelector {
-    async fn select(&self, content: &Content, initial: bool, transcript: &mut Vec<AgentMessage>) -> Vec<String> {
+    async fn select(&self, content: &Content, initial: bool, typed: bool, transcript: &mut Vec<AgentMessage>) -> Vec<String> {
         let mut applied = Vec::new();
         // A session that cannot call Skill has nothing to select: preparing would only push a
         // refused-tool reminder into history on every matching turn.
@@ -253,6 +254,7 @@ impl SkillSelector for ExplicitSkillSelector {
         }
         // The trusted selection is the turn's own prompt's (`runAskAgentLoop`); a steered prompt selects from itself.
         let trusted = self.selection.clone().filter(|_| initial);
+        let user_invoked = typed || trusted.is_some();
         let selection = selection_of(&trusted.map_or_else(|| prompt_of(content), Prompt::Text));
         if selection.is_empty() {
             return applied;
@@ -271,7 +273,7 @@ impl SkillSelector for ExplicitSkillSelector {
             // A fresh id per selection: the paired call below reaches the wire, where a later turn's
             // selection must not reuse an earlier one's call id.
             let id = format!("skill-selection-{}", uuid::Uuid::new_v4());
-            let outcome = self.skill_tool.call(&self.context(&id), json!({ "name": name })).await;
+            let outcome = self.skill_tool.call(&self.context(&id, user_invoked), json!({ "name": name })).await;
             let (summary, follow_ups) = match outcome {
                 Ok(output) => (summary_of(&output.parts), output.follow_up_messages),
                 Err(error) => (error.message_for_model, Vec::new()),

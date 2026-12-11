@@ -23,6 +23,7 @@ fn candidates_follow_the_main_model_or_the_configured_chain() {
         effort: Some("high".into()),
         fast: true,
         model_parameters: json!({"a": "1"}),
+        account: None,
         catalog_row: None,
     };
     let default = web_search_route_or_default(&[]).unwrap();

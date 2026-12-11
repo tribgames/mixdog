@@ -352,6 +352,17 @@ pub(super) fn is_worker(header: &Map<String, Value>) -> bool {
     header.get("owner").map(mixdog_js::value_to_string).is_some_and(|owner| mixdog_js::js_trim(&owner).eq_ignore_ascii_case("agent"))
 }
 
+/// The owner a session's load or unload line names: its `owner`, and the session it works for when it names one.
+pub(super) fn owner_named(header: &Map<String, Value>) -> String {
+    let field = |key: &str| header.get(key).and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty());
+    match (field("owner"), field("ownerSessionId").or_else(|| field("parentSessionId"))) {
+        (Some(owner), Some(lead)) => format!("{owner}:{lead}"),
+        (Some(owner), None) => owner.to_owned(),
+        (None, Some(lead)) => lead.to_owned(),
+        (None, None) => "-".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

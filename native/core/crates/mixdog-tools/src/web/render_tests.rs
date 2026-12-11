@@ -165,7 +165,16 @@ impl HostedSearchSender for Sender {
 }
 
 fn candidate(provider: &str, family: SearchFamily) -> SearchCandidate {
-    SearchCandidate { provider: provider.into(), family, model: "m".into(), effort: None, fast: false, model_parameters: json!({}), tool_type: None }
+    SearchCandidate {
+        provider: provider.into(),
+        family,
+        model: "m".into(),
+        effort: None,
+        fast: false,
+        model_parameters: json!({}),
+        tool_type: None,
+        account: None,
+    }
 }
 
 fn request(site: Option<&str>) -> NativeSearchRequest {

@@ -523,6 +523,7 @@ impl WarmProviders for ProvidersWarm {
                 cancel: cancel.clone(),
                 implicit_plan_usage: None,
                 plan_meters_apply: self.gate.scope.plan_meters_apply(request.provider_name()).await,
+                account_pin: None,
             };
             match self.gate.rotation.planned_account_id(request.provider_name(), &ctx).await {
                 Ok(Some(planned)) if planned != target.account_id => {

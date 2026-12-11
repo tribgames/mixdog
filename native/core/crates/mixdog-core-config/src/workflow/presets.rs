@@ -86,6 +86,9 @@ pub(crate) fn normalize_preset(preset: &Value) -> Option<Value> {
             out.insert("modelParameters".into(), Value::Object(parameters));
         }
     }
+    if let Some(account) = mixdog_ai::service::admin_route::route_account(preset) {
+        out.insert("account".into(), Value::String(account));
+    }
     let tools = map.get("tools").and_then(Value::as_str).filter(|tools| ["full", "readonly", "mcp"].contains(tools)).unwrap_or("full");
     out.insert("tools".into(), json!(tools));
     if let Some(fallbacks) = map.get("fallbacks").filter(|fallbacks| fallbacks.as_array().is_some_and(|list| !list.is_empty())) {

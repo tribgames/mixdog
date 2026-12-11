@@ -139,6 +139,19 @@ async fn get(handle: &ScmHandle, params: Value) -> Result<Value, CoreError> {
     }
 }
 
+/// The pane's `git/status` is waited for: it answers while background work holds the maintenance lane full.
+#[tokio::test]
+async fn a_git_status_request_answers_while_the_maintenance_lane_is_full() {
+    let (_dir, repo, _) = crate::golden_tests::fixture_repo();
+    let handle = service(Log::default());
+    handle.0.scm().serve_requests_on(mixdog_rt::testing::tokens().interactive_io);
+    let _full = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::MaintenanceIo);
+    let ctx = CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, Default::default());
+    let status = handle.call(CoreRequest { method: Method("git/status"), params: json!({ "cwd": repo }), op: None, ctx }).await;
+    let Ok(Reply::Value(status)) = status else { panic!("git/status failed: {:?}", status.err()) };
+    assert_eq!(status["repository"], true, "{status}");
+}
+
 #[tokio::test]
 async fn each_parameter_set_picks_the_read_node_runs() {
     let log = Log::default();

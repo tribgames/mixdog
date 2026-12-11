@@ -529,6 +529,44 @@ fn the_provider_state_crosses_the_wire_whole() {
     assert_eq!(request_in(request_out(&asked)).unwrap().options.provider_state, Some(state));
 }
 
+/// A proxied send of a pinned session goes out on the PC through the pinned account; an older peer that sends no pin
+/// is read as unpinned.
+#[test]
+fn a_pinned_sends_account_crosses_the_wire() {
+    let mut asked = request();
+    asked.options.account_pin = Some("acct-b".into());
+    assert_eq!(request_in(request_out(&asked)).unwrap().options.account_pin.as_deref(), Some("acct-b"));
+    let mut older = serde_json::to_value(request_out(&request())).unwrap();
+    older["options"].as_object_mut().unwrap().remove("accountPin");
+    assert_eq!(request_in(serde_json::from_value(older).unwrap()).unwrap().options.account_pin, None);
+}
+
+/// A quota stop the user's own settings made keeps its hold and what it covers across the wire, so the server's card says
+/// why; a failure from a peer that predates them, or with a hold this side does not know, reads as having none.
+#[test]
+fn a_quota_stops_hold_and_scope_cross_the_wire() {
+    let mut capped = p::ProviderError::new(p::ErrorKind::QuotaExhausted, p::DeliveryState::NotSent);
+    capped.reset_at = Some(std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_800_000_000_000));
+    capped.quota_hold = Some(p::QuotaHold::Cap { percent: 80 });
+    capped.quota_limit_scope = Some(p::QuotaLimitScope::Model { models: vec!["gpt-5".into()], except: Vec::new() });
+    let wire = serde_json::to_value(failure_out(&capped, w::ProxyOutcome::Provider)).unwrap();
+    let (back, _) = failure_in(serde_json::from_value(wire.clone()).unwrap()).unwrap();
+    assert_eq!((back.quota_hold, back.quota_limit_scope.clone(), back.reset_at), (capped.quota_hold, capped.quota_limit_scope.clone(), capped.reset_at));
+
+    let mut missing = p::ProviderError::new(p::ErrorKind::QuotaExhausted, p::DeliveryState::NotSent);
+    missing.quota_hold = Some(p::QuotaHold::PinMissing);
+    let (back, _) = failure_in(serde_json::from_value(serde_json::to_value(failure_out(&missing, w::ProxyOutcome::Provider)).unwrap()).unwrap()).unwrap();
+    assert_eq!(back.quota_hold, Some(p::QuotaHold::PinMissing));
+
+    let mut older = wire.clone();
+    older.as_object_mut().unwrap().retain(|key, _| key != "quotaHold" && key != "quotaLimitScope");
+    let (back, _) = failure_in(serde_json::from_value(older).unwrap()).unwrap();
+    assert_eq!((back.quota_hold, back.quota_limit_scope.clone()), (None, None));
+    let mut newer = wire;
+    newer["quotaHold"] = json!({ "kind": "somethingLater" });
+    assert_eq!(failure_in(serde_json::from_value(newer).unwrap()).unwrap().0.quota_hold, None);
+}
+
 #[test]
 fn events_and_failures_survive_the_wire() {
     let usage =

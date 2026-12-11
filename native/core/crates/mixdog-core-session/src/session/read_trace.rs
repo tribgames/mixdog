@@ -57,6 +57,32 @@ pub(super) enum Stage {
 
 const STAGES: [&str; 5] = ["wait", "queue", "io", "cpu", "done"];
 
+/// What a read's `wait` stage waited for, before its lanes ([`wait_part`]).
+#[derive(Clone, Copy)]
+pub(super) enum WaitPart {
+    /// No rewrite of any session's log running (the store's one rewrite count).
+    Rewrite = 0,
+    /// The index projector took the session's writes sent before the read.
+    Projector = 1,
+    /// The index's repair of the session's rows.
+    Repair = 2,
+    /// A log writer's change of the log's shape a held page waits past.
+    Writer = 3,
+}
+
+tokio::task_local! {
+    /// The read whose `wait` stage the task is in ([`ReadTrace::waiting`]).
+    static WAITING: ReadTrace;
+}
+
+/// Awaits `future` as `part` of the waiting read's `wait` stage, said in its line as `wait_<part>_ms`.
+pub(super) async fn wait_part<F: std::future::Future>(part: WaitPart, future: F) -> F::Output {
+    let began = Instant::now();
+    let out = future.await;
+    let _ = WAITING.try_with(|trace| trace.add(|read| &read.wait_parts[part as usize], began.elapsed().as_micros() as usize));
+    out
+}
+
 struct Inner {
     method: &'static str,
     thread: String,
@@ -66,6 +92,10 @@ struct Inner {
     /// Microseconds after `began` at which `stage` was entered.
     since: AtomicU64,
     spent: [AtomicU64; 4],
+    /// Microseconds of the `wait` stage spent in each [`WaitPart`]; the rest of the stage is said as `wait_other_ms`.
+    wait_parts: [AtomicU64; 4],
+    /// A demand's wait in its session's line of reads before it began, and how many jobs of the line were ahead of it.
+    line: Option<(Duration, usize)>,
     asked: AtomicU64,
     index_rows: AtomicU64,
     frames: AtomicU64,
@@ -96,8 +126,11 @@ impl Inner {
         let worked = self.worked.load(Relaxed);
         let state =
             if worked > 0 { format!("work_ms={}", worked / 1000) } else { format!("stage={} stage_ms={}", STAGES[stage], now.saturating_sub(since) / 1000) };
+        let part = |at: usize| self.wait_parts[at].load(Relaxed) / 1000;
+        let parts: u64 = (0..self.wait_parts.len()).map(part).sum();
+        let line = self.line.map(|(waited, ahead)| format!(" line_ms={} line_ahead={ahead}", waited.as_millis())).unwrap_or_default();
         format!(
-            "{} thread={} {} asked={} index_rows={} frames={} rows={} fetches={} restarts={} held={} wait_ms={} queue_ms={} io_ms={} cpu_ms={} {state}",
+            "{} thread={} {} asked={} index_rows={} frames={} rows={} fetches={} restarts={} held={}{line} wait_ms={} wait_rewrite_ms={} wait_projector_ms={} wait_repair_ms={} wait_writer_ms={} wait_other_ms={} queue_ms={} io_ms={} cpu_ms={} {state}",
             self.method,
             self.thread,
             self.shape,
@@ -109,6 +142,11 @@ impl Inner {
             self.restarts.load(Relaxed),
             self.held.load(Relaxed),
             spent(0),
+            part(WaitPart::Rewrite as usize),
+            part(WaitPart::Projector as usize),
+            part(WaitPart::Repair as usize),
+            part(WaitPart::Writer as usize),
+            spent(0).saturating_sub(parts),
             spent(1),
             spent(2),
             spent(3),
@@ -168,14 +206,23 @@ pub struct ReadTrace(Option<Arc<Inner>>);
 impl ReadTrace {
     /// `shape`: what was asked, as `key=value` words (never a value of the conversation).
     pub(super) fn begin(method: &'static str, thread: &str, shape: String) -> Self {
+        Self::begin_behind(method, thread, shape, Instant::now(), None)
+    }
+
+    /// A read that waited in its session's line from `queued`, behind `ahead` jobs when it was asked (`None`: it did not
+    /// wait in a line). That wait is part of the read's time, said as `line_ms`, apart from its stages.
+    pub(super) fn begin_behind(method: &'static str, thread: &str, shape: String, queued: Instant, ahead: Option<usize>) -> Self {
+        let waited = queued.elapsed();
         let inner = Arc::new(Inner {
             method,
             thread: thread.to_owned(),
             shape,
-            began: Instant::now(),
+            began: queued,
             stage: AtomicU8::new(Stage::Wait as u8),
-            since: AtomicU64::new(0),
+            since: AtomicU64::new(waited.as_micros() as u64),
             spent: Default::default(),
+            wait_parts: Default::default(),
+            line: ahead.map(|ahead| (waited, ahead)),
             asked: AtomicU64::new(0),
             index_rows: AtomicU64::new(0),
             frames: AtomicU64::new(0),
@@ -198,6 +245,11 @@ impl ReadTrace {
     /// `queued`: the request's [`AfterAnswer::queued`](mixdog_core_api::AfterAnswer::queued).
     pub(super) fn answered(&self, queued: AnswerQueued) -> Answered {
         Answered(self.clone(), queued)
+    }
+
+    /// Runs `future` as the read's `wait` stage: what it awaits through [`wait_part`] is said by part.
+    pub(super) async fn waiting<F: std::future::Future>(&self, future: F) -> F::Output {
+        WAITING.scope(self.clone(), future).await
     }
 
     pub(super) fn job(&self) -> Running {

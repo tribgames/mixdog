@@ -26,8 +26,8 @@ use super::scope::clean_str;
 use super::scope::normalize_agent_name;
 use super::scope::resolve_path;
 
-/// `resolvePrompt`: `prompt`/`message` text, or the text of `file`.
-pub async fn resolve_prompt(args: &Value, cwd: &str, env: &dyn Environment) -> Result<String, String> {
+/// `resolvePrompt`: `prompt`/`message` text, or the text of `file` as the session `caller` names it from `cwd`.
+pub async fn resolve_prompt(args: &Value, caller: &str, cwd: &str, env: &dyn Environment) -> Result<String, String> {
     let prompt_value = args.get("prompt").or_else(|| args.get("message"));
     if let Some(v) = prompt_value
         && !v.is_string()
@@ -50,7 +50,9 @@ pub async fn resolve_prompt(args: &Value, cwd: &str, env: &dyn Environment) -> R
     }
     if !file.is_empty() {
         let base = if cwd.is_empty() { env.current_dir() } else { cwd.to_owned() };
-        return env.read_text(&resolve_path(&base, &file)).await;
+        // A home-relative name is the reader's to resolve: joined to the folder first it would name another file.
+        let named = if file.starts_with('~') { file.clone() } else { resolve_path(&base, &file) };
+        return env.read_text(caller, &base, &named).await;
     }
     Err("agent: prompt/message/file is required".into())
 }
@@ -191,7 +193,8 @@ impl TagResume {
             return Ok(None);
         }
         let prompt_cwd = if session.cwd.is_empty() { self.default_cwd.as_str() } else { session.cwd.as_str() };
-        let prompt = resolve_prompt(request.args, prompt_cwd, self.env.as_ref()).await?;
+        let caller = request.caller.scope.caller_session_id.as_deref().unwrap_or_default();
+        let prompt = resolve_prompt(request.args, caller, prompt_cwd, self.env.as_ref()).await?;
         let mut args = request.args.clone();
         args["tag"] = Value::String(tag.to_owned());
         let prepared = Prepared { args, session_id: session.id.clone(), session, prompt: Some(prompt), route: request.route };

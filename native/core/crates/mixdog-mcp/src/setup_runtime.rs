@@ -100,6 +100,10 @@ impl SetupRuntime for ServiceSetupRuntime {
         call(self.skills.as_ref(), "skills/setDisabledSkills", json!({"names": names})).await
     }
 
+    async fn set_skill_user_only(&self, key: &str, user_only: Option<bool>) -> Result<Value, String> {
+        call(self.skills.as_ref(), "skills/saveSkill", as_caller_params(json!({"input": {"originalName": key, "userOnly": user_only}}))).await
+    }
+
     async fn set_extension_scope(&self, kind: &str, name: &str, projects: &[String]) -> Result<Value, String> {
         call(self.plugins.as_ref(), "config/setExtensionScope", as_caller_params(json!({"kind": kind, "name": name, "projects": projects}))).await
     }

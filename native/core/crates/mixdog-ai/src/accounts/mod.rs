@@ -34,6 +34,7 @@ pub use model::Pool;
 pub use model::REMAINING;
 pub use model::Usage;
 pub use model::Window;
+pub use model::usage_cap;
 use serde_json::Value;
 
 use crate::oauth::CredentialFile;
@@ -177,6 +178,8 @@ pub struct AccountChange {
     pub auto: Option<bool>,
     pub policy: Option<Policy>,
     pub use_credits: Option<bool>,
+    /// `(account id, cap)`: the account's usage cap, `None` for none.
+    pub usage_cap: Option<(String, Option<u8>)>,
 }
 
 /// A usage reading to record: one meter per window.
@@ -557,6 +560,12 @@ impl AccountStore {
                     return Err(AccountError::Rejected("Account is no longer connected.".into()));
                 };
                 row.label = Some(js_trim(label).to_owned());
+            }
+            if let Some((id, cap)) = &change.usage_cap {
+                let Some(row) = pool.accounts.iter_mut().find(|r| &r.id == id) else {
+                    return Err(AccountError::Rejected("Account is no longer connected.".into()));
+                };
+                row.usage_cap = *cap;
             }
             if let Some(id) = &change.selected_id {
                 require_id(id)?;

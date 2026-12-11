@@ -84,6 +84,7 @@ const SECTIONS: &[(&str, Section)] = &[
                 "effort",
                 "provider",
                 "model",
+                "accountPin",
                 "turnEffort",
                 "effortOptions",
                 "cwd",

@@ -1559,6 +1559,9 @@ pub struct RequestOptions {
     pub tail_generation: Option<u64>,
     /// The leave a failed rewrite handed the caller that owned it, carried by the one request it was decided for.
     pub tail_unreduced: Option<super::cache_tail::Unreduced>,
+    /// The provider account the route is pinned to: the send goes out on that account alone, never another and never
+    /// changing the provider's selected account. `None`: the provider's own account policy picks.
+    pub account_pin: Option<String>,
 }
 /// The session's saved provider-native state (Node `session.providerState`).
 #[derive(Clone, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -2051,6 +2054,20 @@ pub enum QuotaLimitScope {
 pub struct QuotaExhaustionInfo {
     pub reset_at: Option<u64>,
     pub limit_scope: Option<QuotaLimitScope>,
+    /// What stops the route short of the provider's own limit, when something does.
+    pub hold: Option<QuotaHold>,
+}
+
+/// A stop the user's own settings make, not the provider's limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum QuotaHold {
+    /// Every account that could serve is at the usage cap set on it (the lowest such cap, percent).
+    Cap { percent: u8 },
+    /// The route is pinned to an account the provider no longer has.
+    PinMissing,
+    /// The route is pinned to an account that reached the provider's limit, whatever its siblings have left.
+    PinnedLimit,
 }
 
 /// Classified once at the adapter boundary; downstream reads fields only. The record sits behind one box, so a `Result<_, ProviderError>`
@@ -2090,6 +2107,7 @@ impl std::fmt::Debug for ProviderError {
             timed_out,
             quota_limit,
             quota_limit_scope,
+            quota_hold,
             finish_reason,
             timeout_phase,
             ws_phase,
@@ -2128,6 +2146,7 @@ impl std::fmt::Debug for ProviderError {
             .field("timed_out", timed_out)
             .field("quota_limit", quota_limit)
             .field("quota_limit_scope", quota_limit_scope)
+            .field("quota_hold", quota_hold)
             .field("finish_reason", finish_reason)
             .field("timeout_phase", timeout_phase)
             .field("ws_phase", ws_phase)
@@ -2239,6 +2258,8 @@ pub struct ProviderErrorFields {
     /// carried from the account pool or refusal claim so the stop record states whether another
     /// model on the same provider escapes the limit.
     pub quota_limit_scope: Option<QuotaLimitScope>,
+    /// The quota stop is the user's own setting (a usage cap, a pinned account gone), not the provider's limit.
+    pub quota_hold: Option<QuotaHold>,
     /// The wire's finish reason of a turn that ended on one other than a clean stop (Node `finishReason` of a
     /// `ProviderIncompleteError`), as sent; `None` for every other failure.
     pub finish_reason: Option<Box<str>>,
@@ -2320,6 +2341,7 @@ impl ProviderError {
             timed_out: false,
             quota_limit: None,
             quota_limit_scope: None,
+            quota_hold: None,
             ws_phase: None,
             failing_image: None,
             notices: Vec::new(),
@@ -2417,13 +2439,14 @@ pub trait ProviderAdapter: Send + Sync {
 
     /// Local quota evidence for a new, unsent request. `Some(true)` proves at least one account can
     /// serve the model, `Some(false)` proves all applicable accounts exhausted, and `None` is unknown.
-    /// This must not prepare a send, refresh auth, or probe the wire.
-    async fn quota_eligibility(&self, _model: &str) -> Option<bool> {
+    /// This must not prepare a send, refresh auth, or probe the wire. `account_pin` is the account the route is pinned
+    /// to ([`RequestOptions::account_pin`]): the verdict is that account's alone.
+    async fn quota_eligibility(&self, _model: &str, _account_pin: Option<&str>) -> Option<bool> {
         None
     }
 
     /// What limit and earliest reset time hold an exhausted route (`quota_eligibility(model) == Some(false)`), when known.
-    async fn quota_exhaustion_info(&self, _model: &str) -> Option<QuotaExhaustionInfo> {
+    async fn quota_exhaustion_info(&self, _model: &str, _account_pin: Option<&str>) -> Option<QuotaExhaustionInfo> {
         None
     }
     fn retry_policy(&self) -> &RetryPolicy;

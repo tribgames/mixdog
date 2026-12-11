@@ -194,12 +194,14 @@ pub trait DeleteSeams: Send + Sync {
     /// Lets go of the session's external (ACP) agent process where its agent is idle, keeping what the session approved
     /// and holds so its next turn reopens it; an agent that is not idle keeps running.
     fn release_idle_agent_process(&self, _session_id: &str) {}
-    /// Lets go of the session's external (ACP) agent process while the Mixdog session remains loaded; returns `true`
-    /// when no agent process remains running, and `false` when the agent is busy.
+    /// Lets go of the session's external (ACP) agent process while the Mixdog session remains loaded, a busy agent's
+    /// once it is idle; `false` only while the agent's session is still opening, so the caller asks again later.
     fn release_idle_loaded_agent_process(&self, session_id: &str) -> bool {
         self.release_idle_agent_process(session_id);
         true
     }
+    /// Resolves once the process tree of the session's external (ACP) agent let go of has exited.
+    async fn agent_process_exited(&self, _session_id: &str) {}
     /// The session's runtime unloaded while its external (ACP) agent process stays: the agent is not reopened before the
     /// session's next turn.
     fn agent_process_unloaded(&self, _session_id: &str) {}

@@ -16,6 +16,17 @@ fn opt_ms<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
     Ok(Option::<f64>::deserialize(d)?.map(|v| v as i64))
 }
 
+/// A usage cap is a 10-point percentage below 100; anything else stored there is no cap, so a hand-edited value never
+/// fails the roster's read.
+fn opt_cap<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    Ok(Option::<Value>::deserialize(d)?.and_then(|v| v.as_f64()).and_then(usage_cap))
+}
+
+/// The cap `percent` names: `Some` for 10, 20, … 90; 100 and above (or anything unusable) is no cap.
+pub fn usage_cap(percent: f64) -> Option<u8> {
+    ((10.0..100.0).contains(&percent) && percent % 10.0 == 0.0).then_some(percent as u8)
+}
+
 /// The `Window::extra` key holding what the provider states is left of the window.
 pub const REMAINING: &str = "remaining";
 
@@ -104,6 +115,10 @@ pub struct Account {
     pub blocked_with_credits: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_buckets: Option<Vec<Block>>,
+    /// The user's own ceiling on every percentage window of the account: a window at or past it serves no model it
+    /// gates. `None`: no cap.
+    #[serde(default, deserialize_with = "opt_cap", skip_serializing_if = "Option::is_none")]
+    pub usage_cap: Option<u8>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

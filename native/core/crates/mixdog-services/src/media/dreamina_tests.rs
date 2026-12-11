@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use super::dreamina::{
     CliReply, Counts, DREAMINA_LANE, Dreamina, DreaminaCli, DreaminaRequest, EDIT_CUTOUT, EDIT_DEPTH, EDIT_INTERPOLATE, EDIT_PROMOTE, EDIT_UPSCALE,
     EXIT_LOGIN_REQUIRED, JOB_ID_OPTION, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED, MEDIA_PRICE_DEFERRED, MEDIA_PRICE_TIMEOUT, SubmissionHook, UPDATE_COMMANDS,
-    format_install_error, mode_for, operation_progress, option_flags, project, read_result_bounded, read_submissions, register_submitted_hook,
+    edit_offers, format_install_error, mode_for, operation_progress, option_flags, project, read_result_bounded, read_submissions, register_submitted_hook,
 };
 use super::edits::{RECOVERY_AREA_UNBLENDED_WARNING, RECOVERY_EXPAND_UNBLENDED_WARNING};
 use super::jobs::{GeneratedMedia, GenerationRequest, JobEvent, MediaClip, MediaFailure, MediaGenerator, MediaJobs, PriceRequest, ResolvedMedia};
@@ -115,6 +115,115 @@ fn plain_speech_row() -> Value {
     })
 }
 
+/// Seed Audio as `model ls` prints it from CLI 1.5: a voice is named by a required `--voice-id`, and
+/// `--voice-name` is gone.
+fn speech_row_1_5() -> Value {
+    json!({
+        "type": "audio", "model": "seed_audio_v1", "displayName": "Seed Audio 1.0",
+        "modes": [
+            { "scenario": "omni-dubbing", "name": "tts", "flags": [
+                { "flag": "--scenario", "required": true, "values": ["omni-dubbing"] }, { "flag": "--voice-id", "required": false },
+                { "flag": "--prompt", "required": true, "minLength": 1, "maxLength": 3000 }
+            ], "references": { "min": 0, "max": 3, "types": [{ "mediaType": "image", "min": 0, "max": 1 }, { "mediaType": "audio", "min": 0, "max": 3 }],
+                "mutuallyExclusiveTypes": ["image", "audio"] } },
+            { "scenario": "text-reading", "name": "tts", "flags": [
+                { "flag": "--scenario", "required": true, "values": ["text-reading"] }, { "flag": "--voice-id", "required": true },
+                { "flag": "--prompt", "required": true, "minLength": 1, "maxLength": 3000 }
+            ], "references": { "min": 0, "max": 1, "types": [{ "mediaType": "audio", "min": 0, "max": 1 }] } }
+        ]
+    })
+}
+
+/// Seed Audio 1.5 as `model ls` prints it (CLI 1.5.2): its dubbing keeps a picture apart from audio and from video
+/// by `mutuallyExclusiveTypeGroups` alone.
+fn grouped_speech_row() -> Value {
+    json!({
+        "type": "audio", "model": "seed_audio_v1_5", "displayName": "Seed Audio 1.5",
+        "modes": [
+            { "scenario": "omni-dubbing", "name": "tts", "flags": [
+                { "flag": "--scenario", "required": true, "values": ["omni-dubbing"] }, { "flag": "--voice-id", "required": false },
+                { "flag": "--prompt", "required": true, "minLength": 1, "maxLength": 10000 }
+            ], "references": { "min": 0, "max": 7, "types": [
+                { "mediaType": "image", "min": 0, "max": 1 }, { "mediaType": "audio", "min": 0, "max": 6 }, { "mediaType": "video", "min": 0, "max": 1 }
+            ], "mutuallyExclusiveTypeGroups": [["image", "audio"], ["image", "video"]] } },
+            { "scenario": "text-reading", "name": "tts", "flags": [
+                { "flag": "--scenario", "required": true, "values": ["text-reading"] }, { "flag": "--voice-id", "required": true },
+                { "flag": "--prompt", "required": true, "minLength": 1, "maxLength": 300 }
+            ], "references": { "min": 0, "max": 0, "types": [] } }
+        ]
+    })
+}
+
+/// Seed TTS as `model ls` prints it from CLI 1.5: its voice is a required `--voice-id`.
+fn plain_speech_row_1_5() -> Value {
+    json!({
+        "type": "audio", "model": "legacy_tts", "displayName": "Seed TTS",
+        "modes": [{ "name": "tts", "flags": [{ "flag": "--voice-id", "required": true }, { "flag": "--prompt", "required": true }],
+            "references": { "min": 0, "max": 0, "types": [] } }]
+    })
+}
+
+/// A model that makes its own background, as `model ls` prints Seedream 5.5 from CLI 1.5.2.
+fn background_row() -> Value {
+    let flags = json!([
+        { "flag": "--prompt", "required": true },
+        { "flag": "--ratio", "required": true, "values": ["1:1", "16:9"] },
+        { "flag": "--resolution", "required": true, "values": ["2K", "4K"] },
+        { "flag": "--background", "required": false, "values": ["auto", "opaque", "transparent"], "defaultValue": "auto" }
+    ]);
+    json!({
+        "type": "image", "model": "seedream_5.5", "displayName": "Seedream 5.5",
+        "modes": [
+            { "name": "i2i", "flags": flags, "references": { "min": 1, "max": 6, "types": [{ "mediaType": "image", "min": 1, "max": 6 }] } },
+            { "name": "t2i", "flags": flags, "references": { "min": 0, "max": 0, "types": [] } }
+        ]
+    })
+}
+
+/// The parts of `schema` Mixdog reads, as CLI 1.4.0 and 1.5.2 print them (the rework flags are identical in
+/// both): the model and voice lists by their word, and each rework's settings.
+fn schema_tree(newer: bool) -> Value {
+    let listing = if newer { "ls" } else { "list" };
+    let node_ids = json!({ "name": "node-id", "type": "string[]", "required": true, "constraints": "1..20 unique canonical source Node IDs; successful consumable media required" });
+    let ceiling = json!({ "name": "credit-ceiling", "type": "integer", "required": false, "default": "0", "constraints": ">=0; approval only when explicitly supplied; entire batch ceiling" });
+    let rework = |name: &str, kind: &str, settings: Value| {
+        let mut flags = vec![node_ids.clone(), ceiling.clone()];
+        flags.extend(settings.as_array().cloned().unwrap_or_default());
+        json!({ "name": name, "subcommands": [{ "name": kind, "flags": flags }] })
+    };
+    json!({ "schemaVersion": "2", "subcommands": [
+        { "name": "model", "subcommands": [{ "name": listing, "flags": [{ "name": "type", "type": "string" }] }] },
+        { "name": "voice", "subcommands": [{ "name": listing, "flags": [{ "name": "model" }, { "name": "count" }, { "name": "offset" }] }] },
+        { "name": "node", "subcommands": [
+            { "name": "upscale", "subcommands": [
+                { "name": "image", "flags": [node_ids.clone(), ceiling.clone(),
+                    { "name": "mode", "type": "string", "required": false, "default": "pro", "description": "normal=upscale; pro=smart upscale", "constraints": "normal|pro" },
+                    { "name": "resolution", "type": "string", "required": false, "constraints": "2K|4K|8K; required for pro and rejected for normal; target-vs-source eligibility remains server-authoritative" },
+                    { "name": "model", "type": "string", "required": false, "constraints": "image_upscale_ model; pro only; requires resolution; mutually exclusive with detail; eligibility and price remain server-authoritative" },
+                    { "name": "detail", "type": "integer", "required": false, "default": "50", "constraints": "1..100; base pro only; omit for normal or a named model" }
+                ] },
+                { "name": "video", "flags": [node_ids.clone(), ceiling.clone(),
+                    { "name": "resolution", "type": "string", "required": true, "constraints": "2K|4K; server validates actual original dimensions and duration" },
+                    { "name": "model", "type": "string", "required": false, "constraints": "optional canonical upscaling model from model <name> --kind post_edit --type video; omission preserves the default model" }
+                ] }
+            ] },
+            rework("cutout", "image", json!([])),
+            rework("interpolate", "video", json!([{ "name": "fps", "type": "integer", "required": true, "constraints": "30|60; server validates effective source FPS and entitlement" }])),
+            rework("depth-capture", "video", json!([{ "name": "resolution", "type": "string", "required": false, "default": "480p", "constraints": "480p|720p; output short edge" }]))
+        ] }
+    ] })
+}
+
+/// `model upscale --kind post_edit --type <kind>` as the service answers it: the upscale models it names.
+fn upscale_spec(kind: &str) -> Value {
+    let (feature, names) =
+        if kind == "image" { ("pro_hd", json!(["image_upscale_paz"])) } else { ("upscale", json!(["video_upscale_paz", "video_upscale_mediakit_fast"])) };
+    json!({ "query": "upscale", "matches": [{ "kind": "post_edit", "resourceType": kind, "postEdit": { "feature": feature, "params": [
+        { "name": "resolution", "dataType": "string", "presence": "required", "rule": { "kind": "enum", "stringValues": ["2K", "4K"] } },
+        { "name": "model_name", "dataType": "string", "presence": "optional", "rule": { "kind": "enum", "stringValues": names } }
+    ] } }] })
+}
+
 /// `voice list` pages of `model` as the service prints them: one voice a page, the tags in Chinese.
 fn voice_page(model: &str, offset: &str) -> Value {
     let (voice, more) = match offset {
@@ -149,6 +258,9 @@ struct FakeCli {
     refuse_cutout: AtomicBool,
     /// Every node save is refused, as for a reference the canvas no longer holds.
     refuse_saves: AtomicBool,
+    /// Answers as CLI 1.5.2 does (`model ls`, `voice ls`, `--voice-id` speech, a model with its own background);
+    /// as CLI 1.4.0 while unset.
+    newer: AtomicBool,
     /// Deletions go through while this is open; a test closes it to see what happens before a node is taken off.
     deletions: watch::Sender<bool>,
     /// The nodes taken off the canvas, in order.
@@ -173,6 +285,7 @@ impl FakeCli {
             session_expired: AtomicBool::new(false),
             refuse_cutout: AtomicBool::new(false),
             refuse_saves: AtomicBool::new(false),
+            newer: AtomicBool::new(false),
             deletions: watch::channel(true).0,
             deleted: watch::channel(Vec::new()).0,
         }
@@ -240,7 +353,27 @@ impl FakeCli {
     fn answer(&self, args: &[String]) -> CliReply {
         self.calls.lock().unwrap().push(args.to_vec());
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        let newer = self.newer.load(Ordering::SeqCst);
+        let listing = if newer { "ls" } else { "list" };
         match words.as_slice() {
+            ["schema"] => ok(schema_tree(newer)),
+            ["model", "upscale", "--kind", "post_edit", "--type", kind] => ok(upscale_spec(kind)),
+            ["model" | "voice", verb, ..] if (*verb == "ls" || *verb == "list") && *verb != listing => CliReply {
+                exit: 2,
+                timed_out: false,
+                body: json!({ "schemaVersion": "2", "ok": false, "error": { "code": 2, "message": "The request parameters are invalid.", "diagnostics": [
+                    { "detail": "The command contains an unrecognized subcommand." }
+                ] } }),
+                output: String::new(),
+            },
+            ["model", _, ..] if words[1] == listing && self.session_rejected() => Self::login_required(),
+            ["model", "ls", "--type", "image"] if newer => ok(json!({ "items": [image_row(), background_row()] })),
+            ["model", "ls", "--type", "audio"] if newer => ok(json!({ "items": [speech_row_1_5(), grouped_speech_row(), plain_speech_row_1_5()] })),
+            ["model", _, "--type", "image"] if words[1] == listing => ok(json!({ "items": [image_row()] })),
+            ["model", _, "--type", "video"] if words[1] == listing => ok(json!({ "items": [video_row(), draft_row()] })),
+            ["model", _, "--type", "audio"] if words[1] == listing => ok(json!({ "items": [speech_row(), plain_speech_row()] })),
+            ["voice", _, ..] if words[1] == listing && self.session_rejected() => Self::login_required(),
+            ["voice", _, ..] if words[1] == listing => ok(voice_page(value_of(args, "--model"), value_of(args, "--offset"))),
             ["auth", "status", ..] => ok(json!({ "loggedIn": self.signed_in.load(Ordering::SeqCst) })),
             ["auth", "logout", ..] => {
                 self.signed_in.store(false, Ordering::SeqCst);
@@ -259,12 +392,6 @@ impl FakeCli {
             ["version", ..] => ok(json!({ "version": "1.4.0", "distribution": self.distribution.lock().unwrap().clone() })),
             ["auth", "account", ..] if self.session_rejected() => Self::login_required(),
             ["auth", "account", ..] => ok(json!({ "displayName": "jaeyoung", "availableCredits": "59026", "isVip": self.vip })),
-            ["model", "list", ..] if self.session_rejected() => Self::login_required(),
-            ["model", "list", "--type", "image"] => ok(json!({ "items": [image_row()] })),
-            ["model", "list", "--type", "video"] => ok(json!({ "items": [video_row(), draft_row()] })),
-            ["model", "list", "--type", "audio"] => ok(json!({ "items": [speech_row(), plain_speech_row()] })),
-            ["voice", "list", ..] if self.session_rejected() => Self::login_required(),
-            ["voice", "list", ..] => ok(voice_page(value_of(args, "--model"), value_of(args, "--offset"))),
             ["model", "seedance_2.5_draft"] => ok(json!({ "matches": [{ "kind": "generation", "generation": {
                 "model": "seedance_2.5_draft", "generationKind": "sample",
                 "draftPromotion": { "params": [{ "name": "resolution", "rule": { "kind": "enum", "stringValues": ["1080p", "4k"] } }] }
@@ -417,7 +544,8 @@ fn each_model_publishes_the_controls_its_modes_accept() {
     assert_eq!((image.id.as_str(), image.label.as_str()), ("seedream_4.5", "Seedream 4.5"));
     assert_eq!(
         image.controls,
-        json!({ "aspectRatio": ["1:1", "16:9", "9:16"], "resolution": ["2K", "4K"], "maxCount": 8, "background": ["auto", "transparent"], "maxReferences": 6 })
+        json!({ "aspectRatio": ["1:1", "16:9", "9:16"], "resolution": ["2K", "4K"], "maxCount": 8, "background": ["auto", "transparent"],
+            "backgroundByCutout": true, "maxReferences": 6 })
     );
     assert_eq!(projected.video[0].controls["durationRange"], json!([4, 15]));
     assert_eq!(projected.video[0].controls["maxReferences"], 9);
@@ -1595,7 +1723,13 @@ impl MediaGenerator for DreaminaTestGenerator {
             model: model.to_owned(),
             max_references,
             request_model: None,
-            controls: json!({ "maxReferences": max_references, "maxVideoReferences": 1, "aspectRatio": ["1:1", "16:9", "9:16"] }),
+            controls: json!({
+                "maxReferences": max_references,
+                "maxVideoReferences": 1,
+                "aspectRatio": ["1:1", "16:9", "9:16"],
+                "resolution": ["1K", "2K", "4K", "1080p"],
+                "background": ["auto", "transparent"],
+            }),
         })
     }
 
@@ -3158,6 +3292,7 @@ fn append_submission_location_preserves_canvas_location_even_on_500_char_diagnos
         duration_seconds: None,
         canvas_url: "https://dreamina.capcut.com/canvas/proj-42".into(),
         cutouts: Vec::new(),
+        background_made: false,
     };
     let long_diagnostic = "x".repeat(500);
     let combined = super::dreamina::append_submission_location(&sub, long_diagnostic);
@@ -3823,4 +3958,277 @@ async fn slow_cli_reads_keep_default_process_timeout_and_partial_warning_backs_o
     let recovered = dreamina2.refresh_models().await.expect("explicit refresh must recover immediately");
     assert!(recovered.iter().any(|row| row["type"] == "audio"));
     assert!(dreamina2.models_with_warning().await.unwrap().1.is_none());
+}
+
+/// A connection to a CLI that answers as 1.5.2 does.
+async fn connected_newer(price: i64) -> (tempfile::TempDir, Arc<FakeCli>, Arc<Dreamina>) {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = FakeCli::new(price);
+    cli.newer.store(true, Ordering::SeqCst);
+    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    (dir, cli, dreamina)
+}
+
+/// CLI 1.5 answers only `model ls` and `voice ls`; its schema names them, and every model and voice still loads.
+#[tokio::test]
+async fn a_cli_from_1_5_lists_its_models_and_voices_by_the_word_its_schema_names() {
+    let (_dir, cli, dreamina) = connected_newer(6).await;
+    let rows = dreamina.models().await.expect("CLI 1.5 lists its models with `model ls`");
+    assert!(rows.iter().any(|row| row["model"] == "seedream_5.5"), "{rows:?}");
+    let speech = rows.iter().find(|row| row["model"] == "legacy_tts").expect("a voice-only model stays once its voices load");
+    assert_eq!(speech["voices"].as_array().map(Vec::len), Some(2));
+    let steps = cli.steps();
+    assert!(steps.contains(&"model ls".to_owned()) && steps.contains(&"voice ls".to_owned()), "{steps:?}");
+    assert!(!steps.iter().any(|step| step == "model list" || step == "voice list"), "{steps:?}");
+}
+
+/// From CLI 1.5 text reading names its voice by a required `--voice-id`: a chosen voice reads in it, and speech
+/// with no voice chosen is not sent to the reading that needs one.
+#[tokio::test]
+async fn speech_that_names_its_voice_by_a_required_voice_id_reads_in_the_chosen_voice() {
+    let row = speech_row_1_5();
+    assert_eq!(mode_for(&row, Counts::default(), None, true).expect("text reading takes the chosen voice")["scenario"], "text-reading");
+    assert_eq!(mode_for(&row, Counts::default(), None, false).unwrap()["scenario"], "omni-dubbing");
+    assert_eq!(project(&[plain_speech_row_1_5()]).audio[0].controls["voiceRequired"], true);
+
+    let (_dir, cli, dreamina) = connected_newer(6).await;
+    generate(&dreamina, ("audio", "seed_audio_v1"), json!({ "voice": "1921" }), Vec::new(), &[]).await.unwrap();
+    let create = cli.call_of("node create");
+    assert!(create.contains(&"--scenario=text-reading".to_owned()) && create.contains(&"--voice-id=1921".to_owned()), "{create:?}");
+}
+
+/// A mix of references the CLI keeps apart by `mutuallyExclusiveTypeGroups` is refused before anything is
+/// uploaded or saved; each type it allows together still goes.
+#[tokio::test]
+async fn references_the_cli_keeps_apart_by_groups_are_refused_before_anything_is_sent() {
+    let row = grouped_speech_row();
+    assert!(mode_for(&row, Counts { audio: 1, video: 1, ..Counts::default() }, None, false).is_some(), "audio and video go together");
+    assert!(mode_for(&row, Counts { image: 1, video: 1, ..Counts::default() }, None, false).is_none());
+
+    let (_dir, cli, dreamina) = connected_newer(6).await;
+    let voice = [clip("audio", "audio/mpeg", None)];
+    let refusal = generate(&dreamina, ("audio", "seed_audio_v1_5"), json!({}), vec![finished_image().await], &voice).await.unwrap_err();
+    assert_eq!(refusal.code.as_deref(), Some("MEDIA_TOO_MANY_REFERENCES"), "{}", refusal.message);
+    assert!(!cli.steps().iter().any(|step| step == "resource upload" || step == "node create"), "{:?}", cli.steps());
+}
+
+/// A model that names its own background (Seedream 5.5 on CLI 1.5.2) offers opaque and transparent and is asked for
+/// it, with no cutout after; a model without one keeps the cutout, which Studio prices as extra.
+#[tokio::test]
+async fn a_model_that_makes_its_own_background_is_asked_for_it_and_nothing_is_cut_out() {
+    let (_dir, cli, dreamina) = connected_newer(6).await;
+    let projected = project(&dreamina.models().await.unwrap());
+    let own = projected.image.iter().find(|model| model.id == "seedream_5.5").unwrap();
+    assert_eq!(own.controls["background"], json!(["auto", "opaque", "transparent"]));
+    assert!(own.controls.get("backgroundByCutout").is_none());
+    let cut = projected.image.iter().find(|model| model.id == "seedream_4.5").unwrap();
+    assert_eq!((cut.controls["background"].clone(), cut.controls["backgroundByCutout"].clone()), (json!(["auto", "transparent"]), json!(true)));
+
+    // A limit at the price leaves no room for a cutout, but a picture that makes its own background fits.
+    dreamina.set(&json!({ "creditLimit": 6 })).await.unwrap();
+    let options = json!({ "aspectRatio": "1:1", "resolution": "2K", "background": "transparent" });
+    let media = generate(&dreamina, ("image", "seedream_5.5"), options, Vec::new(), &[]).await.unwrap();
+    assert_eq!(media.credits, Some(6));
+    assert!(cli.call_of("node create").contains(&"--background=transparent".to_owned()), "{:?}", cli.call_of("node create"));
+    assert!(!cli.steps().iter().any(|step| step == "node cutout"));
+    generate(&dreamina, ("image", "seedream_5.5"), json!({ "aspectRatio": "1:1", "resolution": "2K", "background": "opaque" }), Vec::new(), &[]).await.unwrap();
+    assert!(cli.last_of("node create").contains(&"--background=opaque".to_owned()));
+}
+
+/// An upscale offers what the installed CLI's own contract accepts: the plain upscale beside the smart one, its
+/// detail strength and the upscale models the service names; each reaches the CLI as given, and a combination
+/// the CLI refuses runs nothing.
+#[tokio::test]
+async fn an_upscale_takes_the_kinds_details_and_models_the_installed_cli_accepts() {
+    let (_dir, cli, dreamina) = connected(8).await;
+    let projected = project(&dreamina.models().await.unwrap());
+    assert_eq!(
+        edit_offers("image", &projected.image[0].controls),
+        [
+            json!({ "model": EDIT_UPSCALE, "resolution": ["2K", "4K", "8K"], "mode": ["normal", "pro"], "detail": { "min": 1, "max": 100, "default": 50 },
+                "upscaleModel": ["image_upscale_paz"] }),
+            json!({ "model": EDIT_CUTOUT })
+        ]
+    );
+    assert_eq!(
+        edit_offers("video", &projected.video[0].controls),
+        [
+            json!({ "model": EDIT_UPSCALE, "resolution": ["2K", "4K"], "upscaleModel": ["video_upscale_paz", "video_upscale_mediakit_fast"] }),
+            json!({ "model": EDIT_INTERPOLATE, "fps": ["30", "60"] }),
+            json!({ "model": EDIT_DEPTH, "resolution": ["480p", "720p"] }),
+            json!({ "model": EDIT_PROMOTE })
+        ]
+    );
+
+    let upscaled = |options: Value| {
+        let dreamina = dreamina.clone();
+        async move { edit_image(&dreamina, EDIT_UPSCALE, options, "an orange cat").await }
+    };
+    upscaled(json!({ "mode": "normal" })).await.unwrap();
+    let plain = cli.last_of("node upscale");
+    assert!(plain.contains(&"--mode=normal".to_owned()) && !plain.iter().any(|arg| arg.starts_with("--resolution")), "{plain:?}");
+    upscaled(json!({ "resolution": "4K", "detail": 70 })).await.unwrap();
+    let detailed = cli.last_of("node upscale");
+    for flag in ["--mode=pro", "--resolution=4K", "--detail=70"] {
+        assert!(detailed.contains(&flag.to_owned()), "{flag} in {detailed:?}");
+    }
+    upscaled(json!({ "resolution": "8K", "upscaleModel": "image_upscale_paz" })).await.unwrap();
+    assert!(cli.last_of("node upscale").contains(&"--model=image_upscale_paz".to_owned()));
+
+    let runs = || cli.steps().iter().filter(|step| *step == "node upscale").count();
+    let before = runs();
+    for (options, message) in [
+        (json!({ "mode": "normal", "resolution": "4K" }), "A normal upscale takes no resolution; it keeps its own size."),
+        (json!({ "resolution": "4K", "detail": 101 }), "This rework takes detail 1 to 100."),
+        (json!({ "resolution": "4K", "detail": 70, "upscaleModel": "image_upscale_paz" }), "An upscale takes a detail strength or an upscale model, not both."),
+        (json!({ "resolution": "4K", "upscaleModel": "image_upscale_other" }), "This rework takes upscaleModel image_upscale_paz."),
+    ] {
+        let refusal = upscaled(options).await.unwrap_err();
+        assert_eq!((refusal.message.as_str(), refusal.code.as_deref()), (message, Some("MEDIA_OPTION_UNSUPPORTED")));
+    }
+    assert_eq!(runs(), before, "a refused upscale runs nothing");
+
+    let source = [clip("video", "video/mp4", None)];
+    generate(&dreamina, ("video", EDIT_UPSCALE), json!({ "resolution": "4K", "upscaleModel": "video_upscale_paz" }), Vec::new(), &source).await.unwrap();
+    assert!(cli.last_of("node upscale").contains(&"--model=video_upscale_paz".to_owned()));
+}
+
+/// A CLI answering `schema` with its own tree in place of the fake's: what Mixdog offers follows what it states.
+struct StatedSchema {
+    inner: Arc<FakeCli>,
+    schema: Value,
+}
+
+#[async_trait]
+impl DreaminaCli for StatedSchema {
+    async fn installed(&self) -> bool {
+        true
+    }
+
+    async fn install(&self, terminal: &str, command: &str) -> Result<(), String> {
+        self.inner.install(terminal, command).await
+    }
+
+    async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+        if args == ["schema"] {
+            self.inner.calls.lock().unwrap().push(args);
+            return ok(self.schema.clone());
+        }
+        self.inner.run(args, timeout, cancel).await
+    }
+}
+
+/// A setting the installed CLI's schema does not declare is neither offered nor sent, and a CLI that lists its
+/// models by neither word Mixdog knows says so instead of failing on a guess.
+#[tokio::test]
+async fn a_setting_the_installed_cli_does_not_declare_is_not_offered() {
+    let mut schema = schema_tree(false);
+    let upscale = schema["subcommands"][2]["subcommands"][0]["subcommands"][0]["flags"].as_array_mut().unwrap();
+    upscale.retain(|flag| flag["name"] != "detail" && flag["name"] != "model");
+    let dir = tempfile::tempdir().unwrap();
+    let inner = FakeCli::new(8);
+    let cli = Arc::new(StatedSchema { inner: inner.clone(), schema });
+    let dreamina = Dreamina::new(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let projected = project(&dreamina.models().await.unwrap());
+    assert_eq!(
+        edit_offers("image", &projected.image[0].controls)[0],
+        json!({ "model": EDIT_UPSCALE, "resolution": ["2K", "4K", "8K"], "mode": ["normal", "pro"] })
+    );
+    assert!(!inner.calls().iter().any(|call| call.starts_with(&["model".to_owned(), "upscale".to_owned()]) && call.contains(&"image".to_owned())));
+    let refusal = edit_image(&dreamina, EDIT_UPSCALE, json!({ "resolution": "4K", "detail": 70 }), "an orange cat").await.unwrap_err();
+    assert_eq!(refusal.message, "The installed Dreamina CLI takes no detail for this rework.");
+    assert!(!inner.steps().iter().any(|step| step == "node upscale"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let unknown =
+        Arc::new(StatedSchema { inner: FakeCli::new(8), schema: json!({ "subcommands": [{ "name": "model", "subcommands": [{ "name": "catalog" }] }] }) });
+    let dreamina = Dreamina::new(unknown, dir.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let failure = dreamina.models().await.unwrap_err();
+    assert_eq!(failure.message.as_deref(), Some("The installed Dreamina CLI has no `model ls` or `model list` that Mixdog can read; update Mixdog."));
+}
+
+/// Only an image upscale takes a plain mode and a detail strength: a video upscale asked for either is refused with
+/// the reason before its clip is uploaded, instead of running without what was asked.
+#[tokio::test]
+async fn a_video_upscale_refuses_what_only_an_image_upscale_takes() {
+    let (_dir, cli, dreamina) = connected(8).await;
+    dreamina.models().await.unwrap();
+    let source = [clip("video", "video/mp4", None)];
+    for (options, message) in
+        [(json!({ "resolution": "4K", "detail": 70 }), "A video upscale takes no detail."), (json!({ "mode": "normal" }), "A video upscale takes no mode.")]
+    {
+        let refusal = generate(&dreamina, ("video", EDIT_UPSCALE), options, Vec::new(), &source).await.unwrap_err();
+        assert_eq!((refusal.message.as_str(), refusal.code.as_deref()), (message, Some("MEDIA_OPTION_UNSUPPORTED")));
+    }
+    assert!(!cli.steps().iter().any(|step| step == "resource upload" || step == "node upscale"), "{:?}", cli.steps());
+}
+
+/// From CLI 1.5 Seed Audio 1.5 dubs a video in a voice from its list: a voice that is optional for a mode keeps that
+/// mode in reach, while words alone still read in the voice.
+#[tokio::test]
+async fn a_voice_optional_for_dubbing_dubs_a_video_in_it() {
+    let row = grouped_speech_row();
+    let dubbed = mode_for(&row, Counts { video: 1, ..Counts::default() }, None, true).expect("dubbing takes a video and a voice");
+    assert_eq!(dubbed["scenario"], "omni-dubbing");
+    assert_eq!(mode_for(&row, Counts::default(), None, true).unwrap()["scenario"], "text-reading");
+
+    let (_dir, cli, dreamina) = connected_newer(6).await;
+    let video = [clip("video", "video/mp4", None)];
+    generate(&dreamina, ("audio", "seed_audio_v1_5"), json!({ "voice": "1921" }), Vec::new(), &video).await.unwrap();
+    let create = cli.call_of("node create");
+    assert!(create.contains(&"--scenario=omni-dubbing".to_owned()) && create.contains(&"--voice-id=1921".to_owned()), "{create:?}");
+}
+
+/// A CLI whose post-edit specification fails while `failing` is set.
+struct SpecFailCli {
+    inner: Arc<FakeCli>,
+    failing: AtomicBool,
+}
+
+#[async_trait]
+impl DreaminaCli for SpecFailCli {
+    async fn installed(&self) -> bool {
+        true
+    }
+
+    async fn install(&self, terminal: &str, command: &str) -> Result<(), String> {
+        self.inner.install(terminal, command).await
+    }
+
+    async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+        if self.failing.load(Ordering::SeqCst) && args.iter().any(|arg| arg == "post_edit") {
+            self.inner.calls.lock().unwrap().push(args);
+            return CliReply { exit: 1, timed_out: true, body: json!({ "ok": false, "error": { "message": "spec service failed" } }), output: String::new() };
+        }
+        self.inner.run(args, timeout, cancel).await
+    }
+}
+
+/// An upscale specification that fails to answer leaves the catalog incomplete, with a warning, and the next read
+/// asks again and offers the upscale models it names.
+#[tokio::test]
+async fn an_upscale_specification_that_failed_is_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = Arc::new(SpecFailCli { inner: FakeCli::new(8), failing: AtomicBool::new(true) });
+    let dreamina = Dreamina::new(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
+    dreamina.set_catalog_retry_cooldown(Duration::from_millis(20));
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let named = |rows: &[Value]| edit_offers("image", &project(rows).image[0].controls)[0].get("upscaleModel").cloned();
+    let (rows, warning) = dreamina.models_with_warning().await.unwrap();
+    assert!(warning.is_some(), "a specification that failed is not a complete catalog");
+    assert_eq!(named(&rows), None);
+
+    cli.failing.store(false, Ordering::SeqCst);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let (rows, warning) = dreamina.models_with_warning().await.unwrap();
+        if warning.is_none() && named(&rows) == Some(json!(["image_upscale_paz"])) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the specification was not asked again");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }

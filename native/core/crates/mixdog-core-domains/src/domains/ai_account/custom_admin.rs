@@ -709,6 +709,7 @@ impl CustomEndpoint for BuiltEndpoint {
             cancel: CancellationToken::new(),
             implicit_plan_usage: None,
             plan_meters_apply: true,
+            account_pin: None,
         };
         // Node builds the pool only for eligible saved keys (`keyIds`, empty for an input that is
         // keyless or reads its key from the environment); otherwise the primary sends alone.

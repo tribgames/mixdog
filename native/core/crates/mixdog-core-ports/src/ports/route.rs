@@ -195,6 +195,9 @@ pub fn held_route_pick(route: &Route) -> Route {
     if truthy(route.get("selectedContextWindow")) {
         put("selectedContextWindow", route["selectedContextWindow"].clone());
     }
+    if truthy(route.get("account")) {
+        put("account", route["account"].clone());
+    }
     for key in ["routeFallbacks", "routeFallbackSource"] {
         if let Some(value) = route.get(key) {
             put(key, value.clone());
@@ -351,6 +354,7 @@ impl SessionRoutes {
         }
         fields.insert("contextTokens".into(), or_null("contextTokens"));
         fields.insert("selectedContextWindow".into(), or_null("selectedContextWindow"));
+        fields.insert("account".into(), or_null("account"));
         fields.extend(self.fallback_fields(thread, header, route).await?);
         if !self.session.update_route(thread, fields.clone(), cross_provider).await? {
             let mut unset = Vec::new();
@@ -691,6 +695,8 @@ impl AgentRouteFollow {
                 pick.insert(key.to_owned(), value.clone());
             }
         }
+        // Stated either way: a route that dropped its pin clears the chat's.
+        pick.insert("account".into(), route.get("account").filter(|v| truthy(Some(v))).cloned().unwrap_or(Value::Null));
         pick
     }
 

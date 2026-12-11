@@ -47,7 +47,7 @@ impl std::fmt::Display for RouteReadUnavailable {
     }
 }
 
-const LEAF_FIELDS: [&str; 6] = ["effort", "fast", "effortAuto", "modelParameters", "contextPercent", "contextTokens"];
+const LEAF_FIELDS: [&str; 7] = ["effort", "fast", "effortAuto", "modelParameters", "contextPercent", "contextTokens", "account"];
 
 fn truthy(v: Option<&Value>) -> Option<&Value> {
     v.filter(|x| match x {

@@ -17,6 +17,7 @@ use mixdog_agent::agent_tool::host::Environment;
 use mixdog_agent::compact::settings::agent_terminal_reap_ms;
 use mixdog_core_api::domain::common::AbsPath;
 use mixdog_core_api::domain::fs::{EntryKind, FileService, ReadRange};
+use mixdog_core_api::ids::ThreadId;
 use mixdog_core_config::config::Config;
 use mixdog_core_session::session::agent_registry::{LiveSessions, LiveStamp, ReapWindow, Row};
 use mixdog_rt::InteractiveIo;
@@ -24,6 +25,7 @@ use mixdog_tools::fs::read_failure_message;
 use serde_json::Value;
 
 use super::compose_parts::LateDirectory;
+use super::tool_pool::session_attachments::LateAttachments;
 
 /// `resolveAgentTerminalReapMs(config, provider)`.
 pub struct ConfigReap {
@@ -88,16 +90,18 @@ impl LiveSessions for LateLiveSessions {
 
 /// The agent tool's `Environment`, over the file service on the interactive lane: `is_directory`
 /// follows links and answers no on any failure; `read_text` reads invalid bytes as U+FFFD and a failure
-/// as Node's `err.message`; `current_dir` is the folder the daemon started in.
+/// as Node's `err.message`, and reads only a file the caller names as a handoff attachment would be read
+/// (`HandoffAttachments::named_file`); `current_dir` is the folder the daemon started in.
 pub struct FileEnvironment {
     files: Arc<dyn FileService>,
     lane: InteractiveIo,
     current_dir: String,
+    handoff: Arc<LateAttachments>,
 }
 
 impl FileEnvironment {
-    pub fn new(files: Arc<dyn FileService>, lane: InteractiveIo, current_dir: String) -> Self {
-        Self { files, lane, current_dir }
+    pub fn new(files: Arc<dyn FileService>, lane: InteractiveIo, current_dir: String, handoff: Arc<LateAttachments>) -> Self {
+        Self { files, lane, current_dir, handoff }
     }
 }
 
@@ -108,8 +112,11 @@ impl Environment for FileEnvironment {
         self.files.stat(self.lane, path).await.is_ok_and(|stat| stat.kind == EntryKind::Dir)
     }
 
-    async fn read_text(&self, path: &str) -> Result<String, String> {
-        let target = PathBuf::from(path);
+    async fn read_text(&self, caller: &str, cwd: &str, path: &str) -> Result<String, String> {
+        let Some(handoff) = self.handoff.get() else {
+            return Err("agent: file cannot be resolved in this runtime".to_owned());
+        };
+        let target = handoff.named_file(&ThreadId::from(caller), cwd, path, "file").await.map_err(|refusal| format!("agent: {refusal}"))?;
         let abs = AbsPath::new(target.clone()).ok_or_else(|| format!("path is not absolute: {path}"))?;
         let read = self.files.read(self.lane, abs, ReadRange::default()).await.map_err(|error| read_failure_message(&error, &target))?;
         Ok(String::from_utf8_lossy(&read.bytes).into_owned())
@@ -206,6 +213,40 @@ mod tests {
         assert_eq!(agent_terminal_reap_ms(Some(&section), "nowhere"), 180_000.0);
     }
 
+    /// The handoff resolver of a caller whose session names no folder and whose `read` answers a file outside them
+    /// with `verdict`.
+    fn handoff(verdict: Result<(), String>) -> Arc<LateAttachments> {
+        use crate::run_host::tool_pool::session_attachments::{CallerMessages, CallerReads, HandoffAttachments};
+
+        struct Caller(Result<(), String>);
+        #[async_trait]
+        impl CallerMessages for Caller {
+            async fn messages(&self, _: &ThreadId) -> Result<Vec<Value>, String> {
+                Ok(Vec::new())
+            }
+        }
+        #[async_trait]
+        impl CallerReads for Caller {
+            async fn folders(&self, _: &ThreadId) -> Vec<String> {
+                Vec::new()
+            }
+            async fn read_unasked(&self, _: &ThreadId, _: &std::path::Path, _: &str) -> Result<(), String> {
+                self.0.clone()
+            }
+        }
+        let caller = Arc::new(Caller(verdict));
+        let late = Arc::new(LateAttachments::default());
+        let resolver = HandoffAttachments {
+            messages: caller.clone(),
+            reads: caller,
+            lane: mixdog_rt::testing::tokens().durability_io,
+            data_dir: std::env::temp_dir(),
+            scopes: Vec::new(),
+        };
+        late.bind(Arc::new(resolver)).unwrap();
+        late
+    }
+
     /// `isExistingDirectory`, `readFileSync(target, 'utf8')` and `toISOString()` as the agent tool
     /// asks them.
     #[tokio::test]
@@ -215,22 +256,44 @@ mod tests {
 
         let tokens = mixdog_rt::testing::tokens();
         let files = Arc::new(MockFileService::default());
-        let root = std::env::temp_dir().join("agent-environment");
+        // Held by the mock only: no folder of the caller's exists on disk, so every file is outside them.
+        let root = std::env::temp_dir().join(format!("agent-environment-{}", uuid::Uuid::now_v7()));
         let dir = AbsPath::new(root.clone()).unwrap();
         let file = AbsPath::new(root.join("prompt.txt")).unwrap();
         files.create_dir(tokens.durability_io, dir, true).await.unwrap();
         let request = WriteRequest { path: file, content: b"ask \xff here".to_vec(), precondition: WritePrecondition::Unconditional };
         files.write(tokens.durability_io, request).await.unwrap();
-        let env = FileEnvironment::new(files, tokens.interactive_io, "/start".into());
+        let env = FileEnvironment::new(files.clone(), tokens.interactive_io, "/start".into(), handoff(Ok(())));
 
         assert!(env.is_directory(&root.to_string_lossy()).await);
         assert!(!env.is_directory(&root.join("prompt.txt").to_string_lossy()).await, "a file is not a directory");
         assert!(!env.is_directory(&root.join("gone").to_string_lossy()).await);
         assert!(!env.is_directory("relative").await);
-        assert_eq!(env.read_text(&root.join("prompt.txt").to_string_lossy()).await.as_deref(), Ok("ask \u{fffd} here"));
+        let cwd = root.to_string_lossy().into_owned();
+        assert_eq!(env.read_text("sess_a", &cwd, &root.join("prompt.txt").to_string_lossy()).await.as_deref(), Ok("ask \u{fffd} here"));
+        assert_eq!(env.read_text("sess_a", &cwd, "prompt.txt").await.as_deref(), Ok("ask \u{fffd} here"), "named from the caller's folder");
         let missing = root.join("gone.txt");
-        assert_eq!(env.read_text(&missing.to_string_lossy()).await, Err(format!("ENOENT: no such file or directory, open '{}'", missing.display())));
+        assert_eq!(
+            env.read_text("sess_a", &cwd, &missing.to_string_lossy()).await,
+            Err(format!("ENOENT: no such file or directory, open '{}'", missing.display()))
+        );
         assert_eq!(env.current_dir(), "/start");
+        // A share `read` refuses is refused with `read`'s reason before it is opened.
+        let share = "//host/share/notes.md";
+        let refused = env.read_text("sess_a", &cwd, share).await.unwrap_err();
+        assert!(refused.starts_with(&format!("agent: file \"{share}\" cannot be read in this session: ")) && refused.contains("UNC"), "{refused}");
+        // `~/` is the home folder, never a folder of that name under the caller's.
+        let home = env.read_text("sess_a", &cwd, "~/brief.md").await.unwrap_err();
+        assert!(home.starts_with("ENOENT") && home.ends_with("brief.md'") && !home.contains(&cwd), "{home}");
+        // Where the caller's `read` would ask first, a file outside its folders is refused with that reason.
+        let asks = FileEnvironment::new(files, tokens.interactive_io, "/start".into(), handoff(Err("Error: tool \"read\" denied by hook: no".to_owned())));
+        let prompt = root.join("prompt.txt").to_string_lossy().into_owned();
+        assert_eq!(
+            asks.read_text("sess_a", &cwd, &prompt).await,
+            Err(format!(
+                "agent: file \"{prompt}\" is outside this session's folders, and this session's `read` does not open it without asking: tool \"read\" denied by hook: no"
+            ))
+        );
         let stamp = env.now_iso();
         assert!(stamp.len() == 24 && stamp.ends_with('Z') && stamp.as_bytes()[10] == b'T', "{stamp}");
     }

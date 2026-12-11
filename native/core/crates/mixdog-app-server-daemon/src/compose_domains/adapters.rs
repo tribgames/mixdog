@@ -420,12 +420,20 @@ impl ConfigExtensions {
     }
 }
 
+/// The `skills` section with `names` as its disabled list, its other settings kept.
+fn with_disabled(skills: Option<&Value>, names: &[String]) -> Value {
+    let mut section = skills.and_then(Value::as_object).cloned().unwrap_or_default();
+    section.insert("disabled".into(), json!(names));
+    Value::Object(section)
+}
+
 async fn flush(config: &Config, pending: &Mutex<PendingSkills>) {
     let names = pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).names.take();
     let Some(names) = names else { return };
     let saved = config
         .update_agent(move |agent| {
-            agent.insert("skills".into(), json!({ "disabled": names }));
+            let section = with_disabled(agent.get("skills"), &names);
+            agent.insert("skills".into(), section);
             Ok(())
         })
         .await;
@@ -439,7 +447,8 @@ impl ExtensionConfig for ConfigExtensions {
     fn agent(&self) -> Map<String, Value> {
         let mut agent = self.config.agent();
         if let Some(names) = &self.pending().names {
-            agent.insert("skills".into(), json!({ "disabled": names }));
+            let section = with_disabled(agent.get("skills"), names);
+            agent.insert("skills".into(), section);
         }
         agent
     }

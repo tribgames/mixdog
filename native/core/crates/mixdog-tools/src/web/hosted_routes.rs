@@ -104,15 +104,19 @@ impl ConfiguredSearchRoutes {
     }
 
     fn main(&self, thread: &ThreadId, catalog_row: Option<Value>) -> MainRoute {
-        let route = self.host.main_route(thread);
+        let live = self.host.main_route(thread);
+        let route = mixdog_ai::service::admin_route::primary_route_fields(live.as_object().unwrap_or(&Map::new()));
         let text = |key: &str| route.get(key).and_then(Value::as_str).map(mixdog_js::js_trim).unwrap_or_default().to_owned();
-        let effort = [text("effectiveEffort"), text("effort")].into_iter().find(|effort| !effort.is_empty());
+        // The effort the live route resolved to is the live route's own, not a field of its copy.
+        let effective = live.get("effectiveEffort").and_then(Value::as_str).map(mixdog_js::js_trim).unwrap_or_default().to_owned();
+        let effort = [effective, text("effort")].into_iter().find(|effort| !effort.is_empty());
         MainRoute {
             provider: text("provider"),
             model: text("model"),
             effort,
             fast: route.get("fast") == Some(&Value::Bool(true)),
             model_parameters: route.get("modelParameters").cloned().unwrap_or(Value::Null),
+            account: Some(text("account")).filter(|account| !account.is_empty()),
             catalog_row,
         }
     }
@@ -143,6 +147,7 @@ fn fallback_candidate(entry: DefaultSearchRoute) -> Option<SearchCandidate> {
         fast: false,
         model_parameters: Value::Object(Map::new()),
         tool_type: None,
+        account: None,
     })
 }
 
@@ -183,6 +188,7 @@ impl ConfiguredSearchRoutes {
                     fast: candidate.fast,
                     model_parameters: candidate.model_parameters,
                     tool_type: candidate.tool_type,
+                    account: candidate.account,
                 })
             })
             .collect();

@@ -13,6 +13,7 @@ use crate::domain_seams::settings_effects::ConfiguredShell;
 use mixdog_core_api::domain::ext::ExtPool;
 use mixdog_protocol::ThreadId;
 use mixdog_rt::LaneTokens;
+use mixdog_rt::TaskClass;
 use mixdog_rt::TimerHandle;
 use mixdog_spawn::LocalProcessManager;
 use mixdog_spawn::survivors::ProcessSurvivors;
@@ -191,6 +192,10 @@ impl HostStrip {
     }
 }
 
+/// What a runtime worker waiting on the strips is serving, as the stall record names it.
+const STRIPS_SEND_LABEL: &str = "shell-strips.send";
+const EXPIRY_LOCK_LABEL: &str = "shell-strips.expiry";
+
 #[derive(Default)]
 struct ArmedExpiry {
     generation: u64,
@@ -221,16 +226,31 @@ impl StripPublisher {
     }
 
     fn forget_thread_at(&self, thread: &str, generation: u64) {
-        self.threads.send_if_modified(|all| all.forget(thread, generation));
+        self.send_threads(|all| all.forget(thread, generation));
     }
 
     fn prune_empty_thread(&self, thread: &str, generation: u64) {
-        self.threads.send_if_modified(|all| all.prune_empty(thread, generation));
+        self.send_threads(|all| all.prune_empty(thread, generation));
+    }
+
+    fn send_threads(&self, modify: impl FnOnce(&mut ThreadStrips) -> bool) {
+        let _waiting = mixdog_rt::poll_label(STRIPS_SEND_LABEL);
+        self.threads.send_if_modified(modify);
+    }
+
+    fn send_host(&self, modify: impl FnOnce(&mut HostStrip) -> bool) {
+        let _waiting = mixdog_rt::poll_label(STRIPS_SEND_LABEL);
+        self.host.send_if_modified(modify);
+    }
+
+    fn armed(&self) -> std::sync::MutexGuard<'_, ArmedExpiry> {
+        let _waiting = mixdog_rt::poll_label(EXPIRY_LOCK_LABEL);
+        self.armed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn apply_expiry(&self, next: Option<u64>, generation: u64) {
         {
-            let armed = self.armed.lock().unwrap_or_else(|e| e.into_inner());
+            let armed = self.armed();
             if is_stale(armed.generation, generation) {
                 return;
             }
@@ -239,16 +259,19 @@ impl StripPublisher {
             Some(at_ms) => {
                 let Some(registry) = self.registry.get().cloned() else { return };
                 let at = Instant::now() + Duration::from_millis(at_ms.saturating_sub(now_ms()));
+                // A ticker callback never waits (`mixdog_rt::ticker`): the registry's lock and the publish are a task's.
                 Some(mixdog_rt::ticker().register(at, move || {
-                    if let Some(registry) = registry.upgrade() {
-                        registry.expire_finished();
-                    }
+                    drop(mixdog_rt::spawn("shell-registry-expiry", TaskClass::Work, async move {
+                        if let Some(registry) = registry.upgrade() {
+                            registry.expire_finished();
+                        }
+                    }));
                 }))
             }
             None => None,
         };
         let to_cancel = {
-            let mut armed = self.armed.lock().unwrap_or_else(|e| e.into_inner());
+            let mut armed = self.armed();
             if is_stale(armed.generation, generation) {
                 new_handle
             } else {
@@ -269,11 +292,11 @@ impl StripPublisher {
 
 impl TaskPublisher for StripPublisher {
     fn thread_updated(&self, thread: &str, state: &ShellJobsState) {
-        self.threads.send_if_modified(|all| all.apply(thread, state, 0));
+        self.send_threads(|all| all.apply(thread, state, 0));
     }
 
     fn host_updated(&self, state: &HostShellJobs) {
-        self.host.send_if_modified(|current| current.apply(state.clone(), 0));
+        self.send_host(|current| current.apply(state.clone(), 0));
     }
 
     fn schedule_expiry(&self, at_ms: u64) {
@@ -282,7 +305,7 @@ impl TaskPublisher for StripPublisher {
 
     fn publish(&self, batch: StripPublish) {
         if !batch.threads.is_empty() {
-            self.threads.send_if_modified(|all| {
+            self.send_threads(|all| {
                 let mut modified = false;
                 for (thread, state) in &batch.threads {
                     modified |= all.apply(thread, state, batch.generation);
@@ -291,7 +314,7 @@ impl TaskPublisher for StripPublisher {
             });
         }
         if let Some(host) = batch.host {
-            self.host.send_if_modified(|current| current.apply(host, batch.generation));
+            self.send_host(|current| current.apply(host, batch.generation));
         }
         if let Some(expiry) = batch.schedule_expiry {
             self.apply_expiry(expiry, batch.generation);
@@ -699,5 +722,115 @@ mod forget_tests {
         // Clean up armed ticker handle before returning.
         publisher.apply_expiry(None, 7);
         assert!(publisher.armed.lock().unwrap().handle.is_none());
+    }
+}
+
+#[cfg(test)]
+mod stall_tests {
+    use super::*;
+    use crate::lifecycle::StallConfig;
+    use crate::lifecycle::StallMonitor;
+    use crate::lifecycle::StallReporter;
+    use crate::lifecycle::testing::fixture;
+    use crate::lifecycle::tokio_post;
+
+    fn publisher() -> Arc<StripPublisher> {
+        let (threads, _) = watch::channel(ThreadStrips::default());
+        let (host, _) = watch::channel(HostStrip::default());
+        Arc::new(StripPublisher { threads, host, registry: OnceLock::new(), armed: Mutex::new(ArmedExpiry::default()) })
+    }
+
+    /// Holds `registry`'s lock on a thread of its own until the returned sender is used or dropped.
+    fn hold(registry: &Arc<TaskRegistry>) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        let (held_tx, held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let registry = registry.clone();
+        let holder = std::thread::spawn(move || {
+            let _held = registry.hold_lock();
+            held_tx.send(()).unwrap();
+            let _ = released.recv();
+        });
+        held.recv().unwrap();
+        (release, holder)
+    }
+
+    /// The core ticker serves every deadline of the process: the shell registry's expiry, due while the registry's lock is held,
+    /// does not hold up a later deadline. (Stall log of 2026-12-05: the ticker's poll waited 379 s inside that expiry.)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_held_shell_registry_lock_does_not_hold_up_the_core_ticker() {
+        let _tokens = mixdog_rt::testing::tokens();
+        let publisher = publisher();
+        let (expiring, mut expiry_ran_in) = mpsc::unbounded_channel();
+        let registry = Arc::new(TaskRegistry::new(publisher.clone(), move || {
+            let _ = expiring.send(tokio::task::try_id());
+            now_ms()
+        }));
+        let _ = publisher.registry.set(Arc::downgrade(&registry));
+        let (release, holder) = hold(&registry);
+
+        let ticker = mixdog_rt::ticker();
+        let (ticker_task_tx, ticker_task) = tokio::sync::oneshot::channel();
+        let _probe = ticker.register(Instant::now(), move || {
+            let _ = ticker_task_tx.send(tokio::task::try_id());
+        });
+        publisher.apply_expiry(Some(now_ms()), 1);
+        let (later_tx, later) = tokio::sync::oneshot::channel();
+        let _later = ticker.register(Instant::now(), move || {
+            let _ = later_tx.send(());
+        });
+
+        let ticker_task = ticker_task.await.unwrap();
+        let in_ticker = expiry_ran_in.recv().await.unwrap() == ticker_task;
+        if !in_ticker {
+            later.await.expect("a later deadline fires while the registry's lock is held");
+        }
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(!in_ticker, "the registry's expiry waited for its lock inside the core ticker's poll");
+    }
+
+    /// A work-runtime poll waiting for the shell registry's lock is named by its wait in the stall record.
+    #[test]
+    fn a_poll_waiting_for_the_shell_registry_lock_is_named_in_the_stall_record() {
+        let (executors, _tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(4)).expect("boot executors");
+        let fx = fixture();
+        let path = fx.runtime_root.path().join("stall.jsonl");
+        let registry = Arc::new(TaskRegistry::new(publisher(), now_ms));
+        let (release, holder) = hold(&registry);
+        drop(mixdog_rt::spawn("strip-publish", TaskClass::Work, {
+            let registry = registry.clone();
+            async move {
+                let _ = registry.get("job");
+            }
+        }));
+
+        let (logged_tx, logged) = std::sync::mpsc::channel::<String>();
+        let logged_tx = Mutex::new(logged_tx);
+        let reporter = StallReporter::new(fx.recorder.clone(), path.clone())
+            .watching_lanes(Arc::clone(&executors))
+            .logging_to(Arc::new(move |line| {
+                let _ = logged_tx.lock().unwrap().send(line.to_owned());
+            }))
+            .ending_after(Some(Duration::from_millis(80)));
+        let work = mixdog_rt::Backend::handle(executors.as_ref(), TaskClass::Work);
+        let control = mixdog_rt::Backend::handle(executors.as_ref(), TaskClass::Control);
+        let monitor = StallMonitor::spawn_with_control(
+            StallConfig { interval: Duration::from_millis(15), report_after: Duration::from_millis(40), ..StallConfig::default() },
+            tokio_post(work),
+            Some(tokio_post(control)),
+            Arc::clone(&fx.lifecycle),
+            reporter,
+        );
+        let line = logged.recv().expect("the blocked poll is recorded");
+        drop(monitor);
+        release.send(()).unwrap();
+        holder.join().unwrap();
+
+        assert!(line.contains(&format!("strip-publish[{}]", mixdog_spawn::tasks::LOCK_WAIT_LABEL)), "{line}");
+        let records: Vec<serde_json::Value> = std::fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(
+            records.iter().any(|row| row["event"] == "longPoll" && row["task"] == "strip-publish" && row["label"] == mixdog_spawn::tasks::LOCK_WAIT_LABEL),
+            "{records:?}"
+        );
     }
 }

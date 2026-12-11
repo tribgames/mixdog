@@ -4,6 +4,7 @@
 //! active. Project-local `.mixdog/skills` is intentionally not read.
 
 use std::borrow::Borrow;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
@@ -206,6 +207,8 @@ pub struct Skill {
     /// `metadata.requires`: features that must be active for the skill to be offered.
     pub requires: Vec<String>,
     pub tool_dependencies: SkillToolDependencies,
+    /// `disable-model-invocation: true` in the file: the default of [`SkillGate::user_only`].
+    pub user_only: bool,
 }
 
 /// The source part of a disabled-list entry: `global`, `plugin:<id>` or `builtin`.
@@ -246,6 +249,15 @@ fn required_features(frontmatter: &Value) -> Vec<String> {
         _ => Vec::new(),
     };
     items.into_iter().map(|s| js_trim(&s).to_owned()).filter(|s| !s.is_empty()).collect()
+}
+
+/// `disable-model-invocation`: the boolean `true` or the text `"true"`, as other agents' skill loaders read it.
+pub fn model_invocation_disabled(frontmatter: &Value) -> bool {
+    match frontmatter.get("disable-model-invocation") {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::String(text)) => text == "true",
+        _ => false,
+    }
 }
 
 fn skill_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -300,6 +312,7 @@ pub fn collect_skills(lane: &InLane<MaintenanceIo>, data_dir: &Path, roots: &[Sk
             skills.push(Skill {
                 requires: required_features(&document.frontmatter),
                 tool_dependencies: read_skill_tool_dependencies(lane, data_dir, &file, &document.frontmatter),
+                user_only: model_invocation_disabled(&document.frontmatter),
                 name: document.name,
                 description: document.description,
                 when_to_use: document.when_to_use,
@@ -333,6 +346,9 @@ pub struct SkillGate {
     pub disabled: HashSet<String>,
     /// Features that are installed and on (`jsRuntime` while the bundled runtime exists).
     pub active_features: HashSet<String>,
+    /// The settings' `skills.userOnly`: by [`entry_key`] of a [`Skill::key`], whether that skill runs only when the user
+    /// invokes it, overriding its file's `disable-model-invocation`.
+    pub user_only: HashMap<String, bool>,
 }
 
 #[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
@@ -343,6 +359,8 @@ pub enum SkillRefusal {
     Disabled(String),
     #[error("Error: skill \"{0}\" is not available in this project (its project scope excludes the current folder)")]
     OutsideScope(String),
+    #[error("Error: skill \"{0}\" runs only when the user invokes it")]
+    UserOnly(String),
 }
 
 impl SkillGate {
@@ -353,6 +371,23 @@ impl SkillGate {
     /// The gate of a disabled list as the settings hold it.
     pub fn disabled_set<'a>(entries: impl IntoIterator<Item = &'a str>) -> HashSet<String> {
         entries.into_iter().map(entry_key).filter(|entry| !entry.is_empty()).collect()
+    }
+
+    /// The settings' `skills.userOnly` section: a key whose value is not a boolean is no override.
+    pub fn user_only_set(section: Option<&Value>) -> HashMap<String, bool> {
+        section
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| Some((entry_key(key), value.as_bool()?)))
+            .filter(|(key, _)| !key.is_empty())
+            .collect()
+    }
+
+    /// Whether `skill` stays out of the model's list and loads only on the user's own invocation: the settings' override,
+    /// else its file's flag.
+    pub fn user_only(&self, skill: &Skill) -> bool {
+        self.user_only.get(&entry_key(&skill.key())).copied().unwrap_or(skill.user_only)
     }
 
     pub fn refusal(&self, skill: &Skill) -> Option<SkillRefusal> {
@@ -605,6 +640,7 @@ mod tests {
             plugin: None,
             requires: vec![FEATURE_JS_RUNTIME.to_owned()],
             tool_dependencies: SkillToolDependencies::none(),
+            user_only: false,
         };
         let mut gate = SkillGate::default();
         assert!(matches!(gate.refusal(&skill), Some(SkillRefusal::MissingFeature { .. })));
@@ -612,6 +648,31 @@ mod tests {
         assert_eq!(gate.refusal(&skill), None);
         gate.disabled.insert("demo-skill".to_owned());
         assert_eq!(gate.refusal(&skill), Some(SkillRefusal::Disabled("demo-skill".to_owned())));
+    }
+
+    /// `disable-model-invocation` is on for `true` and `"true"` only; the settings' entry for the skill's key overrides it either way.
+    #[test]
+    fn the_files_user_only_flag_is_the_default_the_settings_override() {
+        let flag = |value: &str| model_invocation_disabled(&parse_document(&format!("---\nname: a\ndescription: d\n{value}\n---\nbody")).unwrap().frontmatter);
+        assert!(flag("disable-model-invocation: true") && flag("disable-model-invocation: \"true\""));
+        assert!(!flag("disable-model-invocation: false") && !flag("disable-model-invocation: yes") && !flag("other: true"));
+        let skill = |user_only: bool| Skill {
+            name: "deploy".to_owned(),
+            description: "d".to_owned(),
+            when_to_use: String::new(),
+            file_path: PathBuf::new(),
+            source: SkillSource::Global,
+            plugin: None,
+            requires: Vec::new(),
+            tool_dependencies: SkillToolDependencies::none(),
+            user_only,
+        };
+        let mut gate = SkillGate::default();
+        assert!(gate.user_only(&skill(true)) && !gate.user_only(&skill(false)));
+        gate.user_only = SkillGate::user_only_set(Some(&serde_json::json!({" Global:Deploy ": false, "global:other": true, "global:x": "yes"})));
+        assert!(!gate.user_only(&skill(true)), "the settings turn the file's flag off");
+        gate.user_only = SkillGate::user_only_set(Some(&serde_json::json!({"global:deploy": true})));
+        assert!(gate.user_only(&skill(false)), "the settings turn it on for an unmarked file");
     }
 
     #[test]
@@ -626,6 +687,7 @@ mod tests {
             plugin: None,
             requires: Vec::new(),
             tool_dependencies: SkillToolDependencies::none(),
+            user_only: false,
         };
         let skills: Vec<Skill> = (0..200).map(make).collect();
         let refs: Vec<&Skill> = skills.iter().collect();
@@ -671,6 +733,7 @@ mod tests {
                 source: crate::skill_deps::DependencySource::Declaration,
                 issues: Vec::new(),
             },
+            user_only: false,
         };
         assert_eq!(skill.requires, vec!["browser"]);
         let mut gate = SkillGate::default();

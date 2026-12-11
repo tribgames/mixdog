@@ -140,6 +140,7 @@ impl SummaryServices {
                 model: text("model"),
                 context_window: window,
                 summary_model: handoff_summary_model(header, &|name| (self.deps.env)(name)),
+                account: nonempty("account"),
             },
         })
     }
@@ -154,7 +155,7 @@ impl SummaryServices {
             attributed: false,
             owner_session_id: None,
             header_source_type: None,
-            session: SessionRoute { provider: String::new(), model: String::new(), context_window: None, summary_model: None },
+            session: SessionRoute { provider: String::new(), model: String::new(), context_window: None, summary_model: None, account: None },
         })
     }
 }
@@ -209,6 +210,7 @@ pub(crate) fn maintainer_of(config: &Map<String, Value>) -> Option<MaintainerRou
     (enabled != Some(&Value::Bool(false))).then(|| MaintainerRoute {
         fast: route.get("fast") == Some(&Value::Bool(true)),
         effort: maintainer_effort(route.get("effort")),
+        account: mixdog_ai::service::admin_route::route_account(route),
         provider,
         model,
     })
@@ -260,7 +262,7 @@ impl SummaryHost for ProcessSummaryHost {
         token_calibration(Some(&Value::String(provider.to_owned())), &|name| (self.deps.env)(name))
     }
 
-    fn sender(&self, provider: &str) -> Arc<dyn SummarySender> {
+    fn sender(&self, provider: &str, account_pin: Option<&str>) -> Arc<dyn SummarySender> {
         Arc::new(RouteSummarySender {
             deps: self.deps.clone(),
             thread: self.thread.clone(),
@@ -268,6 +270,7 @@ impl SummaryHost for ProcessSummaryHost {
             owner_session_id: self.owner_session_id.clone(),
             header_source_type: self.header_source_type.clone(),
             provider: provider.to_owned(),
+            account_pin: account_pin.map(str::to_owned),
         })
     }
 
@@ -326,11 +329,15 @@ mod tests {
         assert_eq!(route(json!({})), None);
         assert_eq!(
             route(json!({ "agents": { "maintainer": { "provider": " anthropic ", "model": " haiku ", "effort": " high ", "fast": true } } })),
-            Some(MaintainerRoute { provider: "anthropic".into(), model: "haiku".into(), fast: true, effort: "high".into() })
+            Some(MaintainerRoute { provider: "anthropic".into(), model: "haiku".into(), fast: true, effort: "high".into(), account: None })
         );
         assert_eq!(
             route(json!({ "providers": { "a": { "enabled": true } }, "agents": { "maintainer": { "provider": "a", "model": "m", "fast": "true" } } })),
-            Some(MaintainerRoute { provider: "a".into(), model: "m".into(), fast: false, effort: "low".into() })
+            Some(MaintainerRoute { provider: "a".into(), model: "m".into(), fast: false, effort: "low".into(), account: None })
+        );
+        assert_eq!(
+            route(json!({ "agents": { "maintainer": { "provider": "a", "model": "m", "account": " acct-b " } } })).and_then(|r| r.account).as_deref(),
+            Some("acct-b")
         );
         let stored = json!({ "provider": "a", "model": "m" });
         assert_eq!(route(json!({ "disabledAgents": ["maintainer"], "agents": { "maintainer": stored } })), None);
@@ -513,7 +520,7 @@ mod tests {
         let host = services.host(&ThreadId::from("sess_a"), &header);
         let compaction_call =
             SummaryCall { model: "m".into(), max_output_tokens: None, max_output_tokens_at_most: None, fast: false, shape: CallShape::compaction() };
-        let resp = host.sender("acp-agent").send("SYS", "PROMPT", &compaction_call).await.expect("compaction succeeds");
+        let resp = host.sender("acp-agent", None).send("SYS", "PROMPT", &compaction_call).await.expect("compaction succeeds");
         assert_eq!(resp.usage.as_ref().map(|u| (u.cache_write_tokens, u.cost)), Some((150, UsdTicks::from_usd(0.015))));
 
         let room_host = services.sessionless_host("room");
@@ -524,7 +531,7 @@ mod tests {
             fast: false,
             shape: CallShape::room_supervisor(Some("high")),
         };
-        let _ = room_host.sender("acp-agent").send("SYS", "ROOM", &room_call).await.expect("room supervisor succeeds");
+        let _ = room_host.sender("acp-agent", None).send("SYS", "ROOM", &room_call).await.expect("room supervisor succeeds");
 
         assert_eq!(*agent.seen.lock().unwrap(), vec![("m".to_owned(), Some("low".to_owned())), ("m".to_owned(), Some("high".to_owned()))]);
 
@@ -567,6 +574,7 @@ struct RouteSummarySender {
     owner_session_id: Option<String>,
     header_source_type: Option<String>,
     provider: String,
+    account_pin: Option<String>,
 }
 
 #[async_trait]
@@ -624,6 +632,7 @@ impl SummarySender for RouteSummarySender {
         let options = RequestOptions {
             session_id: attributed_session(&self.thread, self.attributed),
             usage_session_id: self.attributed.then(|| self.thread.as_str().to_owned()),
+            account_pin: self.account_pin.clone(),
             ..RequestOptions::default()
         };
         let one_shot = OneShot::standalone(

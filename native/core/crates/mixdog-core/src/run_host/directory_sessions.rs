@@ -159,7 +159,11 @@ impl SessionOps for DirectorySessions {
     async fn route(&self, session_id: &str) -> Result<Option<Value>, RoomError> {
         Ok(self.header(session_id).await?.map(|header| {
             let field = |key: &str| header.get(key).cloned().unwrap_or(Value::Null);
-            json!({ "provider": field("provider"), "model": field("model"), "effort": field("effort") })
+            let mut route = json!({ "provider": field("provider"), "model": field("model"), "effort": field("effort") });
+            if let Some(account) = mixdog_ai::service::admin_route::route_account(&Value::Object(header)) {
+                route["account"] = json!(account);
+            }
+            route
         }))
     }
 
@@ -187,7 +191,8 @@ impl SessionOps for DirectorySessions {
                 // `agent-home-sessions.ts`, `agent-rooms.ts`; `createRuntime({ provider, model, … })`, `lifecycle.mjs`), so its seed
                 // and an empty-thread rebuild compose for the seat's model, as they do when the seat is opened again from its record.
                 self.directory.deps().new_route.boot(&thread, &header);
-                let route: Map<String, Value> = ["provider", "model", "effort"]
+                // The pin travels with its model: seated apart from it, the move onto the model would clear it.
+                let route: Map<String, Value> = ["provider", "model", "effort", "account"]
                     .iter()
                     .filter_map(|key| header.shift_remove(*key).filter(|v| !v.is_null()).map(|v| ((*key).to_owned(), v)))
                     .collect();
@@ -205,8 +210,14 @@ impl SessionOps for DirectorySessions {
     }
 
     async fn set_route(&self, session_id: &str, route: &Value) -> Result<(), RoomError> {
-        let set =
+        let mut set: Map<String, Value> =
             ["provider", "model", "effort"].iter().filter_map(|key| route.get(*key).filter(|v| !v.is_null()).map(|v| ((*key).to_owned(), v.clone()))).collect();
+        // The definition's pin replaces the thread's; a definition without one clears it.
+        if let Some(account) = mixdog_ai::service::admin_route::route_account(route) {
+            set.insert("account".into(), json!(account));
+        } else if self.header(session_id).await?.is_some_and(|header| header.contains_key("account")) {
+            return self.patch_unset(session_id, set, vec!["account".to_owned()]).await;
+        }
         self.patch(session_id, set).await
     }
 
@@ -409,7 +420,7 @@ mod tests {
                 false
             }
             async fn update_route(&self, thread: &ThreadId, fields: Route, _: bool) -> Result<bool, PortError> {
-                push(&self.0, json!(["route", thread.as_str(), fields.get("model")]));
+                push(&self.0, json!(["route", thread.as_str(), fields.get("model"), fields.get("account")]));
                 Ok(true)
             }
             async fn record_boundary(&self, _: &ThreadId, _: &str, _: Value) -> Result<bool, PortError> {
@@ -433,17 +444,37 @@ mod tests {
         let sessions = DirectorySessions::new(directory.clone(), Arc::new(SessionThreads::new(directory))).with_routes(Arc::new(Seats(steps.clone())));
         sessions.create("home_seat", &json!({ "provider": "openai", "model": "gpt-x", "sessionProfile": { "homeAgent": "bench" } })).await.unwrap();
         sessions.create("room_bare", &json!({})).await.unwrap();
+        sessions.create("pinned_seat", &json!({ "provider": "openai", "model": "gpt-x", "account": "acct-b" })).await.unwrap();
         assert_eq!(
             *steps.lock().unwrap(),
             [
                 json!(["boot", "home_seat", "gpt-x"]),
                 json!(["boot", "home_seat", null]),
                 json!(["seed", "home_seat", null]),
-                json!(["route", "home_seat", "gpt-x"]),
+                json!(["route", "home_seat", "gpt-x", null]),
                 json!(["boot", "room_bare", null]),
                 json!(["boot", "room_bare", null]),
                 json!(["seed", "room_bare", null]),
+                json!(["boot", "pinned_seat", "gpt-x"]),
+                json!(["boot", "pinned_seat", null]),
+                json!(["seed", "pinned_seat", null]),
+                json!(["route", "pinned_seat", "gpt-x", "acct-b"]),
             ]
         );
+    }
+
+    /// A seat whose definition is pinned to B reads and takes B on its model; a definition without a pin clears it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_seats_route_reads_and_takes_its_definitions_account_pin() {
+        let rig = Rig::new();
+        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+        let sessions = DirectorySessions::new(directory.clone(), Arc::new(SessionThreads::new(directory)));
+        sessions.create("seat", &json!({ "provider": "openai", "model": "gpt-x" })).await.unwrap();
+        let account = |route: Option<Value>| route.and_then(|route| route.get("account").cloned());
+        assert_eq!(account(sessions.route("seat").await.unwrap()), None);
+        sessions.set_route("seat", &json!({ "provider": "openai", "model": "gpt-x", "account": "acct-b" })).await.unwrap();
+        assert_eq!(account(sessions.route("seat").await.unwrap()), Some(json!("acct-b")));
+        sessions.set_route("seat", &json!({ "provider": "openai", "model": "gpt-x" })).await.unwrap();
+        assert_eq!(account(sessions.route("seat").await.unwrap()), None);
     }
 }

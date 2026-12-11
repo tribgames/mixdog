@@ -165,7 +165,7 @@ mod tests {
     struct NoSkills;
     #[async_trait]
     impl SkillPort for NoSkills {
-        async fn load(&self, _: &ThreadId, _: &str, _: &AbsPath) -> Result<SkillLookup, PortError> {
+        async fn load(&self, _: &ThreadId, _: &str, _: &AbsPath, _: bool) -> Result<SkillLookup, PortError> {
             unreachable!("the loader must not be sent")
         }
         async fn body_present(&self, _: &ThreadId, _: &str) -> Result<bool, PortError> {

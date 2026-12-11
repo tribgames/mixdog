@@ -64,7 +64,7 @@ pub struct Reset {
 }
 
 /// The definition's route when the thread runs on another one; `None` when they agree. Effort
-/// counts only when the definition names one.
+/// counts only when the definition names one; the account pin counts on the same model too.
 fn route_change(definition: &Value, current: &Value) -> bool {
     let field = |value: &'_ Value, key: &str| value.get(key).filter(|v| !v.is_null()).cloned();
     if field(definition, "provider").is_none() {
@@ -73,6 +73,7 @@ fn route_change(definition: &Value, current: &Value) -> bool {
     field(definition, "provider") != field(current, "provider")
         || field(definition, "model") != field(current, "model")
         || (field(definition, "effort").is_some() && field(definition, "effort") != field(current, "effort"))
+        || field(definition, "account") != field(current, "account")
 }
 
 pub struct AgentHomes<P: HomePorts> {
@@ -360,6 +361,18 @@ mod tests {
         assert_eq!(homes.open("lead").await.unwrap(), "sess_home_lead");
         assert!(homes.open("ghost").await.is_err());
         assert!(homes.open("Bad Id").await.is_err());
+    }
+
+    /// A definition pinned to B moves a thread on the same model with another or no pin; a definition without a pin
+    /// moves a pinned thread off its pin; an agreeing pin is left alone.
+    #[test]
+    fn an_account_only_change_moves_the_thread() {
+        let (bare, pinned) = (json!({"provider": "p", "model": "m"}), json!({"provider": "p", "model": "m", "account": "acct-b"}));
+        assert!(route_change(&pinned, &bare));
+        assert!(route_change(&pinned, &json!({"provider": "p", "model": "m", "account": "acct-a"})));
+        assert!(route_change(&bare, &pinned));
+        assert!(!route_change(&pinned, &pinned));
+        assert!(!route_change(&bare, &bare));
     }
 
     #[tokio::test]

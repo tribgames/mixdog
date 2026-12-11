@@ -221,6 +221,13 @@
             "type": "boolean",
             "description": "set_agent_route only: disable/re-enable agent."
           },
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "set_route/set_agent_route: pin the primary model to this provider account id (status providers detail:true); null = automatic."
+          },
           "fallbacks": {
             "type": "array",
             "description": "Fallback chain (each on another provider); [] clears.",
@@ -437,6 +444,28 @@
                 "maxLength": 80
               }
             }
+          },
+          "usageCap": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "percent"
+            ],
+            "description": "Cap every usage window of one account: 10-90 in steps of 10; 100 or null removes the cap.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "percent": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 10,
+                "maximum": 100
+              }
+            }
           }
         },
         "description": "OAuth account update."
@@ -596,6 +625,16 @@
           "type": "string"
         },
         "description": "Full disabled skills list (<source>:<name> or bare <name>)."
+      },
+      "userOnly": {
+        "type": "object",
+        "additionalProperties": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "description": "Per skill key: true = hidden from the model, loads only when the user invokes it; null = follow SKILL.md."
       },
       "source": {
         "type": "string",

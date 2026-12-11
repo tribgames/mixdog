@@ -425,6 +425,8 @@ struct Op {
     mark: u64,
     /// A release: answered by this write's own outcome.
     release: Option<Receipted>,
+    /// The call the write was made for, named by the load its put may make.
+    cause: Option<Arc<str>>,
 }
 
 /// The receipt side of a release's [`Op`]: the handle its outcome answers, and what its target applies it by.
@@ -528,6 +530,14 @@ impl Lanes {
         let open = self.in_flight.get(session).is_some_and(|flight| flight.target == target)
             || self.active.get(session).is_some_and(|queue| queue.iter().any(|op| op.target == target));
         if open { None } else { self.holds.get(&(session.to_owned(), target)).cloned() }
+    }
+
+    /// Whether the last closed write of `session` to `target` was not stored, with none of the session's writes there
+    /// queued or at its put since ([`WorkerStore::refused`]).
+    fn refused(&self, session: &str, target: Target) -> bool {
+        let open = self.in_flight.get(session).is_some_and(|flight| flight.target == target)
+            || self.active.get(session).is_some_and(|queue| queue.iter().any(|op| op.target == target));
+        !open && self.closed.get(&(session.to_owned(), target)).and_then(|closed| closed.last()).is_some_and(|(_, failure)| failure.is_some())
     }
 
     /// The flight of `session` is taken with its outcome unknown: a release that was submitted leaves its write to be
@@ -757,7 +767,8 @@ impl Writers {
             lanes.retire(session, mark);
         }
         let first = !lanes.active.contains_key(session);
-        lanes.active.entry(session.to_owned()).or_default().push_back(Op { worker, target, mark, release });
+        let cause = crate::session::directory::load_cause();
+        lanes.active.entry(session.to_owned()).or_default().push_back(Op { worker, target, mark, release, cause });
         Ok(first)
     }
 
@@ -846,13 +857,13 @@ impl Writers {
     async fn run_session(self: Arc<Self>, session: String) {
         let mut retiring = Retiring { writers: &self, session: &session, retired: false };
         loop {
-            let (worker, target, order) = {
+            let (worker, target, order, cause) = {
                 let mut lanes = self.lanes();
                 match lanes.active.get_mut(&session).and_then(VecDeque::pop_front) {
-                    Some(Op { worker, target, mark, release }) => {
+                    Some(Op { worker, target, mark, release, cause }) => {
                         let (answer, order) = release.map(|release| (release.answer, release.order)).unzip();
                         lanes.in_flight.insert(session.clone(), Flight { target, mark, answer, write: None, submitted: false });
-                        (worker, target, order)
+                        (worker, target, order, cause)
                     }
                     None => {
                         lanes.active.remove(&session);
@@ -878,9 +889,11 @@ impl Writers {
             } else {
                 None
             };
-            let unsettled = if target == Target::Header { self.settle(&session).await } else { Ok(()) };
+            let unsettled =
+                crate::session::directory::caused_by(cause.clone(), async { if target == Target::Header { self.settle(&session).await } else { Ok(()) } })
+                    .await;
             let outcome = match (unsettled, &order) {
-                (Ok(()), _) => self.put(&session, target, worker, order.as_ref()).await,
+                (Ok(()), _) => crate::session::directory::caused_by(cause, self.put(&session, target, worker, order.as_ref())).await,
                 // Not submitted: what the session holds cannot be told. A release says so on its own receipt as what
                 // it is, an outcome that is not known; it is held for recovery like any other.
                 (Err(error), Some(_)) => ReleaseOutcome::Indeterminate(format!(
@@ -1306,6 +1319,11 @@ impl WorkerStore for StoreWorkers {
 
     async fn settled(&self) -> Result<(), String> {
         StoreWorkers::settled(self).await
+    }
+
+    fn refused(&self, session: &str) -> bool {
+        let target = if self.kept.holds(session) { Target::Kept } else { Target::Header };
+        self.writers.lanes().refused(session, target)
     }
 
     fn hold_signals(&self, sessions: &[String]) -> Box<dyn Send> {

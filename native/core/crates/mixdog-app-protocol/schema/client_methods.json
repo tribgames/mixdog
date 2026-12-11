@@ -10082,6 +10082,13 @@
     "ModelSelection": {
       "description": "Today's `DesktopModelSelection`.",
       "properties": {
+        "account": {
+          "description": "The account the route's primary model is pinned to; `null` clears the pin, absent keeps it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "autoEffort": {
           "type": [
             "boolean",
@@ -13292,12 +13299,14 @@
             }
           ]
         },
+        "quotaHold": true,
         "quotaLimit": {
           "type": [
             "string",
             "null"
           ]
         },
+        "quotaLimitScope": true,
         "quotaScope": {
           "anyOf": [
             {
@@ -14123,6 +14132,13 @@
     "ProxyOptions": {
       "description": "`RequestOptions` field for field. The connection scope and the model's output ceiling are the PC's to derive, so they are not carried.",
       "properties": {
+        "accountPin": {
+          "description": "The account of this PC's roster the session's route is pinned to; a peer that predates it sends none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "effort": {
           "type": [
             "string",
@@ -14852,6 +14868,12 @@
     "ProxyTraits": {
       "description": "The adapter traits of a PC provider its stand-in needs.",
       "properties": {
+        "accountPins": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "consumesReadWindows": {
           "type": [
             "boolean",
@@ -20927,6 +20949,12 @@
     },
     "ThreadRoute": {
       "properties": {
+        "accountPin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "autoClear": true,
         "autoEffort": {
           "type": [
@@ -25589,6 +25617,32 @@
       ],
       "type": "object"
     },
+    "VoiceSetVoiceVocabularyParams": {
+      "description": "Params of `voice/setVoiceVocabulary`.",
+      "properties": {
+        "opId": {
+          "type": "string"
+        },
+        "terms": {
+          "description": "The vocabulary field's lines, top priority first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "opId",
+        "terms"
+      ],
+      "type": "object"
+    },
     "VoiceToggleVoiceParams": {
       "description": "Params of `voice/toggleVoice`.",
       "properties": {
@@ -29624,6 +29678,12 @@
     "voice/prepareTranscription": {
       "params": {
         "$ref": "#/definitions/VoicePrepareTranscriptionParams"
+      },
+      "result": true
+    },
+    "voice/setVoiceVocabulary": {
+      "params": {
+        "$ref": "#/definitions/VoiceSetVoiceVocabularyParams"
       },
       "result": true
     },

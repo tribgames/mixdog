@@ -421,6 +421,11 @@ impl SessionWorkspaces {
         &self.inner.gate
     }
 
+    /// Runs `future` as a request a caller waits for, on the SCM engine's request lane ([`mixdog_scm::engine::Scm::serving`]).
+    pub async fn serving<F: std::future::Future>(&self, future: F) -> F::Output {
+        self.inner.ops.wt.scm().serving(future).await
+    }
+
     /// Admit one turn of `session` (see [`AdmissionGate::admit_turn`]).
     pub async fn admit_turn(&self, session: &str, cwd: Cwd, cancel: &CancellationToken) -> Result<TurnGuard, ScmFailure> {
         self.inner.gate.admit_turn(session, cwd, &*self.inner, cancel).await

@@ -103,11 +103,11 @@ async fn a_bundled_skill_follows_its_feature_and_every_other_follows_the_switche
     let (mine, runner) = (skills.iter().find(|s| s.name == "mine").unwrap(), skills.iter().find(|s| s.name == "runner").unwrap());
     let names = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<HashSet<_>>();
 
-    let off = SkillGate { disabled: names(&["mine", "runner"]), active_features: names(&["jsRuntime"]) };
+    let off = SkillGate { disabled: names(&["mine", "runner"]), active_features: names(&["jsRuntime"]), ..SkillGate::default() };
     assert_eq!(off.refusal(mine), Some(SkillRefusal::Disabled("mine".to_owned())));
     assert_eq!(off.refusal(runner), None, "its feature is on, the disabled list does not reach it");
 
-    let no_feature = SkillGate { disabled: HashSet::new(), active_features: HashSet::new() };
+    let no_feature = SkillGate::default();
     assert_eq!(no_feature.refusal(runner), Some(SkillRefusal::MissingFeature { skill: "runner".to_owned(), feature: "jsRuntime".to_owned() }));
     assert_eq!(
         no_feature.refusal(runner).unwrap().to_string(),

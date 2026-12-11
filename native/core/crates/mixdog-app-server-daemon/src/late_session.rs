@@ -506,8 +506,9 @@ impl mixdog_tools::orch::skill::SkillPort for LateSkills {
         thread: &ThreadId,
         name: &str,
         cwd: &mixdog_core_api::domain::common::AbsPath,
+        by_user: bool,
     ) -> Result<mixdog_tools::orch::skill::SkillLookup, mixdog_tools::orch::util::PortError> {
-        self.port()?.load(thread, name, cwd).await
+        self.port()?.load(thread, name, cwd, by_user).await
     }
 
     async fn body_present(&self, thread: &ThreadId, body: &str) -> Result<bool, mixdog_tools::orch::util::PortError> {

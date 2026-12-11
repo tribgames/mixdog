@@ -99,19 +99,23 @@ fn run_status<F>(cell: StatusCell, key: InspectorKey, sender: Sender<StatusScan>
 where
     F: Future<Output = Result<StatusScan, ScmFailure>> + Send + 'static,
 {
-    mixdog_rt::spawn("scm-inspect", TaskClass::Work, async move {
-        let outcome = compute.await.map(Arc::new).map_err(ScmError::from);
-        {
-            let mut guard = cell.lock().expect("status lock");
-            if guard.as_ref().is_some_and(|(current, _)| *current == key) {
-                *guard = match &outcome {
-                    Ok(value) => Some((key, Slot::Ready(value.clone()))),
-                    Err(_) => None,
-                };
+    mixdog_rt::spawn(
+        "scm-inspect",
+        TaskClass::Work,
+        crate::repo::carried(async move {
+            let outcome = compute.await.map(Arc::new).map_err(ScmError::from);
+            {
+                let mut guard = cell.lock().expect("status lock");
+                if guard.as_ref().is_some_and(|(current, _)| *current == key) {
+                    *guard = match &outcome {
+                        Ok(value) => Some((key, Slot::Ready(value.clone()))),
+                        Err(_) => None,
+                    };
+                }
             }
-        }
-        let _ = sender.send(Some(outcome));
-    });
+            let _ = sender.send(Some(outcome));
+        }),
+    );
 }
 
 struct RepoCell {
@@ -292,27 +296,31 @@ impl RepoInspector for GitInspector {
             let compute_key = key.clone();
             let reviews = self.reviews.clone();
             let scratch = self.scratch.clone();
-            mixdog_rt::spawn("scm-review", TaskClass::Work, async move {
-                let outcome = review::compute(&git, lane, &CancellationToken::new(), &identity, compute_key.clone(), &base, &scratch)
-                    .await
-                    .map(Arc::new)
-                    .map_err(ScmError::from);
-                {
-                    let mut guard = reviews.lock().expect("reviews lock");
-                    match &outcome {
-                        Ok(entry) => {
-                            if guard.slots.contains_key(&compute_key) {
-                                guard.slots.insert(compute_key, Slot::Ready(entry.clone()));
+            mixdog_rt::spawn(
+                "scm-review",
+                TaskClass::Work,
+                crate::repo::carried(async move {
+                    let outcome = review::compute(&git, lane, &CancellationToken::new(), &identity, compute_key.clone(), &base, &scratch)
+                        .await
+                        .map(Arc::new)
+                        .map_err(ScmError::from);
+                    {
+                        let mut guard = reviews.lock().expect("reviews lock");
+                        match &outcome {
+                            Ok(entry) => {
+                                if guard.slots.contains_key(&compute_key) {
+                                    guard.slots.insert(compute_key, Slot::Ready(entry.clone()));
+                                }
+                            }
+                            Err(_) => {
+                                guard.slots.remove(&compute_key);
+                                guard.order.retain(|queued| *queued != compute_key);
                             }
                         }
-                        Err(_) => {
-                            guard.slots.remove(&compute_key);
-                            guard.order.retain(|queued| *queued != compute_key);
-                        }
                     }
-                }
-                let _ = sender.send(Some(outcome));
-            });
+                    let _ = sender.send(Some(outcome));
+                }),
+            );
         }
         let entry = slot.wait().await?;
         Ok(Arc::new(entry.summary.clone()))

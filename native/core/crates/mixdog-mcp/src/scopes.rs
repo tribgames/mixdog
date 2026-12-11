@@ -330,6 +330,7 @@ mod tests {
             plugin: plugin.map(str::to_owned),
             requires: Vec::new(),
             tool_dependencies: crate::skill_deps::SkillToolDependencies::none(),
+            user_only: false,
         };
         let scopes = ExtensionScopes::from_config(&json!({"skills": {"own": [a]}, "plugins": {"p": [b]}}));
         assert!(scopes.skill_allowed_for_cwd(&skill("own", None), Path::new(&a)));

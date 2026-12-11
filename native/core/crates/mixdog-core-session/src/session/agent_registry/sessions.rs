@@ -541,23 +541,30 @@ impl Sessions for AgentSessions {
     /// Node releases a runtime that is neither busy nor watched there and then, reaping the background work the session
     /// runs (`keepBackgroundWork: false`). Here a quiet session nobody watches leaves memory by the session's own idle
     /// clock ([`IDLE_EVICT`](crate::session::actor)), which keeps a session whose background work still runs: while the
-    /// session is loaded this answers `false`, and the idle release asks again one period later.
+    /// session is loaded, or its external agent is busy (ended once idle), this answers `false`, and the idle release asks
+    /// again one period later. A parked agent holds no process: the park waits for the tree let go of to exit.
     async fn park_session(&self, session_id: &str) -> bool {
         let Some(session) = self.registry.session_of(session_id).await else { return false };
         if session.get("closed") == Some(&Value::Bool(true)) {
             return false;
         }
         let thread = ThreadId::from(session_id);
-        self.directory
-            .while_idle(&thread, || {
-                if self.directory.handle(&thread).is_some() {
-                    return None;
-                }
-                self.directory.deps().deletion.release_idle_agent_process(session_id);
-                self.registry.set_parked(session_id, true);
-                Some(())
-            })
-            .is_some()
+        let deletion = &self.directory.deps().deletion;
+        let idle = || self.directory.handle(&thread).is_none() && !deletion.has_running_agent_process(session_id);
+        let released = self.directory.while_idle(&thread, || {
+            if self.directory.handle(&thread).is_some() {
+                return None;
+            }
+            deletion.release_idle_agent_process(session_id);
+            // A busy agent is ended once it is idle: until then its process runs, and the agent is not parked.
+            idle().then_some(())
+        });
+        if released.is_none() {
+            return false;
+        }
+        deletion.agent_process_exited(session_id).await;
+        // New work may have come for the agent while its process exited.
+        self.directory.while_idle(&thread, || idle().then(|| self.registry.set_parked(session_id, true))).is_some()
     }
 
     async fn open_sessions(&self) -> Vec<OpenSession> {

@@ -439,7 +439,7 @@ impl Agents {
         match stopped {
             Some((model, reset_at, scope)) => {
                 if reset_at.is_some() {
-                    let info = mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at, limit_scope: scope.clone() };
+                    let info = mixdog_core_api::domain::provider::QuotaExhaustionInfo { reset_at, limit_scope: scope.clone(), hold: None };
                     let stop = mixdog_core_ports::ports::route_facts::AgentQuotaStop { info, said: message.clone() };
                     lock(&self.quota_stops).insert((preset.id.clone(), route_model(model).to_owned()), stop);
                 }
@@ -528,6 +528,8 @@ type Wake = dyn Fn(&ThreadId) + Send + Sync;
 pub type ProviderEffort = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 pub struct Agents {
+    /// Itself, for what runs once a session let go of while busy is idle.
+    me: std::sync::Weak<Agents>,
     pub(crate) parts: AgentsParts,
     /// Each preset's CLI: its readiness, its running check and its upkeep.
     pub(crate) slots: Mutex<HashMap<String, Slot>>,
@@ -615,7 +617,8 @@ pub struct Agents {
     pub(crate) shared_home: AtomicBool,
     /// Shared OS locks held by a shared-home (`mixdog exec`) instance per preset id until shutdown/drop.
     pub(crate) shared_storage_locks: Mutex<HashMap<String, crate::files::FileLock>>,
-    /// Exit tokens of `Host::Own` (`PerSession`) processes released by thread id, so delete cleanup can await exit.
+    /// Exit tokens of `Host::Own` (`PerSession`) processes released by thread id, and of the own process trees of sessions
+    /// let go of while idle, so delete cleanup and a park can await exit.
     pub(crate) exiting_own: Mutex<HashMap<ThreadId, CancellationToken>>,
     #[cfg(any(test, feature = "test-support"))]
     exiting_own_awaited: Mutex<HashMap<ThreadId, CancellationToken>>,
@@ -687,7 +690,8 @@ pub(crate) struct Resuming {
 
 impl Agents {
     pub fn new(parts: AgentsParts) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
             parts,
             slots: Mutex::default(),
             next_check: AtomicU64::new(0),
@@ -1716,16 +1720,17 @@ impl Agents {
 
     /// Lets go of `thread`'s agent process while the thread keeps its agent: an idle session is ended (taken off its
     /// shared server alone), keeping what the user approved and what it carries, and the thread's next turn reopens it;
-    /// one that is not idle (a turn, a cancel, or a call left running in the agent's background) stays. Neither is
-    /// reopened on a new server before the thread's next turn.
+    /// one that is not idle (a turn, a cancel, or a call left running in the agent's background) stays until that ends,
+    /// and is ended then unless a turn or RPC used it first. Neither is reopened on a new server before the thread's next
+    /// turn.
     pub fn release_idle(&self, thread: &ThreadId) {
         self.release_idle_with(thread, true);
     }
 
     /// Lets go of `thread`'s agent process while `thread` remains loaded in memory: an idle session with no open in
-    /// flight is ended (keeping what the user approved and what it carries) and its next turn reopens it. Returns
-    /// `true` once no session remains running for `thread`, and `false` when the session or an open is busy so the
-    /// caller can check again later.
+    /// flight is ended (keeping what the user approved and what it carries) and its next turn reopens it; a busy one is
+    /// ended at the end of what keeps it busy, unless a turn or RPC uses it first. Returns `false` only while an open is
+    /// under way, so the caller can check again later.
     pub fn release_idle_loaded(&self, thread: &ThreadId) -> bool {
         self.release_idle_with(thread, false)
     }
@@ -1734,7 +1739,7 @@ impl Agents {
         if mark_unloaded {
             self.end_ahead(thread);
         }
-        let (session, released) = {
+        let (session, busy, released) = {
             let mut sessions = lock(&self.sessions);
             if mark_unloaded {
                 self.stop_resuming(thread);
@@ -1748,15 +1753,16 @@ impl Agents {
             match sessions.get(thread) {
                 Some(running) if running.try_claim_idle() => {
                     lock(&self.carried).insert(thread.clone(), (running.session_id.clone(), running.carried()));
-                    (sessions.remove(thread), true)
+                    self.keep_exit(thread, running);
+                    (sessions.remove(thread), None, true)
                 }
-                Some(_) => {
+                Some(running) => {
                     if mark_unloaded {
                         lock(&self.unloaded).insert(thread.clone());
                     }
-                    (None, false)
+                    (None, Some(running.clone()), !mark_unloaded)
                 }
-                None => (None, true),
+                None => (None, None, true),
             }
         };
         if !mark_unloaded && released {
@@ -1765,7 +1771,51 @@ impl Agents {
         if let Some(session) = session {
             session.end();
         }
+        // The end of what keeps the session busy ends it: nothing asks again.
+        if let Some(busy) = busy {
+            busy.release_when_idle(self.release_once_idle(thread, &busy));
+        }
         released
+    }
+
+    /// Ends `session`, still `thread`'s, as [`Self::release_idle`] ends an idle one, where it claims it: claimed, saved and
+    /// taken out under the sessions' lock, so a send that finds the session either uses it first or finds it gone with
+    /// what it carries kept.
+    fn release_once_idle(&self, thread: &ThreadId, session: &Arc<AgentSession>) -> crate::session::IdleRelease {
+        let (agents, thread, session) = (self.me.clone(), thread.clone(), Arc::downgrade(session));
+        Arc::new(move || {
+            let (Some(agents), Some(session)) = (agents.upgrade(), session.upgrade()) else { return };
+            {
+                let mut sessions = lock(&agents.sessions);
+                if !sessions.get(&thread).is_some_and(|held| Arc::ptr_eq(held, &session)) || !session.claim_idle_release() {
+                    return;
+                }
+                lock(&agents.carried).insert(thread.clone(), (session.session_id.clone(), session.carried()));
+                agents.keep_exit(&thread, &session);
+                sessions.remove(&thread);
+            }
+            session.end();
+        })
+    }
+
+    /// Keeps the exit of `session`'s own process tree for [`Self::released_exit`]. Called under the sessions' lock,
+    /// before the session leaves it: whoever finds the session gone finds its exit to wait for.
+    fn keep_exit(&self, thread: &ThreadId, session: &AgentSession) {
+        if let Some(exited) = session.tree_exited()
+            && !exited.is_cancelled()
+        {
+            let mut exiting = lock(&self.exiting_own);
+            exiting.retain(|_, token| !token.is_cancelled());
+            exiting.insert(thread.clone(), exited);
+        }
+    }
+
+    /// Resolves once the process tree of `thread`'s agent let go of has exited; at once where none is exiting.
+    pub async fn released_exit(&self, thread: &ThreadId) {
+        let exiting = lock(&self.exiting_own).get(thread).cloned();
+        if let Some(exited) = exiting {
+            exited.cancelled().await;
+        }
     }
 
     /// `thread`'s Mixdog session unloaded while its agent's session stays: a retired server does not reopen it before
@@ -2038,6 +2088,10 @@ impl mixdog_core_session::session::purge::SessionAgentProcesses for Agents {
 
     fn release_idle_loaded(&self, session_id: &str) -> bool {
         Agents::release_idle_loaded(self, &ThreadId::from(session_id))
+    }
+
+    fn released_exit<'a>(&'a self, session_id: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move { Agents::released_exit(self, &ThreadId::from(session_id)).await })
     }
 
     fn unloaded(&self, session_id: &str) {

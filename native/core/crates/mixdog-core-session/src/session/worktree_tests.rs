@@ -1375,6 +1375,43 @@ mod default_worktree_fallback_tests {
         assert_eq!(rig.state.lock().unwrap().workspace, None);
     }
 
+    struct NoFolders;
+
+    #[async_trait]
+    impl crate::session::thread_settings::ProjectFolders for NoFolders {
+        async fn projects(&self) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        async fn registered(&self, path: &str) -> Result<String, String> {
+            Err(path.to_owned())
+        }
+        async fn canonical_directory(&self, path: &str) -> Result<String, String> {
+            Err(path.to_owned())
+        }
+        async fn task_workspace(&self) -> Result<String, String> {
+            Err(String::new())
+        }
+        async fn touch_selected(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// A new task's branch is entered before its first prompt, which waits for it: it answers while background work holds
+    /// the maintenance lane full.
+    #[tokio::test]
+    async fn a_new_tasks_branch_is_entered_while_the_maintenance_lane_is_full() {
+        use crate::session::NewThreadPlace;
+        let rig = rig();
+        rig.worktrees.scm().serve_requests_on(mixdog_rt::testing::tokens().interactive_io);
+        let scopes = mixdog_core_base::support::testing::scopes(rig._dir.path(), "git").await;
+        let service = Arc::new(ThreadScmService::new(rig.ws.clone(), Arc::new(NoopReview), scopes));
+        let place = worktree_service::ScmNewThreadPlace::new(service, Arc::new(NoFolders));
+        let _full = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::MaintenanceIo);
+        let draft = json!({ "branch": "feature/x", "create": true });
+        place.enter_worktree(&ThreadId::from("lead"), &draft, None, &CancellationToken::new()).await.expect("the branch is entered");
+        assert!(rig.state.lock().unwrap().workspace.is_some(), "the session is bound to the branch's workspace");
+    }
+
     #[tokio::test]
     async fn default_creation_intent_falls_back_for_non_repo_and_refuses_bad_include() {
         let dir = real_tempdir();

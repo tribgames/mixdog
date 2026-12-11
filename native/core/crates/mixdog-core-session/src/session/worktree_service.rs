@@ -362,6 +362,16 @@ impl DomainService for ThreadScmService {
     }
 
     async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
+        self.workspaces.serving(self.answer(req)).await
+    }
+
+    fn notify(&self, _: Method, _: JsonValue, _: ConnectionId) -> Admit {
+        Admit::Accepted
+    }
+}
+
+impl ThreadScmService {
+    async fn answer(&self, req: CoreRequest) -> Result<Reply, CoreError> {
         match req.method.as_str() {
             GET_BRANCH_MENU => {
                 let params: ThreadGetBranchMenuParams = decode(&req)?;
@@ -392,10 +402,6 @@ impl DomainService for ThreadScmService {
             }
             other => Err(wrong_method("thread workspace", other)),
         }
-    }
-
-    fn notify(&self, _: Method, _: JsonValue, _: ConnectionId) -> Admit {
-        Admit::Accepted
     }
 }
 
@@ -439,6 +445,6 @@ impl crate::session::NewThreadPlace for ScmNewThreadPlace {
     }
 
     async fn enter_worktree(&self, thread: &ThreadId, worktree: &JsonValue, input: Option<&JsonValue>, cancel: &CancellationToken) -> Result<(), CoreError> {
-        self.scm.enter_new_thread_worktree(thread, worktree, input, cancel).await
+        self.scm.workspaces.serving(self.scm.enter_new_thread_worktree(thread, worktree, input, cancel)).await
     }
 }

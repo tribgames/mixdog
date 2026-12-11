@@ -174,10 +174,23 @@ pub fn random_state() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }
 
+/// What `cell` holds, else what `build` makes, kept only when it was made: a failed build is tried again by the next caller.
+fn built_once<T: Clone>(cell: &std::sync::OnceLock<T>, build: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    if let Some(built) = cell.get() {
+        return Ok(built.clone());
+    }
+    let built = build()?;
+    Ok(cell.get_or_init(|| built).clone())
+}
+
 impl Protocol {
     pub fn new() -> Result<Self, String> {
-        let client =
-            reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(REQUEST_TIMEOUT).build().map_err(|e| e.without_url().to_string())?;
+        // A build loads the platform's root certificates (2-3 ms), and every sign-in of every scope's servers makes one,
+        // inside the hub's apply.
+        static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let client = built_once(&CLIENT, || {
+            reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(REQUEST_TIMEOUT).build().map_err(|e| e.without_url().to_string())
+        })?;
         Ok(Self { client })
     }
 
@@ -362,6 +375,15 @@ impl Protocol {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sign-in whose client could not be made does not leave every later sign-in of the process without one.
+    #[test]
+    fn a_failed_client_build_is_tried_again_by_the_next_sign_in() {
+        let cell = std::sync::OnceLock::new();
+        assert_eq!(built_once(&cell, || Err::<u8, _>("no roots".to_owned())), Err("no roots".to_owned()));
+        assert_eq!(built_once(&cell, || Ok(7)), Ok(7));
+        assert_eq!(built_once(&cell, || Ok(8)), Ok(7), "a built client is kept");
+    }
 
     #[test]
     fn challenge_parameters_are_read_from_the_header() {

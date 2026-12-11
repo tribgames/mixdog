@@ -49,7 +49,7 @@
       },
       "options": {
         "type": "object",
-        "description": "Model controls from list: aspectRatio, resolution, size, quality, background, thinking, search, audio, format, frames, duration, count, referenceMode/videoOperation, voice (speech), voices (video), fps (rework). Omit for defaults."
+        "description": "Model controls from list: aspectRatio, resolution, size, quality, background, thinking, search, audio, format, frames, duration, count, referenceMode/videoOperation, voice (speech), voices (video); Dreamina reworks: fps, upscale mode (normal: no resolution), detail, upscaleModel (not with detail), values as list reworks names. Omit for defaults."
       },
       "path": {
         "type": "string",
@@ -122,6 +122,15 @@
           "resolution": {
             "type": "string"
           },
+          "mode": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "integer"
+          },
+          "upscaleModel": {
+            "type": "string"
+          },
           "ratio": {
             "type": "string"
           },
@@ -137,7 +146,7 @@
           "assetId"
         ],
         "additionalProperties": false,
-        "description": "generate: edit gallery image assetId: cutout, upscale (resolution), area (instruction + mask, opaque pixels mark it), retouch (instruction), expand (ratio); listed in model edits."
+        "description": "generate: edit gallery image assetId: cutout, upscale (resolution; Dreamina also mode, detail, upscaleModel), area (instruction + mask, opaque pixels mark it), retouch (instruction), expand (ratio); listed in model edits."
       },
       "boardId": {
         "type": "string",

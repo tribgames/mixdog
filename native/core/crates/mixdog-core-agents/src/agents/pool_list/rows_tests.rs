@@ -243,6 +243,26 @@ async fn a_child_route_is_empty_until_send_and_switches_as_one_tuple_on_fallback
     assert_eq!(route_of(pool.list().await.unwrap()), json!(["openai-oauth", "gpt-6.2-sol", "high", true, { "serviceTier": "ultrafast" }, true, true]),);
 }
 
+/// A row names its saved route's account pin while it shows that route; a hop to a fallback (which never carries a pin)
+/// names none.
+#[tokio::test]
+async fn a_row_names_the_pinned_account_only_while_it_shows_the_pinned_route() {
+    let rig = Arc::new(Rig {
+        workers: vec![worker("busy", "busy", "running")],
+        headers: HashMap::from([("busy".into(), object(json!({ "provider": "openai-oauth", "model": "gpt-6.2-sol", "account": "acct-b" })))]),
+        running: HashSet::from(["busy".into()]),
+        ..Rig::default()
+    });
+    let pool = AgentPool::new(rig.clone(), rig.clone());
+    let publish = |route| {
+        rig.routes.lock().unwrap().insert("busy".into(), Arc::new(object(route)));
+    };
+    publish(json!({ "provider": "openai-oauth", "model": "gpt-6.2-sol" }));
+    assert_eq!(pool.list().await.unwrap()[0]["account"], "acct-b");
+    publish(json!({ "provider": "anthropic-oauth", "model": "claude-sonnet-5-5" }));
+    assert_eq!(pool.list().await.unwrap()[0].get("account"), None);
+}
+
 #[tokio::test]
 async fn a_cancelled_agent_shows_cancelled_unless_it_worked_again_after_the_cancel() {
     let mut cancelled = worker("c1", "a1", "cancelled");

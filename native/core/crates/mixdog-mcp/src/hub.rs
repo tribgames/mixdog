@@ -134,6 +134,10 @@ pub struct McpHub {
     account_runtime: std::sync::OnceLock<crate::connector_transport::AccountRuntime>,
     /// Generation and release of the scopes that have had either (a scope with neither has no entry).
     lives: Mutex<HashMap<String, ScopeLife>>,
+    /// Held by an apply from its generation check until the registry holds its outcome, and by a release: neither falls
+    /// inside the other. Taken before `lives`, which is held only for the check, so a scope starting does not wait for
+    /// another scope's apply.
+    applying: Mutex<()>,
     /// The id of the process's one runtime scope (`rt.mcpScopeId` of the runtime the daemon's own
     /// callers act as, `boot/begin.mjs:24`): minted once with the hub, never claimed or minted again.
     runtime_scope: String,
@@ -175,6 +179,7 @@ impl McpHub {
             accounts: ArcSwap::from_pointee(HashMap::new()),
             account_runtime: std::sync::OnceLock::new(),
             lives: Mutex::new(HashMap::new()),
+            applying: Mutex::new(()),
             runtime_scope: uuid::Uuid::new_v4().to_string(),
             scope_roots: Mutex::new(HashMap::new()),
             shared: Mutex::new(Vec::new()),
@@ -316,7 +321,7 @@ impl McpHub {
     pub fn set_scope_root(&self, scope: &str, root: &str) {
         let scope = normalize_scope(Some(scope));
         let root = mixdog_js::js_trim(root);
-        {
+        let roots = {
             // Decided and written under the hold `retire_scope` takes, so a release cannot fall between the two.
             let lives = self.lives.lock().unwrap_or_else(|e| e.into_inner());
             if lives.get(&scope).is_some_and(|life| life.released) {
@@ -331,10 +336,13 @@ impl McpHub {
             } else {
                 roots.insert(scope.clone(), root.to_owned());
             }
-        }
+            roots
+        };
+        // Spread under the hold an apply's new servers take their root under once visible: none is left on the previous root.
         for server in self.in_scope(&scope) {
             server.set_scope_root(root);
         }
+        drop(roots);
     }
 
     /// Makes the running set equal to `configs`: unchanged servers keep their connection, new
@@ -391,6 +399,7 @@ impl McpHub {
         // each with whether it is a dead shared connection connected again in place.
         let mut added = Vec::new();
         let mut started: Vec<(Arc<McpServer>, bool)> = Vec::new();
+        let mut made: Vec<Arc<McpServer>> = Vec::new();
         let env = self.oauth_env.load_full();
         let mut previous_oauth = self.oauth.lock().unwrap_or_else(|e| e.into_inner());
         // Held until the registry holds the outcome: no other scope adopts a connection this one gives up meanwhile, nor
@@ -441,9 +450,7 @@ impl McpHub {
                         predecessors.push(old.stopped());
                         let _ = server.predecessors.set(predecessors);
                     }
-                    // A server that follows its scope starts with the scope's root as it is now.
-                    let root = self.scope_roots.lock().unwrap_or_else(|e| e.into_inner()).get(&scope).cloned();
-                    server.set_scope_root(root.as_deref().unwrap_or_default());
+                    made.push(Arc::clone(&server));
                     if shares_process(&config) {
                         // A failed connection of the same configuration is handed on no more (`retireSharedConnection`):
                         // the scopes holding it keep it until they let it go.
@@ -476,6 +483,15 @@ impl McpHub {
             }
             registry
         });
+        // The new servers take the scope's root once they are visible, under the hold a root change writes and spreads under:
+        // a change made meanwhile reaches them one way or the other.
+        {
+            let roots = self.scope_roots.lock().unwrap_or_else(|e| e.into_inner());
+            let root = roots.get(&scope).map_or("", String::as_str);
+            for server in &made {
+                server.set_scope_root(root);
+            }
+        }
         if !retired.is_empty() {
             let retired_ptrs: HashSet<usize> = retired.iter().map(|server| Arc::as_ptr(server) as usize).collect();
             self.tools_cache.lock().unwrap_or_else(|e| e.into_inner()).retain(|(ptr, cached_scope), _| !(cached_scope == &scope && retired_ptrs.contains(ptr)));
@@ -752,9 +768,9 @@ impl McpHub {
     }
 
     /// [`apply_in`](Self::apply_in) for an operation requested at `generation`: applied only while
-    /// the scope is unreleased and no newer generation was requested, checked and applied under one
-    /// lock, so a release or a newer full connect can neither be overtaken nor resurrected by a late
-    /// operation. Of the failed
+    /// the scope is unreleased and no newer generation was requested, checked and applied under the
+    /// hold a release and every other apply take, so a release or a newer full connect can neither be
+    /// overtaken nor resurrected by a late operation. Of the failed
     /// servers, those `retry` names connect again. Whether it applied.
     pub fn apply_at(self: &Arc<Self>, scope: &str, generation: u64, configs: Vec<McpServerConfig>, retry: &dyn Fn(&str) -> bool) -> bool {
         self.apply_at_tracked(scope, generation, configs, retry).is_some()
@@ -782,14 +798,22 @@ impl McpHub {
         previous: &[Arc<McpServer>],
     ) -> Option<ApplyWork> {
         let key = normalize_scope(Some(scope));
-        let lives = self.lives.lock().unwrap_or_else(|e| e.into_inner());
-        let (released, current) = lives.get(&key).map_or((false, 0), |life| (life.released, life.generation));
-        if released || current != generation {
-            return None;
+        let _applying = self.applying.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let lives = self.lives.lock().unwrap_or_else(|e| e.into_inner());
+            let (released, current) = lives.get(&key).map_or((false, 0), |life| (life.released, life.generation));
+            if released || current != generation {
+                return None;
+            }
         }
-        let work = self.apply_retrying(&key, configs, retry, previous);
-        drop(lives);
-        Some(work)
+        Some(self.apply_retrying(&key, configs, retry, previous))
+    }
+
+    /// The scope's generation, if it can be read without waiting.
+    #[cfg(feature = "test-support")]
+    pub fn try_generation(&self, scope: &str) -> Option<u64> {
+        let lives = self.lives.try_lock().ok()?;
+        Some(lives.get(&normalize_scope(Some(scope))).map_or(0, |life| life.generation))
     }
 
     /// The first half of releasing a scope, synchronous: the
@@ -803,6 +827,7 @@ impl McpHub {
     /// or reconnect connects them again. Every other scope is released for good.
     pub fn retire_scope(&self, scope: &str) -> Vec<Arc<McpServer>> {
         let scope = normalize_scope(Some(scope));
+        let _applying = self.applying.lock().unwrap_or_else(|e| e.into_inner());
         let mut lives = self.lives.lock().unwrap_or_else(|e| e.into_inner());
         let life = lives.entry(scope.clone()).or_default();
         life.released = life.released || scope != self.runtime_scope();

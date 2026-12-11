@@ -231,6 +231,41 @@ async fn clips_of(store: &Arc<MediaStore>, value: Option<&Value>) -> Result<Vec<
     Ok(clips)
 }
 
+/// Each choice an option names: its key, and the control listing the values the model takes.
+pub(super) const CHOICES: [(&str, &str); 11] = [
+    ("aspectRatio", "aspectRatio"),
+    ("resolution", "resolution"),
+    ("size", "size"),
+    ("quality", "quality"),
+    ("background", "background"),
+    ("thinking", "thinking"),
+    ("audio", "audio"),
+    ("format", "format"),
+    ("search", "search"),
+    ("referenceMode", "referenceModes"),
+    ("videoOperation", "videoOperations"),
+];
+
+/// Refuses a choice the model's controls do not list, whichever way the run was started: the lane would be sent a
+/// setting the model does not take. A Dreamina rework is in no catalog and takes its own settings, checked where it
+/// runs; `auto` is no choice, every lane leaves it to the model.
+fn check_choices(resolved: &ResolvedMedia, options: &Value) -> Result<(), MediaFailure> {
+    if resolved.lane == dreamina::DREAMINA_LANE && dreamina::is_edit(&resolved.model) {
+        return Ok(());
+    }
+    for (key, control) in CHOICES {
+        let Some(value) =
+            options.get(key).filter(|value| !value.is_null()).map(mixdog_js::value_to_string).filter(|value| !value.is_empty() && value != "auto")
+        else {
+            continue;
+        };
+        if !resolved.controls[control].as_array().is_some_and(|listed| listed.iter().any(|entry| entry.as_str() == Some(value.as_str()))) {
+            return Err(MediaFailure::new(format!("{} does not take {key} \"{value}\".", resolved.model), "MEDIA_OPTION_UNSUPPORTED"));
+        }
+    }
+    Ok(())
+}
+
 /// Whether the model takes the job's clips: an edit or an extension reworks exactly one video, and any
 /// other generation takes at most the videos and audio clips its controls name.
 fn check_clips(clips: &[MediaClip], resolved: &ResolvedMedia, options: &Value) -> Result<(), MediaFailure> {
@@ -749,6 +784,10 @@ impl MediaJobs {
         };
         let clips = clips_of(&self.store, input.get("mediaReferences")).await?;
         check_clips(&clips, &resolved, &work.options)?;
+        // An edit's options come from the model's own controls, checked by `edits::offers`.
+        if edit.is_none() {
+            check_choices(&resolved, &work.options)?;
+        }
         let board_id = mixdog_js::slice_utf16(text("boardId"), 64);
         let id = (self.store.marks().id)();
         let cancel = CancellationToken::new();
@@ -2100,6 +2139,29 @@ mod tests {
         let saved = store.find_asset_by_job_or_id(done["assetId"].as_str().unwrap()).unwrap().unwrap();
         assert!(saved.get("referenceCount").is_none());
         assert!(saved.get("clipCount").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_direct_start_refuses_a_choice_the_model_does_not_offer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let rows = ["gemini-nano-banana-3", "gemini-nano-banana-2.1"]
+            .map(|id| json!({"name": format!("models/{id}"), "supportedGenerationMethods": ["generateContent"]}));
+        let jobs_for = |lane: &str, model: &str| {
+            let projected = super::super::catalog::project_media_models(lane, &rows);
+            let controls = projected.image.into_iter().find(|m| m.id == model).unwrap().controls;
+            MediaJobs::new(store.clone(), Arc::new(Clipped { controls, got: Mutex::new(Vec::new()) }), Some(4))
+        };
+        let ask = |lane: &str, model: &str| json!({"lane": lane, "kind": "image", "model": model, "prompt": "an apple", "options": {"aspectRatio": "1:1", "background": "transparent"}});
+        for (lane, model) in [("antigravity-oauth", "gemini-nano-banana-3"), ("gemini", "gemini-nano-banana-2.1")] {
+            let jobs = jobs_for(lane, model);
+            let refusal = jobs.start(&ask(lane, model)).await.unwrap_err();
+            assert_eq!(refusal.code.as_deref(), Some("MEDIA_OPTION_UNSUPPORTED"), "{lane} {model}");
+            assert!(jobs.list().is_empty(), "nothing starts on {lane} {model}");
+        }
+        let jobs = jobs_for("gemini", "gemini-nano-banana-3");
+        let id = jobs.start(&ask("gemini", "gemini-nano-banana-3")).await.unwrap()["id"].as_str().unwrap().to_owned();
+        settled(&jobs, &id).await;
     }
 
     #[tokio::test]

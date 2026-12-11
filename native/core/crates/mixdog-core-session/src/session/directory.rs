@@ -68,6 +68,29 @@ use super::state::SessionState;
 use super::view::SessionView;
 use mixdog_core_base::approvals::Lineage;
 
+tokio::task_local! {
+    /// The call that work done on its behalf by an internal caller stands for: a session that work loads names it.
+    static LOAD_CAUSE: Arc<str>;
+}
+
+/// The call the running work stands for ([`LOAD_CAUSE`]), when one was named.
+pub(crate) fn load_cause() -> Option<Arc<str>> {
+    LOAD_CAUSE.try_with(Arc::clone).ok()
+}
+
+/// Runs `future` on behalf of `cause` ([`LOAD_CAUSE`]); with none, as it is.
+pub(crate) async fn caused_by<F: std::future::Future>(cause: Option<Arc<str>>, future: F) -> F::Output {
+    match cause {
+        Some(cause) => LOAD_CAUSE.scope(cause, future).await,
+        None => future.await,
+    }
+}
+
+/// Runs `run` on behalf of `cause` ([`LOAD_CAUSE`]).
+pub(crate) fn sync_caused_by<R>(cause: Arc<str>, run: impl FnOnce() -> R) -> R {
+    LOAD_CAUSE.sync_scope(cause, run)
+}
+
 const SHARDS: usize = 64;
 
 type Loaded = Result<Arc<SessionHandle>, CoreError>;
@@ -432,7 +455,7 @@ pub(crate) struct Starting {
 impl Drop for Starting {
     fn drop(&mut self) {
         let Some(directory) = self.directory.upgrade() else { return };
-        let mut shard = lock(directory.shard(&self.id));
+        let mut shard = directory.lock_shard(&self.id);
         if matches!(shard.get(&self.id), Some(Slot_::Starting(mark)) if Arc::ptr_eq(mark, &self.mark)) {
             *self.mark.ending() = true;
             shard.remove(&self.id);
@@ -562,7 +585,7 @@ impl DeleteHold {
         let applied = matches!(self.marked.await, Ok(Ok(())));
         let id = &self.handle.id;
         {
-            let mut shard = lock(directory.shard(id));
+            let mut shard = directory.lock_shard(id);
             if applied && matches!(shard.get(id), Some(Slot_::Loaded(h)) if Arc::ptr_eq(h, &self.handle)) {
                 directory.vacate(&mut shard, id);
                 #[cfg(any(test, feature = "test-support"))]
@@ -634,6 +657,9 @@ pub(crate) struct DirInner {
     /// The retirement of each unloaded runtime's journal writer still under way, by thread: closed once it has settled. The
     /// shutdown waits for them with the writers it retires itself, apart from its wait for the close work.
     unloading: Mutex<HashMap<ThreadId, watch::Receiver<()>>>,
+    /// The end of the idle period of the external (ACP) agent each unloaded thread kept, by thread: the thread's next load
+    /// takes it over, and a later unload replaces it, so only the period it belongs to lets the process go.
+    agent_idle_due: Mutex<HashMap<ThreadId, tokio::time::Instant>>,
     /// The control thread paired phones share (`SessionDirectory::remote_control`); `None` until one starts it.
     remote_control: tokio::sync::Semaphore,
     /// The thread `remote_control` holds, written only under that gate.
@@ -682,6 +708,26 @@ impl DirInner {
     /// A new thread's id, minted at the directory's clock (`mintSessionId`).
     pub(super) fn mint_session_id(&self) -> ThreadId {
         ThreadId::from(super::new_session_id(self.deps.clock.now_ms()))
+    }
+
+    /// Thread `id` unloaded keeping its external agent until `at`, the end of that agent's idle period.
+    pub(super) fn keep_agent_until(&self, id: &ThreadId, at: tokio::time::Instant) {
+        lock(&self.agent_idle_due).insert(id.clone(), at);
+    }
+
+    /// The end of the idle period of the agent thread `id` kept while unloaded, taken over by its load.
+    pub(super) fn take_agent_idle_due(&self, id: &ThreadId) -> Option<tokio::time::Instant> {
+        lock(&self.agent_idle_due).remove(id)
+    }
+
+    /// Whether `at` still ends the idle period of the agent thread `id` kept while unloaded; taken out where it does.
+    pub(super) fn agent_idle_ends(&self, id: &ThreadId, at: tokio::time::Instant) -> bool {
+        let mut due = lock(&self.agent_idle_due);
+        let ends = due.get(id) == Some(&at);
+        if ends {
+            due.remove(id);
+        }
+        ends
     }
 }
 impl SessionDirectory {
@@ -859,6 +905,11 @@ impl DirInner {
         &self.shards[(hasher.finish() as usize) % SHARDS]
     }
 
+    fn lock_shard(&self, id: &ThreadId) -> MutexGuard<'_, HashMap<ThreadId, Slot_>> {
+        let _waiting = mixdog_rt::poll_label("session-directory.shard");
+        lock(self.shard(id))
+    }
+
     /// The slot of `id` goes, and with it what the process remembered of the thread's surface and what the store kept for
     /// its reads. Under the shard lock, so no later load of the id has begun: what that load remembers is its own.
     fn vacate(&self, shard: &mut HashMap<ThreadId, Slot_>, id: &ThreadId) -> Option<Slot_> {
@@ -884,7 +935,7 @@ impl DirInner {
     /// more work, and its slot goes if it is still this thread's. Closing the cell under the shard lock is what an open that
     /// is about to publish the handle checks ([`Self::publish_opened`]).
     pub(crate) fn release(&self, id: &ThreadId, cell: &Arc<ControlCell>) {
-        let mut shard = lock(self.shard(id));
+        let mut shard = self.lock_shard(id);
         cell.close();
         if matches!(shard.get(id), Some(Slot_::Loaded(h)) if Arc::ptr_eq(&h.cell, cell)) {
             self.vacate(&mut shard, id);
@@ -902,7 +953,7 @@ impl DirInner {
     /// thread's, the thread is open again, under the shard lock, and the session stays loaded. `None` when the directory
     /// let it go (shutdown, a failed create). Returns `Some(Some(gate))` when an uncompleted resumed-tools gate was re-armed.
     pub(crate) fn reopen(&self, id: &ThreadId, cell: &Arc<ControlCell>) -> Option<Option<Arc<super::handle::ResumedToolsGate>>> {
-        let shard = lock(self.shard(id));
+        let shard = self.lock_shard(id);
         match shard.get(id) {
             Some(Slot_::Loaded(h)) if Arc::ptr_eq(&h.cell, cell) => {
                 cell.reopen();
@@ -915,7 +966,7 @@ impl DirInner {
 
     /// Holds the minted `id` of a control start ([`Starting`]).
     fn start(&self, id: &ThreadId) -> Result<Starting, CoreError> {
-        let mut shard = lock(self.shard(id));
+        let mut shard = self.lock_shard(id);
         self.admitting(id)?;
         if shard.contains_key(id) || lock(&self.teardowns).contains_key(id) {
             return Err(exists());
@@ -934,7 +985,7 @@ impl DirInner {
         loading_for_use: &std::sync::atomic::AtomicBool,
         result: Loaded,
     ) -> Loaded {
-        let mut shard = lock(self.shard(id));
+        let mut shard = self.lock_shard(id);
         let ours = matches!(shard.get(id), Some(Slot_::Loading(slot, _)) if Arc::ptr_eq(slot, opening));
         match result {
             Ok(handle) if ours && !handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst) => {
@@ -961,7 +1012,7 @@ impl DirInner {
     /// two never both succeed: `Unloaded` when the slot is no longer this handle's (an unload came first; the next open loads the
     /// thread again), `Closed` when the thread is closed to attaches for good (a delete, the shutdown).
     pub(super) fn admit_attach(&self, handle: &Arc<SessionHandle>) -> AttachAdmission {
-        let shard = lock(self.shard(&handle.id));
+        let shard = self.lock_shard(&handle.id);
         if !matches!(shard.get(&handle.id), Some(Slot_::Loaded(h)) if Arc::ptr_eq(h, handle)) {
             return AttachAdmission::Unloaded;
         }
@@ -978,7 +1029,7 @@ impl DirInner {
         teardown: futures::future::BoxFuture<'static, ()>,
         only_unused: bool,
     ) -> Option<oneshot::Sender<()>> {
-        let mut shard = lock(self.shard(id));
+        let mut shard = self.lock_shard(id);
         let refresh = match shard.get(id) {
             Some(Slot_::Loaded(h)) if Arc::ptr_eq(&h.cell, cell) => h.resumed_tools.clone(),
             _ => return None,
@@ -1250,7 +1301,7 @@ impl DirInner {
     pub(crate) fn peers_changed(&self, peers: &[(ThreadId, f64)], opens: u64) -> bool {
         // An open elsewhere matters only to a tree with other members: a delete that names no peers is not refused for it.
         (!peers.is_empty() && self.opens.load(std::sync::atomic::Ordering::SeqCst) != opens)
-            || peers.iter().any(|(peer, _)| lock(self.shard(peer)).contains_key(peer))
+            || peers.iter().any(|(peer, _)| self.lock_shard(peer).contains_key(peer))
     }
 
     /// Whether a peer is open or its stored activity is not what the sweep read (an unreadable
@@ -1258,7 +1309,7 @@ impl DirInner {
     async fn peers_moved(&self, guard: &mut super::control::DeleteGuard) -> bool {
         guard.opens = self.opens.load(std::sync::atomic::Ordering::SeqCst);
         for (peer, read) in &guard.peers {
-            if lock(self.shard(peer)).contains_key(peer) {
+            if self.lock_shard(peer).contains_key(peer) {
                 return true;
             }
             let stored = match self.try_stored_header(peer).await {
@@ -1353,7 +1404,7 @@ impl DirInner {
     }
 
     pub(super) fn loaded(&self, id: &ThreadId) -> Option<Arc<SessionHandle>> {
-        match lock(self.shard(id)).get(id) {
+        match self.lock_shard(id).get(id) {
             Some(Slot_::Loaded(handle)) => Some(handle.clone()),
             _ => None,
         }
@@ -1366,7 +1417,7 @@ impl DirInner {
     /// `for_use`: the thread is opened for use, not for a delete or an op record.
     async fn open_with(&self, id: &ThreadId, ctx: &CallContext, for_use: bool) -> Result<Arc<SessionHandle>, CoreError> {
         let mut rx = {
-            let mut shard = lock(self.shard(id));
+            let mut shard = self.lock_shard(id);
             self.admitting(id)?;
             match shard.get(id) {
                 Some(Slot_::Loaded(handle)) => {
@@ -1396,10 +1447,20 @@ impl DirInner {
                     shard.insert(id.clone(), Slot_::Loading(opening.clone(), loading_for_use.clone()));
                     let me = self.me.upgrade().expect("the directory is alive while used");
                     let thread = id.clone();
+                    let cause = match &ctx.caller {
+                        mixdog_core_api::call::Caller::Internal(name) => load_cause().map_or_else(|| (*name).to_owned(), |cause| format!("{name}:{cause}")),
+                        mixdog_core_api::call::Caller::Connection(connection) => format!("connection:{}", connection.0),
+                    };
                     mixdog_rt::spawn("session-open", TaskClass::Work, async move {
                         let result = me.load_for_open(&thread, for_use).await;
                         let result = me.publish_opened(&thread, &opening, &loading_for_use, result);
                         if let Ok(handle) = &result {
+                            let header = handle.cell.header.load_full();
+                            mixdog_rt::turn_trace!(
+                                "[session-load] session={thread} owner={} kind={} cause={cause}",
+                                super::close::owner_named(&header),
+                                if for_use { "use" } else { "record" },
+                            );
                             if for_use {
                                 me.spawn_resumed_tools(handle.clone());
                             } else if loading_for_use.load(std::sync::atomic::Ordering::SeqCst) {
@@ -2057,7 +2118,7 @@ impl DirInner {
         let lineage = self.lineage_of(&id, &header);
         let (tx, rx) = oneshot::channel();
         let (handle, launch) = {
-            let mut shard = lock(self.shard(&id));
+            let mut shard = self.lock_shard(&id);
             self.admitting(&id)?;
             match (shard.get(&id), &spec.starting) {
                 (None, None) if !lock(&self.teardowns).contains_key(&id) => {}
@@ -2612,6 +2673,7 @@ impl SessionDirectory {
             teardowns: Default::default(),
             journals: Default::default(),
             unloading: Default::default(),
+            agent_idle_due: Default::default(),
             remote_control: tokio::sync::Semaphore::new(1),
             remote_thread: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]

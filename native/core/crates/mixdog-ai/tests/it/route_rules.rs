@@ -902,3 +902,27 @@ fn gemini_budget_only_models_get_no_default_effort_while_explicit_user_level_sta
         assert_eq!(explicit["effectiveEffort"], "medium");
     }
 }
+
+/// An account pin is the primary model's: a saved route keeps it there, drops it from every fallback, a cleared pin
+/// (`null`) saves nothing, and a route without one is saved exactly as before.
+#[test]
+fn an_account_pin_is_saved_on_the_primary_only() {
+    let none = json!({});
+    let pinned = json!({ "provider": "openai-oauth", "model": "gpt-5", "account": "acct-b",
+        "fallbacks": [{ "provider": "anthropic-oauth", "model": "claude-opus-4", "account": "acct-x" }] });
+    let saved = normalize_workflow_route(&pinned, &none, false).unwrap().unwrap();
+    assert_eq!(saved["account"], "acct-b");
+    assert!(saved["fallbacks"][0].get("account").is_none(), "a fallback has no pin");
+    let cleared = normalize_workflow_route(&json!({ "provider": "openai-oauth", "model": "gpt-5", "account": null }), &none, false).unwrap().unwrap();
+    assert_eq!(cleared, json!({ "provider": "openai-oauth", "model": "gpt-5" }));
+    assert!(required_model_selection(&json!({ "provider": "p", "model": "m", "account": 7 })).is_err());
+    assert_eq!(required_model_selection(&json!({ "provider": "p", "model": "m", "account": null })).unwrap()["account"], Value::Null);
+    // The Lead preset's pin travels with the route it resolves to; an explicit `null` drops it.
+    let config = obj(
+        json!({ "default": "workflow-lead", "presets": [{ "id": "workflow-lead", "name": "Lead", "provider": "openai-oauth", "model": "gpt-5", "account": "acct-b" }] }),
+    );
+    let lead = resolve_route(&config, &Obj::new(), &known(&["openai-oauth"])).unwrap();
+    assert_eq!(lead["account"], "acct-b");
+    let auto = resolve_route(&config, &obj(json!({ "account": null })), &known(&["openai-oauth"])).unwrap();
+    assert!(auto.get("account").is_none());
+}

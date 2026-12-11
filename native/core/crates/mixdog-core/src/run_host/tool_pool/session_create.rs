@@ -805,6 +805,18 @@ mod tests {
         vec![json!({ "id": "gpt-5", "provider": "openai", "display": "GPT 5" }), json!({ "id": "claude-x", "provider": "anthropic", "display": "Claude X" })]
     }
 
+    /// A named preset or the default Lead pinned to B: the task session is created on its model through B.
+    #[test]
+    fn a_task_on_a_pinned_preset_or_lead_keeps_its_account_pin() {
+        let preset = json!({ "id": "p", "name": "P", "provider": "openai-oauth", "model": "gpt-x", "tools": "full", "account": "acct-b" });
+        let route = route_fields(preset.as_object().unwrap());
+        assert_eq!((route.get("model"), route.get("account")), (Some(&json!("gpt-x")), Some(&json!("acct-b"))));
+        let header = hidden_session_header(&Value::Object(route), &json!({ "sourceName": "" }), 1);
+        assert_eq!(header.get("account"), Some(&json!("acct-b")));
+        let unpinned = route_fields(json!({ "provider": "openai-oauth", "model": "gpt-x" }).as_object().unwrap());
+        assert_eq!(unpinned.get("account"), None);
+    }
+
     #[test]
     fn a_display_name_names_its_route_whatever_its_case() {
         let route = route_by_display_name("  gpt 5 ", &catalog(), false, None).expect("one model is named");

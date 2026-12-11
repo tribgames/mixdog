@@ -485,13 +485,16 @@ impl SessionActor {
         let live_route = super::super::failure_record::Route { provider: failed.start_provider, model: model_id };
         let records =
             (super::super::failure_record::failure_record(failed.error, &live_route), super::super::failure_record::failure_record(failed.error, &facts.route));
-        let (live_record, record) = match records {
+        let (mut live_record, mut record) = match records {
             (Ok(live), Ok(record)) => (live, record),
             (Err(malformed), _) | (_, Err(malformed)) => {
                 tracing::error!("the failed turn {} shows no end and settles no quota: {malformed}", turn.as_str());
                 return self.settle_goal(settle);
             }
         };
+        let pin = header("account");
+        super::super::failure_record::name_pinned_account(&mut live_record, &provider, pin.as_deref());
+        super::super::failure_record::name_pinned_account(&mut record, &provider, pin.as_deref());
         super::super::failure_record::log_failure("ask-error", self.id.as_str(), turn.as_str(), failed.error, &facts.route);
         // `failTurn` (`turn.mjs:570`): the failure's text is a toast of the transcript's owner, besides the end.
         let detail = live_record.get("detail").and_then(Value::as_str).map(super::super::live_rows::polish_notice_text).unwrap_or_default();

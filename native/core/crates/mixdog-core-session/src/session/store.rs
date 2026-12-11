@@ -4093,12 +4093,14 @@ impl ThreadStore for StoreThreads {
     }
 
     fn page_held(&self, by: &super::seams::HeldBy) -> futures::future::BoxFuture<'static, Result<(), CoreError>> {
+        use super::read_trace::WaitPart;
+        use super::read_trace::wait_part;
         use super::seams::HeldBy;
         use mixdog_store::log_epoch::shape_past;
         match by.clone() {
             HeldBy::Rewrite | HeldBy::Index { behind: None } => Box::pin(std::future::ready(Ok(()))),
             HeldBy::Writer { logs } => Box::pin(async move {
-                futures::future::join_all(logs.iter().map(|log| shape_past(log, None))).await;
+                wait_part(WaitPart::Writer, futures::future::join_all(logs.iter().map(|log| shape_past(log, None)))).await;
                 Ok(())
             }),
             HeldBy::Index { behind: Some(behind) } => {
@@ -4111,10 +4113,13 @@ impl ThreadStore for StoreThreads {
                         }
                         futures::future::select_all(logs).await;
                     };
-                    tokio::select! {
-                        answered = projector.settled_past(behind.mark) => answered,
-                        () = moved => Ok(()),
-                    }
+                    wait_part(WaitPart::Projector, async {
+                        tokio::select! {
+                            answered = projector.settled_past(behind.mark) => answered,
+                            () = moved => Ok(()),
+                        }
+                    })
+                    .await
                 })
             }
         }
@@ -4123,11 +4128,13 @@ impl ThreadStore for StoreThreads {
     fn page_ready(&self, id: &ThreadId) -> futures::future::BoxFuture<'static, Result<(), CoreError>> {
         let (rewrites, projector, index, session) = (self.rewrites.clone(), self.projector.clone(), self.index.clone(), id.as_str().to_owned());
         Box::pin(async move {
-            rewrites.idle(super::thread_list::FENCE_BOUND).await;
-            projector.taken_of(&session).await?;
+            use super::read_trace::WaitPart;
+            use super::read_trace::wait_part;
+            wait_part(WaitPart::Rewrite, rewrites.idle(super::thread_list::FENCE_BOUND)).await;
+            wait_part(WaitPart::Projector, projector.taken_of(&session)).await?;
             // An index read of a session under repair blocks its thread until the repair ends: asked here, it waits as a task.
             if index.repairs().pending > 0 {
-                index.projected(&session).await.map_err(|e| internal("history", &e))?;
+                wait_part(WaitPart::Repair, index.projected(&session)).await.map_err(|e| internal("history", &e))?;
             }
             Ok(())
         })

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_ai::service::admin_route::clean;
+use mixdog_ai::service::admin_route::primary_route_fields;
 use mixdog_ai::service::admin_route::truthy;
 use mixdog_app_protocol::v2::thread::ThreadSessionOptions;
 use mixdog_app_protocol::v2::thread::ToolProfile;
@@ -26,18 +27,10 @@ const CLOSE_REASON: &str = "heartbeat-finished";
 
 /// `modelRouteFields(route)` (`schedule-model-ref.mjs`).
 pub fn model_route_fields(route: &Map<String, Value>) -> Value {
-    let mut fields = Map::new();
-    fields.insert("provider".into(), route.get("provider").cloned().unwrap_or(Value::Null));
-    fields.insert("model".into(), route.get("model").cloned().unwrap_or(Value::Null));
-    if truthy(route.get("effort")) {
-        fields.insert("effort".into(), route["effort"].clone());
-    }
-    if route.get("fast") == Some(&Value::Bool(true)) {
-        fields.insert("fast".into(), json!(true));
-    }
-    mixdog_ai::effort::EffortAuto::carry_field_map(route, &mut fields);
-    if truthy(route.get("modelParameters")) {
-        fields.insert("modelParameters".into(), route["modelParameters"].clone());
+    let mut fields = primary_route_fields(route);
+    // `modelRouteFields` states `fast` only when it is on.
+    if fields.get("fast") == Some(&Value::Bool(false)) {
+        fields.shift_remove("fast");
     }
     Value::Object(fields)
 }
@@ -53,8 +46,8 @@ pub fn hidden_session_header(route: &Value, profile: &Value, now_ms: i64) -> Hea
     // `sessionToolProfile`: a session created as a heartbeat run is fenced to the heartbeat tools.
     let tool_profile = (name == HEARTBEAT_SOURCE).then_some(ToolProfile::Heartbeat);
     super::session_options::write_header(&ThreadSessionOptions { tool_profile, ..ThreadSessionOptions::default() }, &mut header);
-    header.insert("provider".into(), route.get("provider").cloned().unwrap_or(Value::Null));
-    header.insert("model".into(), route.get("model").cloned().unwrap_or(Value::Null));
+    // The route's own fields; the header's forms of fast, effort and model parameters follow.
+    header.extend(primary_route_fields(route.as_object().unwrap_or(&Map::new())));
     header.insert("owner".into(), json!("cli"));
     header.insert("agent".into(), json!("lead"));
     header.insert("lane".into(), json!("cli"));

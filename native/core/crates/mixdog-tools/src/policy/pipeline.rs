@@ -39,9 +39,11 @@ use super::gate::GateCall;
 use super::gate::GateCx;
 use super::gate::GateVerdict;
 use super::gate::HookAction;
+use super::gate::OUTBOUND_APPROVAL_REASON;
 use super::gate::PolicySettings;
 use super::gate::SessionFacts;
 use super::gate::decide;
+use super::gate::unanswered_hook_ask;
 use super::grants::GrantStore;
 use super::grants::SESSION_GRANTED_DECISION;
 use super::offer::Caller;
@@ -312,19 +314,7 @@ impl ToolPolicy {
         accounts: Option<&dyn AccountResolver>,
     ) -> Result<(Authorized, Option<mixdog_core_api::domain::tool::ConnectorAccountBinding>), ToolError> {
         let name = rq.name;
-        // The session's own tool policy refuses before any hook or approval. What the
-        // agent's connectors and the project switched off depends on the tool, so it is
-        // read here per call (under the name the tool has in the schema).
-        let schema = rq.schema_name.unwrap_or(name);
-        // A switch saved since the last call applies to this one.
-        self.connectors.refresh(&rq.facts.connector_agent_id, Some(schema)).await;
-        let mut surface = rq.surface.clone();
-        surface.connector_disabled = self.connectors.disabled(&rq.facts.connector_agent_id, schema);
-        surface.project_disabled = self.connectors.project_disabled(rq.thread_id, schema);
-        let resolved = rq.tools.resolve(surface.mcp_scope.as_deref(), name);
-        if let Some(refusal) = surface.refusal_for_tool(name, rq.schema_name, &rq.args, resolved.as_ref().map(|tool| tool.spec())) {
-            return Err(refusal);
-        }
+        let resolved = self.session_refusal(&rq).await?;
         if USER_PROMPT_TOOLS.contains(&name) {
             return Ok((Authorized { name: name.to_owned(), args: rq.args, allow_not_saved: false }, None));
         }
@@ -411,6 +401,64 @@ impl ToolPolicy {
 
         let allow_not_saved = self.connector_approval(&rq, &call_name, &call_args, outbound_approved, account).await?;
         Ok((Authorized { name: call_name, args: call_args, allow_not_saved }, bound.map(|bound| bound.binding)))
+    }
+
+    /// The session's own tool policy, which refuses before any hook or approval; `Ok` is the tool the call resolves to.
+    #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
+    async fn session_refusal(&self, rq: &AuthorizeRequest<'_>) -> Result<Option<Arc<dyn Tool>>, ToolError> {
+        let name = rq.name;
+        // What the agent's connectors and the project switched off depends on the tool, so it is
+        // read here per call (under the name the tool has in the schema).
+        let schema = rq.schema_name.unwrap_or(name);
+        // A switch saved since the last call applies to this one.
+        self.connectors.refresh(&rq.facts.connector_agent_id, Some(schema)).await;
+        let mut surface = rq.surface.clone();
+        surface.connector_disabled = self.connectors.disabled(&rq.facts.connector_agent_id, schema);
+        surface.project_disabled = self.connectors.project_disabled(rq.thread_id, schema);
+        let resolved = rq.tools.resolve(surface.mcp_scope.as_deref(), name);
+        match surface.refusal_for_tool(name, rq.schema_name, &rq.args, resolved.as_ref().map(|tool| tool.spec())) {
+            Some(refusal) => Err(refusal),
+            None => Ok(resolved),
+        }
+    }
+
+    /// Whether the call would run as it is without asking anyone: judged by the same layers as [`Self::authorize`],
+    /// with nothing asked, audited or stored. `Err` is its denial, or why it would ask first.
+    #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
+    pub async fn runs_unasked(&self, rq: AuthorizeRequest<'_>) -> Result<(), ToolError> {
+        let name = rq.name;
+        let kind = self.session_refusal(&rq).await?.and_then(|tool| tool.outbound_kind(&rq.args));
+        let asks = |reason: &str| denied(name, ToolErrorCode::DeniedByPolicy { rule: "asks-first".into() }, &format!(": it asks before it runs ({reason})"));
+        let decision = self.run_hook(&rq).await?.unwrap_or_default();
+        match decision.action {
+            HookAction::Allow => {}
+            HookAction::Deny => return Err(denied_by_hook(name, decision.reason.as_deref())),
+            HookAction::Rewrite => return Err(denied(name, ToolErrorCode::DeniedByHook, " by hook: it changes this call before it runs")),
+            HookAction::Ask => {
+                let cx = GateCx {
+                    facts: rq.facts,
+                    settings: rq.settings,
+                    store: self.store.as_ref(),
+                    session_grants: rq.session_grants,
+                    enricher: None,
+                    mcp_scope: rq.surface.mcp_scope.as_deref(),
+                };
+                let identity = self.connectors.tool_identity(name);
+                let call = GateCall { name, identity: &identity, args: &rq.args, kind, hook: decision.action, hook_reason: decision.reason.as_deref() };
+                if let Some(reason) = unanswered_hook_ask(&cx, &call).await.map_err(|error| check_failed(name, &error.0))? {
+                    return Err(asks(&reason));
+                }
+            }
+        }
+        // Where a bot acts, an outbound or connector call may still ask; it is counted as asking.
+        let acting = rq.facts.acting_bot.is_some();
+        if acting && kind.is_some() {
+            return Err(asks(OUTBOUND_APPROVAL_REASON));
+        }
+        if acting && self.connectors.needs_approval(&rq.facts.connector_agent_id, name) {
+            return Err(asks(CONNECTOR_APPROVAL_REASON));
+        }
+        Ok(())
     }
 
     #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]

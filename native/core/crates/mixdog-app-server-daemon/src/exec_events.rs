@@ -292,7 +292,10 @@ async fn thread_sections(
             () = tokio::time::sleep(PUBLISH_RETRY), if failed => {}
         }
         failed = false;
-        let all = strips.borrow_and_update().clone();
+        let all = {
+            let _waiting = mixdog_rt::poll_label("shell-strips.read");
+            strips.borrow_and_update().clone()
+        };
         let _ = delivered_updates.borrow_and_update();
         published.retain(|thread, _| all.contains_key(thread));
         let pending: Vec<(String, ShellJobsState, u64, serde_json::Value)> = all

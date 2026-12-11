@@ -613,7 +613,7 @@ pub struct ScmHandle(pub Arc<ScmService>);
 #[async_trait]
 impl DomainService for ScmHandle {
     async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
-        self.0.handle(&req).await
+        self.0.scm.serving(self.0.handle(&req)).await
     }
 
     fn methods(&self) -> &'static [&'static str] {

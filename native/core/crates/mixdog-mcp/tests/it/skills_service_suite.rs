@@ -43,12 +43,16 @@ impl ExtensionConfig for Config {
         self.agent.lock().unwrap().clone()
     }
 
-    async fn save_agent(&self, _: &Map<String, Value>, _: &Map<String, Value>) -> Result<(), String> {
+    async fn save_agent(&self, _: &Map<String, Value>, after: &Map<String, Value>) -> Result<(), String> {
+        *self.agent.lock().unwrap() = after.clone();
         Ok(())
     }
 
     fn set_disabled_skills(&self, names: &[String]) {
-        self.agent.lock().unwrap().insert("skills".to_owned(), json!({"disabled": names}));
+        let mut agent = self.agent.lock().unwrap();
+        let mut section = agent.get("skills").and_then(Value::as_object).cloned().unwrap_or_default();
+        section.insert("disabled".to_owned(), json!(names));
+        agent.insert("skills".to_owned(), Value::Object(section));
     }
 }
 
@@ -152,10 +156,8 @@ fn fixture(existing: &[(&str, &str)]) -> Fixture {
     }
     let config = Arc::new(Config { agent: Mutex::default() });
     let host = Arc::new(Host { log: Mutex::default(), cwd: cwd.clone() });
-    let settings: Arc<dyn SkillSettingsSource> = Arc::new(Settings(SkillSettings {
-        gate: SkillGate { disabled: Default::default(), active_features: Default::default() },
-        scopes: ExtensionScopes::from_config(&Value::Null),
-    }));
+    let settings: Arc<dyn SkillSettingsSource> =
+        Arc::new(Settings(SkillSettings { gate: SkillGate::default(), scopes: ExtensionScopes::from_config(&Value::Null) }));
     let tokens = mixdog_rt::testing::tokens();
     let root = SkillRoot { dir: data.join("skills"), source: SkillSource::Global, plugin: None };
     let catalog =
@@ -300,7 +302,8 @@ impl SkillSettingsSource for ConfigGate {
         let list = agent.get("skills").and_then(|s| s.get("disabled")).and_then(Value::as_array).cloned().unwrap_or_default();
         let disabled = SkillGate::disabled_set(list.iter().filter_map(Value::as_str));
         let scopes = ExtensionScopes::from_config(agent.get("extensionScopes").unwrap_or(&Value::Null));
-        SkillSettings { gate: SkillGate { disabled, active_features: self.features.clone() }, scopes }
+        let user_only = SkillGate::user_only_set(agent.get("skills").and_then(|s| s.get("userOnly")));
+        SkillSettings { gate: SkillGate { disabled, active_features: self.features.clone(), user_only }, scopes }
     }
 }
 
@@ -633,6 +636,64 @@ async fn the_builtins_the_list_turns_off_are_told_apart_by_their_rows() {
         .map(|row| row["name"].as_str().unwrap())
         .collect();
     assert_eq!(listed, ["review", "setup", "tidy"]);
+}
+
+/// A skill whose file sets `disable-model-invocation` is left out of the model's skill list, its name and text with it, while
+/// the user's status still lists it; the saved switch overrides the file both ways, persists in the settings' `skills.userOnly`
+/// next to the disabled list, and `null` follows the file again. Unmarked skills stay as they were.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_only_skill_leaves_the_models_list_and_its_saved_switch_overrides_the_file_both_ways() {
+    let s = sources(&[("lint", "Checks the style")], &[], &[], None, &[]);
+    s.write("data/skills", "deploy", "Ships the release", "disable-model-invocation: true\n");
+    let model = || async {
+        let listed = s.catalog.model_skills(&s.cwd).await.unwrap();
+        (listed.iter().map(|skill| skill.key()).collect::<Vec<_>>(), mixdog_mcp::skills::build_manifest(&listed.iter().map(Arc::as_ref).collect::<Vec<_>>()))
+    };
+    let service = &s.service;
+    let user_only = move |key: &'static str| async move {
+        let status = call(service, "skills/skillsStatus", json!({})).await.unwrap();
+        let row = status["skills"].as_array().unwrap().iter().find(|row| row["key"] == key).unwrap().clone();
+        (row["userOnly"].clone(), row["userOnlyDefault"].clone())
+    };
+    let save = |key: &'static str, value: Value| call(&s.service, "skills/saveSkill", json!({"input": {"originalName": key, "userOnly": value}}));
+
+    let (keys, manifest) = model().await;
+    assert_eq!(keys, ["global:lint"]);
+    assert!(manifest.contains("- lint: Checks the style") && !manifest.contains("deploy") && !manifest.contains("Ships the release"), "{manifest}");
+    assert_eq!(s.offered().await, ["global:deploy", "global:lint"], "the user still picks it");
+    assert_eq!(user_only("global:deploy").await, (json!(true), json!(true)));
+    assert_eq!(user_only("global:lint").await, (json!(false), json!(false)));
+
+    assert_eq!(save("global:deploy", json!(false)).await.unwrap()["skill"]["userOnly"], json!(false));
+    assert_eq!(model().await.0, ["global:deploy", "global:lint"]);
+    assert_eq!(user_only("global:deploy").await, (json!(false), json!(true)));
+    save("lint", json!(true)).await.unwrap();
+    assert_eq!(model().await.0, ["global:deploy"]);
+    s.disable(&["other"]).await;
+    assert_eq!(s.config.agent()["skills"], json!({"userOnly": {"global:deploy": false, "global:lint": true}, "disabled": ["other"]}));
+
+    save("global:deploy", Value::Null).await.unwrap();
+    assert_eq!(s.config.agent()["skills"]["userOnly"], json!({"global:lint": true}));
+    assert_eq!(model().await.0, Vec::<String>::new());
+    assert_eq!(save("global:deploy", json!("yes")).await.unwrap_err(), "userOnly must be a boolean or null.");
+}
+
+/// A skill's only-when-I-ask switch follows it through a rename and leaves with it when it is removed: the renamed skill stays
+/// out of the model's list, and a skill made again under the old name follows its own file.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_user_only_switch_follows_a_renamed_skill_and_leaves_with_a_removed_one() {
+    let s = sources(&[("lint", "Checks the style")], &[], &[], None, &[]);
+    let model = || async { s.catalog.model_skills(&s.cwd).await.unwrap().iter().map(|skill| skill.key()).collect::<Vec<_>>() };
+    call(&s.service, "skills/saveSkill", json!({"input": {"originalName": "lint", "userOnly": true}})).await.unwrap();
+    let renamed = json!({"originalName": "lint", "name": "style", "description": "Checks the style.", "instructions": "Step."});
+    call(&s.service, "skills/saveSkill", json!({"input": renamed})).await.unwrap();
+    assert_eq!(s.config.agent()["skills"]["userOnly"], json!({"global:style": true}));
+    assert_eq!(model().await, Vec::<String>::new(), "the renamed skill stays the user's");
+
+    call(&s.service, "skills/addSkill", json!({"input": {"name": "lint", "description": "Again."}})).await.unwrap();
+    assert_eq!(model().await, ["global:lint"], "a skill made under the old name follows its own file");
+    call(&s.service, "skills/removeSkill", json!({"input": {"name": "style"}})).await.unwrap();
+    assert_eq!(s.config.agent()["skills"].get("userOnly"), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -88,6 +88,10 @@ pub fn gemini_image_request_body(prompt: &str, options: &Value, references: &[Im
     if let Some(size) = chosen("resolution") {
         image.insert("imageSize".into(), json!(size));
     }
+    // No output MIME type is named: a transparent background then comes back as an RGBA PNG.
+    if let Some(background) = chosen("background") {
+        image.insert("background".into(), json!(background.to_uppercase()));
+    }
     if !image.is_empty() {
         config.insert("imageConfig".into(), Value::Object(image));
     }

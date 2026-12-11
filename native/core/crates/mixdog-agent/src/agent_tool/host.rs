@@ -615,7 +615,8 @@ pub trait CallerScopes: Send + Sync {
 #[async_trait]
 pub trait Environment: Send + Sync {
     async fn is_directory(&self, path: &str) -> bool;
-    async fn read_text(&self, path: &str) -> Result<String, String>;
+    /// The text of `path`, a file the session `caller` names from `cwd`, where it may be read for that session.
+    async fn read_text(&self, caller: &str, cwd: &str, path: &str) -> Result<String, String>;
     fn current_dir(&self) -> String;
     /// `new Date().toISOString()`.
     fn now_iso(&self) -> String;

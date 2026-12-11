@@ -33,7 +33,9 @@ use super::ports::GraceTimer;
 use super::ports::ManagedDrain;
 use super::ports::Ports;
 use super::release::LastExit;
+use super::release::WatchdogExit;
 use super::release::write_last_exit;
+use super::release::write_watchdog_exit;
 use super::supervisor::ReleaseBudgets;
 use super::supervisor::StepEnd;
 use super::supervisor::supervise;
@@ -331,7 +333,13 @@ impl Lifecycle {
 
     /// The stall monitor's end of a core whose runtime answered nothing for the stall limit (LR §5.4): the stalled-core exit of
     /// [`Self::terminate`], recorded as the watchdog's and ending with a failure status, since nobody asked for it.
-    pub fn end_stalled(&self) {
+    /// `stuck` names the tasks holding the stalled runtime's workers, longest first: the next core tells the work this end
+    /// interrupted ([`WatchdogExit`]).
+    pub fn end_stalled(&self, stuck: Vec<String>) {
+        let record = WatchdogExit { pid: std::process::id(), stalled_ms: self.stalled_ms(), stuck };
+        if let Err(error) = write_watchdog_exit(&self.cfg.runtime_root, &record) {
+            tracing::error!(%error, "watchdog-exit.json was not written");
+        }
         self.leave_stalled("watchdogTerminated");
         self.ports.exiter.exit(crate::crash_record::settle_exit("the stall watchdog ended a runtime that answered nothing", STALLED_EXIT_CODE));
     }

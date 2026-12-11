@@ -614,6 +614,49 @@ async fn a_search_asks_the_provider_for_its_hosted_tool_and_answers_with_citatio
     check_sends(&[case], 1_700_000_000_000).await;
 }
 
+/// Main pinned to account B: a search that follows Main sends through B on Main's own provider and model; a search on
+/// a configured route of its own sends unpinned.
+#[tokio::test]
+async fn a_search_that_follows_main_sends_through_mains_pin() {
+    let reply = json!({"result": {"citations": [], "content": "ok", "usage": {"inputTokens": 1, "outputTokens": 1, "promptTokens": 1}}});
+    for (stored, want) in [(Value::Null, Some("acct-b")), (json!({"provider": "openai", "model": "zz-gpt"}), None)] {
+        let world = World::of(
+            &json!({
+                "main": {"provider": "openai", "model": "gpt-5.2", "account": "acct-b"},
+                "webSearchRoute": stored,
+                "session": "lead-1",
+                "replies": [reply.clone()],
+            }),
+            1_700_000_000_000,
+        );
+        let broker = Arc::new(ModelBroker::new(Arc::new(Admission::new()), Arc::new(Surface)));
+        let deps = SenderDeps {
+            broker: broker.clone(),
+            pricing: Arc::new(Unpriced),
+            ledger: None,
+            sinks: NativeSearchUsageSinks::new(),
+            lane: SenderDeps::default_lane(&broker),
+            account: Arc::new(DefaultAccounts),
+            now: Arc::new(|| 1_700_000_000_000),
+        };
+        let search = HostedWebSearch::new(ConfiguredSearchRoutes::new(world.clone()), ProviderSearchSender::new(world.clone(), deps));
+        let request = NativeSearchRequest {
+            thread: asking_thread(),
+            query: "q".into(),
+            site: None,
+            locale: None,
+            context_size: String::new(),
+            max_results: 0,
+            prompt: "find x".into(),
+        };
+        let _ = search.search(request, CancellationToken::new()).await;
+        let requests = world.requests.lock().unwrap();
+        let sent: Vec<(&str, Option<&str>)> = requests.iter().map(|(_, request)| (request.model.as_str(), request.options.account_pin.as_deref())).collect();
+        let model = if want.is_some() { "gpt-5.2" } else { "zz-gpt" };
+        assert_eq!(sent, vec![(model, want)]);
+    }
+}
+
 #[tokio::test]
 async fn web_search_candidates_resolve_effort_through_core_resolver() {
     struct EffortHost {

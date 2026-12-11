@@ -11707,23 +11707,21 @@ async fn release_idle_loaded_preserves_pending_approval_reaps_both_builtin_prese
     })
     .await;
 
-    // While waiting on the user's approval, loaded idle reap refuses to interrupt the live session.
-    assert!(!official.agents.release_idle_loaded(&thread()), "pending approval keeps ACP process alive");
+    // While waiting on the user's approval, loaded idle reap does not interrupt the live session: it is let go of, and
+    // the end of the turn ends it, with nothing asking again.
+    assert!(official.agents.release_idle_loaded(&thread()), "the release of the busy session is left to the end of its turn");
     let live = official.agents.running(&thread()).expect("session stays running during approval");
     assert!(!live.gone().is_cancelled());
-
-    answer_tx.send(decided(json!({ "approved": true, "remember": "session" }))).expect("answer approval");
-    let end1 = within("turn1 finishes after approval", turn1).await;
-    assert!(matches!(end1, TurnEnd::Completed { .. }), "{end1:?}");
-
     live.keep_call("shell".into(), json!({ "command": "check" }), "task-9".into());
     let conn1 = live.connection.clone();
     let tree1 = recorded_server_trees(pid_dir.path())[0].clone();
     assert!(process_alive(&tree1.0) && process_alive(&tree1.1));
 
-    assert!(official.agents.release_idle_loaded(&thread()), "idle PerSessionServer session is released");
+    answer_tx.send(decided(json!({ "approved": true, "remember": "session" }))).expect("answer approval");
+    let end1 = within("turn1 finishes after approval", turn1).await;
+    assert!(matches!(end1, TurnEnd::Completed { .. }), "{end1:?}");
+    within("tree1 exits once the turn is over", conn1.exited().cancelled()).await;
     assert!(official.agents.running(&thread()).is_none());
-    within("tree1 exits on loaded idle release", conn1.exited().cancelled()).await;
     wait_tree_reaped("tree1 reaped on loaded idle release", tree1).await;
 
     // Next prompt transparently spawns a fresh tree and resumes `sess-1` with remembered grants and carried state.
@@ -11785,6 +11783,65 @@ async fn release_idle_loaded_preserves_pending_approval_reaps_both_builtin_prese
     assert_eq!(cli.logged("session/resume"), 1, "{:?}", cli.log());
     assert_eq!(cli_resumed.kept_call("shell", &json!({ "command": "lint" }), |_| true).as_deref(), Some("task-11"));
     within("cli shutdown", cli.agents.shutdown()).await;
+}
+
+/// An agent let go of while busy (its thread unloaded or parked during a turn that waits on the user's approval) keeps
+/// running through that turn, is ended with its whole process tree once the turn is over, and the thread's next turn
+/// resumes the agent's own session with what the user approved for it.
+#[tokio::test]
+async fn an_agent_let_go_of_while_busy_is_ended_once_idle_and_its_next_turn_resumes_it() {
+    let pid_dir = tempfile::tempdir().expect("pid dir");
+    let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
+    let world = World::official(&[("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str)]);
+    let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
+    let surface1 = Surface::default();
+    *surface1.0.approve_gate.lock().unwrap() = Some(answer_rx);
+    let turn1 = world.serve(&surface1, json!({ "role": "user", "content": "permission" }), None, "default", CancellationToken::new());
+    tokio::pin!(turn1);
+    within("approval arrives", async {
+        loop {
+            let notified = surface1.0.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !surface1.0.asks.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::select! {
+                _ = &mut notified => {}
+                end = &mut turn1 => panic!("turn ended before approval arrived: {end:?}"),
+            }
+        }
+    })
+    .await;
+
+    world.agents.release_idle(&thread());
+    let live = world.agents.running(&thread()).expect("a session waiting on an approval stays");
+    assert!(!live.gone().is_cancelled(), "nothing is ended while the turn waits on the user");
+    let conn1 = live.connection.clone();
+    let tree1 = recorded_server_trees(pid_dir.path())[0].clone();
+    assert!(process_alive(&tree1.0) && process_alive(&tree1.1));
+
+    answer_tx.send(decided(json!({ "approved": true, "remember": "session" }))).expect("answer approval");
+    let end1 = within("turn1 finishes after approval", turn1).await;
+    assert!(matches!(end1, TurnEnd::Completed { .. }), "{end1:?}");
+    within("the tree let go of while busy exits once idle", conn1.exited().cancelled()).await;
+    wait_tree_reaped("tree1 reaped once idle", tree1).await;
+    assert!(world.agents.running(&thread()).is_none());
+
+    let surface2 = Surface::default();
+    let end2 =
+        within("resumed turn", world.serve(&surface2, json!({ "role": "user", "content": "permission" }), Some("sess-1"), "default", CancellationToken::new()))
+            .await;
+    assert!(matches!(end2, TurnEnd::Completed { .. }), "{end2:?}");
+    assert_eq!(surface2.0.asks.lock().unwrap().len(), 0, "the session's approval survived the release");
+    let resumed = world.agents.running(&thread()).expect("resumed session");
+    assert_ne!(resumed.connection.handle(), conn1.handle(), "resumed on a new server tree");
+    assert_eq!(resumed.session_id, "sess-1", "resumed its own session");
+    assert_eq!(world.logged("session/resume sess-1"), 1, "{:?}", world.log());
+    within("shutdown", world.agents.shutdown()).await;
+    for tree in recorded_server_trees(pid_dir.path()) {
+        wait_tree_reaped("tree reaped at shutdown", tree).await;
+    }
 }
 
 /// An abandoned prompt (unanswered cancel) is never reattached while its old host can still run it: the replacement

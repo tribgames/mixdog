@@ -41,7 +41,7 @@
  "remove_mcp_server": "name",
  "set_mcp_enabled": "name enabled",
  "reconnect_mcp": "name?",
- "set_disabled_skills": "skills",
+ "set_disabled_skills": "skills? userOnly?",
  "set_extension_scope": "kind name projects",
  "add_plugin": "source",
  "update_plugin": "name",

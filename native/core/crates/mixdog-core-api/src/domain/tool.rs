@@ -451,6 +451,8 @@ pub struct CallOptions {
     /// `edit` inside a tool batch: skip the per-call post-edit syntax check so the batch judges
     /// each edited file once on its final state against its pre-batch content.
     pub defer_edit_syntax_check: bool,
+    /// The call is the user's own explicit skill selection, not the model's: `Skill` then loads a skill reserved for the user.
+    pub user_invoked: bool,
 }
 
 /// Post-edit syntax check payload handed from a deferred `edit` call to its enclosing batch.

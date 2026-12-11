@@ -41,6 +41,7 @@ use std::time::UNIX_EPOCH;
 use mixdog_rt::TaskClass;
 use mixdog_rt::exec::ActivePoll;
 use mixdog_rt::exec::Executors;
+use mixdog_rt::exec::WorkerThread;
 
 use super::handle::Lifecycle;
 use super::ports::CorePort;
@@ -234,6 +235,15 @@ fn format_poll(poll: &ActivePoll) -> String {
     }
 }
 
+/// One stuck task as the watchdog's record names it: `<task>[<label>] <seconds> s`.
+fn stuck_task(poll: &ActivePoll) -> String {
+    let seconds = poll.elapsed.as_secs();
+    match poll.label {
+        Some(label) => format!("{}[{label}] {seconds} s", poll.task),
+        None => format!("{} {seconds} s", poll.task),
+    }
+}
+
 fn workers_json(workers: &[ActivePoll]) -> String {
     let rows: Vec<serde_json::Value> = workers
         .iter()
@@ -254,6 +264,39 @@ fn workers_json(workers: &[ActivePoll]) -> String {
 
 fn workers_text(workers: &[ActivePoll]) -> String {
     let parts: Vec<String> = workers.iter().map(format_poll).collect();
+    format!("[{}]", parts.join(", "))
+}
+
+fn ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Each worker thread: parked, or unparked for how long, and its CPU time so far. A stall's and its recovery's CPU times
+/// apart tell a busy worker (CPU advanced with the stall) from one blocked or not scheduled (unparked, CPU still).
+fn threads_json(threads: &[WorkerThread]) -> String {
+    let rows: Vec<serde_json::Value> = threads
+        .iter()
+        .map(|thread| {
+            serde_json::json!({
+                "tid": thread.id,
+                "unparkedMs": thread.unparked.map(ms),
+                "cpuMs": thread.cpu.map(ms),
+            })
+        })
+        .collect();
+    serde_json::Value::Array(rows).to_string()
+}
+
+fn threads_text(threads: &[WorkerThread]) -> String {
+    let parts: Vec<String> = threads
+        .iter()
+        .map(|thread| {
+            let state = thread.unparked.map_or_else(|| "parked".to_owned(), |unparked| format!("unparked {}ms", ms(unparked)));
+            let id = thread.id.map_or_else(|| "unavailable".to_owned(), |id| id.to_string());
+            let cpu = thread.cpu.map_or_else(|| "unavailable".to_owned(), |cpu| format!("{}ms", ms(cpu)));
+            format!("tid={id} {state} cpu={cpu}")
+        })
+        .collect();
     format!("[{}]", parts.join(", "))
 }
 
@@ -651,7 +694,9 @@ impl StallReporter {
                 format!(",\"workers\":{},\"otherRuntime\":\"{}\",\"otherWorkers\":{}", workers_json(workers), runtime_key(other), workers_json(other_workers))
             })
             .unwrap_or_default();
-        self.write_line(&format!("\"event\":\"{event}\",\"runtime\":\"{}\",\"stalledMs\":{stalled_ms}{workers_field}", runtime_key(class)));
+        let threads = self.lanes.as_ref().map(|exec| exec.worker_threads(class));
+        let threads_field = threads.as_ref().map(|threads| format!(",\"threads\":{}", threads_json(threads))).unwrap_or_default();
+        self.write_line(&format!("\"event\":\"{event}\",\"runtime\":\"{}\",\"stalledMs\":{stalled_ms}{workers_field}{threads_field}", runtime_key(class)));
         let tag = runtime_tag(class);
         let mut line = match event {
             "recovered" => format!("[stall] runtime={tag} recovered peakMs={stalled_ms}"),
@@ -659,6 +704,9 @@ impl StallReporter {
         };
         if let Some((workers, other_workers)) = &active {
             line.push_str(&format!(" workers={} {}={}", workers_text(workers), runtime_tag(other), workers_text(other_workers)));
+        }
+        if let Some(threads) = &threads {
+            line.push_str(&format!(" threads={}", threads_text(threads)));
         }
         self.emit_log(&line);
         if event == "stalled" {
@@ -673,7 +721,8 @@ impl StallReporter {
     fn end(&self, lifecycle: &Lifecycle, class: TaskClass, stalled_ms: u64) {
         self.append_runtime(class, "ending", stalled_ms);
         tracing::error!(runtime = runtime_tag(class), stalled_ms, "the runtime answered nothing for the stall limit: ending the process");
-        lifecycle.end_stalled();
+        let stuck = self.lanes.as_ref().map(|exec| exec.active_polls(class)).unwrap_or_default();
+        lifecycle.end_stalled(stuck.iter().take(super::release::WATCHDOG_STUCK_KEPT).map(stuck_task).collect());
     }
 
     fn write_line(&self, fields: &str) {
@@ -1768,6 +1817,17 @@ mod tests {
         let exit: serde_json::Value = serde_json::from_slice(&std::fs::read(runtime_root.path().join(super::super::LAST_EXIT_FILE)).unwrap()).unwrap();
         assert_eq!(exit["reason"], "watchdogTerminated");
         assert!(exit["stalledMs"].as_u64().unwrap() >= 120);
+
+        // The work the end interrupted is told by the next core: the record names the stuck tasks and outlives the next exit.
+        let watchdog = super::super::read_watchdog_exit(runtime_root.path()).unwrap().expect("the watchdog's record");
+        assert_eq!(watchdog.pid, std::process::id());
+        assert!(watchdog.stalled_ms >= 120, "{watchdog:?}");
+        let mut stuck = watchdog.stuck.clone();
+        stuck.sort_unstable();
+        assert!(stuck.len() == 2 && stuck[0].starts_with("rt-c-waiter-alpha[thread/resume] ") && stuck[1].starts_with("rt-c-waiter-beta "), "{stuck:?}");
+        let next = super::super::LastExit { reason: "update".into(), instance_id: "next".into(), stalled_ms: None, stuck_step: None };
+        super::super::write_last_exit(runtime_root.path(), &next).unwrap();
+        assert_eq!(super::super::read_watchdog_exit(runtime_root.path()).unwrap(), Some(watchdog), "the next exit leaves the record to be told");
 
         drop(blocked_unblock_tx);
         drop(lane_unblock);

@@ -856,7 +856,7 @@ fn incomplete_text_output(text: String) -> ToolOutcome {
 /// Path normalization for `read`: trimmed, control characters dropped, `~` expanded, host
 /// spelling applied, preserving the caller's Unicode normalization form so NFD names match
 /// verbatim before any NFC/NFD fallback.
-fn normalize_read_path(p: &str) -> String {
+pub(super) fn normalize_read_path(p: &str) -> String {
     let mut out: String = mixdog_js::js_trim(p).chars().filter(|c| !matches!(*c, '\u{0}'..='\u{1f}' | '\u{7f}')).collect();
     if (out == "~" || out.starts_with("~/") || out.starts_with("~\\"))
         && let Some(home) = read_paths::home_dir()
