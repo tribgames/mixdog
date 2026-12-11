@@ -657,8 +657,20 @@ function Assert-NoInterruptedHosts {
 }
 
 function Get-CoreRunningWork {
-    $status = & $controlCore ctl status --json | ConvertFrom-Json
-    return $status
+    # Read as UTF-8: the pipeline decodes a program's output in the console's code page, which breaks a title.
+    $start = [Diagnostics.ProcessStartInfo]::new($controlCore, 'ctl status --json')
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $json = $process.StandardOutput.ReadToEnd()
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw "mixdogd ctl status exited with $($process.ExitCode)" }
+    }
+    finally { $process.Dispose() }
+    return $json | ConvertFrom-Json
 }
 
 # The user's own typed confirmation is the only authorization to abort work
@@ -814,7 +826,14 @@ function Get-RunningCoreDigest {
     if (-not $Record -or -not $Record.pid) { return '' }
     $process = Get-Process -Id ([int]$Record.pid) -ErrorAction SilentlyContinue
     if (-not $process -or [string]::IsNullOrWhiteSpace($process.Path)) { return '' }
-    return (Get-FileHash -LiteralPath $process.Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    # Not Get-FileHash: Windows PowerShell started from pwsh inherits its module path and cannot load that cmdlet.
+    $stream = [IO.File]::OpenRead($process.Path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant() }
+    finally {
+        $sha.Dispose()
+        $stream.Dispose()
+    }
 }
 
 # Whether the running app hands its core over on request: an app that does writes desktop-instance.json with its pid
