@@ -106,7 +106,7 @@
     "@img/sharp-wasm32": "0.35.6",
     "@napi-rs/canvas": "^1.0.8",
     "jszip": "^3.10.1",
-    "onnxruntime-node": "1.30.0",
+    "onnxruntime-node": "1.31.1",
     "pdfjs-dist": "^6.2.108",
     "pptxgenjs": "^4.0.1",
     "sharp": "^0.35.5",
@@ -126,7 +126,7 @@
     }
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.8",
+    "@biomejs/biome": "2.6.10",
     "@mixdog/protocol": "file:packages/protocol",
     "acorn": "^8.17.0",
     "esbuild": "^0.28.1",
