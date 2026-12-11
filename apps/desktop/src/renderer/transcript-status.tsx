@@ -24,6 +24,7 @@ import { subscribeUiLanguage, t, uiFormatLocale } from './i18n';
 import { modelDisplayName, modelRouteDisplayParts } from './provider-display';
 import { uiCurrency } from './ui-format';
 import { useClock } from './use-clock';
+import { useLiveLoopStart, useTurnLoopEnd } from './turn-loop';
 import { lockDecorativeLoops } from './decorative-motion-sync';
 import { liveAgentRows } from './agent-activity-model';
 import { onSessionPreviewsDeleted } from './image-preview-store';
@@ -941,6 +942,9 @@ export function LiveActivity({
     activityStartedAt,
     submitStartedAt,
   });
+  // A turn of a loop still open (an agent's report, a message while the work runs) counts from the loop's first turn.
+  const loopStartedAt = useLiveLoopStart();
+  const countedFrom = startedAt > 0 && loopStartedAt > 0 && loopStartedAt < startedAt ? loopStartedAt : startedAt;
   const liveKey = liveSessionId && turnKey ? liveTurnKey(liveSessionId, turnKey) : '';
   const animateEnter = useActivityEntrance(liveKey, startedAt);
   // The phase the activity names; '' when it publishes none (between two
@@ -1033,7 +1037,7 @@ export function LiveActivity({
     language,
   });
   const pausedMs = approvalPausedMs(pauseRef.current, startedAt, Boolean(snapshot.toolApproval), nowMs);
-  const elapsedMs = startedAt ? Math.max(0, nowMs - startedAt - pausedMs) : 0;
+  const elapsedMs = startedAt ? Math.max(0, nowMs - countedFrom - pausedMs) : 0;
   const { line: activityMeta, quietParts } = liveActivityMeta({
     activity,
     snapshot,
@@ -1315,6 +1319,19 @@ function completedLabel(item: TranscriptItem, label: string): string {
   return elapsed ? t('{{verb}} for {{elapsed}}', { verb: t(doneVerb), elapsed }) : t(doneVerb);
 }
 
+/** `label` with the duration it names drawn in the clock's ink, as the time beside it. */
+function withElapsed(label: string, elapsed: string): ReactNode {
+  const at = elapsed ? label.lastIndexOf(elapsed) : -1;
+  if (at < 0) return label;
+  return (
+    <>
+      {label.slice(0, at)}
+      <span className="turn-status-elapsed">{elapsed}</span>
+      {label.slice(at + elapsed.length)}
+    </>
+  );
+}
+
 export function CompletionStatus({
   item,
   animateComplete: animate = false,
@@ -1332,14 +1349,28 @@ export function CompletionStatus({
     completedActivityTurns.add(activityKey);
     liveActivityTurns.delete(activityKey);
   }, [activityKey]);
+  const loop = useTurnLoopEnd(item);
+  const waiting = Boolean(backgroundWork && backgroundWork.shell + backgroundWork.agent > 0);
+  // A loop still waiting counts from its first turn's start, with no end yet; the clock only draws it again.
+  useClock(waiting && Boolean(loop));
   const tone = completionTone(item);
   const label = String(item.label || item.status || '');
   const divider = item.kind === 'statusdone' ? sessionChangeDivider(item) : null;
   if (divider) return divider;
   if (tone === 'failed' || tone === 'interrupted') return stoppedStatus(item, tone, label);
   if (tone === 'compaction') return compactionDivider(item, label);
-  const completionLabel = completedLabel(item, label);
-  if (backgroundWork && backgroundWork.shell + backgroundWork.agent > 0) {
+  // A later turn of the same loop goes on with its work: this end finished none of it.
+  if (loop?.continues) return null;
+  const endedAt = Number(item.at) || 0;
+  const completionLabel =
+    loop?.spans && endedAt > loop.startedAt
+      ? t('Work complete in {{elapsed}}', { elapsed: formatElapsed(endedAt - loop.startedAt) })
+      : completedLabel(item, label);
+  const completionElapsed = formatElapsed(
+    loop?.spans && endedAt > loop.startedAt ? endedAt - loop.startedAt : item.kind === 'turndone' ? item.elapsedMs : 0
+  );
+  if (backgroundWork && waiting) {
+    const loopElapsed = loop ? formatElapsed(Date.now() - loop.startedAt) : '';
     return (
       <div className="turn-status complete waiting" role="status">
         <span className="turn-status-dots" aria-hidden="true">
@@ -1348,6 +1379,7 @@ export function CompletionStatus({
           <span />
         </span>
         <span>{backgroundWaitingLabel(backgroundWork)}</span>
+        {loopElapsed && <small>{loopElapsed}</small>}
       </div>
     );
   }
@@ -1355,7 +1387,7 @@ export function CompletionStatus({
   return (
     <div className="turn-status complete" role="status" data-animate={animateComplete ? 'true' : undefined}>
       {animateComplete ? <AnimatedCompletionMark /> : <MxIcon name="check" className="turn-status-icon" size={16} />}
-      <span>{completionLabel}</span>
+      <span>{withElapsed(completionLabel, completionElapsed)}</span>
       {item.kind === 'statusdone' && displayDetail && <small>· {displayDetail}</small>}
     </div>
   );

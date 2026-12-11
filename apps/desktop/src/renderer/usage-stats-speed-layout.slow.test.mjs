@@ -3,8 +3,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
 import { usageSnapshot } from './test-support/usage-stats-fixture.mjs';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 // Vite gives every dynamic import its own chunk, so a surface only loads what
 // it opens. esbuild cannot code-split an `iife` bundle, so it inlines those
@@ -214,12 +214,7 @@ function buildSurface() {
 
 async function openSurface(t) {
   const [bundle, styles] = await buildSurface();
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await freshPage(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setContent('<!doctype html><html><head></head><body><div id="root"></div></body></html>');

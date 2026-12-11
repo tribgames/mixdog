@@ -1,8 +1,10 @@
+// @test-exclusive: the slide must paint more than 5 frames.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
+import { pageAtRest } from './test-support/page-at-rest.mjs';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 const ENTRY = `
   import React from 'react';
@@ -46,7 +48,13 @@ const PROBES = `
       left: Math.round(frame.getBoundingClientRect().left),
       frameVisibility: getComputedStyle(frame).visibility,
       display: getComputedStyle(panel).display,
-      pointerEvents: getComputedStyle(panel).pointerEvents,
+      // Whether a finger on the content's on-screen part lands on it.
+      reached: (() => {
+        const rect = document.getElementById('inside').getBoundingClientRect();
+        const x = Math.max(rect.left, 0) + 4;
+        if (rect.height === 0 || x >= rect.right) return false;
+        return panel.contains(document.elementFromPoint(x, rect.top + rect.height / 2));
+      })(),
       closing: panel.dataset.closing ?? null,
       hidden: panel.hidden,
       inert: panel.inert,
@@ -73,15 +81,13 @@ const PROBES = `
     }
     return samples;
   };
-  window.settle = async () => {
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    await nextFrame();
-  };
+  window.settle = ${pageAtRest};
 `;
 
+let assets;
 async function launch(t) {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url));
-  const [styles, script] = await Promise.all([
+  assets ??= Promise.all([
     build({
       stdin: {
         resolveDir,
@@ -111,12 +117,8 @@ async function launch(t) {
       loader: { '.svg': 'dataurl', '.png': 'dataurl', '.css': 'empty' },
     }),
   ]);
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const [styles, script] = await assets;
+  const page = await freshPage(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
@@ -136,6 +138,14 @@ async function launch(t) {
 
 test('a closing drawer keeps its content on every slide frame, then drops out of layout and focus', async (t) => {
   const page = await launch(t);
+  // A fresh Chrome's first close slide waits on first-use GPU work (raster and
+  // pipeline setup) for up to its whole 0.18s, leaving too few frames to sample.
+  await page.evaluate(async () => {
+    setDrawer(false);
+    await settle();
+    setDrawer(true, 'instant');
+    await settle();
+  });
   const open = await page.evaluate(() => snap());
   assert.equal(open.display, 'flex');
   assert.equal(open.frameVisibility, 'visible');
@@ -149,15 +159,15 @@ test('a closing drawer keeps its content on every slide frame, then drops out of
   for (const [index, sample] of sliding.entries()) {
     assert.equal(sample.display, 'flex', `frame ${index}: the content is displayed`);
     assert.equal(sample.closing, 'true', `frame ${index}: marked closing`);
-    // Semantic closure is immediate, but `inert` waits for the slide's end
-    // (flipping it restyles the whole subtree): pointer-events:none and
-    // aria-hidden cover the slide, and focus has left the drawer.
+    // Closure is immediate: aria-hidden, no finger lands on the content, and
+    // focus has left the drawer; `inert` follows once the slide runs.
     assert.deepEqual(
-      [sample.hidden, sample.inert, sample.ariaHidden, sample.pointerEvents, sample.focusInside],
-      [true, false, 'true', 'none', false],
-      `frame ${index}: hidden, aria-hidden, pointer-events:none, focus out, not yet inert`
+      [sample.hidden, sample.ariaHidden, sample.reached, sample.focusInside],
+      [true, 'true', false, false],
+      `frame ${index}: hidden, aria-hidden, untouchable, focus out`
     );
   }
+  assert.equal(sliding.at(-1).inert, true, 'inert before the slide ends');
   const end = samples.at(-1);
   assert.equal(end.display, 'none', 'after the transition the panel is out of layout');
   assert.equal(end.closing, null, 'the closing mark is cleared');
@@ -183,7 +193,7 @@ test('reopening mid-close keeps the content and the open state', async (t) => {
   });
   assert.ok(result.midway.left < 0 && result.midway.left > -300, 'the reopen interrupts a slide in progress');
   assert.equal(result.midway.display, 'flex');
-  assert.equal(result.midway.inert, false, 'the interrupted close never went inert');
+  assert.equal(result.midway.inert, true, 'the close made the content inert inside its slide');
   assert.equal(result.afterReopen.display, 'flex');
   assert.equal(result.afterReopen.closing, null, 'a reopen clears the closing mark');
   assert.equal(result.afterReopen.inert, false);
@@ -211,6 +221,9 @@ test('reduced motion leaves no closing mark behind', async (t) => {
   assert.equal(samples.at(-1).closing, null);
   const rest = await page.evaluate(async () => {
     await settle();
+    // Inert lands two frames after the close began, slide or not.
+    await nextFrame();
+    await nextFrame();
     return { ...snap(), focusable: tryFocus() };
   });
   assert.deepEqual([rest.display, rest.frameVisibility, rest.inert, rest.focusable], ['none', 'hidden', true, false]);

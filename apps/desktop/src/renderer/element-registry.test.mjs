@@ -135,7 +135,7 @@ test('Space on a focused button presses it; anywhere else it still moves typing 
     Object.defineProperty(event, 'target', { value: target });
     return shouldFocusComposerFromWindowKey(event);
   };
-  assert.equal(press(' ', document.querySelector('button')), false, 'the send-way chevron opens on Space');
+  assert.equal(press(' ', document.querySelector('button')), false, 'a focused button takes Space');
   assert.equal(press(' ', document.querySelector('svg')), false, 'a press on the glyph is the button’s');
   assert.equal(press('a', document.querySelector('button')), true);
   assert.equal(press(' ', document.querySelector('p')), true);

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import React, { act } from 'react';
-import { createRoot } from 'react-dom/client';
 import { installTestDom, toolModulesSource } from '../test-support/test-dom.mjs';
 
 // The built-in cards read the core's `toolModules` section; `context()` pushes what each test says the core holds.
@@ -33,6 +32,8 @@ window.mixdogDesktop = {
   sections: modules.sections,
 };
 
+// react-dom decides at load whether input and focus events exist, so it loads after the test DOM.
+const { createRoot } = await import('react-dom/client');
 const { CategoryPanel } = await import('./capability-panels.tsx');
 
 function context({ run, snapshot = null, voice = {}, api = {}, toolModules = {}, feed = true, writable = true }) {
@@ -1098,6 +1099,158 @@ test('Tidy keeps the feature switch while partial engine replies suppress unsafe
     assert.match(tidyDetail().textContent, /engine status is unavailable/);
     assert.equal(labelled('tidy', 'button', 'Install ruff'), null);
     assert.ok(labelled('tidy', 'input', 'Code Tidy')?.checked);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+// Defect caught: the vocabulary field is not saved, or the dialog does not say which saved terms dictation leaves out.
+test('the voice dialog saves the vocabulary on blur and shows the in-use count and the unused terms', async () => {
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  const installed = { enabled: true, installed: true, components: { whisper: true, model: true, ffmpeg: true } };
+  const calls = [];
+  // What the daemon answers: its fit kept the top two lines and left the third out.
+  const answer = {
+    ...installed,
+    vocabulary: { terms: ['Kubernetes', 'Mixdog', '김서연'], used: ['Kubernetes', 'Mixdog'], dropped: ['김서연'] },
+  };
+  const run = async (capability, args) => {
+    calls.push([capability, args]);
+    return answer;
+  };
+  const status = () => [...document.querySelectorAll('.voice-vocabulary-status > span')].map((span) => span.textContent);
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(CategoryPanel, {
+          category: 'builtins',
+          context: context({
+            run,
+            voice: { ...installed, vocabulary: { terms: ['Kubernetes'], used: ['Kubernetes'], dropped: [] } },
+          }),
+        })
+      );
+    });
+    await openFeature('voice');
+    assert.deepEqual(status(), ['In use: all 1']);
+    const field = labelled('voice', 'textarea', 'Dictation vocabulary');
+    assert.equal(field.value, 'Kubernetes');
+
+    await act(async () => {
+      field.focus();
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(
+        field,
+        'Kubernetes\n\n  Mixdog \n김서연\n'
+      );
+      field.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+    assert.deepEqual(calls, [], 'typing alone saves nothing');
+    await act(async () => field.blur());
+    assert.deepEqual(calls, [['setVoiceVocabulary', [['Kubernetes', 'Mixdog', '김서연']]]]);
+    assert.deepEqual(status(), ['In use: 2 of 3', 'Not in use · 김서연']);
+    assert.equal(field.value, 'Kubernetes\nMixdog\n김서연');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+const typeVocabulary = (field, text) =>
+  act(async () => {
+    field.focus();
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(field, text);
+    field.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+
+// Defect caught: Escape (or the phone's Back) closes the dialog without a blur, and the typed vocabulary is lost.
+test('closing the voice dialog with Escape saves the vocabulary typed into it', async () => {
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  const installed = { enabled: true, installed: true, components: { whisper: true, model: true, ffmpeg: true } };
+  const calls = [];
+  const run = async (capability, args) => {
+    calls.push([capability, args]);
+    return { ...installed, vocabulary: { terms: args[0], used: args[0], dropped: [] } };
+  };
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(CategoryPanel, {
+          category: 'builtins',
+          context: context({ run, voice: { ...installed, vocabulary: { terms: [], used: [], dropped: [] } } }),
+        })
+      );
+    });
+    await openFeature('voice');
+    const field = labelled('voice', 'textarea', 'Dictation vocabulary');
+    await typeVocabulary(field, 'Kubernetes\n김서연');
+    await act(async () => {
+      field.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    assert.equal(document.querySelector('[data-feature-id="voice"]'), null, 'Escape closed the dialog');
+    assert.deepEqual(calls, [['setVoiceVocabulary', [['Kubernetes', '김서연']]]]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+// Defect caught: a voice status read arriving while the user types replaces the unsaved vocabulary draft.
+test('a refreshed voice status updates an untouched vocabulary field but never a draft being typed', async () => {
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  const installed = { enabled: true, installed: true, components: { whisper: true, model: true, ffmpeg: true } };
+  const run = async () => undefined;
+  const show = (terms) =>
+    act(async () => {
+      root.render(
+        React.createElement(CategoryPanel, {
+          category: 'builtins',
+          context: context({ run, voice: { ...installed, vocabulary: { terms, used: terms, dropped: [] } } }),
+        })
+      );
+    });
+  try {
+    await show(['Kubernetes']);
+    await openFeature('voice');
+    const field = labelled('voice', 'textarea', 'Dictation vocabulary');
+    await show(['Docker']);
+    assert.equal(field.value, 'Docker', 'an untouched field shows the saved list');
+    await typeVocabulary(field, 'Docker\n김서연');
+    await show(['Helm']);
+    assert.equal(field.value, 'Docker\n김서연');
+    await typeVocabulary(field, 'Helm\n');
+    await show(['Helm', 'Argo']);
+    assert.equal(field.value, 'Helm\n', 'a line just opened under the saved terms is a draft too');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+// Defect caught: a daemon without the vocabulary feature still shows a field whose saves it cannot take.
+test('the voice dialog shows no vocabulary field when the voice status carries no vocabulary', async () => {
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  const installed = { enabled: true, installed: true, components: { whisper: true, model: true, ffmpeg: true } };
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(CategoryPanel, {
+          category: 'builtins',
+          context: context({ run: async () => undefined, voice: installed }),
+        })
+      );
+    });
+    await openFeature('voice');
+    assert.ok(document.querySelector('[data-feature-id="voice"]'));
+    assert.equal(labelled('voice', 'textarea', 'Dictation vocabulary'), null);
   } finally {
     await act(async () => root.unmount());
     host.remove();

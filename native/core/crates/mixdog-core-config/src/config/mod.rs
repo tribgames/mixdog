@@ -111,6 +111,8 @@ pub use desktop::browser_cookie_auto_import;
 pub use desktop::computer_backend;
 pub use desktop::desktop_settings;
 pub use desktop::session_retention;
+pub use notifications::PairedClient;
+pub use notifications::unstored_device;
 pub use output_style::OutputStyles;
 pub use settings::NoEffects;
 pub use settings::Settings;
@@ -497,6 +499,29 @@ mod guard_feature_tests;
 mod tests;
 
 impl std::error::Error for ConfigError {}
+
+/// How [`Config::open`] takes the bytes of a config file that exists, judged without reading or writing anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileJudgement {
+    /// The text `null`, read as no file.
+    Null,
+    Object,
+    /// JSON that is no object: the core runs on an empty configuration.
+    NotObject,
+    /// Not JSON, and where the parse stopped: the loader keeps the file aside as `<file>.corrupt-<ms>` and restores the
+    /// newest backup or starts empty.
+    Malformed(Option<mixdog_statefile::JsonDamage>),
+}
+
+pub fn judge_file(bytes: &[u8]) -> FileJudgement {
+    match guard::classify(Some(bytes.to_vec())) {
+        guard::Seen::Missing | guard::Seen::Null => FileJudgement::Null,
+        guard::Seen::Object(_) => FileJudgement::Object,
+        guard::Seen::NotObject => FileJudgement::NotObject,
+        guard::Seen::Malformed(_) => FileJudgement::Malformed(mixdog_statefile::json_text_damage(bytes)),
+    }
+}
+
 impl Config {
     /// Opens the file (absent = empty document; the document is the canonical one, so a retired
     /// key of an old install is never seen). An unreadable or non-object file is an error:

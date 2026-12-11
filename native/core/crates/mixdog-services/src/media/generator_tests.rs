@@ -336,12 +336,11 @@ impl super::acp_image::AcpImageBackend for RecordingAcpImage {
     }
 }
 
-#[tokio::test]
-async fn acp_antigravity_lane_routes_generate_and_edit_through_acp_backend() {
+/// A generator whose Antigravity lane runs on `acp`.
+fn acp_rig(acp: Arc<dyn super::acp_image::AcpImageBackend>) -> (tempfile::TempDir, StudioGenerator) {
     let data = tempfile::tempdir().unwrap();
     let tokens = mixdog_rt::testing::tokens();
     let stores = Arc::new(Stores::default());
-    let acp = Arc::new(RecordingAcpImage::default());
     let probe = Arc::new(FileAccountProbe::new(ProbeParts {
         data_dir: data.path().to_owned(),
         lane: tokens.durability_io,
@@ -367,9 +366,16 @@ async fn acp_antigravity_lane_routes_generate_and_edit_through_acp_backend() {
         provider_auth: stores,
         codex: Arc::new(|_| Arc::new(Codex)),
         antigravity: Arc::new(|_| Arc::new(Antigravity)),
-        acp_image: Some(acp.clone()),
+        acp_image: Some(acp),
         dreamina: None,
     });
+    (data, generator)
+}
+
+#[tokio::test]
+async fn acp_antigravity_lane_routes_generate_and_edit_through_acp_backend() {
+    let acp = Arc::new(RecordingAcpImage::default());
+    let (_data, generator) = acp_rig(acp.clone());
 
     let resolved = generator.resolve("acp-antigravity", "image", "").await.expect("resolve acp-antigravity");
     assert_eq!((resolved.lane.as_str(), resolved.model.as_str(), resolved.max_references), ("acp-antigravity", "antigravity-image", 3));
@@ -388,6 +394,37 @@ async fn acp_antigravity_lane_routes_generate_and_edit_through_acp_backend() {
     assert_eq!(recorded[0].aspect_ratio.as_deref(), Some("16:9"));
     assert_eq!(recorded[0].references.len(), 1);
     assert!(!recorded[0].references[0].bytes.is_empty());
+}
+
+/// An agent that takes `.0` to hand over its picture.
+struct SlowAcpImage(Duration);
+
+#[async_trait]
+impl super::acp_image::AcpImageBackend for SlowAcpImage {
+    async fn authenticated(&self, provider: &str) -> bool {
+        provider == "acp-antigravity"
+    }
+
+    async fn catalog_models(&self, _provider: &str) -> Result<Vec<Value>, super::catalog::CatalogFailure> {
+        Ok(vec![json!({ "id": "antigravity-image", "displayName": "Antigravity Image", "imageGeneration": true })])
+    }
+
+    async fn generate(
+        &self,
+        _request: super::acp_image::AcpImageRequest,
+        _cancel: &CancellationToken,
+    ) -> Result<super::acp_image::AcpImageReply, super::jobs::MediaFailure> {
+        mixdog_rt::time::sleep(self.0).await;
+        Ok(super::acp_image::AcpImageReply { bytes: b"\x89PNG\r\n\x1a\nslow".to_vec(), mime: "image/png".into(), revised_prompt: None, usage: None })
+    }
+}
+
+/// The Antigravity lane sets no limit of its own on a turn: one that takes long hands over its picture.
+#[tokio::test(start_paused = true)]
+async fn an_antigravity_image_turn_that_takes_long_hands_over_its_picture() {
+    let (_data, generator) = acp_rig(Arc::new(SlowAcpImage(Duration::from_secs(30 * 60))));
+    let generated = generator.generate(request("acp-antigravity", "image", "antigravity-image", "")).await.expect("the picture is handed over");
+    assert_eq!(generated.outputs[0].bytes, b"\x89PNG\r\n\x1a\nslow");
 }
 
 struct StaticCatalog(Value);

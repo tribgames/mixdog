@@ -222,6 +222,8 @@ export interface DesktopAgentPoolRow extends Readonly<Record<string, unknown>> {
   fast?: boolean | null;
   /** These route fields describe a request of the current turn, not its saved configuration. */
   routeObserved?: boolean;
+  /** The account the saved route is pinned to, while the row shows that route. */
+  account?: string | null;
   /** Explicit per-route Auto reasoning; for an observed request, only present if its configuration is known. */
   effortAuto?: boolean | null;
   status: string;
@@ -691,6 +693,8 @@ export interface DesktopModelSelection {
   contextPercent?: number;
   /** Exact window (positive integer); overrides contextPercent. */
   contextTokens?: number;
+  /** The provider account the primary model is pinned to; null clears the pin (Auto), absent keeps it. */
+  account?: string | null;
   /** The Lead's ordered fallback models (leaf selections); [] clears, absent keeps the stored list. */
   fallbacks?: DesktopModelSelection[];
   /** Compare-and-set: the runtime applies the selection only while the route

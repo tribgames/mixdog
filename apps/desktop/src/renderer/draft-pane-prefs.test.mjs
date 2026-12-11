@@ -219,7 +219,7 @@ test('tuning the same model as the next-task model still merges', async (t) => {
 // route, so an effort the draft only inherited from the last-used cache
 // (written before the Lead was edited) replaced the Lead's saved effort.
 // An unpicked draft now paints and runs on the Main route the host holds and
-// sends no route; only a pick made in that draft is written.
+// sends no route; only a pick made in that draft is sent, for that task alone.
 const LAST_PREFS_KEY = 'mixdog.desktop-last-new-task-prefs.v2';
 const CACHED_HIGH = { provider: 'p', model: 'astra', effort: 'high' };
 

@@ -32,6 +32,14 @@ export function setTerminalScrollback(lines: number): boolean {
 }
 
 export function subscribeTerminalScrollback(listener: () => void): () => void {
+  // Another window of the app changed the choice.
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === SCROLLBACK_KEY || event.key === null) listener();
+  };
   window.addEventListener(CHANGE_EVENT, listener);
-  return () => window.removeEventListener(CHANGE_EVENT, listener);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(CHANGE_EVENT, listener);
+    window.removeEventListener('storage', onStorage);
+  };
 }

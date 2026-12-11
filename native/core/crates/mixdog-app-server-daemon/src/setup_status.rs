@@ -38,15 +38,23 @@ async fn ask(service: &Arc<dyn DomainService>, method: &'static str, params: Val
 }
 
 /// `hookStatus(rt)`: the public part of the hooks status, in Node's key order. A key the status
-/// does not carry is left out, as `undefined` is by `JSON.stringify`.
+/// does not carry is left out, as `undefined` is by `JSON.stringify`. A configuration that did not load
+/// (`loaded: false`) is said to be so, with no switch or rules, which were not read.
 fn hook_status(status: &Value) -> Value {
     let mut out = Map::new();
-    out.insert("enabled".to_owned(), Value::Bool(status["enabled"] == Value::Bool(true)));
     let copy = |out: &mut Map<String, Value>, key: &str| {
         if let Some(value) = status.get(key) {
             out.insert(key.to_owned(), value.clone());
         }
     };
+    if status.get("loaded") == Some(&Value::Bool(false)) {
+        out.insert("loaded".to_owned(), Value::Bool(false));
+        for key in ["rulesPath", "errors", "note"] {
+            copy(&mut out, key);
+        }
+        return Value::Object(out);
+    }
+    out.insert("enabled".to_owned(), Value::Bool(status["enabled"] == Value::Bool(true)));
     for key in ["configMode", "rulesPath", "ruleCount"] {
         copy(&mut out, key);
     }
@@ -157,6 +165,16 @@ mod tests {
             r#"{"enabled":false,"rules":[]}"#,
             "only `true` enables, and rules default to none"
         );
+    }
+
+    /// A hooks configuration that did not load is said to be so: before, it read as switched off with no rules.
+    #[tokio::test]
+    async fn a_hooks_configuration_that_did_not_load_is_not_read_as_switched_off() {
+        let hooks = json!({ "loaded": false, "rulesPath": "/d/hooks.json", "errors": [{ "file": "/d/hooks.json", "effect": "unread", "error": "not valid JSON" }], "note": "n" });
+        let answer = reader(Value::Null, hooks).read("hooks", false, &ThreadId::from("t1")).await.unwrap();
+        assert_eq!(answer["loaded"], false);
+        assert!(answer.get("enabled").is_none() && answer.get("rules").is_none(), "{answer}");
+        assert_eq!(answer["errors"][0]["file"], "/d/hooks.json");
     }
 
     #[tokio::test]

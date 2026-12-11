@@ -16,9 +16,11 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 
+use super::api::ADOPT_PATH;
 use super::api::CANCEL_DRAIN_PATH;
 use super::api::CancelDrainRequest;
 use super::api::ErrorReply;
+use super::api::HANDOFF_PATH;
 use super::api::HOLD_PATH;
 use super::api::HoldRequest;
 use super::api::RELEASE_PATH;
@@ -56,6 +58,24 @@ pub struct ControlConfig {
 /// A fresh 256-bit token.
 pub fn new_token() -> String {
     crate::lifecycle::hex(&rand::random::<[u8; 32]>())
+}
+
+/// The two ends of one control connection: the caller's (`peer`) and this core's (`local`).
+#[derive(Clone, Copy)]
+struct Ends {
+    peer: Option<SocketAddr>,
+    local: Option<SocketAddr>,
+}
+
+impl Ends {
+    /// The process that made the request ([`crate::lifecycle::caller`]); `None` when it cannot be told.
+    fn caller(self) -> Option<crate::verdict::ProcessIdentity> {
+        let (peer, local) = self.peer.zip(self.local)?;
+        crate::lifecycle::caller(peer, local).unwrap_or_else(|error| {
+            tracing::warn!(%error, %peer, "the process behind a control connection cannot be told");
+            None
+        })
+    }
 }
 
 struct Shared {
@@ -159,8 +179,9 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>, shutdown: &AtomicBo
 
 impl Shared {
     fn serve(&self, mut stream: TcpStream) {
+        let ends = Ends { peer: stream.peer_addr().ok(), local: stream.local_addr().ok() };
         let outcome = match read_request(&stream) {
-            Ok(request) => self.route(&request, &mut stream),
+            Ok(request) => self.route(&request, ends, &mut stream),
             Err(ParseError::BodyTooLarge) => Response::json(413, &ErrorReply::new("bodyTooLarge", "body over 64 KiB")).write_to(&mut stream),
             Err(ParseError::Io(error)) => Err(error),
             Err(error) => Response::json(400, &ErrorReply::new("badRequest", error.to_string())).write_to(&mut stream),
@@ -170,9 +191,9 @@ impl Shared {
         }
     }
 
-    fn route(&self, request: &Request, out: &mut impl Write) -> std::io::Result<()> {
+    fn route(&self, request: &Request, ends: Ends, out: &mut impl Write) -> std::io::Result<()> {
         if request.path.starts_with("/mgmt/") {
-            return self.manage(request, out);
+            return self.manage(request, ends, out);
         }
         if request.method == "GET" && request.path == "/health" {
             let status = self.lifecycle.status();
@@ -182,7 +203,7 @@ impl Shared {
         self.config.legacy.refuse().write_to(out)
     }
 
-    fn manage(&self, request: &Request, out: &mut impl Write) -> std::io::Result<()> {
+    fn manage(&self, request: &Request, ends: Ends, out: &mut impl Write) -> std::io::Result<()> {
         if request.header("origin").is_some() {
             return Response::json(403, &ErrorReply::new("originRefused", "browser origins are refused")).write_to(out);
         }
@@ -197,6 +218,8 @@ impl Shared {
             ("POST", CANCEL_DRAIN_PATH) => self.with_body(request, out, |lc, r: CancelDrainRequest| lc.cancel_drain(&r.drain_id)),
             ("POST", RELEASE_PATH) => self.with_body(request, out, |lc, r: ReleaseRequest| lc.release_decision(r.pid, &r.confirm_token)),
             ("POST", TERMINATE_PATH) => self.terminate(request, out),
+            ("POST", HANDOFF_PATH) => self.command(out, |lc| lc.hand_off(ends.caller().ok_or(CommandError::NotOwner)?)),
+            ("POST", ADOPT_PATH) => self.command(out, |lc| lc.adopt(ends.caller().ok_or(CommandError::Unwatchable)?)),
             _ => Response::json(404, &ErrorReply::new("unknownRoute", "no such management route")).write_to(out),
         }
     }

@@ -518,6 +518,7 @@ impl SendFlowImpl {
         // Queued work runs as the worker's own later turn (or steers into the running one): the
         // owner follows it from that turn's start and receives its result if it runs as a later turn.
         let mut admitted_queued_task_id: Option<String> = None;
+        let mut queued_lease = None;
         let queued_watch = if busy {
             self.turns.observe(&id);
             let caller = Some(notify.caller_id()).filter(|c| !c.is_empty());
@@ -568,7 +569,8 @@ impl SendFlowImpl {
                     settled_at_ms: None,
                     completion_qid: None,
                 };
-                prov.admit(record).await.map_err(|error| error.to_string())?;
+                // The watch below owns it: a send the worker refuses, or one that runs as a job instead, ends it with the watch.
+                queued_lease = Some(Arc::new(prov.admit(record).await.map_err(|error| error.to_string())?));
                 admitted_queued_task_id = Some(queued_task_id);
             }
             let agent = text(&session, "agent").unwrap_or_else(|| normalize_agent_name(&clean(prepared.args.get("agent"))));
@@ -584,6 +586,7 @@ impl SendFlowImpl {
                     canonical: self.world.canonical_surface(),
                     agent,
                     queued_task_id: admitted_queued_task_id.clone(),
+                    lease: queued_lease.take(),
                 },
             ))
         } else {
@@ -610,21 +613,23 @@ impl SendFlowImpl {
             })
         };
         let runs = self.world.surface_runs(&session).await;
-        if runs
-            && busy
-            && let Some(queued) = self.world.enqueue_turn(&session, &prompt, &attachments, context).await?
-        {
-            if let (Some(prov), Some(qt), Some(qid)) =
-                (self.starter.provenance(), admitted_queued_task_id.as_deref(), queued.get("queuedId").and_then(Value::as_str))
-            {
-                prov.set_queued_id(qt, qid).await;
+        let enqueued = if runs && busy { self.world.enqueue_turn(&session, &prompt, &attachments, context).await } else { Ok(None) };
+        let refused = match enqueued {
+            Ok(Some(queued)) => {
+                if let (Some(prov), Some(qt), Some(qid)) =
+                    (self.starter.provenance(), admitted_queued_task_id.as_deref(), queued.get("queuedId").and_then(Value::as_str))
+                {
+                    prov.set_queued_id(qt, qid).await;
+                }
+                if let Some(watch) = queued_watch {
+                    watch.commit();
+                }
+                return Ok(queued_view(queued.get("queueDepth").and_then(Value::as_u64)));
             }
-            if let Some(watch) = queued_watch {
-                watch.commit();
-            }
-            return Ok(queued_view(queued.get("queueDepth").and_then(Value::as_u64)));
-        }
-        if !runs && busy {
+            Ok(None) => None,
+            Err(refused) => Some(refused),
+        };
+        if refused.is_none() && !runs && busy {
             // The queued follow-up keeps the forwarded files, as the canonical queue does.
             if let Some(depth) = self.world.enqueue_pending(&id, &prompt, &attachments) {
                 if let Some(watch) = queued_watch {
@@ -637,6 +642,9 @@ impl SendFlowImpl {
         if let (Some(prov), Some(qt)) = (self.starter.provenance(), admitted_queued_task_id.as_deref()) {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
             prov.mark_settled(qt, mixdog_core_api::work_provenance::WorkState::Cancelled, now).await;
+        }
+        if let Some(refused) = refused {
+            return Err(refused);
         }
         let job = self.start_send_job(prepared, &session, tag, notify, options.reused, options.resumed, None, TurnKind::Send, None).await?;
         let mut card = self.views.card(job.task_id(), &Scope::default(), false).await.ok_or_else(|| "agent job did not start".to_owned())?;

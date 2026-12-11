@@ -41,6 +41,19 @@ test('quota failure: only the latest failed turndone with quota and no later tur
   assert.equal(latestQuotaFailure([], []), null);
 });
 
+test('a stop the user’s own setting made carries what it was: the usage cap or a pin to a gone account', () => {
+  const base = [{ kind: 'user', id: 'u1', text: 'hi' }];
+  const held = (hold) => {
+    const items = [...base, failed({ quota: { ...quota, hold } })];
+    return latestQuotaFailure(items, keysFor(items))?.quota.hold;
+  };
+  assert.deepEqual(held({ kind: 'cap', percent: 80 }), { kind: 'cap', percent: 80 });
+  assert.deepEqual(held({ kind: 'pinMissing' }), { kind: 'pinMissing' });
+  assert.deepEqual(held({ kind: 'pinnedLimit' }), { kind: 'pinnedLimit' });
+  assert.equal(held(undefined), undefined, "the provider's own limit holds nothing of the user's");
+  assert.equal(held({ kind: 'cap' }), undefined, 'a cap without its value is not read as one');
+});
+
 test('panel visibility: idle, undismissed, quota present', () => {
   const failure = { turnKey: 'turn:u1', kind: 'quota_exhausted', quota };
   const state = { failure, sessionId: 's1', busy: false, dismissedKey: '' };
@@ -227,6 +240,61 @@ test('a remote outage renders no connection card above the composer while blocki
   assert.deepEqual(order, ['composer-island-slot', 'composer']);
   assert.equal(document.querySelector('.composer-connection-line'), null);
   assert.equal(sendBlocked, true);
+});
+
+test('a stop at the usage cap the user set says so, and says it short when the full title has no room', async (t) => {
+  const { document, render, resetAt } = quotaBanner(t);
+  const window = document.defaultView;
+  const full = translate('Reached the usage cap you set ({{percent}}%)', { percent: 80 });
+  const short = translate('Usage cap ({{percent}}%) reached', { percent: 80 });
+  let room = 600;
+  const scroll = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'scrollWidth');
+  const client = Object.getOwnPropertyDescriptor(window.Element.prototype, 'clientWidth');
+  Object.defineProperty(window.HTMLElement.prototype, 'scrollWidth', {
+    configurable: true,
+    get() {
+      return this.classList?.contains('composer-quota-card-title') ? this.textContent.length * 8 : 0;
+    },
+  });
+  Object.defineProperty(window.Element.prototype, 'clientWidth', {
+    configurable: true,
+    get() {
+      return this.classList?.contains('composer-quota-card-text') ? room : 0;
+    },
+  });
+  t.after(() => {
+    if (scroll) Object.defineProperty(window.HTMLElement.prototype, 'scrollWidth', scroll);
+    if (client) Object.defineProperty(window.Element.prototype, 'clientWidth', client);
+  });
+  await render({ hold: { kind: 'cap', percent: 80 }, resetAt, otherAccount: false, reserved: false, busy: false });
+  const section = banner(document);
+  const title = () => section.querySelector('.composer-quota-card-title').textContent;
+  assert.equal(section.getAttribute('aria-label'), full);
+  assert.equal(title(), full, 'room for the whole title');
+  assert.ok(section.querySelector('.composer-quota-card-reset'), 'the reset time stays');
+  assert.equal(section.querySelector('.composer-quota-card-guide').textContent, `· ${guidanceText()}`);
+
+  room = full.length * 8 - 1;
+  await act(async () => {
+    for (const observer of observers) observer.callback([]);
+  });
+  assert.equal(title(), short, 'too narrow: the short form shows');
+  assert.equal(section.getAttribute('aria-label'), full, 'the whole title stays the card name');
+
+  room = 600;
+  await act(async () => {
+    for (const observer of observers) observer.callback([]);
+  });
+  assert.equal(title(), full, 'wide again: the whole title');
+});
+
+test('a pinned account at its limit stops the route saying so', async (t) => {
+  const { document, render, resetAt } = quotaBanner(t);
+  await render({ hold: { kind: 'pinnedLimit' }, resetAt, otherAccount: true, reserved: false, busy: false });
+  assert.equal(
+    banner(document).querySelector('.composer-quota-card-title').textContent,
+    translate('The pinned account reached its limit')
+  );
 });
 
 test('a reserved resume spins its button and pressing it cancels', async (t) => {
@@ -647,6 +715,52 @@ test('pooled composite scope allows switching to a model another account can ser
     scope: { kind: 'account' },
   });
   await render('anthropic-oauth', 'claude-sonnet-4-6', anthropicSharedStop);
+  assert.equal(banner(document).querySelector('button'), null);
+});
+
+test('a pinned account’s own stop is escaped by changing or clearing the pin on the same model', async (t) => {
+  const { root, document } = mount(t);
+  const host = quotaHost(document);
+  const render = (chatAccount, quotaValue) =>
+    act(async () => {
+      const settledItems = [
+        { kind: 'user', id: 'u2', text: 'go' },
+        { kind: 'turndone', status: 'failed', quota: quotaValue },
+      ];
+      root.render(
+        React.createElement(
+          QuotaHarness,
+          quotaProps({ chatProvider: 'openai-oauth', chatModel: 'gpt-5.5', chatAccount, settledItems })
+        )
+      );
+      await settle();
+    });
+  const pinnedStop = (hold) => ({
+    provider: 'openai-oauth',
+    model: 'gpt-5.5',
+    resetAt: null,
+    scope: { kind: 'account' },
+    hold,
+    account: 'acct-b',
+  });
+
+  for (const hold of [{ kind: 'pinnedLimit' }, { kind: 'pinMissing' }]) {
+    await render('acct-b', pinnedStop(hold));
+    assert.equal(banner(document).querySelector('button'), null, `${hold.kind}: the same pin stays stopped`);
+    await render('acct-a', pinnedStop(hold));
+    assert.equal(banner(document).querySelector('button')?.textContent, translate('Resume with changed model'));
+    await render('', pinnedStop(hold));
+    assert.equal(banner(document).querySelector('button')?.textContent, translate('Resume with changed model'));
+  }
+  await act(async () => {
+    banner(document).querySelector('button').click();
+    await settle();
+  });
+  assert.deepEqual(host.retries, [{ sessionId: 's1', args: ['s1', 'turn:u2'] }]);
+
+  // An unpinned stop held every account: pinning one of them escapes nothing.
+  const { account: _, ...unpinned } = pinnedStop(undefined);
+  await render('acct-a', unpinned);
   assert.equal(banner(document).querySelector('button'), null);
 });
 

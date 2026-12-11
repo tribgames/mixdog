@@ -24,7 +24,9 @@ test.after(() => restore());
 
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
-const { TranscriptRow } = await import('./transcript-row.tsx');
+const { TranscriptResponseFooter, TranscriptRow } = await import('./transcript-row.tsx');
+const { CompletionStatus } = await import('./transcript-status.tsx');
+const { TurnLoopContext } = await import('./turn-loop.ts');
 const { MessageUndoProvider } = await import('./message-undo.tsx');
 const { setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
 
@@ -33,13 +35,18 @@ const steer = {
   actions: { sendNow() {}, cancel() {}, edit() {}, retry() {} },
   draft: { current: null },
   canSendNow: true,
-  way: 'now',
-  chooseWay() {},
 };
+const sentAt = new Date(2026, 11, 11, 23, 52).getTime();
 const items = {
-  prompt: setHistoryPositions({ kind: 'user', id: 'm1', text: 'Fix the chart colours' }, 'pos-m1', 'pos-m1'),
-  steered: { kind: 'user', id: 's1', text: 'Also check the legend', steer: 'held' },
+  prompt: setHistoryPositions(
+    { kind: 'user', id: 'm1', text: 'Fix the chart colours', at: sentAt },
+    'pos-m1',
+    'pos-m1'
+  ),
+  steered: { kind: 'user', id: 's1', text: 'Also check the legend', steer: 'held', at: sentAt },
 };
+/** The phone's conversation column (390px screen, 12px insets). */
+const PHONE_WIDTH = 366;
 
 /** The rows as the app renders them, touch (coarse pointer, phone marker) or not. */
 async function rowsMarkup(phone) {
@@ -71,7 +78,7 @@ async function rowsMarkup(phone) {
             React.createElement(
               'div',
               { className: 'transcript-virtual-row-content', 'data-tag': 'UserMessage', id },
-              React.createElement(TranscriptRow, { item })
+              React.createElement(TranscriptRow, { item, showTime: true })
             )
           )
         )
@@ -113,11 +120,17 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
       const bubble = box(content.querySelector('.message-body'));
       const actions = box(content.querySelector('.message-user-actions'));
       const steerLine = box(content.querySelector('.message-steer'));
+      const time = box(content.querySelector('.message-time'));
       const centre = (rect) => rect && rect.top + rect.height / 2;
       const control = content.querySelector('.message-user-actions .message-actions, .row-overflow-trigger');
       return {
         below: box(content).bottom - bubble.bottom,
-        oneLine: !steerLine || Math.abs(centre(steerLine) - centre(actions)) < 1,
+        oneLine:
+          (!steerLine || Math.abs(centre(steerLine) - centre(actions)) < 1) &&
+          (!time || Math.abs(centre(time) - centre(actions)) < 1),
+        // The actions end where the time begins, short of the bubble's right edge.
+        beside: time ? time.left - actions.right <= 4 && time.right <= bubble.right + 0.5 : null,
+        time: content.querySelector('.message-time')?.textContent ?? null,
         shown: getComputedStyle(control).opacity === '1',
       };
     }, id);
@@ -126,7 +139,7 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
     const markup = await rowsMarkup(phone);
     await page.setContent(
       `<!doctype html><html data-mixdog-theme="dark"${phone ? ' data-mixdog-mobile-tabs="true"' : ''}><body>
-        <section class="conversation" style="width:800px"><button type="button" id="before">before</button>${markup}</section>
+        <section class="conversation" style="width:${phone ? PHONE_WIDTH : 800}px"><button type="button" id="before">before</button>${markup}</section>
       </body></html>`
     );
     await page.addStyleTag({ content: css });
@@ -137,7 +150,11 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
       const idle = await measure(id);
       const expectShown = phone || !hoverPointer;
       assert.equal(idle.below, ROOM, `${where}: at rest the row ends 36px under the bubble`);
-      assert.equal(idle.oneLine, true, `${where}: the steer line and the actions share one line`);
+      assert.equal(idle.oneLine, true, `${where}: the steer line, the time and the actions share one line`);
+      // A message waiting to be sent has no time yet.
+      const expectTime = id === 'prompt' ? new Intl.DateTimeFormat('en', { timeStyle: 'short' }).format(sentAt) : null;
+      assert.equal(idle.time?.replace(/\s/g, ' ') ?? null, expectTime?.replace(/\s/g, ' ') ?? null, `${where}: time`);
+      if (expectTime) assert.equal(idle.beside, true, `${where}: the actions sit right beside the time`);
       assert.equal(idle.shown, expectShown, `${where}: the actions rest ${expectShown ? 'shown' : 'hidden'}`);
 
       await page.hover(`#${id} .message-body`);
@@ -169,4 +186,269 @@ test('a user message keeps one 24px line and 12px of room under its bubble for i
       );
     }
   }
+});
+
+test('a reply footer at phone width keeps the changes, the time and copy on its one line; only the status gives way', async (t) => {
+  const css = await appStyles();
+  const endedAt = new Date(2026, 11, 11, 23, 58).getTime();
+  const footer = React.createElement(TranscriptResponseFooter, {
+    item: { kind: 'assistant', id: 'a1', text: 'Fixed the tests in 12 files; all pass.', at: endedAt - 60_000 },
+    completion: { kind: 'turndone', id: 'd1', status: 'complete', toolCount: 12, elapsedMs: 876_000, at: endedAt },
+    trailingAction: React.createElement(
+      'button',
+      { type: 'button', className: 'turn-changes-footer-pill' },
+      React.createElement('span', null, '12 files changed')
+    ),
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(React.createElement('article', { className: 'message assistant' }, footer)));
+  const markup = host.innerHTML;
+  await act(async () => root.unmount());
+  host.remove();
+
+  const browser = await launchPuppeteerBrowser(puppeteer, {
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setViewport({ width: 900, height: 700 });
+  for (const width of [800, PHONE_WIDTH]) {
+    await page.setContent(
+      `<!doctype html><html data-mixdog-theme="dark" data-mixdog-mobile-tabs="true"><body>
+        <section class="conversation" style="width:${width}px">${markup}</section>
+      </body></html>`
+    );
+    await page.addStyleTag({ content: css });
+    const seen = await page.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const centre = (rect) => rect.top + rect.height / 2;
+      const row = box('.response-footer');
+      const parts = ['.turn-status', '.turn-changes-footer-pill', '.response-time', '.response-copy'].map(box);
+      const time = document.querySelector('.response-time');
+      const pill = document.querySelector('.turn-changes-footer-pill');
+      return {
+        oneLine: parts.every((part) => Math.abs(centre(part) - centre(parts[0])) < 1),
+        inside: parts.every((part) => part.left >= row.left - 0.5 && part.right <= row.right + 0.5),
+        inOrder: parts.every((part, index) => index === 0 || part.left >= parts[index - 1].right),
+        timeWhole: time.scrollWidth <= time.clientWidth,
+        pillWhole: pill.scrollWidth <= pill.clientWidth,
+        time: time.textContent.replace(/\s/g, ' '),
+      };
+    });
+    const expected = new Intl.DateTimeFormat('en', { timeStyle: 'short' }).format(endedAt).replace(/\s/g, ' ');
+    assert.deepEqual(
+      seen,
+      { oneLine: true, inside: true, inOrder: true, timeWhole: true, pillWhole: true, time: expected },
+      `${width}px`
+    );
+  }
+});
+
+test('the reply’s completed and waiting rows take the sent message’s time style, and their icon and row follow it', async (t) => {
+  const css = await appStyles();
+  const endedAt = new Date(2026, 11, 11, 23, 58).getTime();
+  const waitingEnd = { kind: 'turndone', id: 'w1', status: 'complete', toolCount: 3, elapsedMs: 40_000, at: endedAt };
+  const markup = async (element) => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => root.render(element));
+    const html = host.innerHTML;
+    await act(async () => root.unmount());
+    host.remove();
+    return html;
+  };
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  const prompt = await markup(
+    React.createElement(
+      MessageUndoProvider,
+      { enabled: true, steer, sessionId: 'foot-time' },
+      React.createElement(
+        'div',
+        { className: 'transcript-virtual-row-content', 'data-tag': 'UserMessage', id: 'prompt' },
+        React.createElement(TranscriptRow, { item: items.prompt, showTime: true })
+      )
+    )
+  );
+  const reply = await markup(
+    React.createElement(
+      'article',
+      { className: 'message assistant', id: 'reply' },
+      React.createElement(TranscriptResponseFooter, {
+        item: { kind: 'assistant', id: 'a1', text: 'Fixed.', at: endedAt - 60_000 },
+        completion: { kind: 'turndone', id: 'd1', status: 'complete', toolCount: 2, elapsedMs: 18_000, at: endedAt },
+      })
+    )
+  );
+  const waiting = await markup(
+    React.createElement(
+      TurnLoopContext.Provider,
+      {
+        value: {
+          ends: new Map([['w1', { startedAt: Date.now() - 83_000, continues: false, spans: false }]]),
+          liveStartedAt: 0,
+        },
+      },
+      React.createElement(
+        'div',
+        { className: 'response-footer-trailing response-footer', id: 'waiting' },
+        React.createElement(CompletionStatus, { item: waitingEnd, backgroundWork: { shell: 0, agent: 2 } })
+      )
+    )
+  );
+
+  const browser = await launchPuppeteerBrowser(puppeteer, {
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setViewport({ width: 900, height: 700 });
+  await page.setContent(
+    `<!doctype html><html data-mixdog-theme="dark"><body>
+      <section class="conversation" style="width:800px">${prompt}${reply}${waiting}</section>
+    </body></html>`
+  );
+  await page.addStyleTag({ content: css });
+  const seen = await page.evaluate(() => {
+    const style = (selector) => {
+      const computed = getComputedStyle(document.querySelector(selector));
+      return {
+        size: computed.fontSize,
+        line: computed.lineHeight,
+        color: computed.color,
+        numerals: computed.fontVariantNumeric,
+      };
+    };
+    const fits = (rowSelector) => {
+      const row = document.querySelector(rowSelector);
+      const box = row.getBoundingClientRect();
+      const parts = [
+        ...row.querySelectorAll('.turn-status-icon, .turn-status-dots, .turn-status > span, small, .response-time'),
+      ];
+      return {
+        height: box.height,
+        inside: parts.every((part) => {
+          const rect = part.getBoundingClientRect();
+          return rect.top >= box.top - 0.5 && rect.bottom <= box.bottom + 0.5;
+        }),
+        // The text parts: the phrase cuts with an ellipsis, so a smaller line box would clip its glyphs.
+        whole: [...row.querySelectorAll('.turn-status > span:not(.turn-status-dots), small, .response-time')].every(
+          (part) => part.scrollHeight <= part.clientHeight
+        ),
+        centred: parts.every((part) => {
+          const rect = part.getBoundingClientRect();
+          return Math.abs(rect.top + rect.height / 2 - (box.top + box.height / 2)) <= 1;
+        }),
+      };
+    };
+    return {
+      sent: style('#prompt .message-time'),
+      clock: style('#reply .response-time'),
+      status: style('#reply .turn-status.complete > span'),
+      waiting: style('#waiting .turn-status.complete > span'),
+      elapsed: style('#waiting .turn-status.complete small'),
+      body: getComputedStyle(document.querySelector('#prompt .message-body')).fontSize,
+      replyRow: fits('#reply .response-footer'),
+      waitingRow: fits('#waiting'),
+      waitingText: document.querySelector('#waiting .turn-status').textContent,
+      duration: document.querySelector('#reply .turn-status-elapsed')
+        ? getComputedStyle(document.querySelector('#reply .turn-status-elapsed')).color
+        : null,
+      dots: getComputedStyle(document.querySelector('#waiting .turn-status-dots')).overflow,
+    };
+  });
+  const { sent } = seen;
+  t.diagnostic(JSON.stringify(seen));
+  assert.equal(sent.size, '12px', 'the sent message’s time is 12px');
+  assert.deepEqual(seen.clock, sent, 'the reply’s clock: same size, line, ink and numerals as the sent time');
+  assert.deepEqual(seen.elapsed, sent, 'the waiting row’s elapsed time: same as the sent time');
+  for (const name of ['status', 'waiting']) {
+    assert.equal(seen[name].size, sent.size, `${name} phrase size`);
+    assert.equal(seen[name].line, sent.line, `${name} phrase line height`);
+    assert.equal(seen[name].numerals, sent.numerals, `${name} phrase numerals`);
+  }
+  assert.equal(seen.body, '15px', 'message text stays 15px');
+  for (const row of ['replyRow', 'waitingRow']) {
+    assert.deepEqual(seen[row], { height: 24, inside: true, whole: true, centred: true }, row);
+  }
+  assert.match(seen.waitingText, /^Waiting on 2 agents\s*1m 2\ds$/, 'one middot, drawn by the style');
+  assert.equal(seen.duration, sent.color, 'the duration in “Work complete in 18s” takes the sent time’s ink');
+  assert.equal(seen.dots, 'visible', 'the waiting dots hop out of their line box unclipped');
+});
+
+test('a reply footer at the largest UI size and chat text keeps every part inside its 310px row: the changes give way after the status', async (t) => {
+  const css = await appStyles();
+  const endedAt = new Date(2026, 11, 11, 23, 58).getTime();
+  const footer = React.createElement(TranscriptResponseFooter, {
+    item: { kind: 'assistant', id: 'a1', text: 'Fixed the tests in 12 files; all pass.', at: endedAt - 60_000 },
+    completion: { kind: 'turndone', id: 'd1', status: 'complete', toolCount: 12, elapsedMs: 876_000, at: endedAt },
+    trailingAction: React.createElement(
+      'button',
+      { type: 'button', className: 'turn-changes-footer-pill' },
+      React.createElement('span', null, '12 files changed')
+    ),
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(React.createElement('article', { className: 'message assistant' }, footer)));
+  const markup = host.innerHTML;
+  await act(async () => root.unmount());
+  host.remove();
+
+  const browser = await launchPuppeteerBrowser(puppeteer, {
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setViewport({ width: 900, height: 700 });
+  // Settings → Theme → UI size at its largest (150%) and Extra large chat text (chat-text-size-preference.ts).
+  await page.setContent(
+    `<!doctype html><html data-mixdog-theme="dark" style="--mx-ui-scale:1.5;--mx-chat-scale:1.3"><body>
+      <section class="conversation transcript" style="width:310px">${markup}</section>
+    </body></html>`
+  );
+  await page.addStyleTag({ content: css });
+  // The row is 310px wide: the section's width less what the message insets it by.
+  const inset = await page.evaluate(
+    () => 310 - document.querySelector('.response-footer').getBoundingClientRect().width
+  );
+  await page.setContent(
+    `<!doctype html><html data-mixdog-theme="dark" style="--mx-ui-scale:1.5;--mx-chat-scale:1.3"><body>
+      <section class="conversation transcript" style="width:${310 + inset}px">${markup}</section>
+    </body></html>`
+  );
+  await page.addStyleTag({ content: css });
+  const seen = await page.evaluate(() => {
+    const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+    const row = box('.response-footer');
+    const names = ['.turn-status-icon', '.turn-changes-footer-pill', '.response-time', '.response-copy'];
+    const outside = Object.fromEntries(
+      names.map((name) => {
+        const part = box(name);
+        return [name, Math.round(Math.max(0, part.right - row.right, row.left - part.left) * 10) / 10];
+      })
+    );
+    const time = document.querySelector('.response-time');
+    return {
+      width: row.width,
+      outside,
+      timeWhole: time.scrollWidth <= time.clientWidth,
+      timeSize: getComputedStyle(time).fontSize,
+    };
+  });
+  t.diagnostic(JSON.stringify(seen));
+  assert.equal(seen.width, 310);
+  assert.equal(seen.timeSize, '23.4px', 'the time is at 12px × 1.5 × 1.3');
+  assert.deepEqual(
+    seen.outside,
+    Object.fromEntries(Object.keys(seen.outside).map((name) => [name, 0])),
+    'no part reaches outside the row'
+  );
+  assert.equal(seen.timeWhole, true, 'the time keeps its width');
 });

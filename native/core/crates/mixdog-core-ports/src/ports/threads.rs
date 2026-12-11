@@ -210,6 +210,9 @@ pub enum Section {
     ActiveTools(Option<(String, Value)>),
     /// `setupChanged` of the runtime section alone (notification-router.mjs): the last settings change this runtime announced, `{ action, seq, at }`.
     SetupChanged(Value),
+    /// `turnLoop` of the runtime section alone (`None` once the loop closed): the session's open turn loop. The rest of the section
+    /// stays as it was.
+    TurnLoop(Option<Value>),
     /// `progressHint` of the runtime section alone (`None` removes it): the rest of the section stays as it was. Producers of a hint (the running tool, the voice install) publish this, never a whole `Runtime`.
     ProgressHint(Option<Value>),
     /// Fields of the runtime section's `spinner` alone, laid over the spinner it holds (`set({ spinner: { ...spinner, ... } })`);

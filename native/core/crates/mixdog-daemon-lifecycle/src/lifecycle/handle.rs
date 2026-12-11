@@ -39,6 +39,8 @@ use super::release::write_watchdog_exit;
 use super::supervisor::ReleaseBudgets;
 use super::supervisor::StepEnd;
 use super::supervisor::supervise;
+use crate::verdict::ArmedExit;
+use crate::verdict::ProcessIdentity;
 
 #[derive(Debug, Clone)]
 pub struct LifecycleConfig {
@@ -79,6 +81,8 @@ pub struct Lifecycle {
     grace_timer: Mutex<Option<Box<dyn Send>>>,
     /// The pending hold TTL; dropping it cancels the timer.
     hold_timer: Mutex<Option<Box<dyn Send>>>,
+    /// The pending handoff deadline of a released core; dropping it cancels the timer.
+    handoff_timer: Mutex<Option<Box<dyn Send>>>,
 }
 
 /// The backstop's wait taken over by a test: `armed` is told the deadline the release armed, and the backstop fires when `expire` is sent to.
@@ -158,6 +162,7 @@ impl Lifecycle {
             timer,
             grace_timer: Mutex::new(None),
             hold_timer: Mutex::new(None),
+            handoff_timer: Mutex::new(None),
         })
     }
 
@@ -273,6 +278,68 @@ impl Lifecycle {
     pub fn fence_lock_file(self: &Arc<Self>, lock_file: &std::path::Path) {
         self.note_trigger(&format!("owner lock file {} was deleted or replaced", lock_file.display()));
         self.fence(FenceReason::LockFileReplaced);
+    }
+
+    // ---- the owning app ---------------------------------------------------------------
+
+    /// The app that started this core owns it (`serve --owner-stdin`, its identity by [`super::launcher`]): its end ends the core, as the
+    /// job object of the app whose child it was did. A launcher already gone ends it now; one that cannot be watched leaves it owned by
+    /// no app.
+    pub fn watch_launcher(self: &Arc<Self>, launcher: std::io::Result<Option<ProcessIdentity>>) {
+        let armed = launcher.and_then(|launcher| match launcher {
+            Some(identity) => Ok(ArmedExit::arm(identity)?.map(|exit| (identity, exit))),
+            None => Ok(None),
+        });
+        let watched = armed.and_then(|armed| armed.map(|(identity, exit)| Ok((identity, self.watch_owner(exit)?))).transpose());
+        match watched {
+            Ok(Some((identity, watching))) => {
+                let generation = self.apply(|m| m.owned(identity));
+                let _ = watching.send(generation);
+            }
+            Ok(None) => self.apply(Machine::launcher_gone),
+            Err(error) => tracing::error!(%error, "the launcher cannot be watched: the core does not end with it"),
+        }
+    }
+
+    /// `POST /mgmt/handoff` from the process `caller` ([`super::caller`]): [`Machine::hand_off`].
+    pub fn hand_off(self: &Arc<Self>, caller: ProcessIdentity) -> Result<(), CommandError> {
+        self.apply(|m| m.hand_off(caller))
+    }
+
+    /// `POST /mgmt/adopt` from the process `caller` ([`super::caller`]): [`Machine::adopt`]. The watch on the caller is armed before the
+    /// core answers; a caller that cannot be watched is refused, and the core stays with the handoff's deadline.
+    pub fn adopt(self: &Arc<Self>, caller: ProcessIdentity) -> Result<(), CommandError> {
+        let armed = ArmedExit::arm(caller).and_then(|exit| exit.map(|exit| self.watch_owner(exit)).transpose());
+        let watching = match armed {
+            Ok(Some(watching)) => watching,
+            Ok(None) => return Err(CommandError::Unwatchable),
+            Err(error) => {
+                tracing::warn!(%error, pid = caller.pid, "the adopting process cannot be watched");
+                return Err(CommandError::Unwatchable);
+            }
+        };
+        let generation = self.apply(|m| m.adopt(caller))?;
+        let _ = watching.send(generation);
+        Ok(())
+    }
+
+    /// Starts the thread that waits for `exit` and reports it as the end of the owner whose watch generation is sent on the returned
+    /// channel; dropped unsent, the thread ends without reporting.
+    fn watch_owner(self: &Arc<Self>, exit: ArmedExit) -> std::io::Result<std::sync::mpsc::Sender<u64>> {
+        let (generation_tx, generation_rx) = std::sync::mpsc::channel::<u64>();
+        let lifecycle = Arc::downgrade(self);
+        std::thread::Builder::new().name("mixdog-owner-watch".into()).spawn(move || {
+            let Ok(generation) = generation_rx.recv() else { return };
+            match exit.wait() {
+                Ok(()) => {
+                    if let Some(lifecycle) = lifecycle.upgrade() {
+                        lifecycle.apply(|m| m.owner_ended(generation));
+                    }
+                }
+                Err(error) => tracing::error!(%error, "the wait on the owning app failed: the core does not end with it"),
+            }
+        })?;
+        Ok(generation_tx)
     }
 
     // ---- management commands (LR §6.1) ------------------------------------------------
@@ -408,6 +475,19 @@ impl Lifecycle {
         out
     }
 
+    /// Runs `fire` after `delay` on the lifecycle's clock, unless the returned timer is dropped first.
+    fn after(self: &Arc<Self>, delay: Duration, fire: impl FnOnce(&mut Machine) + Send + 'static) -> Box<dyn Send> {
+        let lifecycle = Arc::downgrade(self);
+        self.timer.after(
+            delay,
+            Box::new(move || {
+                if let Some(lifecycle) = lifecycle.upgrade() {
+                    lifecycle.apply(fire);
+                }
+            }),
+        )
+    }
+
     fn run(self: &Arc<Self>, effect: Effect) {
         match effect {
             Effect::Discovery(state) => {
@@ -422,32 +502,14 @@ impl Lifecycle {
             Effect::ReopenNewTasks => self.ports.core.reopen_new_tasks(),
             Effect::ReleaseDecision { pid } => self.ports.core.release_decision(pid),
             Effect::NodeTrigger(text) => self.note_trigger(text),
-            Effect::ArmGrace { generation, delay } => {
-                let lifecycle = Arc::downgrade(self);
-                let pending = self.timer.after(
-                    delay,
-                    Box::new(move || {
-                        if let Some(lifecycle) = lifecycle.upgrade() {
-                            lifecycle.apply(|m| m.grace_expired(generation));
-                        }
-                    }),
-                );
-                *locked(&self.grace_timer) = Some(pending);
-            }
+            Effect::ArmGrace { generation, delay } => *locked(&self.grace_timer) = Some(self.after(delay, move |m| m.grace_expired(generation))),
             Effect::CancelGrace => drop(locked(&self.grace_timer).take()),
-            Effect::ArmHold { generation, delay } => {
-                let lifecycle = Arc::downgrade(self);
-                let pending = self.timer.after(
-                    delay,
-                    Box::new(move || {
-                        if let Some(lifecycle) = lifecycle.upgrade() {
-                            lifecycle.apply(|m| m.hold_expired(generation));
-                        }
-                    }),
-                );
-                *locked(&self.hold_timer) = Some(pending);
-            }
+            Effect::ArmHold { generation, delay } => *locked(&self.hold_timer) = Some(self.after(delay, move |m| m.hold_expired(generation))),
             Effect::CancelHold => drop(locked(&self.hold_timer).take()),
+            Effect::ArmHandoff { generation, delay } => {
+                *locked(&self.handoff_timer) = Some(self.after(delay, move |m| m.handoff_expired(generation)));
+            }
+            Effect::CancelHandoff => drop(locked(&self.handoff_timer).take()),
             Effect::BeginRelease(cause) => {
                 let lifecycle = Arc::clone(self);
                 std::thread::Builder::new().name("mixdog-release".into()).spawn(move || lifecycle.release(cause)).expect("the OS refused a release thread");

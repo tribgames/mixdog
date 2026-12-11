@@ -23,9 +23,67 @@ export interface HeightMotionHost {
   /** The row a seat mounted now in `box` comes into: one already shown, one that has just arrived live, or neither (a
    *  row drawn from history, a virtualized row mounted again, a transcript opened again). */
   rowOf(box: HTMLElement): 'shown' | 'arrived' | null;
+  /** Whether the list follows its end. */
+  follows(): boolean;
+  /** Whether a change of `box` lands at once for where its row stands (beside the follow rule, `landsAtOnce`): asked
+   *  as it starts and on every frame it runs. */
+  landsAtOnce(box: HTMLElement): boolean;
 }
 
 export const HeightMotionHostContext = createContext<HeightMotionHost | null>(null);
+
+const READER_INPUT = ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup'] as const;
+/** The target of the reader's input, until the task that input came in has run (with the updates it set off). */
+let readerInput: Node | null = null;
+/** Per window, while it has mounted seats: how many, and the listener noting the reader's input. */
+const watchedViews = new WeakMap<Window, { seats: number; note: (event: Event) => void }>();
+/** Boxes whose running motion the reader set off. */
+const readerMoved = new WeakSet<HTMLElement>();
+
+function watchReaderInput(view: Window): void {
+  const watched = watchedViews.get(view);
+  if (watched) {
+    watched.seats += 1;
+    return;
+  }
+  const note = (event: Event) => {
+    const target = event.target as Node | null;
+    readerInput = target;
+    view.setTimeout(() => {
+      if (readerInput === target) readerInput = null;
+    }, 0);
+  };
+  watchedViews.set(view, { seats: 1, note });
+  for (const type of READER_INPUT) view.addEventListener(type, note, true);
+}
+
+function unwatchReaderInput(view: Window): void {
+  const watched = watchedViews.get(view);
+  if (!watched) return;
+  watched.seats -= 1;
+  if (watched.seats > 0) return;
+  watchedViews.delete(view);
+  for (const type of READER_INPUT) view.removeEventListener(type, watched.note, true);
+}
+
+/** Whether the reader's input set off `box`'s change: it came in the row holding the box. */
+function setOffByReader(box: HTMLElement): boolean {
+  const input = readerInput;
+  if (!input) return false;
+  const row = box.closest('.transcript-virtual-row') ?? box.ownerDocument.documentElement;
+  return row.contains(input);
+}
+
+/** Whether `box`'s change lands at once instead of easing: at a followed end a turn's end cards (a seat marked
+ *  `turnEnd`, or one inside it) land at once, so the line the reader follows moves once per arrival, not with a motion
+ *  under it; a change the reader set off in its row (opening a list) eases as anywhere. Otherwise as the list says for
+ *  where its row stands. */
+function landsAtOnce(host: HeightMotionHost | null, box: HTMLElement): boolean {
+  if (!host) return false;
+  if (setOffByReader(box)) readerMoved.add(box);
+  const turnEnd = box.closest(`[${TURN_END_MARK}]`) !== null;
+  return (turnEnd && host.follows() && !readerMoved.has(box)) || host.landsAtOnce(box);
+}
 
 /** The approved row-height motion (design/mockups/smooth-row-height, "height only"): the shell's slow clock on its
  *  emphasized curve (--mx-motion-slow, --mx-ease-emphasized). */
@@ -86,6 +144,8 @@ interface Motion {
 const MOTION_MARK = 'data-disclosure-animating';
 /** On every seat's box: a seat mounting inside another that is new or moving comes with it. */
 const SEAT_MARK = 'data-height-seat';
+/** On the box of a seat holding a turn's end cards. */
+const TURN_END_MARK = 'data-turn-end-seat';
 /** Boxes of seats whose mount has been handled: a seat whose ancestor seat is not here yet mounts with it. */
 const placedSeats = new WeakSet<Element>();
 const motions = new Map<HTMLElement, Motion>();
@@ -117,11 +177,14 @@ function step(now: number): void {
   const due = [...motions.values()].map((motion) => ({
     motion,
     target: motion.to ?? motion.content.getBoundingClientRect().height,
+    // Its place can change while it runs (a scroll, a resize, the list starting to follow).
+    atOnce: motion.box.isConnected && landsAtOnce(motion.host, motion.box),
   }));
-  const moved = new Map<HeightMotionHost, HeightMotionStep[]>();
+  // By the list's own frame call: a host derived for a turn's end is the same list.
+  const moved = new Map<HeightMotionHost['frame'], HeightMotionStep[]>();
   const landed: Motion[] = [];
   let view: Window | null = null;
-  for (const { motion, target } of due) {
+  for (const { motion, target, atOnce } of due) {
     const { box } = motion;
     if (!box.isConnected) {
       motions.delete(box);
@@ -130,9 +193,10 @@ function step(now: number): void {
     }
     const before = motion.shown;
     const progress = Math.min(1, Math.max(0, (now - motion.start) / HEIGHT_MOTION_MS));
-    const done = progress >= 1;
+    const done = progress >= 1 || atOnce;
     if (done) {
       motions.delete(box);
+      readerMoved.delete(box);
       release(box, motion.hold ? target : null);
       motion.shown = target;
       landed.push(motion);
@@ -143,12 +207,12 @@ function step(now: number): void {
     }
     if (motion.host) {
       const step = { box, height: motion.shown, before, target, fixed: motion.to !== null, landed: done };
-      const steps = moved.get(motion.host);
+      const steps = moved.get(motion.host.frame);
       if (steps) steps.push(step);
-      else moved.set(motion.host, [step]);
+      else moved.set(motion.host.frame, [step]);
     }
   }
-  for (const [host, steps] of moved) host.frame(steps);
+  for (const [frame, steps] of moved) frame(steps);
   for (const motion of landed) motion.onLand?.();
   if (motions.size > 0) {
     const next = view ?? [...motions.values()][0]?.box.ownerDocument.defaultView;
@@ -167,20 +231,30 @@ export function easeHeight(
     to = null,
     hold = false,
     host = null,
+    instant = false,
     onLand,
-  }: { from: number; to?: number | null; hold?: boolean; host?: HeightMotionHost | null; onLand?: () => void }
+  }: {
+    from: number;
+    to?: number | null;
+    hold?: boolean;
+    host?: HeightMotionHost | null;
+    instant?: boolean;
+    onLand?: () => void;
+  }
 ): void {
   const view = box.ownerDocument.defaultView;
   // Held first, so the read below lays the page out with the row still at the height it painted.
   box.style.height = `${from}px`;
   const target = to ?? content.getBoundingClientRect().height;
   if (
+    instant ||
     !view ||
     typeof view.requestAnimationFrame !== 'function' ||
     reducedMotion(view) ||
     Math.abs(target - from) < 0.5
   ) {
     motions.delete(box);
+    readerMoved.delete(box);
     release(box, hold ? target : null);
     host?.frame([{ box, height: target, before: from, target, fixed: to !== null, landed: true }]);
     onLand?.();
@@ -197,6 +271,7 @@ export function stopHeight(box: HTMLElement): void {
   const motion = motions.get(box);
   if (!motion) return;
   motions.delete(box);
+  readerMoved.delete(box);
   motion.host?.drop(box);
   if (motions.size > 0 || !scheduled) return;
   scheduled.view.cancelAnimationFrame(scheduled.id);
@@ -218,6 +293,8 @@ export interface HeightSeatProps {
   /** The content is laid out only to be measured, before any paint: the box takes its height at once and no motion
    *  starts. The state kept after it eases from the height painted before the trial. */
   trial?: boolean;
+  /** Holds a turn's end cards: at a followed end its changes, and those of seats inside it, land at once. */
+  turnEnd?: boolean;
   /** Called once a change has landed (at once under reduced motion). */
   onLanded?: () => void;
   /** The box's classes; default `height-seat`. The box takes no padding, border or margin: its height is the motion. */
@@ -238,10 +315,14 @@ export class HeightSeat extends Component<HeightSeatProps> {
   private readonly landed = () => this.props.onLanded?.();
   /** The height painted before a trial began. */
   private beforeTrial: number | null = null;
+  /** The window whose reader input this seat keeps watched. */
+  private watchedView: Window | null = null;
 
   override componentDidMount(): void {
     const box = this.box.current;
     if (!box) return;
+    this.watchedView = box.ownerDocument.defaultView;
+    if (this.watchedView) watchReaderInput(this.watchedView);
     const appears = this.appears(box);
     placedSeats.add(box);
     if (!appears) return;
@@ -297,6 +378,8 @@ export class HeightSeat extends Component<HeightSeatProps> {
   override componentWillUnmount(): void {
     const box = this.box.current;
     if (box) stopHeight(box);
+    if (this.watchedView) unwatchReaderInput(this.watchedView);
+    this.watchedView = null;
   }
 
   private ease(from: number): void {
@@ -309,14 +392,21 @@ export class HeightSeat extends Component<HeightSeatProps> {
       to: collapsed ? 0 : null,
       hold: collapsed,
       host: this.context,
+      instant: landsAtOnce(this.context, box),
       onLand: this.landed,
     });
   }
 
   override render(): ReactNode {
-    const { className = 'height-seat', contentClassName = 'height-seat-content', id, children } = this.props;
+    const { className = 'height-seat', contentClassName = 'height-seat-content', id, turnEnd, children } = this.props;
     return (
-      <div ref={this.box} className={className} id={id} data-height-seat="">
+      <div
+        ref={this.box}
+        className={className}
+        id={id}
+        data-height-seat=""
+        {...(turnEnd ? { [TURN_END_MARK]: '' } : {})}
+      >
         <div ref={this.content} className={contentClassName}>
           {children}
         </div>

@@ -584,6 +584,18 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A pinned account sits right after the model and gives its room up first,
+   so a narrow line still ends in an ellipsis at its end. */
+.agent-route-summary > .model-route-label:has(+ .agent-route-summary-account) {
+  flex-grow: 0;
+}
+.agent-route-summary > .agent-route-summary-account {
+  min-width: 0;
+  flex: 0 1000 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* Keep clocks and state words at the live app's shared weight.
    The row centers this column across the name and model lines. */
 :is(.utility-dock, .composer-island-jobs) .agent-activity-elapsed {

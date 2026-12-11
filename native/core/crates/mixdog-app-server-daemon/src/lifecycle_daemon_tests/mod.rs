@@ -20,6 +20,7 @@ mod real_tests;
 #[test]
 fn forced_stop_text_is_a_session_process_exit_reason() {
     assert!(mixdog_core_session::session::is_process_exit_reason(FORCED_STOP_TEXT), "the session directory closes the agents for it");
+    assert!(mixdog_core_session::session::is_process_exit_reason(OWNER_ENDED_TEXT), "and for the stop its owning app's end takes");
 }
 
 /// The `initialize` gate of the daemon's server: what each client version is told by the core it meets.

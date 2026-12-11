@@ -308,6 +308,7 @@ export const SESSION_CONFIGURE_ACTIONS = Object.freeze([
   'testWebhook',
   'toggleFast',
   'toggleVoice',
+  'setVoiceVocabulary',
   'claimSetupRequest',
   'completeSetupRequest',
   'transcribeAudio',

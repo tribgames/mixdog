@@ -31,6 +31,66 @@ impl WorkState {
     }
 }
 
+/// What ends a [`WorkLease`]: the store that counts them.
+pub trait LeaseEnd: Send + Sync {
+    /// A lease on `task_id` ended, at `at_ms` when its holder knew the moment; `running` when it was the execution's own.
+    fn ended(&self, task_id: &str, running: bool, at_ms: Option<u64>);
+}
+
+/// A hold of admitted work on the turn loops of the threads it was launched for (its origin's and every ancestor's origin's).
+/// A hold is a live object, never a field: admission returns the execution's lease, which lives in whatever runs the work
+/// and ends as that ends, by any path; a report takes a lease of its own, which every hop that hands the report on
+/// asynchronously carries until the owner's queue entry has one. Nothing is written when a lease starts or ends.
+#[must_use = "the work holds its turn loops exactly as long as its lease lives"]
+pub struct WorkLease {
+    task_id: String,
+    running: bool,
+    at_ms: Option<u64>,
+    end: Option<std::sync::Arc<dyn LeaseEnd>>,
+}
+
+impl WorkLease {
+    pub fn new(task_id: impl Into<String>, running: bool, end: std::sync::Arc<dyn LeaseEnd>) -> Self {
+        Self { task_id: task_id.into(), running, at_ms: None, end: Some(end) }
+    }
+
+    /// A lease no loop waits on (a provenance that keeps no holds).
+    pub fn unheld(task_id: impl Into<String>) -> Self {
+        Self { task_id: task_id.into(), running: false, at_ms: None, end: None }
+    }
+
+    pub fn task_id(&self) -> &str {
+        &self.task_id
+    }
+
+    /// Ends the lease as of `at_ms`, the moment its holder knows the work ended there.
+    pub fn end_at(mut self, at_ms: u64) {
+        self.at_ms = Some(at_ms);
+    }
+}
+
+impl Drop for WorkLease {
+    fn drop(&mut self) {
+        if let Some(end) = self.end.take() {
+            end.ended(&self.task_id, self.running, self.at_ms);
+        }
+    }
+}
+
+impl fmt::Debug for WorkLease {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkLease").field("task_id", &self.task_id).field("running", &self.running).finish()
+    }
+}
+
+/// Work that holds a thread's turn loop ([`WorkProvenance::holding`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Holding {
+    pub work: LaunchProvenance,
+    /// Its execution's lease lives (else only reports of it do).
+    pub running: bool,
+}
+
 /// Durable launch provenance persisted at admission before execution starts.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -216,11 +276,12 @@ pub trait WorkProvenance: Send + Sync {
     /// Fast synchronous fence check before creating work resources.
     fn check_admission(&self, origin_thread: &str, turn_id: Option<&str>, parent_task_id: Option<&str>) -> Result<(), AdmitError>;
 
-    /// Persist launch provenance durably at admission before execution starts.
-    async fn admit(&self, record: LaunchProvenance) -> Result<(), AdmitError>;
+    /// Persist launch provenance durably at admission before execution starts. Answers the execution's [`WorkLease`], for
+    /// whatever runs the work to hold until it ends.
+    async fn admit(&self, record: LaunchProvenance) -> Result<WorkLease, AdmitError>;
 
-    /// Persist (or update to promoted) a background shell job's provenance under the admission fence.
-    async fn admit_or_promote_shell(&self, record: LaunchProvenance) -> Result<(), AdmitError>;
+    /// Persist (or update to promoted) a background shell job's provenance under the admission fence, with its lease.
+    async fn admit_or_promote_shell(&self, record: LaunchProvenance) -> Result<WorkLease, AdmitError>;
 
     /// Record that an exited shell job transitioned to tracking surviving descendants.
     async fn mark_shell_survivors(&self, task_id: &str) -> Result<(), AdmitError>;
@@ -251,6 +312,31 @@ pub trait WorkProvenance: Send + Sync {
     /// Durably mark a task as settled (`Completed`, `Failed`, or `Cancelled`).
     async fn mark_settled(&self, task_id: &str, state: WorkState, settled_at_ms: u64);
 
+    /// A lease for a report of `task_id` on its way to its owner ([`WorkLease`]); `None` from a provenance that keeps no holds.
+    fn hold(&self, _task_id: &str) -> Option<WorkLease> {
+        None
+    }
+
+    /// The leases an earlier runtime's unsettled work holds until what adopts it here decides (`filter` picks the records):
+    /// its shell jobs until the restart reconcile has run, a queued send until its worker's queue gives up the entry.
+    fn adopt(&self, _filter: &dyn Fn(&LaunchProvenance) -> bool) -> Vec<WorkLease> {
+        Vec::new()
+    }
+
+    /// The work holding the turn loop of `thread`: every record with a live lease launched by `thread`, or descended from work
+    /// it launched (a pooled worker's calls on its assignment included).
+    fn holding(&self, _thread: &str) -> Vec<Holding> {
+        Vec::new()
+    }
+
+    /// When the last lease on `task_id` ended in this process, else when it settled.
+    fn released_at(&self, task_id: &str) -> Option<u64> {
+        self.get(task_id).and_then(|record| record.settled_at_ms)
+    }
+
+    /// Calls `listener` with the threads whose loops work stopped holding, and when ([`Self::released_at`]).
+    fn on_release(&self, _listener: ReleaseListener) {}
+
     /// Read a single provenance record by task id.
     fn get(&self, task_id: &str) -> Option<LaunchProvenance>;
 
@@ -277,3 +363,6 @@ pub trait WorkProvenance: Send + Sync {
     /// All durably suppressed completion records targeting `owner_thread`.
     fn suppressed_for_owner(&self, owner_thread: &str) -> Vec<SuppressedCompletion>;
 }
+
+/// What [`WorkProvenance::on_release`] calls.
+pub type ReleaseListener = std::sync::Arc<dyn Fn(&[String], u64) + Send + Sync>;

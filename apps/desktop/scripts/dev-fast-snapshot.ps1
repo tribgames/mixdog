@@ -26,6 +26,9 @@
 [CmdletBinding()]
 param(
     [switch]$NoLaunch,
+    # Passed to dev-update-windows.ps1: replace the app shell although what it hosts (browser pages, computer use,
+    # Visualize, phone screens) ends with it.
+    [switch]$AcceptInterruptedHosts,
     [switch]$KeepDaemon,
     # A mixdogd built ahead and stamped (dev-fast-direct.mjs --action=stamp-core-binary): cargo is not run.
     [string]$CoreBinary = '',
@@ -60,7 +63,11 @@ $repoRoot = Resolve-Path (Join-Path $desktopDir '../..')
 # Short on purpose: the tree carries deeply nested node_modules paths and a
 # long prefix pushes them past the 260-character limit that git's own delete
 # still honours.
-$snapshotRoot = Join-Path $env:TEMP ("mxsnap-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+. (Join-Path $PSScriptRoot 'deploy-guard.ps1')
+# This deploy: its install claim, its snapshot's claim and its receipt carry the id.
+$deployId = [guid]::NewGuid().ToString('N')
+$snapshotRoot = Join-Path $env:TEMP ("mxsnap-" + $deployId.Substring(0, 8))
+$snapshotClaim = "$snapshotRoot.deploy.json"
 $deployStartedAtUtc = if ($env:MIXDOG_FASTDIRECT_STARTED_AT) {
     [DateTimeOffset]::Parse(
         [string]$env:MIXDOG_FASTDIRECT_STARTED_AT,
@@ -82,11 +89,6 @@ function Save-Timing {
     $timings[$Name] = [math]::Round($Stopwatch.Elapsed.TotalMilliseconds)
 }
 
-function ConvertTo-PowerShellLiteral {
-    param([string]$Value)
-    return "'" + $Value.Replace("'", "''") + "'"
-}
-
 function Resolve-CargoGate {
     if ($env:MIXDOG_CARGO_GATE) { return $env:MIXDOG_CARGO_GATE }
     # A build drive apart from the system drive comes first.
@@ -97,85 +99,32 @@ function Resolve-CargoGate {
     return ''
 }
 
-function Get-InstalledSemVer {
-    $installedExe = Join-Path $InstallDir 'Mixdog.exe'
-    if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) { return '' }
-    $text = [string](Get-Item -LiteralPath $installedExe).VersionInfo.ProductVersion
-    if ([string]::IsNullOrWhiteSpace($text)) { return '' }
-    $value = [Version]$text
-    return "$($value.Major).$($value.Minor).$($value.Build)"
-}
-
-function Test-EarlyCoreBuildNeeded {
-    param([string]$StatePath)
-    if ($CoreBinary -or $SkipEarlyCoreBuild) { return $false }
-    if (-not (Test-Path -LiteralPath $InstallDir)) { return $false }
-    $helper = Join-Path $PSScriptRoot 'dev-fast-direct.mjs'
-    if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) { return $false }
-    $targetVersion = ''
-    try {
-        $targetVersion = [string](Get-Content -Raw -LiteralPath (Join-Path $desktopDir 'package.json') | ConvertFrom-Json).version
-    }
-    catch {}
-    $forceFull = [bool]$targetVersion -and ((Get-InstalledSemVer) -ne $targetVersion)
-    $raw = & node $helper --action=needs-core-build "--install-dir=$InstallDir" `
-        "--state=$StatePath" "--source-root=$repoRoot" "--force-full=$([bool]$forceFull)"
-    if ($LASTEXITCODE -ne 0) { return $false }
-    $check = ($raw | Out-String | ConvertFrom-Json)
-    return [bool]$check.needsCoreBuild
-}
-
+# The core of the frozen commit: nothing when a stored artifact was built from the same inputs, else its build
+# (deploy-core-build.ps1, in the deploy's own worktree at that commit), started now to run beside the snapshot's
+# checkout and typecheck and the Electron build. dev-update-windows.ps1 joins it and checks it against its own commit.
 function Start-EarlyCoreBuild {
-    $workingDirectory = Join-Path $repoRoot 'native\core'
-    if (-not (Test-Path -LiteralPath $workingDirectory -PathType Container)) { return $null }
+    param([string]$Commit)
+    if ($CoreBinary -or $SkipEarlyCoreBuild) { return $null }
+    $artifactHelper = Join-Path $PSScriptRoot 'deploy-core-artifact.mjs'
     $cargoGate = Resolve-CargoGate
+    $where = (& node $artifactHelper --action=locations "--gate=$cargoGate" | Out-String) | ConvertFrom-Json
+    $found = (& node $artifactHelper --action=lookup "--repo=$repoRoot" "--commit=$Commit" "--store=$($where.store)" | Out-String)
+    if ($LASTEXITCODE -eq 0 -and $found.Trim() -ne 'null') {
+        Write-Step "the core of this snapshot is stored already ($((($found | ConvertFrom-Json).dir)))"
+        return $null
+    }
     $resultPath = Join-Path $env:TEMP ("mxcore-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
     $logPath = "$resultPath.log"
     $runnerCmd = Get-Command pwsh.exe -ErrorAction SilentlyContinue
     $runnerExe = if ($runnerCmd) { $runnerCmd.Source } else { (Get-Command powershell.exe -ErrorAction Stop).Source }
-    $gateLit = ConvertTo-PowerShellLiteral $cargoGate
-    $dirLit = ConvertTo-PowerShellLiteral $workingDirectory
-    $logLit = ConvertTo-PowerShellLiteral $logPath
-    $resLit = ConvertTo-PowerShellLiteral $resultPath
-    $scriptText = @"
-`$ErrorActionPreference = 'Continue'
-`$startedAt = [DateTime]::UtcNow.ToString('o')
-`$sw = [Diagnostics.Stopwatch]::StartNew()
-`$exitCode = 1
-try {
-    Set-Location -LiteralPath $dirLit
-    if ($gateLit -and (Test-Path -LiteralPath $gateLit -PathType Leaf)) {
-        Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
-        & $gateLit build --profile release-local --locked -p mixdog-cli --bin mixdogd -p mixdog-askpass --bin mixdog-askpass *>&1 | Out-File -LiteralPath $logLit -Encoding utf8
-        `$exitCode = `$LASTEXITCODE
-    }
-    else {
-        & cargo build --profile release-local --locked -p mixdog-cli --bin mixdogd -p mixdog-askpass --bin mixdog-askpass *>&1 | Out-File -LiteralPath $logLit -Encoding utf8
-        `$exitCode = `$LASTEXITCODE
-    }
-}
-catch {
-    (`$_ | Out-String) | Out-File -LiteralPath $logLit -Append -Encoding utf8
-    `$exitCode = 1
-}
-finally {
-    `$sw.Stop()
-    `$payload = [ordered]@{
-        exitCode   = [int]`$exitCode
-        startedAt  = `$startedAt
-        finishedAt = [DateTime]::UtcNow.ToString('o')
-        elapsedMs  = [math]::Round(`$sw.Elapsed.TotalMilliseconds)
-    } | ConvertTo-Json -Compress
-    `$tmp = "$resultPath.tmp"
-    [IO.File]::WriteAllText(`$tmp, `$payload, [Text.UTF8Encoding]::new(`$false))
-    Move-Item -LiteralPath `$tmp -Destination $resLit -Force
-}
-exit `$exitCode
-"@
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($scriptText))
-    Write-Step 'starting core build concurrently with snapshot preparation'
+    Write-Step 'starting the core build of this snapshot beside snapshot preparation'
     $proc = Start-Process -FilePath $runnerExe `
-        -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded) `
+        -ArgumentList @(
+            '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+            '-File', "`"$(Join-Path $PSScriptRoot 'deploy-core-build.ps1')`"",
+            '-Repo', "`"$repoRoot`"", '-Commit', $Commit, '-ResultPath', "`"$resultPath`"", '-LogPath', "`"$logPath`"",
+            '-CargoGate', "`"$cargoGate`"", '-InstalledCore', "`"$(Join-Path $InstallDir 'resources\core\mixdogd.exe')`""
+        ) `
         -WindowStyle Hidden -PassThru
     return [pscustomobject]@{
         pid        = [int]$proc.Id
@@ -414,13 +363,20 @@ function Get-SnapshotLeftovers {
 function Remove-StaleSnapshots {
     param([string]$Except = '')
     $exceptKey = $Except.TrimEnd('\').ToLowerInvariant()
-    $stale = @(Get-SnapshotLeftovers | Where-Object { $_.TrimEnd('\').ToLowerInvariant() -ne $exceptKey })
+    # A snapshot whose deploy still runs (its claim names a live process) belongs to that deploy.
+    $stale = @(Get-SnapshotLeftovers | Where-Object {
+            $_.TrimEnd('\').ToLowerInvariant() -ne $exceptKey -and -not (Test-DeployClaimLive "$($_.TrimEnd('\')).deploy.json")
+        })
     # Remove-SnapshotWorktree severs the junctions into the real checkout first
     # (and skips a snapshot it cannot sever); a registration whose folder is
     # already gone is dropped by the prune.
     $result = [pscustomobject]@{ Removed = 0; Skipped = 0 }
     foreach ($path in $stale) {
-        if (Remove-SnapshotWorktree $path) { $result.Removed += 1 } else { $result.Skipped += 1 }
+        if (Remove-SnapshotWorktree $path) {
+            $result.Removed += 1
+            Remove-Item -LiteralPath "$($path.TrimEnd('\')).deploy.json" -Force -ErrorAction SilentlyContinue
+        }
+        else { $result.Skipped += 1 }
     }
     if ($stale) {
         try {
@@ -476,6 +432,8 @@ $handedOff = $false
 $failure = $null
 try {
     Push-Location $repoRoot
+    # One deploy at a time for this install, from the snapshot to the worker's end.
+    if (-not $PrepareOnly) { Enter-DeployClaim -Path (Get-InstallClaimPath $InstallDir) -DeployId $deployId -What $InstallDir }
 
     $stepTimer = [Diagnostics.Stopwatch]::StartNew()
     $staleLeftovers = @(Get-SnapshotLeftovers | Where-Object {
@@ -504,12 +462,6 @@ try {
     # only). The core (native/core) is the exception: it is built from this tree.
     try { & node (Join-Path $repoRoot 'scripts\native-release-status.mjs') --warn-dev } catch {}
 
-    # The core build reads native/core in the real checkout and does not depend on
-    # freeze, checkout, link, or typecheck; start it now when the plan needs a core build.
-    if (Test-EarlyCoreBuildNeeded -StatePath $statePath) {
-        $earlyCoreBuild = Start-EarlyCoreBuild
-    }
-
     # A commit object for the current tree, index included. It is unreachable
     # until the worktree references it, and nothing in the real checkout moves.
     #
@@ -531,29 +483,21 @@ try {
         $snapshot = ''
         $stepTimer = [Diagnostics.Stopwatch]::StartNew()
         try {
+            # `native` whole: the core reads the vendored crates of native/core and the crates beside it
+            # (mixdog-spawn, mixdog-graph, mixdog-patch, mixdog-secure-desktop; its dep-info names them), and the
+            # commit is what the core is built from.
             $snapshotPaths = @(
                 '.npmignore', 'package.json', 'package-lock.json', 'README.md', 'NOTICE.md',
-                'LICENSE', 'LICENSES', 'scripts', 'bin', 'src', 'changelog',
-                'native/mixdog-browser-import', 'native/mixdog-computer', 'native/mixdog-main-native',
-                'native/mixdog-secure-desktop', 'native/mixdog-window', 'apps/desktop',
+                'LICENSE', 'LICENSES', 'scripts', 'bin', 'src', 'changelog', 'native', 'apps/desktop',
                 'rust-toolchain.toml', 'packages', 'CHANGELOG.md'
             )
             if ($PrepareOnly) {
-                # Shared VPS + local snapshot (deploy-remote.ps1): includes apps/relay and full native/core for Docker relay builds.
-                $snapshotPaths += @('apps/relay', 'apps/mobile', 'native/core')
+                # Shared VPS + local snapshot (deploy-remote.ps1): includes apps/relay for Docker relay builds.
+                $snapshotPaths += @('apps/relay', 'apps/mobile')
             }
             else {
-                # Local Windows deploy snapshot: of apps/relay and apps/mobile only the sources the desktop app imports,
-                # and no vendored crate the snapshot does not read.
-                $snapshotPaths += @(
-                    'apps/relay/lib',
-                    'apps/mobile/src',
-                    'native/core/Cargo.toml',
-                    'native/core/Cargo.lock',
-                    'native/core/.cargo',
-                    'native/core/crates',
-                    'native/core/vendor/icu_collator'
-                )
+                # Local Windows deploy snapshot: of apps/relay and apps/mobile only the sources the desktop app imports.
+                $snapshotPaths += @('apps/relay/lib', 'apps/mobile/src')
             }
             $realIndex = (& git rev-parse --git-path index).Trim()
             if ($realIndex -and -not [IO.Path]::IsPathRooted($realIndex)) {
@@ -600,12 +544,21 @@ try {
                     }
                 }
             }
-            if (-not $CommittedOnly) {
-                & git -c core.safecrlf=false add -A -- @snapshotPaths
-                if ($LASTEXITCODE -ne 0) { throw "git add exited with $LASTEXITCODE" }
+            if ($CommittedOnly) {
+                $tree = (& git write-tree).Trim()
+                if ($LASTEXITCODE -ne 0) { throw "git write-tree exited with $LASTEXITCODE" }
             }
-            $tree = (& git write-tree).Trim()
-            if ($LASTEXITCODE -ne 0) { throw "git write-tree exited with $LASTEXITCODE" }
+            else {
+                # One read, then the paths that changed under it read again: no wait for the tree to hold still.
+                $captured = Get-SnapshotTree -Paths $snapshotPaths
+                $tree = $captured.Tree
+                $report = Get-SnapshotCaptureReport $captured
+                $timings['capture'] = $report.Record
+                Write-Host "  the working tree as of $($captured.At.ToString('o')) ($(@($captured.Reread).Count) path(s) read again after changing under the first read)"
+                if (@($captured.InFlight).Count) {
+                    Write-SnapshotWarning "changed while being read, kept as last read (may not match that instant): $($report.InFlight)"
+                }
+            }
             $snapshot = (& git commit-tree $tree -p HEAD -m 'fastdirect snapshot').Trim()
             if ($LASTEXITCODE -ne 0) { throw "git commit-tree exited with $LASTEXITCODE" }
         }
@@ -615,9 +568,12 @@ try {
         }
         Save-Timing 'freezeMs' $stepTimer
         Write-Host "  snapshot commit $($snapshot.Substring(0,8)) ($(if ($CommittedOnly) { 'HEAD as committed; uncommitted and untracked files left out' } else { 'uncommitted and untracked files included' }))"
+        # A retaken snapshot keeps this build: the deploy installs it only when its stored inputs are the final commit's.
+        if ($attempt -eq 1) { $earlyCoreBuild = Start-EarlyCoreBuild -Commit $snapshot }
 
         Write-Step 'checking the snapshot out into a temporary worktree'
         $stepTimer = [Diagnostics.Stopwatch]::StartNew()
+        Enter-DeployClaim -Path $snapshotClaim -DeployId $deployId -What "snapshot $snapshotRoot"
         & git worktree add --detach --no-checkout $snapshotRoot $snapshot | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "git worktree add exited with $LASTEXITCODE" }
         $sparsePaths = @(
@@ -775,9 +731,11 @@ try {
         '-InstallDir', $InstallDir,
         '-FastPlanPath', $planPath,
         '-FastStatePath', $statePath,
-        '-FastArtifactDir', $artifactDir
+        '-FastArtifactDir', $artifactDir,
+        '-DeployId', $deployId
     )
     if ($NoLaunch) { $arguments += '-NoLaunch' }
+    if ($AcceptInterruptedHosts) { $arguments += '-AcceptInterruptedHosts' }
     if ($KeepDaemon) { $arguments += '-KeepDaemon' }
     if ($UseProductionRelay) { $arguments += '-UseProductionRelay' }
     # The deploy hands the install to a DETACHED worker and returns immediately.
@@ -796,7 +754,11 @@ try {
     }
     if ($StopBeforeSwap) { $arguments += '-StopBeforeSwap' }
     $env:MIXDOG_FASTDIRECT_STARTED_AT = $deployStartedAtUtc.ToString('o')
-    $env:MIXDOG_FASTDIRECT_SNAPSHOT_TIMINGS = ($timings | ConvertTo-Json -Compress)
+    # All but the capture's path lists, which can outgrow an environment variable (32,767 characters): the receipt holds
+    # them from snapshot-ready on, and a receipt write keeps the snapshot keys it does not send (deploy-receipt.mjs).
+    $deployTimings = [ordered]@{}
+    foreach ($key in $timings.Keys) { if ($key -ne 'capture') { $deployTimings[$key] = $timings[$key] } }
+    $env:MIXDOG_FASTDIRECT_SNAPSHOT_TIMINGS = ($deployTimings | ConvertTo-Json -Compress)
     $env:MIXDOG_RUNTIME_DEPENDENCY_CACHE = Join-Path $realDesktopCache 'runtime-dependencies\win32-x64'
     $env:MIXDOG_RUNTIME_NPM_CACHE = Join-Path $realDesktopCache 'runtime-npm-cache'
     # The snapshot is a detached commit whose parent is this checkout's HEAD, so
@@ -819,8 +781,11 @@ try {
         if (Test-Path -LiteralPath $receiptPath) {
             try {
                 $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+                # Another deploy's receipt says nothing of this one.
+                if ([string]$receipt.deployId -ne $deployId) { Start-Sleep -Seconds 2; continue }
                 $status = [string]$receipt.status
                 if ($status -eq 'completed') { Write-Host '  worker completed'; break }
+                if ($status -eq 'staged' -and $NoLaunch) { Write-Host "  worker installed without launching: $($receipt.detail)"; break }
                 if ($status -eq 'failed') { throw "FastDirect worker failed: $($receipt.detail)" }
             }
             catch {
@@ -829,7 +794,9 @@ try {
         }
         Start-Sleep -Seconds 2
     }
-    if ($status -ne 'completed') { throw "FastDirect worker did not finish within $workerLimitMinutes minutes (last status: $status)" }
+    if ($status -ne 'completed' -and -not ($status -eq 'staged' -and $NoLaunch)) {
+        throw "FastDirect worker did not finish within $workerLimitMinutes minutes (last status: $status)"
+    }
 }
 catch {
     $failure = $_
@@ -843,8 +810,10 @@ finally {
         Stop-EarlyCoreBuild $earlyCoreBuild
         if (Test-Path -LiteralPath $snapshotRoot) { Write-Step 'removing the snapshot worktree' }
         # A skip warns by itself; the next run's sweep tries again.
-        [void](Remove-SnapshotWorktree $snapshotRoot)
+        if (Remove-SnapshotWorktree $snapshotRoot) { Remove-Item -LiteralPath $snapshotClaim -Force -ErrorAction SilentlyContinue }
     }
+    Exit-DeployClaim -Path $snapshotClaim -DeployId $deployId
+    if (-not $PrepareOnly) { Exit-DeployClaim -Path (Get-InstallClaimPath $InstallDir) -DeployId $deployId }
 }
 if ($failure) {
     Write-Error $failure -ErrorAction Continue

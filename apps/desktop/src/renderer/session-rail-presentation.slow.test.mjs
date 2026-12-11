@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
+import { freshPage } from './test-support/shared-chrome.mjs';
 import { DESKTOP_WORKSPACE_MIN_WIDTH } from '../shared/window-layout.ts';
 import { SESSION_RAIL_GAP, SESSION_RAIL_MIN_WIDTH, sessionRailFit } from './session-rail-layout.ts';
 import { PANE_SIDE_DOCK_SHEET_FRAME_WIDTH } from './pane-side-dock-model.ts';
@@ -178,8 +178,9 @@ const HARNESS = `
   };
 `;
 
+let assets;
 async function openPage(t) {
-  const [bundle, styles] = await Promise.all([
+  assets ??= Promise.all([
     build({
       stdin: { resolveDir, loader: 'tsx', contents: HARNESS },
       outfile: 'session-rail-presentation.js',
@@ -203,12 +204,8 @@ async function openPage(t) {
       loader,
     }),
   ]);
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const [bundle, styles] = await assets;
+  const page = await freshPage(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.stack.split('\n').slice(0, 4).join(' <- ')));
   await page.setViewport({ width: 2000, height: 800 });

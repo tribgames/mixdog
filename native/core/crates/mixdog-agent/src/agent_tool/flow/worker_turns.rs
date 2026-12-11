@@ -62,6 +62,9 @@ pub struct QueuedFollowup {
     /// Durable provenance task id recorded at queue admission (`queued-send-...`), linked to the
     /// concrete `JobBoard` task id if the follow-up runs as its own turn.
     pub queued_task_id: Option<String>,
+    /// The queued send's lease ([`mixdog_core_api::work_provenance::WorkLease`]): it holds its loops for as long as the
+    /// follow-up is watched, through the turn that runs it, and ends where the follow-up does.
+    pub lease: Option<Arc<mixdog_core_api::work_provenance::WorkLease>>,
 }
 
 /// Disarms a pending [`QueuedFollowup`] watch unless [`Self::commit`] is called after enqueue succeeds.
@@ -373,8 +376,12 @@ impl WorkerTurns {
             job.board().update_meta(job.task_id(), |meta| take_turn_route(meta, None, &start.route));
         }
         let queued_task_id = queued_followup.as_ref().and_then(|f| register_queued_job(f, start.started_at_ms));
-        if let (Some(followup), Some(task_id)) = (queued_followup, queued_task_id.clone()) {
+        if let (Some(mut followup), Some(task_id)) = (queued_followup, queued_task_id.clone()) {
             if let Some(prov) = followup.board.provenance() {
+                // Let go of when an earlier turn seemed to take it: the turn that runs it holds its loops again.
+                if followup.lease.is_none() {
+                    followup.lease = followup.queued_task_id.as_deref().and_then(|queued| prov.hold(queued)).map(Arc::new);
+                }
                 prov.bind_live_turn(&session_id, &start.turn_id, &task_id);
                 let orig_queued_id = followup.queued_task_id.clone();
                 let board_task_id = task_id.clone();
@@ -435,10 +442,19 @@ impl WorkerTurns {
     }
 
     fn turn_settled(&self, owner: &Owner, outcome: TurnOutcome) {
-        let ending = owner.state().ending.take_if(|ending| ending.turn_id == outcome.turn_id);
+        let (ending, absorbed) = {
+            let mut state = owner.state();
+            let ending = state.ending.take_if(|ending| ending.turn_id == outcome.turn_id);
+            // A follow-up still waiting when no turn starts after this one unasked was taken into it as steering, or waits for a
+            // decision: its lease ends with this turn, and a turn that runs it later holds again.
+            let absorbed: Vec<_> =
+                if outcome.queued { Vec::new() } else { state.queued.iter_mut().filter_map(|(_, followup)| followup.lease.take()).collect() };
+            (ending, absorbed)
+        };
         if let Some(Ending { queued: (followup, task_id), agent, stalled, cancelled, .. }) = ending {
             settle_queued_job(&followup, &task_id, &outcome, &agent, stalled, cancelled);
         }
+        drop(absorbed);
     }
 
     /// What the row writes of `session_id`'s turns read of the session stays at hand until the guard drops

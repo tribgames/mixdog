@@ -609,7 +609,8 @@ async fn queued_send_on_busy_pooled_worker_removes_only_affected_queued_entry() 
     assert!(worker.cell.queued.load().contains(&qid));
 
     // Persist queued-send launch provenance (as SendFlowImpl does at admission).
-    h.provenance
+    let _ = h
+        .provenance
         .admit(LaunchProvenance {
             task_id: "queued-send-call-q2".into(),
             kind: WorkKind::AgentTask,
@@ -653,7 +654,8 @@ async fn late_completion_after_stop_is_durably_suppressed_while_unrelated_wake_i
     let lead_id = lead.id.as_str().to_owned();
 
     // Admit two tasks: one from turn-1 (kept) and one from turn-2 (undone).
-    h.provenance
+    let _ = h
+        .provenance
         .admit(LaunchProvenance {
             task_id: "task-keep".into(),
             kind: WorkKind::AgentTask,
@@ -679,7 +681,8 @@ async fn late_completion_after_stop_is_durably_suppressed_while_unrelated_wake_i
         .await
         .unwrap();
 
-    h.provenance
+    let _ = h
+        .provenance
         .admit(LaunchProvenance {
             task_id: "task-cut".into(),
             kind: WorkKind::AgentTask,
@@ -754,7 +757,8 @@ async fn restart_with_unknown_state_job_reports_unavailable_after_restart_blocke
     // Runtime 1 admits an agent task and a shell job in turn-2, then crashes/restarts without settling them.
     {
         let h1 = UndoHarness::new(Some(store_path.clone())).await;
-        h1.provenance
+        let _ = h1
+            .provenance
             .admit(LaunchProvenance {
                 task_id: "pre-restart-agent".into(),
                 kind: WorkKind::AgentTask,
@@ -779,7 +783,8 @@ async fn restart_with_unknown_state_job_reports_unavailable_after_restart_blocke
             })
             .await
             .unwrap();
-        h1.provenance
+        let _ = h1
+            .provenance
             .admit(LaunchProvenance {
                 task_id: "task-pre-restart-shell".into(),
                 kind: WorkKind::ShellJob,
@@ -960,7 +965,8 @@ async fn dequeued_worker_followup_is_unconfirmed_unless_worker_turn_stopped() {
     };
     let qid = queued["queuedId"].as_str().expect("queuedId").to_owned();
 
-    h.provenance
+    let _ = h
+        .provenance
         .admit(LaunchProvenance {
             task_id: "queued-send-dq".into(),
             kind: WorkKind::AgentTask,
@@ -1128,7 +1134,8 @@ async fn stop_turns_waits_for_worker_detached_tool_after_worker_run_clears() {
     assert!(!worker.cell.detached_tools_snapshot().is_empty(), "worker detached tool must be tracked on ControlCell");
 
     let worker_turn_id = worker_turn_slot.lock().unwrap().clone().expect("worker turn id");
-    h.provenance
+    let _ = h
+        .provenance
         .admit(LaunchProvenance {
             task_id: "ag-worker-detached".to_owned(),
             kind: WorkKind::AgentTask,

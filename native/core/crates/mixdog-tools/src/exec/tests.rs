@@ -2194,9 +2194,9 @@ async fn a_background_job_a_gone_runtime_left_running_ends_as_failed_and_its_own
     kept_job(&rig, "task-lost", running(gone, "ping -n 300 host"), "Reply from host\n");
     kept_job(&rig, "task-elsewhere", running(live, "sleep 9"), "");
     kept_job(&rig, "task-fg", serde_json::json!({"pid": gone, "state": "running"}), "");
-    let alive = |pid: u32| pid == live;
+    let alive: Arc<dyn Fn(u32) -> bool + Send + Sync> = Arc::new(move |pid: u32| pid == live);
 
-    rig.runtime.reconcile_lost_jobs(&alive).await;
+    rig.runtime.reconcile_lost_jobs(alive.clone()).await;
     let notices = told.0.lock().unwrap().clone();
     assert_eq!(notices.len(), 1, "{notices:?}");
     let (owner, what, text) = &notices[0];
@@ -2224,8 +2224,73 @@ async fn a_background_job_a_gone_runtime_left_running_ends_as_failed_and_its_own
         "Error: task state is unavailable after restart: task-elsewhere"
     );
 
-    rig.runtime.reconcile_lost_jobs(&alive).await;
+    rig.runtime.reconcile_lost_jobs(alive).await;
     assert_eq!(told.0.lock().unwrap().len(), 1, "an ended job is told once");
+}
+
+/// Every shell job an earlier runtime left holds its launcher's turn loop until the restart's reconcile has decided it: a lost
+/// one is told and let go, and one that waited for capacity and never started (no record of a process) is let go too. One still
+/// alive holds on until a later probe finds its process gone.
+#[tokio::test]
+async fn the_restart_reconcile_holds_a_shell_job_an_earlier_runtime_left_while_its_process_lives() {
+    use mixdog_core_api::work_provenance::WorkProvenance;
+
+    let told = Arc::new(Told::default());
+    let rig = rig_full(Arc::new(OsPromptElevation), Some(told.clone()));
+    let durability = mixdog_rt::testing::tokens().durability_io;
+    let path = rig.dir.path().join("work-provenance.json");
+    let shell = |task: &str, operation: &str| mixdog_core_api::work_provenance::LaunchProvenance {
+        task_id: task.into(),
+        kind: mixdog_core_api::work_provenance::WorkKind::ShellJob,
+        origin_thread: "t".into(),
+        turn_id: Some("turn-1".into()),
+        tool_call_id: None,
+        parent_task_id: None,
+        operation: Some(operation.into()),
+        label: None,
+        worker_session_id: None,
+        worker_turn_id: None,
+        queued_id: None,
+        owns_worker_session: false,
+        promoted: false,
+        has_survivors: false,
+        host_pid: 0,
+        runtime_id: String::new(),
+        state: mixdog_core_api::work_provenance::WorkState::Admitted,
+        admitted_at_ms: 1_000,
+        settled_at_ms: None,
+        completion_qid: None,
+    };
+    let earlier = mixdog_store::work_provenance::WorkProvenanceStore::open(path.clone(), durability).await.unwrap();
+    for (task, operation) in [("task-lost", "shell"), ("task-elsewhere", "shell"), ("task-waiting", "shell-queued")] {
+        drop(earlier.admit(shell(task, operation)).await.unwrap());
+    }
+    drop(earlier);
+    let provenance = mixdog_store::work_provenance::WorkProvenanceStore::open(path, durability).await.unwrap();
+    rig.runtime.set_provenance(provenance.clone());
+    let holding = || provenance.holding("t").into_iter().map(|held| held.work.task_id).collect::<Vec<_>>();
+    assert_eq!(holding(), ["task-lost", "task-elsewhere", "task-waiting"]);
+
+    let (gone, live) = (std::process::id().wrapping_add(1), std::process::id().wrapping_add(2));
+    let running = |pid: u32| serde_json::json!({"pid": pid, "state": "running", "background": true, "ownerSessionId": "t", "command": "sleep 9", "cwd": "/w", "startedAtMs": golden_ms()});
+    kept_job(&rig, "task-lost", running(gone), "");
+    kept_job(&rig, "task-elsewhere", running(live), "");
+    let elsewhere = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let probe = elsewhere.clone();
+    let released = Arc::new(tokio::sync::Notify::new());
+    let tell = released.clone();
+    provenance.on_release(Arc::new(move |_: &[String], _: u64| tell.notify_one()));
+    rig.runtime.reconcile_lost_jobs(Arc::new(move |pid: u32| pid == live && probe.load(std::sync::atomic::Ordering::SeqCst))).await;
+    assert_eq!(told.0.lock().unwrap().len(), 1, "the lost one is told");
+    assert_eq!(holding(), ["task-elsewhere"], "the one still alive holds on");
+
+    elsewhere.store(false, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_millis(5_000)).await;
+    while !holding().is_empty() {
+        released.notified().await;
+    }
+    assert_eq!(provenance.released_at("task-elsewhere"), Some(golden_ms()), "let go of when a probe found its process gone");
 }
 
 /// A session lets go of a completion's receipt once no producer holds the execution, and the shell runtime lists what it
@@ -2246,13 +2311,13 @@ async fn the_jobs_held_are_not_listed_while_a_record_an_earlier_runtime_left_cou
     let unreadable = rig.dir.path().join("l").join("task-unreadable.owner.json");
     std::fs::create_dir_all(&unreadable).unwrap();
     std::fs::write(rig.dir.path().join("l").join("task-cut.owner.json"), r#"{"pid": 7, "state": "runn"#).unwrap();
-    let alive = |_: u32| false;
-    rig.runtime.reconcile_lost_jobs(&alive).await;
+    let alive: Arc<dyn Fn(u32) -> bool + Send + Sync> = Arc::new(|_: u32| false);
+    rig.runtime.reconcile_lost_jobs(alive.clone()).await;
     assert_eq!(asked.await.unwrap(), None, "a record was not read: this runtime does not list what it holds");
     assert_eq!(rig.runtime.held_by(&owner).await, None, "and answers so at once from then on");
 
     std::fs::remove_dir(&unreadable).unwrap();
-    rig.runtime.reconcile_lost_jobs(&alive).await;
+    rig.runtime.reconcile_lost_jobs(alive).await;
     assert_eq!(rig.runtime.held_by(&owner).await, Some(Vec::new()), "every record read and settled; the cut one is none");
 }
 #[async_trait::async_trait]
@@ -4381,7 +4446,7 @@ mod undo_provenance_tests {
 
     use async_trait::async_trait;
     use mixdog_core_api::work_provenance::{
-        AdmissionFenceGuard, AdmitError, LaunchProvenance, StopOutcome, SuppressedCompletion, SuppressionTarget, WorkKind, WorkProvenance, WorkState,
+        AdmissionFenceGuard, AdmitError, LaunchProvenance, StopOutcome, SuppressedCompletion, SuppressionTarget, WorkKind, WorkLease, WorkProvenance, WorkState,
     };
     use tokio::sync::Notify;
 
@@ -4427,7 +4492,8 @@ mod undo_provenance_tests {
             Ok(())
         }
 
-        async fn admit(&self, mut record: LaunchProvenance) -> Result<(), AdmitError> {
+        async fn admit(&self, mut record: LaunchProvenance) -> Result<WorkLease, AdmitError> {
+            let task_id = record.task_id.clone();
             {
                 let mut st = self.state.lock().unwrap();
                 if let Some(turn) = record.turn_id.as_deref()
@@ -4441,10 +4507,10 @@ mod undo_provenance_tests {
                 st.records.insert(record.task_id.clone(), record);
             }
             self.admitted.notify_waiters();
-            Ok(())
+            Ok(WorkLease::unheld(task_id))
         }
 
-        async fn admit_or_promote_shell(&self, mut record: LaunchProvenance) -> Result<(), AdmitError> {
+        async fn admit_or_promote_shell(&self, mut record: LaunchProvenance) -> Result<WorkLease, AdmitError> {
             record.promoted = true;
             self.admit(record).await
         }
@@ -4740,6 +4806,94 @@ mod undo_provenance_tests {
         let confirmed = control.stop_task_scoped("task-surv1", &ThreadId::from("lead"), false).await;
         assert_eq!(confirmed, StopOutcome::ConfirmedStopped);
         assert!(!survivors.alive.load(Ordering::SeqCst));
+    }
+
+    /// A detached shell whose own process exits while processes it started live on reports its end, and those processes go on
+    /// holding the launcher's turn loop under the same id, as running work, until they are gone: the report never lets go of
+    /// work that still runs.
+    #[tokio::test]
+    async fn shell_survivors_hold_the_launchers_loop_past_the_shells_report_until_they_are_gone() {
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let (published, _strips) = tokio::sync::watch::channel(0u64);
+        let survivors = ControlledSurvivors::new(false);
+        let runtime = ExecRuntime::new(ExecConfig {
+            tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(Strips(published)), golden_ms)),
+            lanes: IoLanes {
+                interactive: tokens.interactive_io,
+                durability: tokens.durability_io,
+                maintenance: tokens.maintenance_io,
+                spawn: tokens.spawn_io,
+                pty: tokens.pty_io,
+            },
+            spill_dir: dir.path().join("l"),
+            data_dir: Some(dir.path().join("data")),
+            skill_launcher_dir: None,
+            notifier: Some(RecordingNotifier::new() as Arc<dyn TaskNotifier>),
+            survivors: Some(survivors.clone()),
+            wake: WakeHub::new(),
+            policy: Arc::new(crate::policy::exec::NodeCommandPolicy),
+            elevation: Arc::new(OsPromptElevation),
+            oem: None,
+            skill_runtime: None,
+            shell: Arc::new(FixedShell("/bin/sh".into())),
+            script_syntax: Arc::new(AwaitIsTopLevel),
+            windows: false,
+            powershell: false,
+            warm_standby: false,
+            now_ms: Arc::new(golden_ms),
+        });
+        let prov = mixdog_store::work_provenance::WorkProvenanceStore::in_memory();
+        runtime.set_provenance(prov.clone());
+        let processes = Arc::new(FakeProcesses::default());
+        let shell = ShellTool::new(runtime.clone());
+        let control = ShellControl::new(runtime.clone(), processes.clone());
+        let call_ctx = ToolContext {
+            call_id: ToolCallId::from("surv2"),
+            thread_id: ThreadId::from("lead"),
+            turn_id: TurnId::from("turn-2"),
+            tool: "shell".into(),
+            cwd: AbsPath::new(dir.path()).unwrap(),
+            surface: SurfaceKind::Lead,
+            cancel: CancellationToken::new(),
+            deadline: None,
+            progress: Arc::new(MockProgress::default()),
+            io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+            approvals: Arc::new(MockApprovalGate::default()),
+            files: Arc::new(MockFileService::default()),
+            processes: processes.clone(),
+            options: Default::default(),
+            review: None,
+        };
+        let held = || prov.holding("lead").into_iter().map(|held| (held.work.task_id, held.running)).collect::<Vec<_>>();
+
+        shell.call(&call_ctx, serde_json::json!({ "command": "spawn-daemon", "background": true })).await.unwrap();
+        let initial_job = runtime.get(&ThreadId::from("lead"), "task-surv2").unwrap();
+        assert_eq!(held(), [("task-surv2".to_owned(), true)]);
+        {
+            let mut senders = processes.senders.lock().unwrap();
+            let (tx, seq) = senders.get_mut(&ProcessHandle("task-surv2".into())).unwrap();
+            send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+        }
+        initial_job.settled().await;
+        mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+            while !runtime.get_by_id("task-surv2").is_some_and(|j| j.survivors) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("survivor tracking active");
+        assert_eq!(held(), [("task-surv2".to_owned(), true)], "the shell reported; the processes it left still run on its lease");
+
+        survivors.kill_succeeds.store(true, Ordering::SeqCst);
+        assert_eq!(control.stop_task_scoped("task-surv2", &ThreadId::from("lead"), false).await, StopOutcome::ConfirmedStopped);
+        mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+            while !held().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the survivors are gone: nothing holds the loop");
     }
 
     /// Late shell completion after durable suppression is dropped while an unrelated turn's shell

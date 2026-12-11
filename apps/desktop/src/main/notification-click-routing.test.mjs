@@ -147,7 +147,7 @@ test('a click with no window rebuilds it and delivers the session once it exists
   assert.equal(sent(state).length, 1, 'delivered exactly once');
 });
 
-test('a plain activation never drops the session a click is waiting to open', () => {
+test('a plain activation while a click waits for its window drops the click: the rebuilt window opens no session', () => {
   let current = null;
   const activation = createPrimaryWindowActivation(() => current);
   activation.activate('bot-1');
@@ -155,20 +155,29 @@ test('a plain activation never drops the session a click is waiting to open', ()
   const { window, state } = fakeWindow('visible');
   current = window;
   activation.flush();
-  assert.deepEqual(sent(state), [[DESKTOP_IPC.notificationOpenSession, 'bot-1']]);
+  assert.deepEqual(sent(state), []);
 });
 
-test('a plain activation that finds the window first still delivers the remembered session', () => {
+test('a click that found no window is not replayed by a later unrelated activation', () => {
   let current = null;
-  const activation = createPrimaryWindowActivation(() => current);
+  let rebuilds = 0;
+  const activation = createPrimaryWindowActivation(
+    () => current,
+    () => {
+      rebuilds++;
+    }
+  );
   activation.activate('room-1');
+  assert.equal(rebuilds, 1, 'the click asked for its window');
+  // That rebuild never brought the window; the user later brings the app forward another way.
   const { window, state } = fakeWindow('hidden');
   current = window;
   activation.activate();
-  assert.deepEqual(sent(state), [[DESKTOP_IPC.notificationOpenSession, 'room-1']]);
+  assert.deepEqual(sent(state), [], 'the window shows what it shows');
+  assert.ok(state.calls.includes('show') && state.calls.includes('focus'), 'the window is brought forward');
   activation.flush();
   activation.activate();
-  assert.equal(sent(state).length, 1, 'consumed once');
+  assert.deepEqual(sent(state), [], 'the old click is gone for good');
 });
 
 test('a notification stays referenced until it is clicked, closed or failed', () => {

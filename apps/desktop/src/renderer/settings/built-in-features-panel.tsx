@@ -49,6 +49,7 @@ import {
 import { useTidyEngineStatus, type TidyEngineSnapshot, type TidyInstallProgress } from './tidy-status';
 import { useAutoEffortStatus } from './auto-effort-status';
 import { TidyEngines } from './tidy-engines';
+import { VoiceVocabularySection } from './voice-vocabulary';
 import {
   MediaGenerationSettings,
   mediaGeneratorNames,
@@ -329,11 +330,15 @@ function FeatureDetailDialog({
   media,
   autoEffortBase,
   onAutoEffortBase,
+  voiceVocabulary,
+  onVoiceVocabulary,
 }: {
   api: PanelContext['api'];
   media: MediaGenerationData;
   autoEffortBase: unknown;
   onAutoEffortBase(level: string): void;
+  voiceVocabulary: unknown;
+  onVoiceVocabulary(terms: string[]): void;
   state: FeatureState;
   computerReadiness: ReturnType<typeof useComputerReadiness>;
   gitStatus: DesktopGitCliStatus | null;
@@ -475,6 +480,9 @@ function FeatureDetailDialog({
             : undefined
         }
       />
+      {ready && feature.id === 'voice' && !state.statusError && voiceVocabulary != null ? (
+        <VoiceVocabularySection vocabulary={voiceVocabulary} disabled={state.busy} onSave={onVoiceVocabulary} />
+      ) : null}
     </ExtensionDetailDialog>
   );
 }
@@ -909,6 +917,12 @@ export function BuiltInFeaturesPanel({
       media={media}
       autoEffortBase={toolModules.autoEffortBase}
       onAutoEffortBase={(level) => void run('setAutoEffortBase', [level])}
+      voiceVocabulary={voice.vocabulary}
+      onVoiceVocabulary={(terms) =>
+        void run('setVoiceVocabulary', [terms], 'built-in-voice').then((answer) => {
+          if (record(answer).vocabulary) setVoiceAnswer(record(answer));
+        })
+      }
       onInstall={() => install(open.id)}
       onToggle={(next) => toggle(open.id, next)}
       onClose={onDetailClose ?? (() => setOpenId(null))}

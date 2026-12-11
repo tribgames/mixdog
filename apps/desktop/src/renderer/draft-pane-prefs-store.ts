@@ -28,8 +28,8 @@ export type DraftPanePrefs = {
 
 /** What a draft actually paints and submits: the project is resolved.
  *  `modelSelection` is what the composer paints; `explicitModelSelection` is
- *  only what the user picked in this draft — the one thing a new task may
- *  write to the Main route. */
+ *  only what the user picked in this draft — the one route a new task sends,
+ *  for that task alone. */
 export type ResolvedDraftPrefs = DraftPanePrefs & {
   projectPath: string;
   explicitModelSelection?: DesktopModelSelection | null;
@@ -53,8 +53,7 @@ export function leadFallbacksOf(presets: unknown): { fallbacks?: RecordValue[] }
 }
 
 /** The Lead route the runtime uses for new sessions: the stored Lead preset
- *  (workflow-lead) when there is one, else the host's current route. A New
- *  task pick rewrites that preset, so this follows it. */
+ *  (workflow-lead) when there is one, else the host's current route. */
 export function leadRouteFrom(snapshotRoute: RecordValue, presets: unknown): RecordValue {
   const lead = (Array.isArray(presets) ? presets : []).find((entry) => record(entry).id === 'workflow-lead');
   const stored = record(lead);

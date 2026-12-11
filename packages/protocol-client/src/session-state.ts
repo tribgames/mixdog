@@ -543,6 +543,7 @@ const SECTIONS: Readonly<Record<string, SectionDef>> = {
       'effort',
       'provider',
       'model',
+      'accountPin',
       'turnEffort',
       'effortOptions',
       'cwd',

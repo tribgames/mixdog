@@ -102,7 +102,8 @@ pub fn is_custom_key_provider(provider: &str) -> bool {
     provider.strip_prefix("custom-").is_some_and(|rest| !rest.is_empty())
 }
 
-pub(crate) fn is_account_provider(provider: &str) -> bool {
+/// Whether `provider` keeps an account roster; any other provider sends on its one credential.
+pub fn is_account_provider(provider: &str) -> bool {
     ACCOUNT_PROVIDERS.contains(&provider) || is_custom_key_provider(provider)
 }
 
@@ -433,6 +434,20 @@ impl AccountStore {
         let path = self.roster_path();
         let roster = file::read_roster(&self.io, path).await?;
         Ok(normalize(provider, pool_of(&roster, provider)))
+    }
+
+    /// `provider`'s roster as it is on disk, touching nothing: `None` when the file is damaged, which [`Self::pool`] would
+    /// recover first; [`AccountError::Unsupported`] when a newer build wrote it, which [`Self::pool`] reads as empty.
+    pub async fn peek_pool(&self, provider: &str) -> Result<Option<Pool>, AccountError> {
+        require_provider(provider)?;
+        let roster = file::peek_roster(&self.io, self.roster_path()).await?;
+        Ok(roster.map(|roster| normalize(provider, pool_of(&roster, provider))))
+    }
+
+    /// Whether a read of the roster through [`Self::pool`] takes it as it is on disk, recovering nothing: it is absent,
+    /// intact, or a newer build's.
+    pub async fn roster_reads_in_place(&self) -> bool {
+        matches!(file::peek_roster(&self.io, self.roster_path()).await, Ok(Some(_)) | Err(AccountError::Unsupported(_)))
     }
 
     /// `provider`'s accounts in use order (`readProviderAccountPool(..).accounts`).

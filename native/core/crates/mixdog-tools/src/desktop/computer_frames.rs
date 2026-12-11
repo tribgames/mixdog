@@ -296,10 +296,77 @@ pub(super) struct FrameStore {
     delivered: Mutex<Vec<(String, u64, usize)>>,
     /// The display the latest frame was cut from, under the frame's id; `None` for a window frame.
     display: Mutex<Option<(String, DisplaySource)>>,
+    /// The latest frame's id and the warning it was captured with, when its window's browser had stopped drawing the page.
+    covered: Mutex<Option<(String, String)>>,
+    /// The windows a capture found covered and none has found drawing their page since, by canonical id, oldest first: the
+    /// warning stands across captures and mutations until then, or until the window is gone or no browser frame.
+    warned: Mutex<Vec<String>>,
+}
+
+/// What a capture of a Chromium window that other windows cover completely says, and what anything relying on its frame is
+/// refused with: the browser stopped drawing that window's page.
+pub(super) fn covered_content_message(window_id: &str) -> String {
+    format!(
+        "covered_content: window {window_id} is a Chromium browser window that other windows cover completely, so the browser stopped \
+         drawing its page: the pixels and the accessibility tree may show an old page. No elements, coordinates, OCR marks or \
+         frame are given for it, and it takes no input until a capture shows its page again. Recovery: window focus with \
+         window_id={window_id} brings it forward and captures it again."
+    )
+}
+
+/// A window id as the helper writes it (`hwnd:0x` and upper-case hex digits) however the caller wrote it: the helper reads either
+/// prefix in any case, so this is the one id stored and compared for a window. An id that names no window stays as given.
+pub(super) fn canonical_window_id(id: &str) -> String {
+    fn strip_prefix_ignore_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+        let head = value.get(..prefix.len())?;
+        head.eq_ignore_ascii_case(prefix).then(|| &value[prefix.len()..])
+    }
+    let trimmed = id.trim();
+    let digits = strip_prefix_ignore_case(trimmed, "hwnd:").unwrap_or(trimmed);
+    let digits = strip_prefix_ignore_case(digits, "0x").unwrap_or(digits);
+    match u64::from_str_radix(digits, 16) {
+        Ok(handle) if handle != 0 => format!("hwnd:0x{handle:X}"),
+        _ => trimmed.to_owned(),
+    }
+}
+
+/// What a helper reply says of the page of the window it speaks of (its `window_id`, the owner's for pixels read through the
+/// owner; else `asked`): `Some(true)` parked, `Some(false)` drawn or no browser frame at all, `None` untold.
+fn page_said(reply: &Map<String, Value>, asked: &str) -> (String, Option<bool>) {
+    let window = reply.get("window_id").and_then(Value::as_str).filter(|id| !id.is_empty()).unwrap_or(asked);
+    let said = match (reply.get("content_parked"), reply.get("browser_frame")) {
+        (Some(Value::Bool(parked)), _) => Some(*parked),
+        (_, Some(Value::Bool(false))) => Some(false),
+        _ => None,
+    };
+    (canonical_window_id(window), said)
+}
+
+/// `asked` and each window the replies speak of, with whether they leave its page covered: a reply that finds the page parked
+/// does, and while a warning in `warned` stands for the window, so does any set of which none finds the page drawn or the window no
+/// browser frame (the helper could not tell, as while the renderer is not yet back after a focus). What the helper could not tell
+/// never covers a window that had no warning.
+fn verdicts(asked: &str, replies: &[&Map<String, Value>], warned: &[String]) -> Vec<(String, bool)> {
+    let mut said: Vec<(String, Vec<Option<bool>>)> = vec![(canonical_window_id(asked), Vec::new())];
+    for reply in replies {
+        let (window, page) = page_said(reply, asked);
+        match said.iter_mut().find(|(seen, _)| *seen == window) {
+            Some((_, pages)) => pages.push(page),
+            None => said.push((window, vec![page])),
+        }
+    }
+    said.into_iter()
+        .map(|(window, pages)| {
+            let covered = pages.contains(&Some(true)) || (!pages.contains(&Some(false)) && warned.contains(&window));
+            (window, covered)
+        })
+        .collect()
 }
 
 /// How many windows' last images are remembered (`createCaptureImageDedupStore`'s 64).
 const MAX_DELIVERED: usize = 64;
+/// How many windows' warnings are kept, as many as their last images: past it the oldest warning ends.
+const MAX_WARNED: usize = MAX_DELIVERED;
 
 impl FrameStore {
     /// Records `image` as the last one delivered for `window_id` and reports whether it repeats the previous one
@@ -344,7 +411,55 @@ impl FrameStore {
         *locked(&self.marks) = None;
         *locked(&self.display) = None;
         *locked(&self.idle_scope) = None;
+        *locked(&self.covered) = None;
         *locked(&self.latest) = Some((frame, at));
+    }
+
+    /// Registers the frame of a covered browser window: every use of the frame itself is refused with `message`.
+    pub(super) fn remember_covered(&self, frame: Frame, message: String) {
+        let id = frame.id.clone();
+        self.remember(frame);
+        *locked(&self.covered) = Some((id, message));
+    }
+
+    /// The windows the helper's replies leave covered ([`verdicts`]).
+    pub(super) fn covers(&self, asked: &str, replies: &[&Map<String, Value>]) -> Vec<String> {
+        let warned = locked(&self.warned);
+        verdicts(asked, replies, &warned).into_iter().filter_map(|(window, covered)| covered.then_some(window)).collect()
+    }
+
+    /// [`Self::covers`] for the replies an observation delivers: the windows it shows covered, whose warnings then stand until an
+    /// observation finds their page drawn; the warnings of the other windows judged end.
+    pub(super) fn judge_covered(&self, asked: &str, replies: &[&Map<String, Value>]) -> Vec<String> {
+        let mut warned = locked(&self.warned);
+        let mut covered = Vec::new();
+        for (window, parked) in verdicts(asked, replies, &warned) {
+            warned.retain(|kept| *kept != window);
+            if parked {
+                warned.push(window.clone());
+                covered.push(window);
+            }
+        }
+        let excess = warned.len().saturating_sub(MAX_WARNED);
+        warned.drain(..excess);
+        covered
+    }
+
+    /// Whether a warning stands for `window_id`.
+    pub(super) fn is_warned(&self, window_id: &str) -> bool {
+        locked(&self.warned).contains(&canonical_window_id(window_id))
+    }
+
+    /// Ends the warning of a window that is gone, or is no browser frame any more (its id taken by a window of another kind).
+    pub(super) fn forget_warning(&self, window_id: &str) {
+        let window = canonical_window_id(window_id);
+        locked(&self.warned).retain(|kept| *kept != window);
+    }
+
+    /// The warning standing for `window_id`.
+    fn covered_window(&self, window_id: &str) -> Option<String> {
+        let window = canonical_window_id(window_id);
+        locked(&self.warned).contains(&window).then(|| covered_content_message(&window))
     }
 
     /// Keeps the idle observation of a pixel-free capture (`ax`): foreground ref/key steps accept it, pixel coordinates do not.
@@ -355,6 +470,7 @@ impl FrameStore {
     fn remember_idle_at(&self, window_id: String, related_window_ids: Vec<String>, idle: InputIdle, at: Instant) {
         *locked(&self.marks) = None;
         *locked(&self.display) = None;
+        *locked(&self.covered) = None;
         *locked(&self.latest) = None;
         *locked(&self.idle_scope) = Some((IdleScope { window_id, related_window_ids, idle }, at));
     }
@@ -382,6 +498,7 @@ impl FrameStore {
         *locked(&self.marks) = None;
         *locked(&self.display) = None;
         *locked(&self.idle_scope) = None;
+        *locked(&self.covered) = None;
         *locked(&self.latest) = None;
     }
 
@@ -442,6 +559,9 @@ impl FrameStore {
         if let Some(id) = frame_id {
             if frame.id != id {
                 return Err(unknown(id));
+            }
+            if let Some((_, message)) = locked(&self.covered).as_ref().filter(|(covered, _)| covered == id) {
+                return Err(ComputerError::Failed { code: "covered_content".into(), message: message.clone() });
             }
             if now.saturating_duration_since(*at) > MAX_FRAME_AGE {
                 let message = format!("stale_frame: frame expired ({}); capture the target again", frame.id);
@@ -582,6 +702,13 @@ pub(super) fn map_step_in_space(frames: &FrameStore, step: &mut Map<String, Valu
 
 fn map_step_at(frames: &FrameStore, step: &mut Map<String, Value>, space: CoordinateSpace, now: Instant) -> Result<(), ComputerError> {
     let action = step.get("action").and_then(Value::as_str).unwrap_or_default().to_string();
+    // A window reported covered takes no input until an observation finds its page drawn: no ref, mark or point the model holds
+    // of it is of the page as it is.
+    if action != "wait"
+        && let Some(message) = step.get("window_id").and_then(Value::as_str).and_then(|window| frames.covered_window(window))
+    {
+        return Err(ComputerError::Failed { code: "covered_content".into(), message });
+    }
     let resolved_marks = resolve_marks(&locked(&frames.marks).clone().unwrap_or_default(), &action, step)?;
     let frame_id = step.shift_remove("frame_id").map(|id| id.as_str().map(str::to_string).unwrap_or_else(|| id.to_string()));
     let frame_id = frame_id.filter(|id| !id.is_empty());
@@ -789,6 +916,131 @@ mod tests {
         assert!(message(late).contains("frame expired (frame-1)"));
         assert!(refusal(&store, click("frame-1")).contains("unknown frame_id"));
         assert!(refusal(&store, json!({"action":"click","x":1,"y":1})).contains("frame_id is required"));
+    }
+
+    /// A page click or type on the frame of a covered browser window is refused before dispatch with the capture's own warning,
+    /// and a fresh frame is unaffected.
+    #[test]
+    fn a_covered_window_frame_refuses_pixel_input_with_its_warning() {
+        let store = FrameStore::default();
+        let warning = covered_content_message("hwnd:0x3");
+        store.remember_covered(frame("frame-1"), warning.clone());
+        for action in ["click", "type"] {
+            let error = map_step(&store, &mut step(json!({"action": action, "x": 1, "y": 1, "text": "a", "frame_id": "frame-1"}))).unwrap_err();
+            assert!(matches!(&error, ComputerError::Failed { code, .. } if code == "covered_content"), "{error:?}");
+            assert_eq!(message(error), warning);
+        }
+        assert!(store.lookup(Some("frame-1"), Instant::now()).is_err(), "no zoom or reuse of the frame");
+
+        store.remember(frame("frame-2"));
+        map_step(&store, &mut step(json!({"action": "click", "x": 1, "y": 1, "frame_id": "frame-2"}))).unwrap();
+    }
+
+    /// While a covered window's warning stands, no step reaches it by any address (a mark or ref of the helper's, a key, a point)
+    /// and a wait still runs; another window's steps go. Replies that cannot tell keep the warning through later captures and
+    /// mutations, one that finds the page drawn ends it, and they never warn a window that had none.
+    #[test]
+    fn a_window_reported_covered_takes_no_input_until_its_page_is_drawn() {
+        let store = FrameStore::default();
+        let reply = |parked: Option<bool>| {
+            let mut reply = Map::new();
+            if let Some(parked) = parked {
+                reply.insert("content_parked".into(), json!(parked));
+            }
+            reply
+        };
+        let (unknown, drawn, parked) = (reply(None), reply(Some(false)), reply(Some(true)));
+        let on = |window: &str, value: Value| {
+            let mut addressed = step(value);
+            addressed.insert("window_id".into(), json!(window));
+            addressed
+        };
+        let (none, covered) = (Vec::<String>::new(), vec!["hwnd:0x3".to_string()]);
+        assert_eq!(store.judge_covered("hwnd:0x3", &[&unknown]), none, "never warned");
+        assert_eq!(store.judge_covered("hwnd:0x3", &[&drawn, &parked]), covered, "a parked reply covers");
+        let warning = covered_content_message("hwnd:0x3");
+        let addressed = [
+            json!({"action": "click", "element": 1}),
+            json!({"action": "invoke", "ref": "s4:e0"}),
+            json!({"action": "key", "keys": "Enter"}),
+            json!({"action": "click", "x": 1, "y": 1, "frame_id": "frame-1"}),
+        ];
+        for value in addressed {
+            let error = map_step(&store, &mut on("hwnd:0x3", value)).unwrap_err();
+            assert!(matches!(&error, ComputerError::Failed { code, .. } if code == "covered_content"), "{error:?}");
+            assert_eq!(message(error), warning);
+        }
+        map_step(&store, &mut on("hwnd:0x3", json!({"action": "wait", "duration": 1}))).unwrap();
+        map_step(&store, &mut on("hwnd:0x9", json!({"action": "click", "ref": "s4:e0"}))).unwrap();
+
+        store.clear();
+        assert_eq!(store.judge_covered("hwnd:0x3", &[&unknown, &unknown]), covered, "no reply finds the page drawn");
+        assert!(map_step(&store, &mut on("hwnd:0x3", json!({"action": "click", "element": 1}))).is_err());
+        assert_eq!(store.judge_covered("hwnd:0x3", &[&unknown, &drawn]), none);
+        map_step(&store, &mut on("hwnd:0x3", json!({"action": "click", "element": 1}))).unwrap();
+        assert_eq!(store.judge_covered("hwnd:0x3", &[&unknown]), none, "the warning ended");
+    }
+
+    /// Every spelling the helper reads as one window is one window here: a warning given under one spelling refuses a step that
+    /// names another, and a reply under any spelling judges it.
+    #[test]
+    fn a_warning_holds_for_every_spelling_of_its_window_id() {
+        let spellings = [
+            ("hwnd:0xab", "hwnd:0xAB"),
+            ("HWND:0XAB", "hwnd:0xAB"),
+            (" 0xab ", "hwnd:0xAB"),
+            ("ab", "hwnd:0xAB"),
+            ("hwnd:0xAB", "hwnd:0xAB"),
+            ("", ""),
+            ("w1", "w1"),
+            ("hwnd:0x0", "hwnd:0x0"),
+        ];
+        for (given, canonical) in spellings {
+            assert_eq!(canonical_window_id(given), canonical, "{given:?}");
+        }
+        let store = FrameStore::default();
+        assert_eq!(store.judge_covered("hwnd:0xAB", &[&step(json!({"content_parked": true}))]), vec!["hwnd:0xAB".to_string()]);
+        for spelling in ["hwnd:0xab", "HWND:0XAB", "0xab"] {
+            let error = map_step(&store, &mut step(json!({"action": "click", "element": 1, "window_id": spelling}))).unwrap_err();
+            assert_eq!(message(error), covered_content_message("hwnd:0xAB"), "{spelling}");
+        }
+        assert_eq!(store.judge_covered("hwnd:0xab", &[&step(json!({"window_id": "hwnd:0xAB", "content_parked": false}))]), Vec::<String>::new());
+        map_step(&store, &mut step(json!({"action": "click", "element": 1, "window_id": "hwnd:0xab"}))).unwrap();
+    }
+
+    /// Pixels a popup could not give itself are its owner's, read through the owner: a parked page there warns the owner, whose
+    /// recovery the warning names, and leaves the popup free, which said nothing of a page; its own replies later keep it so.
+    #[test]
+    fn a_parked_owner_is_warned_for_a_popup_read_through_it() {
+        let store = FrameStore::default();
+        let through_owner = step(json!({"window_id": "hwnd:0x1", "requested_window_id": "hwnd:0x2", "content_parked": true}));
+        let popup = step(json!({"window_id": "hwnd:0x2"}));
+        assert_eq!(store.judge_covered("hwnd:0x2", &[&through_owner, &popup]), vec!["hwnd:0x1".to_string()]);
+        assert!(store.is_warned("hwnd:0x1") && !store.is_warned("hwnd:0x2"));
+        map_step(&store, &mut step(json!({"action": "click", "element": 1, "window_id": "hwnd:0x2"}))).unwrap();
+        let refused = map_step(&store, &mut step(json!({"action": "key", "keys": "a", "window_id": "hwnd:0x1"}))).unwrap_err();
+        assert_eq!(message(refused), covered_content_message("hwnd:0x1"));
+        assert_eq!(store.judge_covered("hwnd:0x2", &[&popup, &popup]), Vec::<String>::new());
+    }
+
+    /// A warning ends when its id is found on a window of another kind (a reply saying it is no browser frame) and when its
+    /// window is forgotten as gone; past the windows kept, the warning given longest ago ends.
+    #[test]
+    fn a_warning_ends_with_its_window_and_the_warnings_are_bounded() {
+        let store = FrameStore::default();
+        let parked = step(json!({"content_parked": true}));
+        store.judge_covered("hwnd:0x3", &[&parked]);
+        assert_eq!(store.judge_covered("hwnd:0x3", &[&step(json!({"browser_frame": false}))]), Vec::<String>::new(), "no browser frame any more");
+        assert!(!store.is_warned("hwnd:0x3"));
+        store.judge_covered("hwnd:0x3", &[&parked]);
+        store.forget_warning("hwnd:0x3");
+        map_step(&store, &mut step(json!({"action": "click", "element": 1, "window_id": "hwnd:0x3"}))).unwrap();
+        for n in 1..=MAX_WARNED + 1 {
+            store.judge_covered(&format!("hwnd:0x{n:X}"), &[&parked]);
+        }
+        assert!(!store.is_warned("hwnd:0x1"), "the oldest warning ended");
+        assert!((2..=MAX_WARNED + 1).all(|n| store.is_warned(&format!("hwnd:0x{n:X}"))));
+        assert_eq!(locked(&store.warned).len(), MAX_WARNED);
     }
 
     #[test]

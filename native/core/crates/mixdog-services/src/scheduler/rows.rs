@@ -38,6 +38,12 @@ pub fn done(s: &mut Schedule) {
     s.next_fire_at = None;
 }
 
+/// Whether the worker arms the row: switched on and not finished. A finished one-shot keeps its switch on and never fires
+/// again, so it is not due; the worker's start decision and its arming both read this.
+pub fn armed(s: &Schedule) -> bool {
+    s.enabled && s.status != ScheduleStatus::Done
+}
+
 /// A save: the row `def` describes. A redefinition clears the stale runtime state and
 /// reactivates, so the re-registered schedule is due again; undelivered results survive.
 pub fn redefined(def: &Schedule, existing: Option<&Schedule>, now: Ts) -> Schedule {

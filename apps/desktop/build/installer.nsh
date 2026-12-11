@@ -2,6 +2,10 @@
 !define LEGACY_EXE "$PROGRAMFILES64\Mixdog\Mixdog.exe"
 
 !include "LogicLib.nsh"
+# customCheckAppRunning below replaces the stock check, which then no longer
+# includes these itself.
+!include "getProcessInfo.nsh"
+Var pid
 
 !ifndef BUILD_UNINSTALLER
   Var MixdogProgressParent
@@ -60,6 +64,98 @@
     !insertmacro abortLegacyMigration "Legacy Mixdog removal could not be verified. Protected files or its HKLM uninstall entry remain. Details: $TEMP\MixdogMigration.log"
 
   legacyMigrationDone:
+!macroend
+
+# The app starts its core outside its own process tree on Windows
+# (src/main/protocol/local-core.ts), from resources\core as mixdogd.exe or its
+# hard link Mixdog.exe, so the core can outlive the app. The stock check ends
+# it only where PowerShell lists processes by path; without PowerShell it ends
+# Mixdog.exe by name and never mixdogd.exe. Install, update and uninstall all
+# run this check, after which every process started from this installation's
+# resources\core is ended here, by its image path.
+!macro mixdogEndCoreBody
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  StrCpy $8 "$INSTDIR\resources\core\"
+  StrLen $7 $8
+  StrCpy $1 16384
+  ${Do}
+    System::Alloc $1
+    Pop $0
+    System::Call 'psapi::EnumProcesses(p r0, i r1, *i .r2) i .r3'
+    ${If} $3 = 0
+      System::Free $0
+      StrCpy $0 0
+      ${Break}
+    ${EndIf}
+    # A full buffer may have cut the list short.
+    ${If} $2 < $1
+      ${Break}
+    ${EndIf}
+    System::Free $0
+    IntOp $1 $1 * 2
+  ${Loop}
+  ${If} $0 != 0
+    StrCpy $3 0
+    ${DoWhile} $3 < $2
+      IntPtrOp $4 $0 + $3
+      System::Call '*$4(i .r4)'
+      # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE
+      System::Call 'kernel32::OpenProcess(i 0x00101001, i 0, i r4) p .r4'
+      ${If} $4 != 0
+        System::Call 'kernel32::QueryFullProcessImageNameW(p r4, i 0, w .r5, *i ${NSIS_MAX_STRLEN}) i .r6'
+        StrCpy $9 $5 $7
+        ${If} $6 != 0
+        ${AndIf} $9 == $8
+          DetailPrint "Ending the Mixdog core: $5"
+          System::Call 'kernel32::TerminateProcess(p r4, i 1) i .r6'
+          # Its files are released only once it has ended.
+          System::Call 'kernel32::WaitForSingleObject(p r4, i -1) i .r6'
+        ${EndIf}
+        System::Call 'kernel32::CloseHandle(p r4)'
+      ${EndIf}
+      IntOp $3 $3 + 4
+    ${Loop}
+    System::Free $0
+  ${EndIf}
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend
+
+!ifdef BUILD_UNINSTALLER
+  Function un.MixdogEndCore
+    !insertmacro mixdogEndCoreBody
+  FunctionEnd
+!else
+  Function MixdogEndCore
+    !insertmacro mixdogEndCoreBody
+  FunctionEnd
+!endif
+
+!macro customCheckAppRunning
+  !insertmacro IS_POWERSHELL_AVAILABLE
+  !insertmacro _CHECK_APP_RUNNING
+  !ifdef BUILD_UNINSTALLER
+    Call un.MixdogEndCore
+  !else
+    Call MixdogEndCore
+  !endif
 !macroend
 
 # electron-builder includes this file into the generated NSIS script BEFORE

@@ -16,8 +16,7 @@ use mixdog_core_domains::domains::instructions::decode_file;
 const DEFAULT_OUTPUT_STYLE_ID: &str = "simple";
 const OUTPUT_STYLE_ORDER: [&str; 4] = ["detailed", "simple", "minimal", "extreme-minimal"];
 
-const OUTPUT_STYLE_ANCHOR: &str =
-    "Use this style for user-facing prose unless the user requests another format; it does not govern code or tool calls.";
+const OUTPUT_STYLE_ANCHOR: &str = "Use this style for user-facing prose unless the user requests another format; it does not govern code or tool calls.";
 
 const EXPERIENCE_PROMPTS: [(&str, &str); 4] = [
     ("beginner", "Assume no development background; briefly explain only the terms and prerequisites needed to understand the answer."),
@@ -379,9 +378,9 @@ fn build_language_section(paths: &LeadPaths, shared_format_active: bool, system_
     ];
     // English output has nothing to mistranslate, so the translation guards would be dead text.
     if language.prompt != "English" {
+        lines.push("- Write as a fluent native speaker would: natural sentences, not translated English phrasing.".to_owned());
         let preserve = if shared_format_active { "" } else { "Preserve identifiers, paths, commands, API names, and exact errors. " };
-        lines.push(format!("- {preserve}Keep technical terms in their established form, usually the original English (blocker, cache, commit); add a short plain explanation only when the reader may not know it. Never invent a literal translation."));
-        lines.push("- Use the loanwords this language's speakers commonly use and never replace them with native words.".to_owned());
+        lines.push(format!("- {preserve}Keep established technical terms and common loanwords, usually the original English (blocker, cache, commit), never a literal translation; add a short plain explanation only when the reader may not know it."));
     }
     format!("# Language\n\n{}", lines.join("\n"))
 }
@@ -419,4 +418,28 @@ pub fn build_lead_language(paths: &LeadPaths, system_locale: &str) -> Option<(St
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup builds fixture trees")]
-mod tests {}
+mod tests {
+    use mixdog_core_prompt::prompt::source_files::LiveFiles;
+
+    use super::*;
+
+    #[test]
+    fn a_non_english_language_section_asks_for_natural_sentences_and_keeps_the_term_guards() {
+        let config = serde_json::json!({});
+        let paths = LeadPaths { plugin_root: Path::new("."), data_dir: Path::new("."), config: Some(&config), files: &LiveFiles };
+        let natural = "- Write as a fluent native speaker would: natural sentences, not translated English phrasing.";
+        let terms = "Keep established technical terms and common loanwords, usually the original English (blocker, cache, commit), never a literal translation; add a short plain explanation only when the reader may not know it.";
+
+        let section = build_language_section(&paths, false, "ko-KR");
+        assert!(section.starts_with("# Language\n\n- Write all user-facing text in Korean;"), "{section}");
+        let lines: Vec<&str> = section.lines().collect();
+        let preserved = format!("- Preserve identifiers, paths, commands, API names, and exact errors. {terms}");
+        assert_eq!(lines[lines.len() - 2..], [natural, preserved.as_str()], "{section}");
+
+        let shared = build_language_section(&paths, true, "ko-KR");
+        assert!(shared.ends_with(&format!("\n{natural}\n- {terms}")), "{shared}");
+
+        let english = build_language_section(&paths, false, "en-US");
+        assert!(!english.contains(natural) && !english.contains(terms), "{english}");
+    }
+}

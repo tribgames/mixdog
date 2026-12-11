@@ -6,6 +6,8 @@ export function commandSurfaceSessionId(
   explicitSessionId: unknown,
   snapshot: unknown
 ): string {
+  // /doctor is about the conversation that asked, and only that one: opened from Settings it names none (the default route).
+  if (surface === 'doctor') return String(explicitSessionId || '').trim();
   if (surface !== 'context' && surface !== 'inherit') return '';
   return String(explicitSessionId || record(snapshot).sessionId || '').trim();
 }

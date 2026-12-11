@@ -193,6 +193,22 @@ async fn server_feed_sessions_fold() {
     assert_eq!(ids(&feed), ["a", "b"]);
 }
 
+/// A row that left the server's list leaves the roster, but the session still exists: only a delete ends its run state.
+#[tokio::test]
+async fn server_feed_unlisted_row_leaves_the_roster_without_ending_the_session() {
+    let client = stub(vec![("thread/list", vec![Reply::Value(json!({ "data": [row("a", "kept", 10), row("b", "hidden", 20)] }))])]);
+    let feed = ServerFeed::attach(client.clone());
+    let mut sessions = feed.sessions();
+    sessions.wait_for(|rows| rows.len() == 2).await.unwrap();
+    let mut states = feed.session_states();
+    client.events.send(notification("thread/unlisted", json!({ "threadId": "b" }))).unwrap();
+    sessions.wait_for(|rows| rows.len() == 1).await.unwrap();
+    assert_eq!(ids(&feed), ["a"]);
+    client.events.send(notification("thread/deleted", json!({ "threadId": "a" }))).unwrap();
+    let first = states.recv().await.unwrap();
+    assert_eq!((first.state, first.session_id.as_str()), (SessionRunState::Gone, "a"), "the unlisted session was not ended");
+}
+
 #[tokio::test]
 async fn server_feed_edge_outranks_the_listing_it_overlaps() {
     let gate = Arc::new(Notify::new());

@@ -11,7 +11,7 @@ import {
 } from './studio-detail-info';
 import { StudioDetailFilm, StudioDetailStage } from './studio-detail-stage';
 import type { StudioActionState } from './studio-pane-asset-routes';
-import { mediaKindLabel, type MediaAsset, type StudioEdit, type StudioEditEngine } from './studio-support';
+import { mediaKindLabel, type MediaAsset, type StudioEdit, type StudioEditEngine, type StudioRework } from './studio-support';
 
 const VIEWER_FOCUSABLE =
   'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], ' +
@@ -64,8 +64,8 @@ export function StudioDetailViewer({
   /** Shared availability, disabled reason, and busy state for "As reference". */
   referenceAction: StudioActionState;
   copied: boolean;
-  /** Dreamina's reworks of a video, offered when it is connected; the most one may spend. */
-  edits: { creditLimit: number | null } | null;
+  /** Dreamina's reworks of a video, offered when it is connected, as its video models list them; the most one may spend. */
+  edits: { creditLimit: number | null; reworks: readonly StudioRework[] } | null;
   /** The models that edit pictures, the one an edit runs on, and the most a run of it may spend. */
   imageEdits: { engines: readonly StudioEditEngine[]; engine: StudioEditEngine; creditLimit: number | null } | null;
   filmThumb: (asset: MediaAsset) => string;
@@ -275,7 +275,7 @@ export function StudioDetailViewer({
               />
             ) : null}
             {edits && asset.kind === 'video' ? (
-              <StudioDetailEdits asset={asset} creditLimit={edits.creditLimit} onEdit={onEdit} />
+              <StudioDetailEdits asset={asset} creditLimit={edits.creditLimit} reworks={edits.reworks} onEdit={onEdit} />
             ) : null}
           </div>
           <StudioDetailActions

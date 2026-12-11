@@ -35,16 +35,40 @@ use mixdog_workspace::watcher::hold_root;
 
 const REGISTRY_VERSION: u64 = 1;
 
+fn has_list(value: &Value) -> std::result::Result<(), Invalid> {
+    if value.get("plugins").is_some_and(Value::is_array) { Ok(()) } else { Err(Invalid::Damaged("plugin registry has no plugin list".to_owned())) }
+}
+
+fn registry_opts() -> Opts {
+    Opts { secret: true, ..Opts::default() }
+}
+
+fn entries_of(registry: Option<Value>) -> Vec<Value> {
+    registry.and_then(|v| v.get("plugins").and_then(Value::as_array).cloned()).unwrap_or_default()
+}
+
 /// `loadRegistry` (`plugin-admin.mjs:40`): the registry's plugin entries; a damaged `registry.json` is set aside and
 /// `registry.json.bak` restored as [`mixdog_statefile::read_json`] describes, a missing or unrecoverable one is empty.
-/// The one reader of the admin path and of the hook bus.
+/// The reader of the runtime's plugin loads and of the hook bus.
 pub(crate) fn read_registry_entries(lane: &InLane<MaintenanceIo>, path: &Path) -> std::io::Result<Vec<Value>> {
-    let has_list = |v: &Value| {
-        if v.get("plugins").is_some_and(Value::is_array) { Ok(()) } else { Err(Invalid::Damaged("plugin registry has no plugin list".to_owned())) }
-    };
-    let opts = Opts { secret: true, ..Opts::default() };
-    let value = read_json(lane, path, Some(&has_list), &opts)?;
-    Ok(value.and_then(|v| v.get("plugins").and_then(Value::as_array).cloned()).unwrap_or_default())
+    Ok(entries_of(read_json(lane, path, Some(&has_list), &registry_opts())?))
+}
+
+/// What a damaged registry is read as while it stays in place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RegistryDamage {
+    /// Its last good copy `registry.json.bak` is read; the next load restores it.
+    Backup,
+    /// No good copy: no plugin is read, and the next load starts the registry empty.
+    NoCopy,
+}
+
+/// The registry's plugin entries as [`read_registry_entries`] would find them, touching nothing: a damaged `registry.json`
+/// is read from its last good copy, neither moved aside nor restored.
+fn peek_registry_entries(lane: &InLane<MaintenanceIo>, path: &Path) -> std::io::Result<(Vec<Value>, Option<RegistryDamage>)> {
+    let (registry, damaged) = mixdog_statefile::peek_recovered(lane, path, Some(&has_list), &registry_opts())?;
+    let damage = damaged.then_some(if registry.is_some() { RegistryDamage::Backup } else { RegistryDamage::NoCopy });
+    Ok((entries_of(registry), damage))
 }
 const MUTATION_LOCK_TIMEOUT: Duration = Duration::from_millis(130_000);
 const REGISTRY_LOCK_TIMEOUT: Duration = Duration::from_millis(2_000);
@@ -241,10 +265,16 @@ impl PluginAdmin {
         self.base_dir().join("installed")
     }
 
-    /// The registry; a damaged one is handled as [`mixdog_statefile::read_json`] describes and a
+    /// The registry an admin change starts from; a damaged one is handled as [`mixdog_statefile::read_json`] describes and a
     /// missing or unrecoverable one starts empty. I/O errors are errors.
     fn load_registry(&self, lane: &InLane<MaintenanceIo>) -> Result<Vec<Value>> {
         read_registry_entries(lane, &self.registry_path()).map_err(io)
+    }
+
+    /// The registry as a load would find it, touching nothing ([`peek_registry_entries`]): the reader of the listings and
+    /// statuses. I/O errors are errors.
+    fn peek_registry(&self, lane: &InLane<MaintenanceIo>) -> Result<(Vec<Value>, Option<RegistryDamage>)> {
+        peek_registry_entries(lane, &self.registry_path()).map_err(io)
     }
 
     /// `mutateRegistry`: runs `mutate` on the registry under its lock and writes the result (with
@@ -312,16 +342,24 @@ impl PluginAdmin {
         Value::Object(out)
     }
 
+    /// The registered plugins as a load would find them, read without repairing anything.
     pub fn list_registered_plugins(&self, lane: &InLane<MaintenanceIo>) -> Result<Vec<Value>> {
-        Ok(self.load_registry(lane)?.iter().map(|entry| self.enrich_entry(lane, entry)).collect())
+        Ok(self.peek_registry(lane)?.0.iter().map(|entry| self.enrich_entry(lane, entry)).collect())
     }
 
+    /// The registered plugins, read without repairing anything; a damaged registry is said so (`registryDamaged`, with
+    /// whether its last good copy was read: `backup`).
     pub fn status(&self, lane: &InLane<MaintenanceIo>) -> Result<Value> {
-        Ok(json!({
+        let (entries, damage) = self.peek_registry(lane)?;
+        let mut status = json!({
             "registryPath": self.registry_path().to_string_lossy(),
             "installRoot": self.install_root().to_string_lossy(),
-            "plugins": self.list_registered_plugins(lane)?,
-        }))
+            "plugins": entries.iter().map(|entry| self.enrich_entry(lane, entry)).collect::<Vec<_>>(),
+        });
+        if let Some(damage) = damage {
+            status["registryDamaged"] = json!({ "backup": damage == RegistryDamage::Backup });
+        }
+        Ok(status)
     }
 
     fn run_git(&self, args: &[&str]) -> Result<String> {

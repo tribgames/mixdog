@@ -203,6 +203,39 @@ async fn a_damaged_roster_is_set_aside_and_the_last_good_copy_restored() {
     std::fs::remove_file(dir.path().join("provider-accounts.json.bak")).unwrap();
     assert!(s.accounts(PROVIDER).await.unwrap().is_empty(), "no good copy: start empty");
 }
+/// A peek at the roster reads it as it is and recovers nothing: a damaged one answers `None` and stays in place, its last
+/// good copy unrestored. Before, the doctor's read of the roster set the damaged file aside and restored the backup.
+#[tokio::test]
+async fn a_peek_at_a_damaged_roster_moves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    s.register(PROVIDER, ID_A, "A", false).await.unwrap();
+    s.register(PROVIDER, ID_B, "B", false).await.unwrap();
+    assert_eq!(s.peek_pool(PROVIDER).await.unwrap().expect("an intact roster reads").accounts.len(), 2);
+    std::fs::write(s.roster_path(), "{ truncated").unwrap();
+    let names = || {
+        let mut names: Vec<String> =
+            std::fs::read_dir(dir.path()).unwrap().filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let before = names();
+    assert!(s.peek_pool(PROVIDER).await.unwrap().is_none());
+    assert_eq!(names(), before, "nothing is set aside or restored");
+    assert_eq!(std::fs::read_to_string(s.roster_path()).unwrap(), "{ truncated");
+}
+
+/// A peek at a roster a newer build wrote says so: a send reads it as empty and its accounts go unused, which is not a
+/// provider without a roster. Before, the peek answered the empty roster, and the doctor called the route one credential.
+#[tokio::test]
+async fn a_peek_at_a_newer_builds_roster_says_it_is_unsupported() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    let newer = r#"{"version":2,"providers":{}}"#;
+    std::fs::write(s.roster_path(), newer).unwrap();
+    assert!(matches!(s.peek_pool(PROVIDER).await, Err(AccountError::Unsupported(_))));
+    assert_eq!(std::fs::read_to_string(s.roster_path()).unwrap(), newer);
+}
 #[tokio::test]
 async fn a_newer_builds_roster_is_never_overwritten_and_unknown_fields_survive() {
     let dir = tempfile::tempdir().unwrap();

@@ -97,6 +97,11 @@ pub trait BridgeFeatures: Send + Sync {
     async fn refresh(&self) {}
 
     fn present(&self, feature: &str) -> bool;
+    /// [`Self::present`] with what only the file system can tell looked at now, without keeping what it found: a read for
+    /// a status (the doctor) that must not move what the listings answer.
+    async fn present_now(&self, feature: &str) -> bool {
+        self.present(feature)
+    }
     /// Whether this core registered the tool the bridge drives (Node registers every one). The skill gate and the setup status
     /// (`bridge_feature_on`) report a feature whose tool is missing as off whatever its bridge or its `MIXDOG_FEATURE_*`
     /// override says, and the feature probes report its bridge as down. The tool-deny gate (`feature_disallowed_tools`) still
@@ -132,6 +137,10 @@ impl BridgeFeatures for ComputerGatedBridges {
             return crate::computer_gate::computer_feature_present(&self.config.desktop_settings(), &*self.host);
         }
         self.inner.present(feature)
+    }
+
+    async fn present_now(&self, feature: &str) -> bool {
+        self.inner.present_now(feature).await
     }
 
     fn registered(&self, feature: &str) -> bool {

@@ -107,6 +107,8 @@ function fixture(t) {
   git(repo, 'commit', '-q', '-m', 'initial');
   const copy = join(repo, 'apps', 'desktop', 'scripts', 'dev-fast-snapshot.ps1');
   copyFileSync(script, copy);
+  // The cleanup asks the guard whether a snapshot's deploy still runs (Test-DeployClaimLive).
+  copyFileSync(join(dirname(script), 'deploy-guard.ps1'), join(dirname(copy), 'deploy-guard.ps1'));
   const modules = join(repo, 'node_modules');
   mkdirSync(join(modules, 'dep'), { recursive: true });
   writeFileSync(join(modules, 'dep', 'keep.txt'), 'keep\n');

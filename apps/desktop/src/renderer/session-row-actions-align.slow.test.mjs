@@ -3,6 +3,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import puppeteer from 'puppeteer-core';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 // The sidebar row markup of session-sidebar-rows.tsx: a plain row, a working
 // row (spinner in the status slot) and an unread row (dot).
@@ -33,13 +34,9 @@ async function openPage(t, body) {
     loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' },
   });
   // Scrollbars stay on: the rows must fit beside a real scrollbar gutter.
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-    ignoreDefaultArgs: ['--hide-scrollbars'],
+  const page = await freshPage(t, {
+    launch: (options) => puppeteer.launch({ ...options, ignoreDefaultArgs: ['--hide-scrollbars'] }),
   });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
   await page.setViewport({ width: 1200, height: 600 });
   await page.setContent(`<!doctype html><html><body>${body}</body></html>`);
   await page.addStyleTag({ content: styles.outputFiles[0].text });

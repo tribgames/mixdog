@@ -18,6 +18,10 @@ import { contextSliderPercent, contextTokensForPercent, defaultContextPercent } 
 import { resolveProviderDisplayName } from './model-catalog';
 import { modelContextWindow, modelDisplayName, modelFastAvailable, modelMaxContextWindow } from './provider-display';
 import { RouteEditor } from './RouteEditor';
+import type { RouteSessionChoice } from './route-editor-panes';
+import { accountStatusLine, pinnedAccount, pinnedAccountProblemText } from './route-account';
+import { expandableAccounts, useUsageAccountPools } from './usage-account-pools';
+import { usageAccountName } from './usage-pin-entries';
 
 export function ModelRouteEditor({
   models,
@@ -36,9 +40,12 @@ export function ModelRouteEditor({
   composerParity = false,
   autoEffortSwitch = false,
   turnEffort = '',
+  accountPin = false,
   onChange,
   onOpenProviders,
 }: {
+  /** A route's primary model: an "Account" row pins it to one of a provider's two or more accounts. */
+  accountPin?: boolean;
   /** Setup-derived custom provider names (customProviderDisplayNames), keyed by provider id. */
   providerNames?: Record<string, string>;
   /** Name how the route signs in beside the model (route chain rows, where one
@@ -118,6 +125,11 @@ export function ModelRouteEditor({
     const keptContextTokens = sameModel ? value.contextTokens : undefined;
     const nextContextTokens = patch.contextPercent ? patch.contextTokens : keptContextTokens;
     const nextEffortAuto = pickEffortAuto(patch.effortAuto, sameModel ? routeEffortAuto : option.savedEffortAuto);
+    // A pin names one of the provider's accounts: it stays with the provider and is cleared by name when it goes.
+    const nextAccount = patch.account !== undefined ? patch.account : option.provider === provider ? value.account : null;
+    let accountField: Pick<DesktopModelSelection, 'account'> = {};
+    if (nextAccount) accountField = { account: nextAccount };
+    else if (value.account || patch.account === null) accountField = { account: null };
     return {
       provider: option.provider,
       model: option.model,
@@ -127,8 +139,42 @@ export function ModelRouteEditor({
       ...(option.modelParameterOptions?.length ? { modelParameters: nextParameters } : {}),
       ...(nextContextPercent ? { contextPercent: nextContextPercent } : {}),
       ...(nextContextTokens ? { contextTokens: nextContextTokens } : {}),
+      ...accountField,
     };
   };
+  const pinId = accountPin ? String(value.account || '') : '';
+  const pools = useUsageAccountPools(window.mixdogDesktop, accountPin && provider ? [provider] : [], accountPin);
+  const roster = expandableAccounts(pools.get(provider));
+  const pinModel = selected ? selected.model : '';
+  const pin = pinnedAccount(pools.get(provider), pinId, pinModel);
+  // The row is a choice among two or more accounts; a pin to a gone account keeps it so the pin can be cleared.
+  const accountChoice: RouteSessionChoice | undefined =
+    accountPin && selected && (roster.length > 0 || pin?.problem === 'missing')
+      ? {
+          id: 'account',
+          label: t('Account'),
+          value: pinId,
+          valueLabel: pin ? pin.label : t('Auto'),
+          problem: pin?.problem ? pinnedAccountProblemText(pin.problem) : undefined,
+          disabled,
+          options: [
+            { value: '', label: t('Auto') },
+            ...roster.map((account) => {
+              const status = accountStatusLine(account, pinModel);
+              return {
+                value: account.id,
+                label: usageAccountName(account),
+                description: status.text || undefined,
+                warning: status.warning,
+              };
+            }),
+            ...(pin?.problem === 'missing'
+              ? [{ value: pin.id, label: pin.label, description: t('Account missing'), warning: true }]
+              : []),
+          ],
+          onSelect: (next) => onChange(selectionFor(selected, { account: next || null })),
+        }
+      : undefined;
   const defaultWindow = selected ? modelContextWindow(selected) : 0;
   const maxWindow = selected ? modelMaxContextWindow(selected) : 0;
   const contextVisible = composerParity && maxWindow > 0;
@@ -218,6 +264,7 @@ export function ModelRouteEditor({
       // A dialog/settings field: the sheet opens below it like every popup.
       placement="below"
       dropdown={dropdown}
+      accountChoice={accountChoice}
     />
   );
 }

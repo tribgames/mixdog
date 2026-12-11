@@ -31,11 +31,12 @@ export const textOf = (content) =>
  * the picked session as `selectedSessionId`; landing is the render that shows the picked session itself.
  *
  * `rows`: a laid-out pane whose transcript paints its rows; animation frames then run on `frame()`.
+ * `mobile`: with `rows`, the pane as a phone renders it.
  * `capability(request)`: the host's answer to a capability, or undefined for the default one.
  * `onCommit()`: called on every commit of the pane (a Profiler around it).
  */
-export async function mountConversation(t, { rows = false, capability, onCommit } = {}) {
-  const laidOut = rows ? await installPhonePaneDom(t, { mobile: false }) : null;
+export async function mountConversation(t, { rows = false, mobile = false, capability, onCommit } = {}) {
+  const laidOut = rows ? await installPhonePaneDom(t, { mobile }) : null;
   const { window, document, root } = laidOut
     ? { window: laidOut.dom.window, document: laidOut.dom.window.document, root: laidOut.root }
     : installTestDom(t, {

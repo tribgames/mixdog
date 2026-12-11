@@ -34,16 +34,23 @@ An attached Desktop may navigate and return `opened:true`.
 ## Desktop map
 
 - Settings → General: profile, the Memory master, Voice transcription,
-  session retention (auto-archive / auto-delete), and import conversations
-  from other apps (UI-only).
-- Settings → Display: display language, time format, link preview, confirm
-  question answers, markdown default view, side panels and their position.
+  terminal scrollback (`set_appearance` `terminalScrollback`), session
+  retention (auto-archive / auto-delete), Auto cleanup of finished commands and
+  agents (`set_desktop_settings` `autoCleanupFinished`), and import
+  conversations from other apps (UI-only).
+- Settings → Display: display language, time format, start screen, side panels
+  and their position, session tabs, link preview, markdown default view,
+  confirm question answers and next message suggestion (`set_appearance`).
 - Settings → Work style: Web search, Load instruction files, Auto reasoning
   base.
-- Settings → Notifications: per-device choices (what to notify, conversation
-  scope, schedule and webhook results, quiet hours, test notification, taskbar
-  flash, skip if seen on this PC) are UI-only; only the Windows notification
-  volume has a setup action.
+- Settings → Notifications: per-device scope, what to notify and quiet hours
+  of this PC or a paired device (`set_notification_preferences`, read with
+  `status notifications`) and the Windows notification volume
+  (`set_desktop_settings`). Schedule and webhook results, taskbar flash, skip
+  if seen on this PC, the test notification and the device's own permission
+  and push subscription are UI-only.
+- Extensions → Built-in → Voice: Dictation vocabulary
+  (`set_dictation_vocabulary`).
 - Settings → Worktrees: worktree defaults, automatic cleanup and the managed
   worktree list (`set_worktree_settings` covers the defaults and cleanup).
 - Settings → System → Network proxy: how AI services are reached (system
@@ -75,9 +82,14 @@ An attached Desktop may navigate and return `opened:true`.
   close replies automatically, size, and reset position (UI-only). The
   overlay's right-click menu has the same options. Saved on this PC.
 - Settings → Providers: API-key and OAuth authentication, custom provider
-  registration, and Usage limits (resume automatically). A custom provider's
+  registration, per-account usage caps (`set_provider_account`
+  `usageCap`), and Usage limits (resume automatically). A custom provider's
   model list waits up to 60 s, can be skipped, and then takes model ids typed
   by hand. Local models are managed in the Local Provider Built-in detail.
+- Workflows route editors (Main and agent routes): the account a route is
+  pinned to (`route.account` of `set_route` / `set_agent_route`).
+- Skills (activity rail): a skill's user-only switch (`set_disabled_skills`
+  `userOnly`).
 - Settings → Connection (desktop only): web-app pairing, this PC's name and
   the remote-access switch, connected devices (rename, Disconnect all), "PCs
   I opened", SSH servers (per-server settings, server logins, cleanup), and
@@ -120,7 +132,8 @@ install or toggles run through the attached Desktop; the receipt identifies
 Computer observe-only and background Memory cycles (`set_recap_enabled`)
 have no settings control in either app; setup is their only supported route.
 Usage pin, the short + long rail bars, expanded accounts and rail slots live
-in the usage card's flyout menu on the activity rail.
+in the usage card's flyout menu on the activity rail (with the percentage
+under each bar, `usageRailPercent`).
 
 Schedules/webhooks and workflow/agent/skill definitions use their runtime
 actions directly. These do not require clicking their Desktop rails.

@@ -68,7 +68,9 @@ export function openDesktopNotificationSession(
 /** Brings this PC's window forward, to a session when the click or link names
  *  one. One that finds no window (it is being rebuilt, was closed for real, or
  *  the app is still starting) is remembered with its session and carried out
- *  by `flush` once the window exists, instead of leaving only a bare activation behind. */
+ *  by `flush` once the window it asked for exists. A later plain activation
+ *  (tray, taskbar, a second launch) is the user's newer request: it shows the
+ *  window as it is and the remembered session is dropped, never opened then. */
 export function createPrimaryWindowActivation(
   getWindow: () => BrowserWindow | null,
   /** Builds the window again when a click finds none; its caller then `flush`es. */
@@ -82,14 +84,10 @@ export function createPrimaryWindowActivation(
   };
   return {
     activate(sessionId = '', source: SessionOpenSource = 'notification'): void {
-      // A plain activation delivers the session a click left waiting.
-      const target = sessionId ? { sessionId, source } : pending || { sessionId: '', source };
-      if (run(target)) {
-        pending = null;
-        return;
-      }
-      // A plain activation never downgrades a remembered session.
-      if (sessionId || pending === null) pending = target;
+      const target = { sessionId, source };
+      pending = null;
+      if (run(target)) return;
+      if (sessionId) pending = target;
       recreate?.();
     },
     flush(): void {

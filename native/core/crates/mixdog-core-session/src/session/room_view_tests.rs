@@ -89,3 +89,37 @@ async fn a_rows_post_and_the_view_it_goes_with_are_one_notification_and_one_snap
     log.set_view(thread.as_str(), Some(deciding())).await.expect("view");
     eventually_on!(&[&handle.cell.stepped], || (snapshot() == (4, Some(deciding()))).then_some(())).await;
 }
+
+/// A room log's own record carries its room (`agentRoom`) as its list row does: a client restoring the log's tab from `thread/read`
+/// knows it is a room. Any other thread's read carries none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_room_logs_read_carries_the_room_its_list_row_carries() {
+    use mixdog_core_api::Reply;
+    use mixdog_core_api::ThreadHandle;
+
+    use super::thread_list::ListRooms;
+
+    let rig = Rig::new();
+    let room = json!({ "id": "room09", "name": "Standup", "members": ["gh"], "running": false });
+    rig.room_members.summaries.lock().unwrap().insert("room09".into(), room.clone());
+    let directory = SessionDirectory::new(rig.deps());
+    let mut header = Header::new();
+    header.insert("createdAt".into(), json!(1));
+    header.insert("updatedAt".into(), json!(1));
+    let read = async |id: &str| {
+        let thread = ThreadId::from(id.to_owned());
+        directory.create_with_id(thread.clone(), header.clone(), json!({})).await.expect("create");
+        let handle = directory.handle(&thread).expect("loaded");
+        let Reply::Value(read) = handle.request(super::tests::request("thread/read", json!({ "threadId": id }), "read")).await.expect("thread/read") else {
+            panic!("thread/read answers a value")
+        };
+        let listed = rig.room_members.with_rooms(vec![handle.cell.view.load_full().summary.clone()]).await.expect("rows").pop().expect("row");
+        (read["thread"].clone(), listed.agent_room)
+    };
+
+    let (log, listed) = read("sess_room_room09").await;
+    assert_eq!(log["agentRoom"], room);
+    assert_eq!(Some(log["agentRoom"].clone()), listed, "the read's room is the list row's");
+    let (plain, _) = read("sess_plain").await;
+    assert!(plain.get("agentRoom").is_none(), "{plain}");
+}

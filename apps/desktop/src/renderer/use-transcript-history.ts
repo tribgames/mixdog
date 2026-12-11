@@ -3,7 +3,6 @@ import { historyPositionOf } from '../../../../packages/protocol-client/src/rows
 import { WINDOW_LEAD_ROWS } from '../../../../packages/protocol-client/src/transcript-window.ts';
 import type { DesktopTranscriptMove } from '../shared/contract-session';
 import type { TranscriptItem } from './desktop-types';
-import { usePaneKey } from './pane-key-context';
 import { transcriptTurnKeys } from './renderer-logic.mjs';
 import { useSurfaceActive } from './surface-activity';
 import { createSettledProjector } from './transcript-rows';
@@ -16,6 +15,7 @@ import {
   readerPlace,
   rowOfPlace,
   type ReaderPlace,
+  useReaderPane,
   useReaderPlaceVersion,
   voidReaderPlace,
 } from './transcript-list-reader-place';
@@ -470,7 +470,7 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
   facts: PositionedFacts<T> | undefined,
   agentMode = false
 ) {
-  const pane = usePaneKey();
+  const pane = useReaderPane();
   useReaderPlaceVersion();
   const live = useSyncExternalStore(
     subscribeLive,
@@ -787,6 +787,8 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
     historyActive,
     /** A read of older rows is out and unanswered: its page would land above the rows shown. */
     olderReading: readingOlder,
+    /** The rows around a record the pane is to open at are read: the window holds none of them yet. */
+    aroundReading: wanted !== '',
     olderCapped: agentMode && hasOlder === true && olderCappedKey === versionKey,
     requestEarlier: agentMode ? requestEarlier : noRequest,
     requestLater: noRequest,
@@ -907,6 +909,7 @@ function useLegacyTranscriptWindow<T extends { readonly id?: unknown }>(
     historyActive: held !== null,
     /** A read of older rows is out and unanswered: its page would land above the rows shown. */
     olderReading: olderReading || (held === null && (emptyOwed || emptyLanding)),
+    aroundReading: false,
     olderCapped: false,
     requestEarlier,
     requestLater,

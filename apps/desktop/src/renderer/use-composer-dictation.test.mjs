@@ -313,7 +313,6 @@ for (const submitOnStop of [false, true]) {
       });
       assert.equal(ctx.recorder.state, 'recording');
       assert.equal(ctx.hook.dictationState, 'preparing', 'not recording until the recorder reports start');
-      assert.equal(ctx.hook.recordingElapsedMs, 0);
       assert.equal(ctx.called('prepareTranscription'), 0);
       await ctx.fireStart();
       assert.equal(ctx.hook.dictationState, 'recording');
@@ -362,7 +361,6 @@ test('in the Android app, what is said from the tap reaches the transcription', 
       await tick();
     });
     assert.equal(ctx.hook.dictationState, 'recording', 'listening once audio flows');
-    assert.ok(ctx.hook.dictationLevelRef.current > 0, 'the meter follows the native levels');
     native.speak('words');
     await act(async () => {
       await ctx.hook.toggleDictation();
@@ -373,7 +371,6 @@ test('in the Android app, what is said from the tap reaches the transcription', 
     assert.equal(ctx.uploaded.mimeType, 'audio/mp4');
     assert.equal(ctx.draft, 'first words');
     assert.equal(ctx.hook.dictationState, 'idle');
-    assert.equal(ctx.hook.dictationLevelRef.current, 0);
   });
 });
 
@@ -391,6 +388,67 @@ async function recordNatively(ctx) {
   return native;
 }
 
+test("an Android take's level moves the send disc's wave, and the disc's arrow is back once the take stops", async () => {
+  await withDictation({ nativeStarts: true }, async (ctx) => {
+    const { SendButton } = await import('./composer-surfaces.tsx');
+    const { window } = ctx.dom;
+    const frames = [];
+    window.requestAnimationFrame = (callback) => frames.push(callback);
+    window.cancelAnimationFrame = () => {};
+    const frame = () =>
+      act(async () => {
+        for (const callback of frames.splice(0)) callback(0);
+      });
+    const host = window.document.createElement('div');
+    window.document.body.append(host);
+    const disc = createRoot(host);
+    const render = () =>
+      act(async () =>
+        disc.render(
+          React.createElement(SendButton, {
+            stopOnly: false,
+            voiceSend: ctx.hook.dictationState === 'recording',
+            submitting: false,
+            transitioning: false,
+            hasConversation: true,
+            dictationState: ctx.hook.dictationState,
+            sendable: true,
+            onStop() {},
+            onStopDictationAndSend() {},
+            levelRef: ctx.hook.dictationLevelRef,
+          })
+        )
+      );
+    const level = () => Number(host.querySelector('.send-wave').style.getPropertyValue('--mx-dictation-level'));
+    try {
+      const native = await recordNatively(ctx);
+      await render();
+      assert.equal(host.querySelectorAll('.send-wave > span').length, 5, 'the arrow is a wave of bars');
+      assert.equal(host.querySelector('svg'), null);
+      await frame();
+      const first = level();
+      assert.ok(first > 0, 'the first captured block lifts the bars');
+      for (let block = 0; block < 3; block += 1) {
+        await act(async () => {
+          native.speak('more');
+          await tick();
+        });
+      }
+      await frame();
+      assert.ok(level() > first, `speaking on lifts them further (${first} → ${level()})`);
+      await act(async () => {
+        await ctx.hook.toggleDictation();
+        await tick();
+      });
+      await render();
+      assert.equal(host.querySelector('.send-wave'), null, 'no wave once the take stops recording');
+      assert.ok(host.querySelector('svg'), 'the arrow is back');
+    } finally {
+      await act(async () => disc.unmount());
+    }
+  });
+});
+
 test('stopping an Android take leaves recording at once while the phone encodes', async () => {
   await withDictation({ nativeStarts: true }, async (ctx) => {
     const native = await recordNatively(ctx);
@@ -401,7 +459,6 @@ test('stopping an Android take leaves recording at once while the phone encodes'
     });
     assert.ok(native.releaseStop, 'the encoded audio has not come back yet');
     assert.equal(ctx.hook.dictationState, 'transcribing');
-    assert.equal(ctx.hook.recordingElapsedMs, 0, 'the recording timer stopped');
     await act(async () => {
       native.releaseStop();
       await ctx.transcriptReady;
@@ -717,10 +774,12 @@ test('a recorder that fails to start releases the mic, and the next tap starts a
     assert.equal(ctx.track.stopped, 1, 'the mic is released');
     assert.equal(ctx.hook.dictationState, 'idle');
     assert.equal(ctx.notices.length, 1, 'the failure is said');
+    assert.equal(ctx.hook.dictationError, ctx.notices[0], 'and the mic disc carries its reason');
     ctx.failStart = false;
     await ctx.openMic();
     assert.equal(ctx.micRequests, 2, 'the next tap opens the mic again');
     assert.equal(ctx.recorder.state, 'recording');
+    assert.equal(ctx.hook.dictationError, '', 'a new take clears the reason');
   });
 });
 

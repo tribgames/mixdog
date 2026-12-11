@@ -205,9 +205,10 @@ test('a reply carries the state of the addressed thread, read from the core at t
 });
 
 // The capabilities whose op takes the session as `threadId`, derived from the ops themselves: routed for a session, `threadId`
-// is the session and the Rust schema declares it. An op that names its target in an argument (`deleteSession`) is not one.
+// is the session and the Rust schema declares it. An op that names its target in an argument (`deleteSession`) is not one,
+// nor one that names the session only when the call has one (`session-if-named`).
 const SESSION_CALLS = DESKTOP_CAPABILITIES.filter((capability) => {
-  if (NOT_ROUTED.includes(capability)) return false;
+  if (NOT_ROUTED.includes(capability) || DESKTOP_OVERRIDE_THREAD_SOURCE[capability] === 'session-if-named') return false;
   const { method, params } = routeCapability(capability, [], 'pane-1');
   return params.threadId === 'pane-1' && 'threadId' in paramsSchema(method).properties;
 });
@@ -319,10 +320,15 @@ test('every override declares its thread source, and the declaration is what the
   assert.deepEqual(Object.keys(DESKTOP_OVERRIDE_THREAD_SOURCE).sort(), Object.keys(DESKTOP_OVERRIDES).sort());
   const declared = { ...OVERRIDE_THREAD_SOURCE, ...DESKTOP_OVERRIDE_THREAD_SOURCE };
   for (const [capability, source] of Object.entries(declared)) {
-    assert.ok(['session', 'argument', 'argument-else-session', 'none'].includes(source), `${capability}: ${source}`);
+    assert.ok(
+      ['session', 'session-if-named', 'argument', 'argument-else-session', 'none'].includes(source),
+      `${capability}: ${source}`
+    );
     const withSession = routeCapability(capability, [], 'pane-1');
     const without = routeCapability(capability, [], undefined);
-    if (source === 'session') assert.equal(withSession.params.threadId, 'pane-1', capability);
+    if (source === 'session' || source === 'session-if-named')
+      assert.equal(withSession.params.threadId, 'pane-1', capability);
+    if (source === 'session-if-named') assert.equal(without.params.threadId, undefined, capability);
     else if (source === 'none') assert.deepEqual(withSession, without, capability);
     // `inheritFrom` also binds the call's session as the heir (`intoThreadId`); its `threadId` is the argument's.
     else if (source === 'argument')
@@ -367,6 +373,23 @@ test('an explicit target is never rerouted, whatever valid id it holds', async (
   assert.deepEqual(calls, [
     { method: 'thread/fork', params: { threadId: 'session-probe', intoThreadId: 'heir-1', compact: false } },
   ]);
+});
+
+// A conversation's /doctor judges that conversation; Settings' names none and judges the default route. Before, the call
+// with no session was sent as the control thread's, whose route the provider row then judged.
+test('runDoctor names the conversation that asked, and no thread when none did', async () => {
+  const { all, calls, lane } = recordingLane();
+  await lane.invoke('runDoctor', [], 'pane-1');
+  await lane.invoke('runDoctor', [], undefined);
+  assert.deepEqual(calls, [
+    { method: 'diagnostics/runDoctor', params: { threadId: 'pane-1' } },
+    { method: 'diagnostics/runDoctor', params: {} },
+  ]);
+  assert.deepEqual(
+    all.filter((call) => call.method === 'thread/start'),
+    [],
+    'no control thread is started for it'
+  );
 });
 
 test('the control thread is a control-kind thread started once and kept', async () => {

@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use super::ports::{AgentRuntime, AutomationServices};
 use super::status_snapshot::StatusSnapshot;
 use super::tools::ChannelLifecycle;
-use crate::scheduler::{Schedule, ScheduleError, ScheduleRecords, ScheduleStatus, Scheduler};
+use crate::scheduler::{Schedule, ScheduleError, ScheduleRecords, Scheduler};
 
 #[derive(Default)]
 struct State {
@@ -120,16 +120,27 @@ impl Drop for Settle<'_> {
     }
 }
 
-/// What the app shows as the worker's state.
+/// What the app shows as the worker's state: `running` is either part up; the doctor reads the parts apart, as a connected
+/// bridge runs no schedule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeStatus {
     pub running: bool,
+    /// The scheduler and webhook receiver are armed by this process.
+    pub automation_running: bool,
+    pub bridge_connected: bool,
     pub pid: u32,
 }
 
 impl RuntimeStatus {
     pub fn to_json(&self) -> Value {
-        json!({"running": self.running, "pid": self.pid, "pending": 0, "mode": "core"})
+        json!({
+            "running": self.running,
+            "automationRunning": self.automation_running,
+            "bridgeConnected": self.bridge_connected,
+            "pid": self.pid,
+            "pending": 0,
+            "mode": "core",
+        })
     }
 }
 
@@ -200,7 +211,12 @@ impl ChannelRuntime {
 
     pub fn status(&self) -> RuntimeStatus {
         let st = self.state.lock().unwrap();
-        RuntimeStatus { running: st.automation_running || st.bridge_connected, pid: std::process::id() }
+        RuntimeStatus {
+            running: st.automation_running || st.bridge_connected,
+            automation_running: st.automation_running,
+            bridge_connected: st.bridge_connected,
+            pid: std::process::id(),
+        }
     }
 
     /// Whether the scheduler is armed by this process (schedules then move through it).
@@ -210,7 +226,7 @@ impl ChannelRuntime {
 
     /// The enabled, unfinished schedules (`loadConfig`: done one-shots never re-arm).
     async fn armed_schedules(&self) -> Result<Vec<Schedule>, ScheduleError> {
-        Ok(self.schedules.list().await?.into_iter().filter(|s| s.enabled && s.status != ScheduleStatus::Done).collect())
+        Ok(self.schedules.list().await?.into_iter().filter(crate::scheduler::rows::armed).collect())
     }
 
     async fn init_providers(&self) {

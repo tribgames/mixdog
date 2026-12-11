@@ -39,7 +39,7 @@ export function useLeadMainRoute(
         .catch(() => {});
     };
     read();
-    // A New task pick (or any setup/settings change) rewrites the Lead preset.
+    // A setup or settings change (or a first-run New task pick) rewrites the Lead preset.
     const unsubscribe = subscribeSetupChanges(read);
     // The core publishes a saved Lead after the save answers: the first re-read can still see the old preset.
     const unfollow = subscribePresetsPushes(api, read);

@@ -23,6 +23,7 @@ import type { ConversationIsland } from './use-conversation-island';
 import type { ConversationSubmission } from './use-conversation-submission';
 import type { PendingPromptItem } from './conversation-prompt-items';
 import { PaneHandOverContext, sessionRailPlace, useSessionRailSlot } from './session-rail-layout';
+import { PanePresentationContext } from './pane-presentation';
 import { SurfaceActiveContext, useSurfaceActive } from './surface-activity';
 import { deferredModule, useDeferredModule } from './deferred-module';
 import { useAgentChatSession } from './agent-chat-mode';
@@ -217,6 +218,7 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
     submission,
   } = props;
   const routeScope = String(routeSnapshot.sessionId || routeProject || 'new-task');
+  const presentation = useContext(PanePresentationContext);
   const { actions } = submission;
   const userMessages = useComposerUserMessages(props.settledItems);
   const { wrapSubmit } = island;
@@ -464,7 +466,9 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
         showProjectSelector={showProjectSelector && !agentMode}
         agentMode={agentMode}
         reviewItems={submission.reviewItems}
-        reviewActive={reviewActive}
+        // A conversation laid out behind the one shown reads its island's segments too: they decide the dock's height,
+        // which its rows are presented above.
+        reviewActive={reviewActive || presentation.preparing}
         reviewBusy={reviewBusy}
         reviewSessionId={reviewSessionId}
         reviewCwd={routeProject}

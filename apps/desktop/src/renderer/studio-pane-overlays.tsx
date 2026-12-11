@@ -4,7 +4,7 @@ import { StudioDetailViewer } from './studio-media-components';
 import type { StudioActionState } from './studio-pane-asset-routes';
 import { clearStudioCopyPromptTimer } from './studio-pane-media-actions';
 import { studioPreviewFor, type StudioPreview } from './studio-pane-preview';
-import type { MediaAsset, MediaLane, StudioEdit, StudioEditEngine } from './studio-support';
+import { laneSpec, type MediaAsset, type MediaLane, type StudioEdit, type StudioEditEngine } from './studio-support';
 
 export function StudioPaneOverlays({
   active,
@@ -107,7 +107,15 @@ export function StudioPaneOverlays({
           makeVideo={makeVideoState(selected)}
           referenceAction={referenceActionState(selected)}
           copied={copiedAssetId === selected.id}
-          edits={connectorLane ? { creditLimit: dreaminaCreditLimit } : null}
+          edits={
+            connectorLane
+              ? {
+                  creditLimit: dreaminaCreditLimit,
+                  // Every Dreamina video model lists the same reworks: what the installed CLI runs.
+                  reworks: laneSpec(connectorLane, 'video')?.models[0]?.controls?.reworks ?? [],
+                }
+              : null
+          }
           imageEdits={editEngine ? { engines: editEngines, engine: editEngine, creditLimit: editCreditLimit } : null}
           filmThumb={(asset) => thumbs[asset.id] || assetUrl(asset.id, 'thumb')}
           localTransport={localTransport}

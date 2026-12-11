@@ -7,6 +7,7 @@ use mixdog_core::run_host::late::Bound;
 use mixdog_core_agents::setup::SetupUiSurface;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ConnectionId;
+use mixdog_core_session::session::thread_list::ListRooms;
 use mixdog_protocol::ThreadId;
 use serde_json::{Map, Value};
 
@@ -280,6 +281,14 @@ impl LateComputerHosts {
     pub async fn probe(&self) -> bool {
         match self.pool() {
             Some(pool) => pool.probe().await,
+            None => false,
+        }
+    }
+
+    /// Whether the helper is found now, without keeping the answer; unbound has nothing to look for.
+    pub async fn helper_found_now(&self) -> bool {
+        match self.pool() {
+            Some(pool) => pool.helper_found_now().await,
             None => false,
         }
     }
@@ -1071,6 +1080,41 @@ impl Bound for DaemonBotWorld {
 impl Bound for LateListCatalog {
     fn cell(&self) -> &'static str {
         "session list catalog"
+    }
+
+    fn is_bound(&self) -> bool {
+        self.0.get().is_some()
+    }
+}
+/// `SessionDeps.rooms`: the rooms' side of the listing, built after the session deps.
+#[derive(Default)]
+pub struct LateListRooms(OnceLock<Arc<dyn ListRooms>>);
+impl LateListRooms {
+    pub fn bind(&self, rooms: Arc<dyn ListRooms>) -> Result<(), &'static str> {
+        self.0.set(rooms).map_err(|_| "list rooms")
+    }
+
+    fn rooms(&self) -> Result<&Arc<dyn ListRooms>, String> {
+        self.0.get().ok_or_else(|| "the rooms are not bound".to_owned())
+    }
+}
+#[async_trait]
+impl ListRooms for LateListRooms {
+    async fn with_rooms(&self, rows: Vec<mixdog_protocol::ThreadSummary>) -> Result<Vec<mixdog_protocol::ThreadSummary>, String> {
+        self.rooms()?.with_rooms(rows).await
+    }
+
+    async fn room_threads(&self) -> Result<Vec<ThreadId>, String> {
+        self.rooms()?.room_threads().await
+    }
+
+    async fn unlisted(&self, logs: &[ThreadId]) -> Result<Vec<mixdog_protocol::ThreadSummary>, String> {
+        self.rooms()?.unlisted(logs).await
+    }
+}
+impl Bound for LateListRooms {
+    fn cell(&self) -> &'static str {
+        "list rooms"
     }
 
     fn is_bound(&self) -> bool {

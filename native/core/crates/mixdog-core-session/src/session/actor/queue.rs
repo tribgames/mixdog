@@ -204,18 +204,19 @@ impl SessionActor {
     /// a `later` prompt held by a user Stop stays queued until promoted or another turn completes.
     fn next_queued(&self) -> Option<super::super::state::Queued> {
         let wake = std::cell::OnceCell::new();
-        self.projected
-            .queue
-            .iter()
-            .filter(|q| {
-                !self.queued_stopped(q)
-                    && !self.sending_steers.contains_key(&q.qid)
-                    && !pending::is_slash_entry(&q.entry)
-                    && !self.queued_suppressed_by_provenance(q)
-            })
-            .filter(|q| !self.held_completion(q, &wake) && !self.held_later_prompt(q))
-            .min_by_key(|q| priority_rank(&q.entry))
-            .cloned()
+        self.projected.queue.iter().filter(|q| self.drains_unasked(q, &wake)).min_by_key(|q| priority_rank(&q.entry)).cloned()
+    }
+
+    /// An entry a drain takes in its turn without anyone deciding again ([`Self::next_queued`]'s choice): no copy of stopped
+    /// work, no steer being sent, no slash command, nothing provenance suppressed, no completion that waits for a wake the session
+    /// does not allow and no prompt a user Stop holds. `wake` keeps the one reading of [`Self::completion_wake`] a pass needs.
+    pub(super) fn drains_unasked(&self, q: &super::super::state::Queued, wake: &std::cell::OnceCell<bool>) -> bool {
+        !self.queued_stopped(q)
+            && !self.sending_steers.contains_key(&q.qid)
+            && !pending::is_slash_entry(&q.entry)
+            && !self.queued_suppressed_by_provenance(q)
+            && !self.held_completion(q, wake)
+            && !self.held_later_prompt(q)
     }
 
     fn queued_suppressed_by_provenance(&self, q: &super::super::state::Queued) -> bool {
@@ -243,6 +244,12 @@ impl SessionActor {
     pub(super) fn queue_holds_work(&self) -> bool {
         let wake = std::cell::OnceCell::new();
         self.projected.queue.iter().any(|q| !self.sending_steers.contains_key(&q.qid) && !self.held_completion(q, &wake) && !self.held_later_prompt(q))
+    }
+
+    /// A drain starts a turn of the queue without anyone deciding again ([`Self::drains_unasked`]).
+    pub(super) fn queue_starts_unasked(&self) -> bool {
+        let wake = std::cell::OnceCell::new();
+        self.projected.queue.iter().any(|q| self.drains_unasked(q, &wake))
     }
 
     /// The queued completions the wake of `next` (a notification the drain selected) takes as one batch: each of its priority

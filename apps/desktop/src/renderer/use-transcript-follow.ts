@@ -25,10 +25,9 @@ import {
   END_TOLERANCE_PX,
   transcriptScrollDeviation,
 } from './transcript-follow-rules';
-import { usePaneKey } from './pane-key-context';
 import { TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT, type TranscriptDisclosureToggle } from './transcript-disclosure-toggle';
 import { useSurfaceActive } from './surface-activity';
-import { pendingReaderPlace } from './transcript-list-reader-place';
+import { pendingReaderPlace, useReaderPane } from './transcript-list-reader-place';
 import { useFollowContentObserver } from './use-follow-content-observer';
 import { useJumpButtonState, useJumpPin } from './use-follow-jump';
 import { useProgrammaticWrites } from './use-follow-programmatic';
@@ -672,7 +671,7 @@ export function useTranscriptFollow({
 
   // Standing at the end is following: with nothing of the reader's in flight (a gesture, a press, a place the pane is
   // being opened at), a view with follow off that stands at the end takes follow back. A surface off screen waits.
-  const pane = usePaneKey();
+  const pane = useReaderPane();
   const active = useSurfaceActive();
   const activeRef = useRef(active);
   activeRef.current = active;

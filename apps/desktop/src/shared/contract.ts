@@ -177,6 +177,7 @@ import type {
   DesktopRemotePairCode,
   DesktopRemotePairCodeUnsupported,
   DesktopRendererDiagnostic,
+  DesktopSessionRecord,
   DesktopSessionSummary,
   DesktopTextFileEncoding,
   DesktopWorkspaceTextReplaceResult,
@@ -512,6 +513,9 @@ export interface DesktopApi {
    *  store changes (any mixdog process). Renderers fall back to their
    *  safety-net poll when the host does not provide it (remote shim). */
   subscribeSessions?(listener: (sessions: DesktopSessionSummary[]) => void): () => void;
+  /** The core's deletion of a session (`thread/deleted`), told once per event: the only sign a session is gone. A row a
+   *  catalog leaves out is not one. */
+  subscribeSessionDeleted?(listener: (sessionId: string) => void): () => void;
   /** Event-driven process-global agent lifecycle pool. */
   listAgentPool?(): Promise<DesktopAgentPoolRow[]>;
   /** Full-text search over session message content. */
@@ -757,6 +761,9 @@ export interface DesktopApi {
   resolveRemoteClientClaim?(claimId: string, approved: boolean): Promise<boolean>;
   /** A persisted transcript tail for paint only. Does not open or follow the session. */
   previewSession?(sessionId: string): Promise<SessionSnapshot | null>;
+  /** The core's own record of a session (`thread/read` of its header, no items), listed or not; rejects with the core's
+   *  `threadNotFound` when the session does not exist. */
+  readSessionRecord?(sessionId: string): Promise<DesktopSessionRecord>;
   /** `retry`: the user's Retry of a transcript that did not arrive; the host starts a new attach instead of waiting on the
    *  one that is out. */
   prefetchSession?(

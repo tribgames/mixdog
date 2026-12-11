@@ -204,6 +204,8 @@ export interface RemoteShimCollaborators {
   sessionInbox: ReturnType<typeof createRemoteSessionInbox>;
   /** Told each time a `setVisibleSessions` of the page has settled (the view followed what the panes name and let go of the rest). */
   viewSettledListeners: Set<() => void>;
+  /** Told the id of each session the core announced deleted (`thread/deleted`). */
+  sessionDeletedListeners: Set<(sessionId: string) => void>;
   termListeners: Set<(event: { id: string; data: string; reset?: true }) => void>;
   termSizeOwnerListeners: Set<(event: TerminalSizeOwnerEvent) => void>;
   termActivityListeners: Set<(event: TerminalActivityEvent) => void>;
@@ -472,6 +474,7 @@ export const createRemoteShimContext = (): RemoteShimContext => {
     agentsCatalog: createRemoteCatalog<DesktopAgentPoolRow>(),
     sessionInbox: createRemoteSessionInbox({ onGap: () => ctx.requestResync() }),
     viewSettledListeners: new Set(),
+    sessionDeletedListeners: new Set(),
     termListeners: new Set(),
     termSizeOwnerListeners: new Set(),
     termActivityListeners: new Set(),

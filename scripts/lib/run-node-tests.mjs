@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { appendFile, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { availableParallelism, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pruneStaleTempDirs } from './stale-temp.mjs';
 import { FAILURE_RECORDS_ENV, spawnLedgerPath } from './test-failure-records.mjs';
@@ -389,8 +389,8 @@ async function readFailureRecords(path) {
 }
 
 // `coverage`: every batch inherits one fresh NODE_V8_COVERAGE directory, folded into a single artifact.
-// `rerunFailed` (0 = off): re-runs the failed files up to n times; a test that passes on a re-run is
-// flaky and does not fail the run, one that fails every re-run exits 1.
+// `rerunFailed` (0 = off): re-runs the failed files up to n times to name the flaky tests (failed, then
+// passed); the run keeps the first attempt's exit status.
 // `testTimeoutMs`: the per-file --test-timeout default (see testTimeoutArg).
 export async function runNodeTests(nodeArgs, fileArgs, options = {}) {
   pruneStaleTempDirs(RUNNER_TEMP_PREFIXES);
@@ -453,6 +453,22 @@ function planBatches(nodeArgs, fileArgs, { argBudget, testTimeoutMs }, logPath) 
   return { runArgs, batches, overlapped, batchRunArgs };
 }
 
+// A file whose assertions bound elapsed time or frame order declares itself with this line: it runs with no
+// other test file beside it, so its result does not depend on how loaded the machine is.
+const EXCLUSIVE_DIRECTIVE = /^\/\/ @test-exclusive\b/m;
+
+// The named files that declare EXCLUSIVE_DIRECTIVE. An argv carrying an option stays one run (see
+// balanceFileBatches), and an empty one is Node's own discovery.
+export async function exclusiveTestFiles(fileArgs) {
+  if (fileArgs.some((arg) => String(arg).startsWith('-'))) return [];
+  const declared = await Promise.all(
+    fileArgs.map(async (file) => EXCLUSIVE_DIRECTIVE.test(await readFile(file, 'utf8').catch(() => '')))
+  );
+  return fileArgs.filter((_, index) => declared[index]);
+}
+
+const oneAtATime = (args) => [...withoutConcurrency(args), '--test-concurrency=1'];
+
 // Re-runs the files that failed, up to `rerunFailed` times, merging each attempt's log into the run's.
 async function rerunFailures({
   failures,
@@ -464,41 +480,45 @@ async function rerunFailures({
   failureDir,
   hung,
   batchAnchors,
+  exclusive,
 }) {
   const attempts = [];
-  let lastAttemptStatus = 0;
+  // Failure records name files relative to the working directory, with forward slashes.
+  const exclusiveRecords = new Set(exclusive.map((file) => relative(process.cwd(), file).replaceAll('\\', '/')));
   let pending = failures;
   for (let attempt = 1; attempt <= rerunFailed && pending.length > 0; attempt += 1) {
     const files = [...new Set(pending.map((record) => record.file))];
     console.error(`Re-running ${files.length} failed file(s): attempt ${attempt}/${rerunFailed}`);
     const attemptLog = `${logPath}.rerun-${attempt}`;
     const attemptFailures = join(failureDir, `rerun-${attempt}.jsonl`);
+    const attemptArgs = files.some((file) => exclusiveRecords.has(file)) ? oneAtATime(runArgs) : runArgs;
     const outcome = await spawnBatch(
-      [...runArgs, `--test-reporter-destination=${attemptLog}`, ...files],
+      [...attemptArgs, `--test-reporter-destination=${attemptLog}`, ...files],
       childEnv(attemptFailures),
       batchOptions(files, attemptFailures)
     );
     if (outcome.batch?.pid) batchAnchors.push(outcome.batch);
-    lastAttemptStatus = outcome.code;
     if (outcome.hung) hung.push(outcome.hung);
     await appendFile(logPath, await readFile(attemptLog));
     await rm(attemptLog, { force: true });
     attempts.push({ files, failures: await readFailureRecords(attemptFailures) });
     pending = classifyRerunOutcomes(failures, attempts).failed;
   }
-  return { attempts, lastAttemptStatus };
+  return { attempts };
 }
 
 // Runs the batches side by side and merges their logs and failure records in batch order.
+// `phase` names the logs and records of a run that has more than one set of batches; '' = the only one.
 async function runBatches(
   { batches, overlapped, batchRunArgs },
-  { childEnv, batchOptions, logPath, failureDir, scratchDir, batchAnchors }
+  { childEnv, batchOptions, logPath, failureDir, scratchDir, batchAnchors },
+  phase = ''
 ) {
   let status = 0;
   const failures = [];
   const hung = [];
-  const batchLogOf = (index) => (batches.length === 1 ? logPath : `${logPath}.${index + 1}`);
-  const batchFailuresOf = (index) => join(failureDir, `batch-${index + 1}.jsonl`);
+  const batchLogOf = (index) => (batches.length === 1 && !phase ? logPath : `${logPath}.${phase}${index + 1}`);
+  const batchFailuresOf = (index) => join(failureDir, `${phase}batch-${index + 1}.jsonl`);
   const outcomes = await Promise.all(
     batches.map((batch, index) =>
       spawnBatch(
@@ -553,26 +573,35 @@ async function executeRun(
   { argBudget = ARG_BUDGET, coverage = false, rerunFailed = 0, testTimeoutMs = DEFAULT_TEST_TIMEOUT_MS },
   { logPath, failureDir, scratchDir, batchAnchors }
 ) {
+  const exclusive = await exclusiveTestFiles(fileArgs);
+  const shared = fileArgs.filter((file) => !exclusive.includes(file));
   const { runArgs, batches, overlapped, batchRunArgs } = planBatches(
     nodeArgs,
-    fileArgs,
+    shared,
     { argBudget, testTimeoutMs },
     logPath
   );
   const coverageDir = coverage ? await mkdtemp(join(tmpdir(), 'mixdog-v8-coverage-')) : '';
   const { childEnv, batchOptions } = batchSpawnSettings(nodeArgs, { coverageDir, scratchDir });
-  const {
-    outcomes,
-    failures,
-    hung,
-    status: batchStatus,
-  } = await runBatches(
-    { batches, overlapped, batchRunArgs },
-    { childEnv, batchOptions, logPath, failureDir, scratchDir, batchAnchors }
-  );
-  let status = batchStatus;
+  const context = { childEnv, batchOptions, logPath, failureDir, scratchDir, batchAnchors };
+  const phases = [];
+  if (shared.length > 0 || exclusive.length === 0) {
+    phases.push(await runBatches({ batches, overlapped, batchRunArgs }, context, exclusive.length ? 'shared-' : ''));
+  }
+  // The exclusive files run one at a time once every other file has ended.
+  if (exclusive.length > 0) {
+    const plan = planBatches(nodeArgs, exclusive, { argBudget, testTimeoutMs }, logPath);
+    for (const [index, batch] of plan.batches.entries()) {
+      const run = { batches: [batch], overlapped: false, batchRunArgs: () => oneAtATime(plan.runArgs) };
+      phases.push(await runBatches(run, context, `exclusive-${index + 1}-`));
+    }
+  }
+  const outcomes = phases.flatMap((phase) => phase.outcomes);
+  const failures = phases.flatMap((phase) => phase.failures);
+  const hung = phases.flatMap((phase) => phase.hung);
+  const status = phases.find((phase) => phase.status !== 0)?.status ?? 0;
 
-  const { attempts, lastAttemptStatus } = await rerunFailures({
+  const { attempts } = await rerunFailures({
     failures,
     rerunFailed,
     runArgs,
@@ -582,17 +611,9 @@ async function executeRun(
     failureDir,
     hung,
     batchAnchors,
+    exclusive,
   });
   const { failed, flaky } = classifyRerunOutcomes(failures, attempts);
-  if (
-    rerunFailed > 0 &&
-    status === 1 &&
-    hung.length === 0 &&
-    failed.length === 0 &&
-    flaky.length > 0 &&
-    lastAttemptStatus === 0
-  )
-    status = 0;
   process.exitCode = status;
 
   if (coverageDir) {

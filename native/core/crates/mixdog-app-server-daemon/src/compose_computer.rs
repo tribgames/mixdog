@@ -435,4 +435,20 @@ mod tests {
         helper_file.store(true, Ordering::SeqCst);
         assert!(pool.availability_now().await.route.is_some());
     }
+
+    /// The doctor's look at the computer bridge finds the helper as it is now and leaves the listings' answer alone: a helper
+    /// removed since the last listing is gone for the doctor, though the listings still read it there until their next look.
+    /// Before, the doctor read the last listing's look and said the bridge was active.
+    #[tokio::test]
+    async fn the_doctors_look_at_the_helper_is_now_and_keeps_nothing() {
+        let helper_file = Arc::new(AtomicBool::new(true));
+        let desk = Arc::new(Desk(AtomicBool::new(false)));
+        let control = Arc::new(AtomicBool::new(true));
+        let (_pool, presence, bridges) = core(&helper_file, &desk, &control, false).await;
+        bridges.refresh().await;
+        assert!(bridges.present("computer") && bridges.present_now("computer").await);
+        helper_file.store(false, Ordering::SeqCst);
+        assert!(!bridges.present_now("computer").await, "the helper is gone now");
+        assert!(bridges.present("computer") && presence.tui_helper_resolvable(), "the listings' answer is not moved by the look");
+    }
 }

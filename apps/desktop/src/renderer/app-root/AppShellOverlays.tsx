@@ -234,8 +234,10 @@ export function AppShellOverlays({
           if (commandSurface !== surface) return null;
 
           const isSessionScoped = surface === 'context' || surface === 'inherit';
-          const key = isSessionScoped ? `${surface}:${commandSurfaceSessionId}` : surface;
-          const sessionId = isSessionScoped ? commandSurfaceSessionId : '';
+          // A conversation's /doctor is about that conversation; Settings → Doctor names none.
+          const namesSession = isSessionScoped || surface === 'doctor';
+          const key = namesSession ? `${surface}:${commandSurfaceSessionId}` : surface;
+          const sessionId = namesSession ? commandSurfaceSessionId : '';
           const surfaceSnapshot = isSessionScoped ? (commandSurfaceLane ?? EMPTY_SNAPSHOT) : snapshot;
 
           return (

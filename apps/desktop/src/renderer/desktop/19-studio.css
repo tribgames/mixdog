@@ -2920,8 +2920,26 @@ html[data-mixdog-skin] .desktop-boot-cover > .desktop-loading-surface {
 }
 .studio-detail-block-tools {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
+}
+/* The head is one line at any rail width: nothing in it wraps, and where the block is too narrow for the tools'
+   words Copy and Reuse show their glyphs alone (their names stay in the tooltip and for screen readers). */
+.studio-detail-block-head {
+  gap: 8px;
+  white-space: nowrap;
+}
+.studio-detail-block--prompt {
+  container-type: inline-size;
+}
+@container (max-width: 360px) {
+  .studio-detail-block-head .studio-detail-tool-label {
+    display: none;
+  }
+  .studio-detail-block-head button:has(.studio-detail-tool-label) {
+    padding: 3px 6px;
+  }
 }
 .studio-detail-block p {
   margin: 0;

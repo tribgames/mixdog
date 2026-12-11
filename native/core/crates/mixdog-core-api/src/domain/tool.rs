@@ -453,6 +453,10 @@ pub struct CallOptions {
     pub defer_edit_syntax_check: bool,
     /// The call is the user's own explicit skill selection, not the model's: `Skill` then loads a skill reserved for the user.
     pub user_invoked: bool,
+    /// The model response the call came in, numbered by the agent's loop in increasing order across the process: `read`
+    /// notes it with the rows its answer delivers, and `edit` takes line numbers without `view` only from a read that an
+    /// earlier response delivered. `None`, a caller that does not number responses, gets no such edit.
+    pub response: Option<u64>,
 }
 
 /// Post-edit syntax check payload handed from a deferred `edit` call to its enclosing batch.

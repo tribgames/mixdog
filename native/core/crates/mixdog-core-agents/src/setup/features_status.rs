@@ -78,6 +78,7 @@ impl FeatureStatus {
             shown.insert("components".into(), components.clone());
         }
         shown.insert("installing".into(), Value::Bool(flag("busy")));
+        shown.insert("vocabulary".into(), super::preferences::vocabulary_of(&voice));
         out.insert("voice".into(), Value::Object(shown));
         Ok(Value::Object(out))
     }

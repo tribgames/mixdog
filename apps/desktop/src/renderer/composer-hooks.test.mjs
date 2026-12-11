@@ -820,7 +820,7 @@ test('a send pressed while an attachment is still loading is handed back to the 
     assert.deepEqual(submitted, []);
     assert.deepEqual(errors, []);
     assert.deepEqual(settled, [false], "the take's words land in the editor");
-    assert.deepEqual(deferred, [['', 'voice-submit']]);
+    assert.deepEqual(deferred, [['', 'voice-submit', 'now']]);
     assert.equal(current.draft, 'look at this');
   } finally {
     await mounted.cleanup();

@@ -29,16 +29,16 @@ export function classifyRerunOutcomes(initialFailures, attempts = []) {
 // Exit-code policy, stated wherever the classification is shown.
 export function policyLine(rerunFailed) {
   return rerunFailed > 0
-    ? `policy: --rerun-failed ${rerunFailed} is set, so a flaky test does not fail the run; a test that fails every re-run still exits 1`
+    ? `policy: --rerun-failed ${rerunFailed} only names flaky tests; the first failure still fails the run`
     : 'policy: --rerun-failed is off, so every failure fails the run (pass --rerun-failed <n> to classify flaky)';
 }
 
 // `hung`: one "hung after N min: <files>" message per batch the watchdog killed; it fails the run.
-// A non-zero `exitCode` with no failed test or hung batch is its own failure.
+// A non-zero `exitCode` with no failed, flaky or hung test is its own failure.
 // `pids`: the node --test processes that exited non-zero.
 export function formatFailureSummary({ failed = [], flaky = [], rerunFailed = 0, hung = [], exitCode = 0, pids = [] }) {
   const hungCount = hung.length > 0 ? `, ${hung.length} hung batch(es)` : '';
-  const unexplained = exitCode !== 0 && failed.length === 0 && hung.length === 0;
+  const unexplained = exitCode !== 0 && failed.length === 0 && flaky.length === 0 && hung.length === 0;
   const runner = pids.length > 0 ? `node --test pid ${pids.join(' ')}: ` : '';
   const lines = [
     unexplained

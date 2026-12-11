@@ -375,6 +375,11 @@ html[data-pet-over-transcript] .live-activity-tokens {
   /* A settled turn is history, not news: regular weight, so "Response
      complete" stops reading as loud as the answer above it. The running band keeps its medium weight. */
   font-weight: var(--mx-weight-regular);
+  /* The sent message's time size (.message.user .message-time): the row under a reply is metadata like it. The
+     24px row stays, so the live band settling into it moves nothing. */
+  font-size: var(--mx-font-micro);
+  line-height: var(--mx-line-meta);
+  font-variant-numeric: tabular-nums;
 }
 .turn-status.complete .turn-status-icon,
 .turn-status.success .turn-status-icon {
@@ -460,17 +465,23 @@ html[data-pet-over-transcript] .live-activity-tokens {
 .turn-status.complete small,
 .turn-status.success small {
   /* The clock is the settled twin of the live band's `4m 36s · 12.7k tokens`
-     readout, so it takes that exact spec — 12px muted behind a quiet middot —
-     instead of floating at the phrase's own size with no separator. */
+     readout, so it takes that exact spec — muted behind a quiet middot —
+     instead of floating with no separator. */
   color: var(--mx-text-muted);
-  /* One size and one 20px line box for every text on the settled row (phrase,
+  /* One size and one line box for every text on the settled row (phrase,
      detail, clock): a smaller face centred in the same row carries its own
      baseline, and that remainder is what read as unaligned. Colour, not size,
      keeps this rung quiet. */
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-ui);
+  font-size: var(--mx-font-micro);
+  line-height: var(--mx-line-meta);
   font-weight: var(--mx-weight-regular);
   font-variant-numeric: tabular-nums;
+}
+/* The waiting row's elapsed time and the duration a settled row names are clocks like the turn's end time: the sent
+   message's time ink. */
+.turn-status.complete.waiting small,
+.turn-status-elapsed {
+  color: var(--mx-text-time);
 }
 .turn-status.complete small::before,
 .turn-status.success small::before {

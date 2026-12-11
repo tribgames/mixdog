@@ -108,7 +108,9 @@
           "add_hook_rule",
           "set_hook_rule_enabled",
           "delete_hook_rule",
-          "set_media_default"
+          "set_media_default",
+          "set_dictation_vocabulary",
+          "set_notification_preferences"
         ],
         "description": "Pass only fields for this action."
       },
@@ -145,7 +147,8 @@
           "schedules",
           "webhooks",
           "hooks",
-          "media"
+          "media",
+          "notifications"
         ],
         "description": "status domain; default summary."
       },
@@ -395,7 +398,7 @@
       },
       "name": {
         "type": "string",
-        "description": "Target id (builtin feature, MCP server, plugin, provider, definition, option, or client)."
+        "description": "Target id (builtin feature, MCP server, plugin, provider, definition, option, client, or notification device)."
       },
       "accountId": {
         "type": "string",
@@ -1075,6 +1078,9 @@
           "saveChatLogins": {
             "type": "boolean"
           },
+          "autoCleanupFinished": {
+            "type": "boolean"
+          },
           "notificationVolume": {
             "type": "integer",
             "minimum": 0,
@@ -1268,6 +1274,33 @@
           },
           "colorTheme": {
             "type": "string"
+          },
+          "nextMessageSuggestion": {
+            "type": "boolean"
+          },
+          "startScreen": {
+            "type": "string",
+            "enum": [
+              "last",
+              "new-projectless"
+            ]
+          },
+          "sessionTabs": {
+            "type": "string",
+            "enum": [
+              "multiple",
+              "single"
+            ]
+          },
+          "terminalScrollback": {
+            "type": "integer",
+            "enum": [
+              1000,
+              5000,
+              10000,
+              50000,
+              100000
+            ]
           }
         }
       },
@@ -1377,6 +1410,17 @@
       "riskAccepted": {
         "type": "boolean",
         "description": "User accepted developer option warning (allowAllActions is desktop-only)."
+      },
+      "vocabulary": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Whole dictation list, top priority first; [] clears."
+      },
+      "notifications": {
+        "type": "object",
+        "description": "Fields to change: scope all|bots|off; events {finished,question,approval,error: bool}; quietHours {enabled,allowWaiting: bool; start,end: HH:MM; days every|weekdays|weekends}."
       }
     }
   }

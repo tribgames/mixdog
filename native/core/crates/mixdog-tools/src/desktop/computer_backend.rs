@@ -641,13 +641,17 @@ pub(super) fn parts_of(result: &Map<String, Value>) -> Result<Vec<ToolPart>, Com
     Ok(parts)
 }
 
-/// The frame a reply text names: its `frame_id` field, or the `frame_id=<id>` its description carries.
-fn frame_id_of(text: &str) -> Option<String> {
-    if let Ok(Value::Object(payload)) = serde_json::from_str::<Value>(text) {
-        return payload.get("frame_id").and_then(Value::as_str).map(str::to_owned);
-    }
-    let rest = text.split("frame_id=").nth(1)?;
-    rest.split(|c: char| c.is_whitespace() || c == ';').next().filter(|id| !id.is_empty()).map(str::to_owned)
+/// The name a reply text gives its image: the frame it issued (`frame_id`), or, for pixels issued as no frame (a covered window),
+/// its `image_id`; as a field or as `<key>=<id>` in its description.
+fn image_name_of(text: &str) -> Option<String> {
+    let payload = serde_json::from_str::<Value>(text).ok().filter(Value::is_object);
+    ["frame_id", "image_id"].into_iter().find_map(|key| match &payload {
+        Some(payload) => payload.get(key).and_then(Value::as_str).map(str::to_owned),
+        None => {
+            let rest = text.split(&format!("{key}=")).nth(1)?;
+            rest.split(|c: char| c.is_whitespace() || c == ';').next().filter(|id| !id.is_empty()).map(str::to_owned)
+        }
+    })
 }
 
 #[cfg(test)]
@@ -3277,7 +3281,7 @@ impl ProcessComputerBackend {
         }
         let Some(files) = &self.files else { return };
         let Some(at) = parts.iter().position(|part| matches!(part, ToolPart::Image { data: ImageData::Bytes(_), .. })) else { return };
-        let Some(frame_id) = parts.iter().find_map(|part| if let ToolPart::Text(shown) = part { frame_id_of(shown) } else { None }) else { return };
+        let Some(frame_id) = parts.iter().find_map(|part| if let ToolPart::Text(shown) = part { image_name_of(shown) } else { None }) else { return };
         let ToolPart::Image { mime, data: ImageData::Bytes(bytes), .. } = &mut parts[at] else { return };
         let (mime, size) = (mime.clone(), bytes.len());
         let result = {
@@ -3290,7 +3294,7 @@ impl ProcessComputerBackend {
         parts.remove(at);
         for part in parts.iter_mut() {
             let ToolPart::Text(shown) = part else { continue };
-            if frame_id_of(shown).as_deref() != Some(frame_id.as_str()) {
+            if image_name_of(shown).as_deref() != Some(frame_id.as_str()) {
                 continue;
             }
             *shown = match serde_json::from_str::<Value>(shown) {

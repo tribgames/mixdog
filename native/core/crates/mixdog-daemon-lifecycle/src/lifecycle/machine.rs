@@ -24,8 +24,10 @@ use super::model::DrainNotice;
 use super::model::DrainStatus;
 use super::model::Effect;
 use super::model::FenceReason;
+use super::model::HANDOFF_WINDOW;
 use super::model::Migration;
 use super::model::MigrationStatus;
+use super::model::OWNER_ENDED_TEXT;
 use super::model::ReleaseCause;
 use super::model::Running;
 use super::model::RunningWork;
@@ -33,6 +35,7 @@ use super::model::SERVICE_CALLS_SETTLED;
 use super::model::StateName;
 use super::model::StopMode;
 use super::model::StopReason;
+use crate::verdict::ProcessIdentity;
 
 #[derive(Debug, Clone)]
 struct Drain {
@@ -53,6 +56,21 @@ enum Phase {
     Draining(Drain),
     Stopped,
     Fenced(FenceReason),
+}
+
+/// The app this core ends with. The app whose child it was ended it with its own process (its job object on Windows); a desktop that
+/// starts it outside that job makes itself the owner (`serve --owner-stdin`), and the app adopting a core its owner released takes its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    /// No app ends the core: another launcher started it (CLI, ssh, service).
+    None,
+    /// The app process `identity`, watched by the watch of generation `watch`: its end stops the core, unless it released the core to
+    /// the next app (`handoff`: the generation of that handoff's deadline).
+    Watched { watch: u64, identity: ProcessIdentity, handoff: Option<u64> },
+    /// The owner that released the core ended: the core runs on for the adopting app until the deadline `handoff`.
+    Released { handoff: u64 },
+    /// The owner ended during a migration, which takes no stop: the stop follows the migration.
+    Lost,
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -90,6 +108,8 @@ pub struct Machine {
     /// go starts.
     starts_closed: Option<mixdog_protocol::DrainReason>,
     clients: usize,
+    owner: Owner,
+    owner_generation: u64,
     /// A client has connected since the core served: the `noClients` trigger means "the last
     /// client left", so a core that nobody has reached yet is not stopped by a work item
     /// finishing before its launcher connects.
@@ -130,6 +150,8 @@ impl Machine {
             hold_generation: 0,
             starts_closed: None,
             clients: 0,
+            owner: Owner::None,
+            owner_generation: 0,
             client_seen: false,
             client_grace: ClientGrace::immediate(),
             grace: None,
@@ -322,7 +344,100 @@ impl Machine {
         self.seq += 1;
         let discovery = self.discovery();
         self.effects.push(Effect::Discovery(discovery));
+        if self.owner == Owner::Lost && !matches!(self.phase, Phase::Migrating(_)) {
+            self.end_with_owner();
+        }
         Ok(())
+    }
+
+    // ---- the owning app ---------------------------------------------------------------
+
+    /// The app process `identity` owns this core, its exit watched by the watch of the generation returned: the app that started the
+    /// core (`serve --owner-stdin`), or the one that adopted it.
+    pub fn owned(&mut self, identity: ProcessIdentity) -> u64 {
+        self.owner_generation += 1;
+        self.owner = Owner::Watched { watch: self.owner_generation, identity, handoff: None };
+        self.owner_generation
+    }
+
+    /// `POST /mgmt/handoff` from the process `caller`: the app that owns the core leaves it running for the next app. The core waits
+    /// [`HANDOFF_WINDOW`] from now for that app; past it the release lapses (its owner's end stops the core again) or, once its owner
+    /// has ended, the core stops.
+    pub fn hand_off(&mut self, caller: ProcessIdentity) -> Result<(), CommandError> {
+        if matches!(self.phase, Phase::Draining(_) | Phase::Stopped | Phase::Fenced(_)) {
+            return Err(self.refusal());
+        }
+        match self.owner {
+            Owner::Watched { identity, handoff: Some(_), .. } if identity == caller => Ok(()),
+            Owner::Watched { watch, identity, handoff: None } if identity == caller => {
+                self.owner_generation += 1;
+                self.owner = Owner::Watched { watch, identity, handoff: Some(self.owner_generation) };
+                self.effects.push(Effect::ArmHandoff { generation: self.owner_generation, delay: HANDOFF_WINDOW });
+                self.seq += 1;
+                Ok(())
+            }
+            _ => Err(CommandError::NotOwner),
+        }
+    }
+
+    /// `POST /mgmt/adopt` from the process `caller`: it takes over a core whose owner released it, once; the core ends with it from now
+    /// on. Only a handoff in force is taken: a core no app released keeps the life its launcher gave it.
+    pub fn adopt(&mut self, caller: ProcessIdentity) -> Result<u64, CommandError> {
+        if matches!(self.phase, Phase::Draining(_) | Phase::Stopped | Phase::Fenced(_)) {
+            return Err(self.refusal());
+        }
+        if !self.handoff_in_force() {
+            return Err(CommandError::NotReleased);
+        }
+        self.effects.push(Effect::CancelHandoff);
+        // The adopting app attaches next: what its attach would clear does not end the core before it arrives.
+        if self.grace.take().is_some() {
+            self.effects.push(Effect::CancelGrace);
+        }
+        self.grace_fired = false;
+        self.seq += 1;
+        Ok(self.owned(caller))
+    }
+
+    fn handoff_in_force(&self) -> bool {
+        matches!(self.owner, Owner::Watched { handoff: Some(_), .. } | Owner::Released { .. })
+    }
+
+    /// The owner of the watch `generation` ended. Unless it released the core, the core ends now whoever else is attached, as it did with
+    /// the process of the app whose child it was.
+    pub fn owner_ended(&mut self, generation: u64) {
+        match self.owner {
+            Owner::Watched { watch, handoff: Some(handoff), .. } if watch == generation => self.owner = Owner::Released { handoff },
+            Owner::Watched { watch, handoff: None, .. } if watch == generation => self.end_with_owner(),
+            _ => {}
+        }
+    }
+
+    /// The app that started this core had ended before its watch began.
+    pub fn launcher_gone(&mut self) {
+        self.end_with_owner();
+    }
+
+    /// The handoff of generation `generation` ran out with no app taking the core.
+    pub fn handoff_expired(&mut self, generation: u64) {
+        match self.owner {
+            Owner::Released { handoff } if handoff == generation => self.end_with_owner(),
+            Owner::Watched { watch, identity, handoff: Some(handoff) } if handoff == generation => {
+                self.owner = Owner::Watched { watch, identity, handoff: None };
+            }
+            _ => {}
+        }
+    }
+
+    /// The forced stop of the desktop's quit, which the owner can no longer send.
+    fn end_with_owner(&mut self) {
+        if matches!(self.phase, Phase::Migrating(_)) {
+            self.owner = Owner::Lost;
+            return;
+        }
+        self.owner = Owner::None;
+        self.effects.push(Effect::NodeTrigger(OWNER_ENDED_TEXT));
+        let _ = self.stop(StopMode::Force, StopReason::UserStop, None);
     }
 
     /// The data directory can no longer be trusted: admission closes, nothing is waited for,
@@ -636,6 +751,7 @@ impl Machine {
         // A service call in flight defers a drain like busy work does (`drainDeferral`, `daemon-drain-policy.mjs`: calls, then busy).
         let calls = self.calls_in_flight();
         let busy = calls || self.activities.values().any(|a| a.kind.blocks_idle());
+        let handed_off = self.handoff_in_force();
         match &mut self.phase {
             Phase::Draining(drain) if !drain.releasing && !busy => {
                 drain.releasing = true;
@@ -650,7 +766,8 @@ impl Machine {
                 }
                 self.begin_release(cause);
             }
-            Phase::Serving if self.grace_fired && self.clients == 0 && self.activities.is_empty() && !calls => {
+            // A handed-off core waits for the adopting app instead.
+            Phase::Serving if self.grace_fired && self.clients == 0 && self.activities.is_empty() && !calls && !handed_off => {
                 self.effects.push(Effect::NodeTrigger(trigger));
                 self.commit_drain(StopReason::NoClients);
             }
@@ -1192,5 +1309,130 @@ mod tests {
         m.client_closed(ClientKind::Session);
         m.grace_expired(1);
         assert_eq!(releases(&m.take_effects()), 0, "one release only");
+    }
+
+    const APP: ProcessIdentity = ProcessIdentity { pid: 10, start_ms: 1_000 };
+    const NEXT: ProcessIdentity = ProcessIdentity { pid: 11, start_ms: 2_000 };
+    const OTHER: ProcessIdentity = ProcessIdentity { pid: 12, start_ms: 3_000 };
+
+    /// A core the app `APP` owns, serving with node's graces, that app's client attached and a turn waiting for an approval: the owner's
+    /// watch generation and the approval.
+    fn owned_at_work() -> (Machine, u64, u64) {
+        let grace = ClientGrace { local: ClientGrace::NODE_LOCAL, remote: Some(ClientGrace::NODE_REMOTE) };
+        let mut m = Machine::new("inst".into(), "1.4.6".into()).with_client_grace(grace);
+        let owner = m.owned(APP);
+        m.set_serving().unwrap();
+        m.client_opened();
+        let approval = m.begin_activity(work(ActivityKind::ApprovalWait));
+        m.take_effects();
+        (m, owner, approval)
+    }
+    fn cancelled(effects: &[Effect]) -> Vec<ActivityKind> {
+        effects.iter().filter_map(|e| if let Effect::CancelRunning(running) = e { Some(running) } else { None }).flatten().map(|r| r.kind).collect()
+    }
+    fn handoffs(effects: &[Effect]) -> Vec<(u64, std::time::Duration)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ArmHandoff { generation, delay } => Some((*generation, *delay)),
+                _ => None,
+            })
+            .collect()
+    }
+    /// The app's process ending (a crash, a kill) is the quit it could not send: the turn waiting for an approval is cancelled and the
+    /// core leaves, as it did inside that app's job, a phone still attached included. The no-clients grace alone never ends that turn.
+    #[test]
+    fn an_owner_ending_without_a_handoff_cancels_the_work_and_stops_the_core_whoever_is_attached() {
+        let (mut m, owner, _) = owned_at_work();
+        m.client_opened();
+        m.client_closed(ClientKind::Session);
+        assert_eq!(releases(&m.take_effects()), 0, "the phone keeps the core up");
+        m.owner_ended(owner);
+        let effects = m.take_effects();
+        assert_eq!(cancelled(&effects), [ActivityKind::ApprovalWait]);
+        assert_eq!(node_triggers(&effects), [OWNER_ENDED_TEXT]);
+        assert_eq!(releases(&effects), 1);
+        assert!(effects.contains(&Effect::BeginRelease(ReleaseCause::Stop(StopReason::UserStop))));
+    }
+    /// A planned relaunch: only the owning process hands the core off, and the window runs from that handoff. The work runs on, idle with
+    /// nobody attached included, until one next app takes the core (a second is refused) and the core ends with it from then on.
+    #[test]
+    fn a_handoff_keeps_the_work_until_one_next_app_takes_the_core() {
+        let (mut m, owner, approval) = owned_at_work();
+        assert_eq!(m.adopt(NEXT), Err(CommandError::NotReleased), "nothing to take before a handoff");
+        assert_eq!(m.hand_off(OTHER), Err(CommandError::NotOwner));
+        assert_eq!(m.hand_off(ProcessIdentity { start_ms: APP.start_ms + 1, ..APP }), Err(CommandError::NotOwner), "nor a later process with its number");
+        m.hand_off(APP).unwrap();
+        assert_eq!(handoffs(&m.take_effects()), [(owner + 1, HANDOFF_WINDOW)]);
+        m.client_closed(ClientKind::Session);
+        m.grace_expired(1);
+        m.owner_ended(owner);
+        assert!(cancelled(&m.take_effects()).is_empty(), "the work runs on");
+        m.end_activity(approval);
+        assert_eq!(releases(&m.take_effects()), 0, "idle with nobody attached, it waits for the next app");
+        let next = m.adopt(NEXT).unwrap();
+        assert!(m.take_effects().contains(&Effect::CancelHandoff));
+        assert_eq!(m.adopt(OTHER), Err(CommandError::NotReleased), "a handoff is taken once");
+        m.handoff_expired(owner + 1);
+        assert_eq!(releases(&m.take_effects()), 0, "the window of a taken handoff is stale");
+        m.owner_ended(owner);
+        assert_eq!(releases(&m.take_effects()), 0, "the end of the app that handed it off is stale");
+        m.owner_ended(next);
+        assert_eq!(releases(&m.take_effects()), 1, "the adopting app's end ends it");
+    }
+    /// A handoff nobody takes ends with its window: the core stops once its owner has ended, and the owner's end stops it again when
+    /// the owner outlives the window.
+    #[test]
+    fn a_handoff_nobody_takes_ends_with_its_window() {
+        let (mut m, owner, _) = owned_at_work();
+        m.hand_off(APP).unwrap();
+        m.owner_ended(owner);
+        m.take_effects();
+        m.handoff_expired(owner + 1);
+        let effects = m.take_effects();
+        assert_eq!(cancelled(&effects), [ActivityKind::ApprovalWait]);
+        assert_eq!(releases(&effects), 1);
+
+        let (mut m, owner, _) = owned_at_work();
+        m.hand_off(APP).unwrap();
+        m.handoff_expired(owner + 1);
+        assert_eq!(m.adopt(NEXT), Err(CommandError::NotReleased), "the handoff lapsed");
+        m.owner_ended(owner);
+        assert_eq!(cancelled(&m.take_effects()), [ActivityKind::ApprovalWait]);
+    }
+    /// A core no app owns (a CLI, ssh or service start) is never handed off or taken.
+    #[test]
+    fn a_core_no_app_owns_is_never_handed_off_or_taken() {
+        let mut m = graced();
+        assert_eq!(m.hand_off(APP), Err(CommandError::NotOwner));
+        assert_eq!(m.adopt(NEXT), Err(CommandError::NotReleased));
+        m.owner_ended(1);
+        assert_eq!(releases(&m.take_effects()), 0);
+    }
+    /// No timer ends a core its launcher has not reached yet while that launcher lives; the launcher's end does, and so does a launcher
+    /// gone before its watch began.
+    #[test]
+    fn a_slow_first_attach_keeps_the_core_while_its_launcher_lives() {
+        let mut m = Machine::new("inst".into(), "1.4.6".into()).with_client_grace(ClientGrace::node());
+        let owner = m.owned(APP);
+        m.set_serving().unwrap();
+        assert!(armed(&m.take_effects()).is_empty(), "nothing is timed from serving");
+        m.owner_ended(owner);
+        assert_eq!(releases(&m.take_effects()), 1);
+
+        let mut m = graced();
+        m.launcher_gone();
+        assert_eq!(releases(&m.take_effects()), 1);
+    }
+    /// A migration takes no stop: the end of its owner during one stops the core once it serves.
+    #[test]
+    fn an_owner_ending_during_a_migration_stops_the_core_after_it() {
+        let mut m = Machine::new("inst".into(), "1.4.6".into());
+        let owner = m.owned(APP);
+        m.set_migrating(Migration { kind: "migration".into(), done: 0, total: 0 }).unwrap();
+        m.owner_ended(owner);
+        assert_eq!(releases(&m.take_effects()), 0);
+        m.set_serving().unwrap();
+        assert_eq!(releases(&m.take_effects()), 1);
     }
 }

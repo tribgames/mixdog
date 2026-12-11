@@ -44,6 +44,8 @@ export interface ScmContextMenuItem {
   /** Tooltip; on a DISABLED item this is the reason it cannot run yet. */
   title?: string;
   icon?: React.ReactNode;
+  /** Shown at the row's end (a status dot). */
+  trailing?: React.ReactNode;
   active?: boolean;
   pinned?: boolean;
   /** A separate pin control keeps the destination menu open. */
@@ -183,6 +185,7 @@ function ScmContextMenuRow({
         {item.icon ?? (item.checked && <Check size={12} aria-hidden="true" />)}
       </span>
       <span className="dock-scm-context-label">{item.label}</span>
+      {item.trailing}
       {opener && <ChevronRight size={12} aria-hidden="true" />}
     </button>
   );

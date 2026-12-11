@@ -25,10 +25,62 @@ test('doctor report parsing puts problems first and rejects non-reports', () => 
       ['mixdog', 'ok'],
     ]
   );
-  assert.deepEqual(report.summary, { ok: 1, warn: 1, fail: 1 });
+  assert.deepEqual(report.summary, { ok: 1, warn: 1, fail: 1, absent: 0, notApplicable: 0, notChecked: 0 });
   assert.equal(doctorReport('old text report'), null);
   assert.equal(doctorReport(undefined), null);
   assert.deepEqual(doctorReport({ busy: true }).busy, true);
+});
+
+test('doctor states beyond ok, warn and fail keep their own level, and an unknown one is never ok', () => {
+  const report = doctorReport({
+    checks: [
+      { id: 'mixdog', level: 'ok', evidence: 'live', detail: 'up to date' },
+      { id: 'voice', level: 'notApplicable', evidence: 'config', detail: 'disabled' },
+      { id: 'providers', level: 'notChecked', evidence: 'none', detail: 'not checked' },
+      { id: 'browser', level: 'absent', evidence: 'live', detail: 'no bridge' },
+      { id: 'later', level: 'someday', evidence: 'live', detail: 'a state of a newer core' },
+    ],
+  });
+  assert.deepEqual(
+    report.checks.map((check) => [check.id, check.level, check.evidence]),
+    [
+      ['browser', 'absent', 'live'],
+      ['later', 'warn', 'live'],
+      ['providers', 'notChecked', 'none'],
+      ['voice', 'notApplicable', 'config'],
+      ['mixdog', 'ok', 'live'],
+    ]
+  );
+  assert.deepEqual(report.summary, { ok: 1, warn: 1, fail: 0, absent: 1, notApplicable: 1, notChecked: 1 });
+});
+
+test('a run whose only gaps are checks that did not run is not called healthy', async () => {
+  const { container, render, close } = await mountDoctor();
+  try {
+    await render({
+      checks: [
+        { id: 'mixdog', level: 'ok', evidence: 'live', detail: 'up to date' },
+        { id: 'voice', level: 'notApplicable', evidence: 'config', detail: 'disabled' },
+        { id: 'providers', level: 'notChecked', evidence: 'none', detail: 'not checked' },
+      ],
+    });
+    const summary = container.querySelector('.doctor-surface-summary');
+    assert.equal(summary.dataset.level, 'notChecked');
+    assert.match(summary.textContent, /Some checks were not run/);
+    const rows = [...container.querySelectorAll('.doctor-check')];
+    assert.deepEqual(
+      rows.map((row) => [row.dataset.level, row.dataset.evidence]),
+      [
+        ['notChecked', 'none'],
+        ['notApplicable', 'config'],
+        ['ok', 'live'],
+      ]
+    );
+    assert.match(rows[1].querySelector('.doctor-check-evidence').textContent, /Read from configuration/);
+    assert.match(rows[2].querySelector('.doctor-check-evidence').textContent, /Live probe/);
+  } finally {
+    await close();
+  }
 });
 
 async function mountDoctor() {
@@ -125,6 +177,27 @@ test("a check's clauses and hint read in the UI's language", async () => {
   } finally {
     await close();
     await i18n.changeLanguage('en');
+  }
+});
+
+// A row from an older core carries no evidence: it shows its level alone. Before, it read "Passing · Not checked".
+test('a row without evidence names none', async () => {
+  const { container, render, close } = await mountDoctor();
+  try {
+    await render({
+      checks: [
+        { id: 'mixdog', level: 'ok', detail: 'up to date' },
+        { id: 'providers', level: 'notChecked', evidence: 'none', detail: 'not checked' },
+      ],
+    });
+    const rows = [...container.querySelectorAll('.doctor-check')];
+    const older = rows.find((row) => row.dataset.level === 'ok');
+    assert.equal(older.dataset.evidence, undefined);
+    assert.equal(older.querySelector('.doctor-check-evidence').textContent, 'Passing');
+    const notRun = rows.find((row) => row.dataset.level === 'notChecked');
+    assert.equal(notRun.querySelector('.doctor-check-evidence').textContent, 'Not checked · Not run');
+  } finally {
+    await close();
   }
 });
 

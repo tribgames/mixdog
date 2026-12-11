@@ -203,7 +203,10 @@ async fn features_status_keeps_the_switches_the_bridges_the_heartbeat_reactions_
     );
     assert_eq!(shown["heartbeat"], json!({ "enabled": false, "intervalMinutes": 60 }));
     assert_eq!(shown["reactions"], json!({ "enabled": true }), "reactions are on until switched off");
-    assert_eq!(shown["voice"], json!({ "enabled": true, "installed": false, "components": { "whisper": false }, "installing": true }));
+    assert_eq!(
+        shown["voice"],
+        json!({ "enabled": true, "installed": false, "components": { "whisper": false }, "installing": true, "vocabulary": { "terms": [], "used": [], "dropped": [] } })
+    );
 }
 
 fn live() -> Arc<Live> {

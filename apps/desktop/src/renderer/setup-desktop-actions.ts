@@ -202,6 +202,7 @@ const BOOLEAN_DESKTOP_SETTINGS = [
   'browserAutoSignIn',
   'browserHidDevices',
   'saveChatLogins',
+  'autoCleanupFinished',
 ];
 
 /** Rejects the whole request before any setting is written. */
@@ -237,9 +238,27 @@ async function assertDesktopSettingsInput(api: DesktopApi, input: Values): Promi
   }
 }
 
+/** What each named setting held before the write (`botOverlay`: its named subfields). */
+async function previousDesktopSettings(api: DesktopApi, input: Values): Promise<Values> {
+  const settings: Values = { ...(await api.readSettings()) };
+  const previous: Values = {};
+  for (const key of Object.keys(input)) {
+    if (key !== 'botOverlay') {
+      previous[key] = settings[key] ?? null;
+      continue;
+    }
+    const overlay: Values = botOverlayView(await hostMethod(api, 'getDesktopPetConfig')());
+    previous.botOverlay = Object.fromEntries(
+      Object.keys(record(input.botOverlay)).map((name) => [name, overlay[name]])
+    );
+  }
+  return previous;
+}
+
 async function setDesktopSettingsAction({ args, api, mutate, saved }: SetupActionContext): Promise<Values> {
   const input = record(args.desktop);
   await assertDesktopSettingsInput(api, input);
+  const previous = await previousDesktopSettings(api, input);
   const applied: string[] = [];
   let botOverlay: Values | undefined;
   for (const [key, value] of Object.entries(input)) {
@@ -263,7 +282,7 @@ async function setDesktopSettingsAction({ args, api, mutate, saved }: SetupActio
       );
     }
   }
-  return saved({ settings: await api.readSettings(), ...(botOverlay ? { botOverlay } : {}) });
+  return saved({ previous, settings: await api.readSettings(), ...(botOverlay ? { botOverlay } : {}) });
 }
 
 async function builtinAction(

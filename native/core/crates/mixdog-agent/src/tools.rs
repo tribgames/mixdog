@@ -165,6 +165,10 @@ impl ToolSet {
         self
     }
 
+    pub fn is_agent(&self) -> bool {
+        self.agent
+    }
+
     /// A tool of the surface.
     pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
         self.index.get(name).or_else(|| self.folded.get(&name.to_lowercase())).map(|i| &self.tools[*i])
@@ -1222,6 +1226,7 @@ mod tests {
             sees_images: false,
             outside: false,
             answer_by: Default::default(),
+            response: None,
             computer_coordinate_space: Default::default(),
             live_cwd: None,
             clock: Arc::new(NoClock),
@@ -1562,6 +1567,8 @@ pub(crate) struct CallEnv {
     pub(crate) outside: bool,
     /// When that agent must have the calls' answers ([`CallOptions::answer_by`]), read as each call's tool starts.
     pub(crate) answer_by: AnswerBy,
+    /// The model response the calls came in ([`CallOptions::response`]).
+    pub(crate) response: Option<u64>,
     /// Pointer coordinate convention declared for the active model/route on `computer` calls.
     pub(crate) computer_coordinate_space: mixdog_core_api::domain::computer::CoordinateSpace,
 }
@@ -1927,6 +1934,7 @@ fn tool_context(
             parent_task_id: None,
             defer_edit_syntax_check: spec.name == "edit",
             user_invoked: false,
+            response: env.response,
         },
         review: env.tool_env.review.clone(),
     }

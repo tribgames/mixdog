@@ -214,7 +214,7 @@ interface ComposerSubmissionOptions {
   /** Attachment loads still in flight for this composer. */
   pendingLoads: RefObject<number>;
   /** A message send met attachments still loading: the composer sends again once they have landed. */
-  deferUntilLoaded(slashOverride: string, source: DesktopRendererComposerActionDiagnostic['source']): void;
+  deferUntilLoaded(slashOverride: string, source: DesktopRendererComposerActionDiagnostic['source'], way: SendWay): void;
   transitioningRef: RefObject<boolean>;
   composingRef: RefObject<boolean>;
   submittingRef: RefObject<boolean>;
@@ -300,6 +300,10 @@ export function useComposerSubmission({
   // pane and its session.
   const routeRef = useRef('');
   routeRef.current = `${identityScope}\u0000${recoveryScope}\u0000${sessionId ?? ''}`;
+  // Whether a turn runs when a send that awaited uploads or digests goes out: a "later" whose turn ended meanwhile is
+  // an ordinary message, never one held for a turn that is gone.
+  const turnBusyRef = useRef(turnBusy);
+  turnBusyRef.current = turnBusy;
   const sendSlash = useCallback(
     async (
       text: string,
@@ -373,7 +377,7 @@ export function useComposerSubmission({
       // editor yet land there.
       if (!slashCommand && pendingLoads.current > 0 && !transitioningRef.current) {
         submitted?.settle(false);
-        deferUntilLoaded(slashOverride, source);
+        deferUntilLoaded(slashOverride, source, way);
         return;
       }
       // Pins and picks from the session's visualize panel ride along with a
@@ -556,7 +560,7 @@ export function useComposerSubmission({
             ...(submittedDisplayText ? { displayText: submittedDisplayText } : {}),
             ...(Object.keys(pastedImages).length ? { pastedImages } : {}),
             ...(Object.keys(pastedTexts).length ? { pastedTexts } : {}),
-            ...sendWayOptions(way, turnBusy),
+            ...sendWayOptions(way, turnBusyRef.current),
           });
         } catch (error) {
           // Stopped: the Stop's hand-back is its one restoration path, so the failed-submission recovery does not run, no

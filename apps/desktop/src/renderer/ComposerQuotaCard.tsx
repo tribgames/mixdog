@@ -2,12 +2,14 @@ import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { useQuotaRemaining } from './ComposerIsland';
 import { t } from './i18n';
 import { MxIcon } from './MxIcon';
-import { quotaResetLabel } from './quota-continue';
+import { type QuotaHold, quotaResetLabel } from './quota-continue';
 
 /** The provider's quota ran out and stopped the latest turn. */
 export type ComposerQuotaCardModel = {
   /** What stopped the turn; absent means an exhausted quota. */
   kind?: 'quota_exhausted' | 'entitlement' | 'billing';
+  /** The user's own setting stopped the route short of the provider's limit. */
+  hold?: QuotaHold;
   /** Epoch ms the quota resets; null when unknown. */
   resetAt: number | null;
   /** The exhausted provider sends from a manually picked account and has
@@ -22,7 +24,8 @@ export type ComposerQuotaCardModel = {
   onResume?(): void;
 };
 
-function stopCopy(card: ComposerQuotaCardModel): { title: string; guidance: string } {
+/** `short` names the stop on a narrow composer; absent, the title is short enough. */
+function stopCopy(card: ComposerQuotaCardModel): { title: string; short?: string; guidance: string } {
   if (card.kind === 'entitlement') {
     return {
       title: t('Not included in your plan'),
@@ -35,6 +38,18 @@ function stopCopy(card: ComposerQuotaCardModel): { title: string; guidance: stri
       guidance: t('Check your billing with the provider, then try again.'),
     };
   }
+  const guidance = card.otherAccount
+    ? t("Switch accounts or to another provider's model to continue now")
+    : t("Switch to another provider's model to continue now");
+  if (card.hold?.kind === 'cap') {
+    return {
+      title: t('Reached the usage cap you set ({{percent}}%)', { percent: card.hold.percent }),
+      short: t('Usage cap ({{percent}}%) reached', { percent: card.hold.percent }),
+      guidance,
+    };
+  }
+  if (card.hold?.kind === 'pinMissing') return { title: t('The pinned account was not found'), guidance };
+  if (card.hold?.kind === 'pinnedLimit') return { title: t('The pinned account reached its limit'), guidance };
   return {
     title: t('Usage limit reached'),
     guidance: card.otherAccount
@@ -84,16 +99,50 @@ function useGuidanceOverflow(guideRef: RefObject<HTMLSpanElement | null>, watche
   return hidden;
 }
 
+/** Whether the card's row has too little room for the full `title`, so its `short` form shows. The full title's width
+ *  is taken while it shows and kept for that title, so showing the short form does not undo the measure. */
+function useShortTitle(
+  rowRef: RefObject<HTMLDivElement | null>,
+  titleRef: RefObject<HTMLElement | null>,
+  title: string,
+  short: string | undefined
+): boolean {
+  const [narrow, setNarrow] = useState(false);
+  const full = useRef({ title: '', width: 0 });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the heading swaps its text with `narrow`, so the measure runs again on the new text.
+  useEffect(() => {
+    const row = rowRef.current;
+    const heading = titleRef.current;
+    if (!short || !row || !heading) {
+      setNarrow(false);
+      return undefined;
+    }
+    const measure = () => {
+      if (heading.textContent === title) full.current = { title, width: heading.scrollWidth };
+      setNarrow(full.current.title === title && full.current.width > row.clientWidth);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [rowRef, titleRef, title, short, narrow]);
+  return Boolean(short) && narrow;
+}
+
 /** The quota stop as one pill line between the island and the prompt input; it has no close and leaves with the stop. */
 export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
   const remaining = useQuotaRemaining(card.resetAt);
   const time = card.resetAt === null ? '' : quotaResetLabel(card.resetAt);
   const resumeNow = Boolean(card.onResume);
-  const { title, guidance: stopGuidance } = stopCopy(card);
+  const { title, short, guidance: stopGuidance } = stopCopy(card);
   const { guidance, buttonLabel, buttonIcon, buttonAction } = resumeCopy(card, time, stopGuidance);
   const guidanceId = useId();
   const guideRef = useRef<HTMLSpanElement>(null);
   const guidanceHidden = useGuidanceOverflow(guideRef, [guidance, time, remaining]);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLElement>(null);
+  const shortTitle = useShortTitle(rowRef, titleRef, title, short);
   return (
     <section
       className="composer-quota-card"
@@ -103,8 +152,10 @@ export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
       data-guidance-hidden={guidanceHidden ? 'true' : undefined}
     >
       <MxIcon name="warning" size={16} className="composer-quota-card-icon" aria-hidden="true" />
-      <div className="composer-quota-card-text">
-        <strong className="composer-quota-card-title">{title}</strong>
+      <div className="composer-quota-card-text" ref={rowRef}>
+        <strong className="composer-quota-card-title" ref={titleRef}>
+          {shortTitle ? short : title}
+        </strong>
         {time ? <span className="composer-quota-card-reset">{t('· {{remaining}} left', { remaining })}</span> : null}
         <span className="composer-quota-card-guide" ref={guideRef}>
           <span aria-hidden="true">· </span>

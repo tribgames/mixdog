@@ -636,6 +636,8 @@ struct RunSlot {
     /// When the run began (`askStartedAt`) and the input row's `meta.transcript` (`transcriptMeta`): what a
     /// failure record that no end item states is built from.
     started_at: i64,
+    /// The start of the loop the run belongs to ([`super::turn_loop`]).
+    loop_started_at: i64,
     transcript: Value,
     /// The turn's review: its end names the checkpoint the review records under.
     review: super::turn_snapshot::TurnSnapshot,
@@ -666,6 +668,8 @@ struct FailedClose<'a> {
     /// The turn's last model row, which the completion is recorded on.
     last: Option<&'a ItemRecord>,
     started_at: i64,
+    /// How the turn's end leaves its loop.
+    turn_loop: super::turn_loop::LoopEnd,
     /// The input row's `meta.transcript` (`transcriptMeta`).
     transcript: &'a Value,
     live: &'a mut super::live_end::LiveCounts,
@@ -702,6 +706,8 @@ struct DoneClose<'a> {
     /// The turn's last model row: the final reply, whose completion names the turn's verb.
     last: Option<&'a ItemRecord>,
     started_at: i64,
+    /// How the turn's end leaves its loop.
+    turn_loop: super::turn_loop::LoopEnd,
     /// The input row's `meta.transcript` (`transcriptMeta`).
     transcript: &'a Value,
     live: &'a mut super::live_end::LiveCounts,
@@ -1059,11 +1065,18 @@ pub(crate) enum Inbox {
         /// Answered once the queued entry is durable (Node's `settlePendingMessageWrites` after
         /// `enqueuePendingMessage`), or once the same entry, already queued, is.
         durable: Option<oneshot::Sender<Result<(), RunError>>>,
+        /// The report's hold on the turn loops waiting on its job: the entry it queues keeps it while it runs unasked.
+        hold: Option<mixdog_core_api::work_provenance::WorkLease>,
     },
     /// An agent status signal (`agent_activity.rs`): `named`, the job board's, a job of this thread was added or finished;
     /// otherwise one from a source that names no session.
     AgentActivity {
         named: bool,
+    },
+    /// Work this thread launched, or descended from work it did, stopped holding its turn loop `at`, or the thread was
+    /// published and may have missed such a release while it loaded ([`super::turn_loop`]).
+    LoopWorkReleased {
+        at: Option<i64>,
     },
     /// The receipts of the executions a producer still holds for this session ([`SessionActor::receipts_due`]). It
     /// arrives here, behind every [`Inbox::TaskNotification`] sent before the producers were asked: a completion a
@@ -1911,6 +1924,17 @@ pub(crate) struct SessionActor {
     head_released: Option<std::path::PathBuf>,
     /// `stats.turns`: the turns this thread closed with an end (`publishTurnClose`), which `pickDoneVerb` reads.
     turns_closed: usize,
+    /// The session's open turn loop, as the header keeps it ([`super::turn_loop`]); `None` while none is open.
+    turn_loop: Option<super::turn_loop::OpenLoop>,
+    /// Something that may let go of the open loop happened (work released, the queue or the header changed, the session
+    /// opened): it is checked once no turn holds the session ([`SessionActor::settle_idle_loop`]).
+    loop_check: bool,
+    /// The loop a turn's end closed, owed its closing row until that end carries it: whether that turn opened it, its start
+    /// and its settlement.
+    loop_closing: Option<(bool, i64, i64)>,
+    /// The holds the queue keeps, by entry: the reports it took in ([`Inbox::TaskNotification`]) and the sends an earlier
+    /// runtime queued on this worker, each kept while its entry runs unasked ([`SessionActor::keep_queue_holds`]).
+    queue_holds: std::collections::HashMap<String, Vec<mixdog_core_api::work_provenance::WorkLease>>,
     /// state.stats (usage totals), folded from each model call's usage event.
     stats: super::stats::SessionStats,
     steer_marked: Vec<QueuedId>,
@@ -2414,6 +2438,7 @@ impl SessionActor {
         let (prompt_marks, record_marks) = (cell.prompt_marks.clone(), cell.record_marks.clone());
         // The idle period of the external agent the thread kept while unloaded goes on, on this load's clock.
         let agent_idle_at = ch.directory.upgrade().and_then(|directory| directory.take_agent_idle_due(&id));
+        let turn_loop = super::turn_loop::stored(&state.header);
         Self {
             goal_watch,
             surface,
@@ -2506,6 +2531,10 @@ impl SessionActor {
             head_task: None,
             head_released: None,
             turns_closed: 0,
+            turn_loop,
+            loop_check: true,
+            loop_closing: None,
+            queue_holds: std::collections::HashMap::new(),
             stats,
             steer_marked: Vec::new(),
             sending_steers: Default::default(),
@@ -2705,6 +2734,9 @@ impl SessionActor {
             if self.publish_undo_scope() {
                 self.pump();
             }
+            if self.settle_idle_loop() {
+                self.pump();
+            }
             let flushed = if self.outbox.is_empty() { self.frames.chain_end() } else { None };
             self.publish_frame(flushed);
             if self.unload_due && self.outbox.is_empty() && self.save_risk.unknown.is_empty() && !self.pruning() {
@@ -2776,6 +2808,9 @@ impl SessionActor {
         self.deps.runtime_hooks.started(&self.id, self.runtime);
         self.load_persisted_prompts();
         self.publish_undo_scope();
+        // An open loop the header kept is let go of now when nothing holds it any more (what died with an earlier process).
+        self.adopt_earlier_work();
+        self.settle_idle_loop();
         self.pump();
         self.cell.queue_holds_work.store(self.queue_holds_work(), SeqCst);
         // Nobody watches it until a client attaches (a worker, a headless run never does): it starts on the idle clock.
@@ -2859,6 +2894,10 @@ impl SessionActor {
     fn accept_record_with_final(&mut self, record: Record, class: Class, display: Display, notes: Vec<Note>, effects: Vec<Effect>, turn_final: bool) -> u64 {
         if matches!(&record, Record::Queue(queue) if matches!(queue.action, QueueAction::Enqueue | QueueAction::Prioritize)) {
             self.restored_queue = false;
+        }
+        // What runs unasked from the queue, and whether a completion wakes a turn (the header's options), hold the open loop.
+        if matches!(&record, Record::Queue(_) | Record::Meta(_)) {
+            self.loop_check = true;
         }
         let record = Arc::new(record);
         // Rows leave the model context with a compaction or a rewind; a call enters it with the assistant row that makes it.
@@ -4249,7 +4288,8 @@ impl SessionActor {
             | Section::Command(_)
             | Section::Toasts(_)
             | Section::ActiveTools(_)
-            | Section::SetupChanged(_) => self.runtime_note(),
+            | Section::SetupChanged(_)
+            | Section::TurnLoop(_) => self.runtime_note(),
             Section::Route(_) | Section::TurnEffort(_) => note("thread/route/updated", t, self.acked.route()),
             Section::Context(_) => note("thread/context/updated", t, self.acked.context()),
             Section::Todo(v) => note("thread/todo/updated", t, v),
@@ -5216,6 +5256,181 @@ impl SessionActor {
         self.turn_held() || self.turn_pending()
     }
 
+    /// The launch provenance this process keeps, once attached.
+    fn provenance(&self) -> Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>> {
+        self.ch.directory.upgrade().and_then(|dir| super::directory::SessionDirectory::over(dir).provenance())
+    }
+
+    /// What holds the open loop while no turn runs ([`super::turn_loop`]): the work of this session's that holds it, and the
+    /// queue entries that run with no new decision.
+    fn loop_holds(&self) -> super::turn_loop::Holds {
+        let work = self.provenance().map(|provenance| provenance.holding(self.id.as_str())).unwrap_or_default();
+        let wake = std::cell::OnceCell::new();
+        let owed = self.projected.queue.iter().filter(|q| self.drains_unasked(q, &wake)).map(|q| q.qid.clone()).collect();
+        let queued = self.queue_holds.values().flatten().map(|hold| hold.task_id().to_owned()).collect();
+        super::turn_loop::Holds { work, owed, queued }
+    }
+
+    /// The queue keeps a hold while its entry runs unasked: one whose entry left the queue (a turn took it, it was removed) or
+    /// now waits for a decision lets go.
+    fn keep_queue_holds(&mut self) {
+        if self.queue_holds.is_empty() {
+            return;
+        }
+        let wake = std::cell::OnceCell::new();
+        let owed: std::collections::HashSet<String> = self.projected.queue.iter().filter(|q| self.drains_unasked(q, &wake)).map(|q| q.qid.clone()).collect();
+        let gone: Vec<String> = self.queue_holds.keys().filter(|qid| !owed.contains(*qid)).cloned().collect();
+        let released: Vec<_> = gone.iter().filter_map(|qid| self.queue_holds.remove(qid)).collect();
+        drop(released);
+    }
+
+    /// What an earlier runtime left holding this thread's loop goes on holding it only when the loop the header kept waited on
+    /// it (a send it queued on a worker, a shell job): no later loop of this thread is that work's. As a worker, the sends
+    /// queued on it before the restart are its queue's to hold while their entries run unasked.
+    ///
+    /// Known limits, accepted as the loop is a display fact a restart may close early: a queued send whose record names no
+    /// queue id (`enqueue_turn` returned none) is let go of here, and a descendant's report queued before the restart held
+    /// its loops by a lease in memory only, so nothing holds them until that report's turn starts.
+    fn adopt_earlier_work(&mut self) {
+        let Some(provenance) = self.provenance() else { return };
+        let kept: std::collections::HashSet<String> = self.turn_loop.as_ref().map(|open| open.work.iter().cloned().collect()).unwrap_or_default();
+        let stale: std::collections::HashSet<String> =
+            provenance.holding(self.id.as_str()).into_iter().map(|held| held.work.task_id).filter(|task| !kept.contains(task)).collect();
+        drop(provenance.adopt(&|record| stale.contains(&record.task_id)));
+        let me = self.id.as_str().to_owned();
+        let queued = provenance.adopt(&|record| record.operation.as_deref() == Some("queued-send") && record.worker_session_id.as_deref() == Some(&me));
+        for lease in queued {
+            if let Some(qid) = provenance.get(lease.task_id()).and_then(|record| record.queued_id) {
+                self.queue_holds.entry(qid).or_default().push(lease);
+            }
+        }
+        self.loop_check = true;
+    }
+
+    /// The open loop as the header keeps it and the runtime section shows it (`holds`), or none of it once it closed.
+    fn write_loop(&mut self, holds: Option<&super::turn_loop::Holds>) {
+        if let Some(change) = super::turn_loop::header_change(&self.projected.header, self.turn_loop.as_ref()) {
+            let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) });
+            self.accept_record(meta, Class::Control, Display::None, Vec::new(), Vec::new());
+        }
+        let shown = self.turn_loop.as_ref().zip(holds).map(|(open, holds)| {
+            let directory = self.ch.directory.upgrade();
+            let stage = |worker: &str| directory.as_ref()?.loaded_handle(&ThreadId::from(worker))?.cell.progress.borrow().stage();
+            super::turn_loop::shown(open, holds, stage)
+        });
+        if self.projected.sections.runtime.as_ref().and_then(|runtime| runtime.turn_loop.as_ref()) != shown.as_ref() {
+            self.accept_view(Change::Section(Section::TurnLoop(shown)), Vec::new());
+        }
+    }
+
+    /// A turn starting at `at` joins the open loop, or opens one. Answers the loop's start.
+    fn join_loop(&mut self, turn: &TurnId, at: i64) -> i64 {
+        if let Some(open) = &self.turn_loop {
+            return open.started_at;
+        }
+        self.turn_loop = Some(super::turn_loop::OpenLoop::opened(turn.as_str(), at));
+        let holds = self.loop_holds();
+        self.write_loop(Some(&holds));
+        at
+    }
+
+    /// The open loop closes when nothing holds it now (the caller knows no turn runs), as of the latest of its turns' ends and
+    /// the ends of the work it waited on: answers its start and that settlement, and the caller lets the header go of it with
+    /// the row that closes it. Else it keeps what holds it.
+    fn settle_loop(&mut self) -> Option<(i64, i64)> {
+        self.keep_queue_holds();
+        let holds = self.loop_holds();
+        let held = holds.work_ids();
+        let provenance = self.provenance();
+        let open = self.turn_loop.as_mut()?;
+        // Work it waited on when it was last written that holds it no more let go meanwhile, whether or not this thread was told
+        // (a reload, a release while it loaded).
+        let released: Vec<i64> = open
+            .work
+            .iter()
+            .filter(|task| !held.contains(task))
+            .filter_map(|task| provenance.as_ref()?.released_at(task))
+            .map(|at| i64::try_from(at).unwrap_or(i64::MAX))
+            .collect();
+        for at in released {
+            open.ended(at);
+        }
+        if holds.is_empty() {
+            return self.turn_loop.take().map(|closed| (closed.started_at, closed.settled_at));
+        }
+        open.work = held;
+        self.write_loop(Some(&holds));
+        None
+    }
+
+    /// The turn `turn` of the open loop ended at `at`: answers how the end leaves the loop. A loop it closes is owed its closing
+    /// row until the end carries it ([`Self::loop_closing`]).
+    pub(super) fn close_loop(&mut self, turn: &TurnId, at: i64) -> super::turn_loop::LoopEnd {
+        let Some(open) = self.turn_loop.as_mut() else {
+            return super::turn_loop::LoopEnd { started_at: at, settled_at: Some(at) };
+        };
+        open.ended(at);
+        let (started_at, opener) = (open.started_at, open.turn == turn.as_str());
+        let settled_at = self.settle_loop().map(|(_, settled)| settled);
+        self.loop_closing = settled_at.map(|settled| (opener, started_at, settled));
+        super::turn_loop::LoopEnd { started_at, settled_at }
+    }
+
+    /// `row` is the end of a turn that `end` leaves its loop by: it carries the loop's start, and its settlement when it closed it.
+    pub(super) fn stamp_end(&mut self, row: &mut serde_json::Map<String, Value>, end: super::turn_loop::LoopEnd) {
+        super::turn_loop::stamp(row, end);
+        if end.settled_at.is_some() {
+            self.loop_closing = None;
+        }
+    }
+
+    /// The loop a turn's end closed when that end stored no row (a refused start, a no-op turn, a prompt handed back): a row of
+    /// its own says it settled, unless that turn was the whole loop and showed nothing; the header lets go of the loop with it.
+    pub(super) fn show_loop_closing(&mut self) {
+        if let Some((opener, started_at, settled_at)) = self.loop_closing.take() {
+            self.outbox.begin_unit(false);
+            if !opener {
+                self.show_loop_done(started_at, settled_at);
+            }
+            self.write_loop(None);
+            self.outbox.end_unit();
+        }
+    }
+
+    /// The end of a turn that `end` leaves its loop by was just stored, in the unit the caller writes: an end that closed the
+    /// loop takes the header's record of it along.
+    pub(super) fn end_stored(&mut self, end: super::turn_loop::LoopEnd) {
+        if end.settled_at.is_some() {
+            self.write_loop(None);
+        }
+    }
+
+    fn show_loop_done(&mut self, started_at: i64, settled_at: i64) {
+        let id = new_id();
+        let _ = self.show_stored(None, &id, super::turn_loop::done_row(&id, started_at, settled_at));
+    }
+
+    /// Once something that may let go of the open loop happened and no turn holds the session, the loop closes if nothing else
+    /// holds it, with the row that says so and the header's letting go of it in one unit. True when it wrote something.
+    fn settle_idle_loop(&mut self) -> bool {
+        if !self.loop_check || self.recovering || self.turn_busy() {
+            return false;
+        }
+        self.loop_check = false;
+        self.keep_queue_holds();
+        if self.turn_loop.is_none() {
+            return false;
+        }
+        let before = self.outbox.next_id();
+        if let Some((started_at, settled_at)) = self.settle_loop() {
+            self.outbox.begin_unit(false);
+            self.show_loop_done(started_at, settled_at);
+            self.write_loop(None);
+            self.outbox.end_unit();
+        }
+        self.outbox.next_id() != before
+    }
+
     /// True when an undo-to-point operation is active or in `NeedsAttention` and must block
     /// new turns, queue drains, completion wakes, goal continuations, and idle deletes.
     pub(super) fn pending_undo_blocking(&self) -> bool {
@@ -5234,11 +5449,7 @@ impl SessionActor {
 
     /// True when launch provenance durably suppresses completion wakes for `(task_id, qid)`.
     pub(super) fn completion_suppressed_by_provenance(&self, task_id: Option<&str>, qid: Option<&str>) -> bool {
-        self.ch
-            .directory
-            .upgrade()
-            .and_then(|dir| super::directory::SessionDirectory::over(dir).provenance())
-            .is_some_and(|prov| prov.is_completion_suppressed(self.id.as_str(), task_id, qid))
+        self.provenance().is_some_and(|prov| prov.is_completion_suppressed(self.id.as_str(), task_id, qid))
     }
 
     /// Clears a settled (non-blocking) undo receipt once new conversation work supersedes it.
@@ -6207,10 +6418,22 @@ impl SessionActor {
             Inbox::OwnerOpen { key, row, stored } => self.owner_open(key, row, stored),
             Inbox::SetupUiRequest { id, window } => self.setup_ui_request(id, window),
             Inbox::SetupUiSettled { id } => self.setup_ui_settled(&id),
-            Inbox::TaskNotification { surface, task_id, status, text, origin, hop, live, durable } => {
-                self.task_notification(&surface, task_id, status, text, origin, hop, live, durable)
+            Inbox::TaskNotification { surface, task_id, status, text, origin, hop, live, durable, hold } => {
+                self.task_notification(&surface, task_id, status, text, origin, hop, live, durable, hold)
             }
-            Inbox::AgentActivity { named } => self.agent_activity(named),
+            Inbox::AgentActivity { named } => {
+                // What holds the open loop is shown by kind: an agent of it may have moved on.
+                self.loop_check |= self.turn_loop.is_some();
+                self.agent_activity(named)
+            }
+            Inbox::LoopWorkReleased { at } => {
+                if let Some(open) = self.turn_loop.as_mut() {
+                    if let Some(at) = at {
+                        open.ended(at);
+                    }
+                    self.loop_check = true;
+                }
+            }
             Inbox::CompletionsHeld(held) => self.receipts_listed(held),
             Inbox::SensitiveCarried => {
                 self.redact_prompts();
@@ -6563,6 +6786,7 @@ impl SessionActor {
         hop: u32,
         live: bool,
         durable: Option<oneshot::Sender<Result<(), RunError>>>,
+        hold: Option<mixdog_core_api::work_provenance::WorkLease>,
     ) {
         // The listener's card for this completion is this notification's to use, whether or not it queues anything.
         let listened = self.listened.remove(&task_id);
@@ -6615,6 +6839,11 @@ impl SessionActor {
                 let _ = durable.send(Err(RunError::NotApplied));
             }
             return;
+        }
+        // The entry keeps the report's hold while it runs unasked ([`Self::keep_queue_holds`]).
+        if let Some(hold) = hold {
+            self.queue_holds.entry(qid.clone()).or_default().push(hold);
+            self.loop_check = true;
         }
         // The same completion queued twice is one entry; its waiter follows that enqueue.
         if self.projected.queue.iter().any(|q| q.qid == qid) {
@@ -6982,7 +7211,7 @@ impl SessionActor {
 
     fn announce_turn_start(&mut self, turn: &TurnId, input_body: &Value, prompt: Option<String>, admitted_pick: Option<&Value>) {
         if let Some(run) = self.run.as_mut() {
-            let body = run.journal.open();
+            let body = run.journal.open(run.loop_started_at);
             let rid = run.turn.as_str().to_owned();
             self.draft_push(super::turn_draft::DraftWrite::Append { rid, body }, None);
         }
@@ -7193,6 +7422,8 @@ impl SessionActor {
         self.ledger(format!("run:admitted:{}", work.id));
         self.reset_wake_state();
         self.agent_idle_at = None;
+        let started_at = self.deps.clock.now_ms();
+        let loop_started_at = self.join_loop(&turn, started_at);
         self.run = Some(RunSlot {
             journal: Default::default(),
             prompt: prompt_state.clone(),
@@ -7222,7 +7453,8 @@ impl SessionActor {
             _marks: marks,
             last_model,
             typed_input: None,
-            started_at: self.deps.clock.now_ms(),
+            started_at,
+            loop_started_at,
             transcript: input_body.pointer("/meta/transcript").cloned().unwrap_or(Value::Null),
             review: review.clone(),
             live: Default::default(),
@@ -7265,6 +7497,10 @@ impl SessionActor {
         let _started = self.accept_record_entry(started, Class::Control, Display::None, Vec::new(), effects);
         self.starting_end = None;
         self.outbox.end_unit();
+        // The running turn's loop start, the one its end is stamped with ([`super::turn_loop`]), beside the spinner's own start.
+        if let Some(started_at) = self.run.as_ref().map(|run| run.loop_started_at) {
+            self.patch_spinner([(super::turn_loop::LOOP_STARTED_AT, json!(started_at))]);
+        }
         self.announce_turn_start(&turn, &input_body, prompt, admitted_pick.as_ref());
         self.spawn_turn_run(TurnLaunch {
             turn,

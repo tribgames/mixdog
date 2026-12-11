@@ -13,7 +13,7 @@ pub fn wait_exit(pid: u32, start_time: u64) -> std::io::Result<()> {
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test fixture spawns a real process")]
-mod tests {
+pub(crate) mod tests {
     use std::io::Read;
     use std::process::Child;
     use std::process::Command;
@@ -24,7 +24,8 @@ mod tests {
     use crate::verdict::OsProcessTable;
     use crate::verdict::ProcessTable;
 
-    struct ChildGuard(Option<Child>);
+    /// A helper process that runs until its stdin is closed; dropped, it is killed.
+    pub(crate) struct ChildGuard(pub(crate) Option<Child>);
 
     impl Drop for ChildGuard {
         fn drop(&mut self) {
@@ -42,7 +43,7 @@ mod tests {
         let _ = std::io::stdin().read_to_end(&mut buf);
     }
 
-    fn held_child() -> Child {
+    pub(crate) fn held_child() -> Child {
         let mut command = Command::new(std::env::current_exe().expect("test exe"));
         command
             .args(["--exact", "control::wait_exit::tests::wait_exit_helper", "--ignored", "--nocapture", "--test-threads=1"])

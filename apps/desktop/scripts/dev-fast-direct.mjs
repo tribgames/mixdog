@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync } from 'node:fs';
-import { chmod, cp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, open, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -200,18 +200,26 @@ const runtimeDependencyInputs = [
   join(repoRoot, 'native', 'mixdog-secure-desktop'),
   join(repoRoot, 'native', 'mixdog-window'),
 ];
-/** What decides the bytes of `mixdogd`: the workspace, its toolchain pin, and the files of the Node tree its
- *  `include_str!` reads (hidden_agents.rs, native_asset/mod.rs). `root` is the checkout the core is built in. */
+/** What decides the bytes of a prebuilt `mixdogd` (`-CoreBinary`, stamped with these): the workspace with its vendored
+ *  crates, the toolchain pin, and what mixdogd.d names outside the workspace (the crates beside it, `include_str!`
+ *  targets, build-script rules). A deploy that builds its core keys the artifact by its own dep-info instead
+ *  (deploy-core-artifact.mjs). `root` is the checkout the core is built in. */
 export function coreInputs(root) {
   return [
     join(root, 'rust-toolchain.toml'),
-    join(root, 'native', 'core', 'Cargo.toml'),
-    join(root, 'native', 'core', 'Cargo.lock'),
-    join(root, 'native', 'core', '.cargo'),
-    join(root, 'native', 'core', 'crates'),
+    join(root, 'native', 'core'),
+    join(root, 'native', 'mixdog-graph'),
+    join(root, 'native', 'mixdog-patch'),
+    join(root, 'native', 'mixdog-secure-desktop'),
+    join(root, 'native', 'mixdog-spawn'),
     join(root, 'src', 'defaults', 'agents.json'),
     join(root, 'src', 'rules', 'agent'),
+    join(root, 'src', 'runtime', 'shared'),
+    join(root, 'src', 'runtime', 'effort-judge'),
+    join(root, 'src', 'runtime', 'memory', 'data', 'runtime-manifest.json'),
     join(root, 'src', 'runtime', 'agent', 'orchestrator', 'tools', 'graph-manifest.json'),
+    join(root, 'apps', 'desktop', 'src', 'shared', 'native-ui-catalogs.json'),
+    join(root, 'apps', 'desktop', 'build', 'mixdog.ico'),
   ];
 }
 
@@ -272,7 +280,6 @@ export const targetInputs = {
     join(desktopDir, 'src', 'shared'),
     join(desktopDir, 'electron.vite.config.ts'),
   ],
-  core: coreInputs(repoRoot),
   runtime: [
     join(repoRoot, 'src'),
     join(repoRoot, 'scripts'),
@@ -515,7 +522,103 @@ async function runtimeFingerprint(inputs) {
   return fingerprint([...files]);
 }
 
-const changedByGroup = (changed) => Object.fromEntries(Object.keys(targetInputs).map((name) => [name, changed(name)]));
+// `core` is the artifact the deploy installs (deploy-core-artifact.mjs), not a fingerprint of files: its hash is the
+// digest of the two programs, so the core is swapped exactly when their bytes differ from the deployed ones.
+const planGroupNames = [...Object.keys(targetInputs), 'core'];
+const changedByGroup = (changed) => Object.fromEntries(planGroupNames.map((name) => [name, changed(name)]));
+
+/** The plan's `core` group for an artifact (`pending`, with no files, while its build has not finished). */
+export function coreGroup(artifact) {
+  if (!artifact) return { hash: 'pending' };
+  return { hash: artifact.digest, artifactDir: artifact.dir, files: artifact.files, commit: artifact.commit };
+}
+
+const coreExeName = process.platform === 'win32' ? 'mixdogd.exe' : 'mixdogd';
+const askpassExeName = process.platform === 'win32' ? 'mixdog-askpass.exe' : 'mixdog-askpass';
+/** The Office templates the core reads beside mixdogd (installed as `resources/core/assets/templates`). */
+const officeTemplatesDir = join(repoRoot, 'native', 'core', 'crates', 'mixdog-office-design', 'assets', 'templates');
+
+/** The `core` group of a prebuilt mixdogd (`-CoreBinary`): its bytes and the askpass helper's beside it. */
+export async function binaryGroup(binary) {
+  const files = {
+    [coreExeName]: await hashFile(binary),
+    [askpassExeName]: await hashCoreExe(join(dirname(binary), askpassExeName)),
+  };
+  return { hash: createHash('sha256').update(JSON.stringify(files)).digest('hex'), binary: resolve(binary), files };
+}
+
+/** Every file under `dir` with its contents, as one hash; '' when there is no such folder. */
+export async function hashTree(dir) {
+  let names;
+  try {
+    names = (await readdir(dir, { recursive: true, withFileTypes: true }))
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(dir, join(entry.parentPath ?? entry.path, entry.name)).replaceAll(sep, '/'))
+      .sort();
+  } catch (error) {
+    if (error?.code === 'ENOENT') return '';
+    throw error;
+  }
+  const hash = createHash('sha256');
+  for (const name of names)
+    hash
+      .update(`${name}\0`)
+      .update(await readFile(join(dir, ...name.split('/'))))
+      .update('\0');
+  return hash.digest('hex');
+}
+
+/** Whether the install holds exactly the core a plan names: both programs and the Office templates beside them. A
+ *  core whose build has not finished has no files, so it is never the installed one. */
+export function coreInstalled(core, installed) {
+  return Boolean(
+    core?.files?.[coreExeName] &&
+      core.files[coreExeName] === installed?.coreExe &&
+      core.files[askpassExeName] === installed?.coreAskpass &&
+      core.templates === installed?.coreTemplates
+  );
+}
+
+export const electronTargets = ['main', 'preload', 'renderer'];
+
+/** Which Electron targets bundle a file that is no longer what the installed build bundled: `bundleInputs` are the
+ *  repository files (sha256) Rollup reported for each target of the installed build. A target with no record is
+ *  changed, since what it bundled from outside its own folders (the protocol client, the runtime) is not known. */
+export async function bundleChanges(bundleInputs, root = repoRoot) {
+  const changed = {};
+  for (const target of electronTargets) {
+    const files = bundleInputs?.[target];
+    if (!files || !Object.keys(files).length) {
+      changed[target] = true;
+      continue;
+    }
+    changed[target] = false;
+    for (const [rel, expected] of Object.entries(files)) {
+      let actual = null;
+      try {
+        actual = createHash('sha256')
+          .update(await bundledFileContents(join(root, ...rel.split('/'))))
+          .digest('hex');
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+      }
+      if (actual !== expected) {
+        changed[target] = true;
+        break;
+      }
+    }
+  }
+  return changed;
+}
+
+/** A bundled file as the output cache hashes it (Save-CachedElectronOutput): the two package manifests without their
+ *  scripts, anything else as it is. */
+async function bundledFileContents(path) {
+  const contents = await readFile(path);
+  const resolvedPath = resolve(path);
+  if (resolvedPath !== desktopPackageManifest && resolvedPath !== repoPackageManifest) return contents;
+  return Buffer.from(JSON.stringify(packagingManifestForFingerprint(JSON.parse(contents.toString('utf8')))));
+}
 
 function fullPlan(changed) {
   return { full: true, targets: [], core: false, runtime: false, runtimeMode: 'none', changed };
@@ -525,9 +628,10 @@ const buildTargets = (changed) => ['main', 'preload', 'renderer'].filter((name) 
 
 /** What an incremental deploy touches. Anything the installed layout cannot take piecemeal (packaging, the
  *  runtime's dependency tree, a state or install this script did not write) is the complete directory build.
- *  `core` swaps `resources/core/mixdogd`; `runtime` ('code') swaps the real-file package root the core reads
+ *  `core` swaps `resources/core` (mixdogd, its askpass helper, the Office templates) whenever they are not what is
+ *  installed (`installed`, the install's hashes); `runtime` ('code') swaps the real-file package root the core reads
  *  (`runtime.asar.unpacked/node_modules/mixdog`). */
-export function decidePlan({ previous, groups, installedMatches, forceFull = false }) {
+export function decidePlan({ previous, groups, installedMatches, installed, forceFull = false, bundleChanged = {} }) {
   if (forceFull) {
     const changed = changedByGroup(
       (name) => previous?.schemaVersion !== schemaVersion || previous.groups?.[name]?.hash !== groups[name].hash
@@ -536,7 +640,11 @@ export function decidePlan({ previous, groups, installedMatches, forceFull = fal
     return fullPlan(changed);
   }
   if (previous?.schemaVersion === schemaVersion && installedMatches) {
-    const changed = changedByGroup((name) => previous.groups?.[name]?.hash !== groups[name].hash);
+    const changed = changedByGroup((name) =>
+      name === 'core'
+        ? !coreInstalled(groups.core, installed)
+        : previous.groups?.[name]?.hash !== groups[name].hash || Boolean(bundleChanged[name])
+    );
     const full = changed.package || changed.runtimeDependencies;
     const runtime = !full && changed.runtime;
     return {
@@ -604,7 +712,9 @@ async function installedHashes(installDir) {
   return {
     appAsar: await hashFile(appAsar),
     runtime: await hashInstalledRuntime(resources),
-    coreExe: await hashCoreExe(join(resources, 'core', process.platform === 'win32' ? 'mixdogd.exe' : 'mixdogd')),
+    coreExe: await hashCoreExe(join(resources, 'core', coreExeName)),
+    coreAskpass: await hashCoreExe(join(resources, 'core', askpassExeName)),
+    coreTemplates: await hashTree(join(resources, 'core', 'assets', 'templates')),
     browserImportNativeTools: await hashBrowserImportNativeTools(join(resources, 'native-tools')),
   };
 }
@@ -618,59 +728,39 @@ async function readState(statePath) {
   }
 }
 
-export function decideNeedsCoreBuild({
-  previous,
+async function readArtifactManifest(dir) {
+  if (!dir) return null;
+  return { ...JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')), dir: resolve(dir) };
+}
+
+/** What a deploy is, from its plan: `noop`, `full` (the complete directory), `core` (the core restarts: its programs,
+ *  the package root it reads at start or its relay setting change, the core running is not the one installed, or the
+ *  running app cannot hand its core over), or `renderer-only` (only the app shell changes: the running core stays,
+ *  with everything it runs, and the new app attaches to it). The two speak one protocol by construction: the core's
+ *  bytes, its version among them, are the installed ones, and a shell of another version is a `full` plan. */
+export function deployKind(plan, { relayEnvChanged = false, runningCore = '', appReleasesCore = true } = {}) {
+  if (plan.full) return 'full';
+  const shell = (plan.targets ?? []).length > 0;
+  const restartsCore = Boolean(plan.core) || Boolean(plan.runtime) || relayEnvChanged;
+  if (!shell && !restartsCore) return 'noop';
+  if (restartsCore) return 'core';
+  if (runningCore && runningCore !== plan.installed?.coreExe) return 'core';
+  if (!appReleasesCore) return 'core';
+  return 'renderer-only';
+}
+
+async function createPlan({
   installDir,
-  installedCoreExe,
-  coreHash,
-  packageHash,
-  runtimeDependenciesHash,
+  statePath,
+  planPath,
   forceFull = false,
+  coreArtifactDir = '',
+  coreBinary = '',
+  commit = '',
 }) {
-  if (forceFull) return { needsCoreBuild: true, reason: 'force-full' };
-  if (!previous || previous.schemaVersion !== schemaVersion || previous.installDir !== resolve(installDir)) {
-    return { needsCoreBuild: true, reason: 'no-matching-state' };
-  }
-  if (previous.installed?.coreExe !== installedCoreExe) {
-    return { needsCoreBuild: true, reason: 'installed-core-changed' };
-  }
-  if (previous.groups?.core?.hash !== coreHash) {
-    return { needsCoreBuild: true, reason: 'core-sources-changed' };
-  }
-  if (
-    previous.groups?.package?.hash !== packageHash ||
-    previous.groups?.runtimeDependencies?.hash !== runtimeDependenciesHash
-  ) {
-    return { needsCoreBuild: true, reason: 'full-deploy-required' };
-  }
-  return { needsCoreBuild: false, reason: 'core-unchanged' };
-}
-
-async function checkNeedsCoreBuild({ installDir, statePath, sourceRoot, forceFull = false }) {
-  if (!(await pathExists(installDir))) {
-    return { needsCoreBuild: false, reason: 'install-dir-missing' };
-  }
-  const coreName = process.platform === 'win32' ? 'mixdogd.exe' : 'mixdogd';
-  const [previous, installedCoreExe, coreGroup, packageGroup, runtimeDepsGroup] = await Promise.all([
-    readState(statePath),
-    hashCoreExe(join(installDir, 'resources', 'core', coreName)),
-    coreSourceFingerprint(sourceRoot),
-    fingerprint(targetInputs.package),
-    fingerprint(targetInputs.runtimeDependencies),
-  ]);
-  return decideNeedsCoreBuild({
-    previous,
-    installDir,
-    installedCoreExe,
-    coreHash: coreGroup.hash,
-    packageHash: packageGroup.hash,
-    runtimeDependenciesHash: runtimeDepsGroup.hash,
-    forceFull,
-  });
-}
-
-async function createPlan({ installDir, statePath, planPath, forceFull = false }) {
   const groups = await currentGroups();
+  groups.core = coreBinary ? await binaryGroup(coreBinary) : coreGroup(await readArtifactManifest(coreArtifactDir));
+  groups.core.templates = await hashTree(officeTemplatesDir);
   const prebuilt = await currentPrebuilt(groups);
   const previous = await readState(statePath);
   const hashes = await installedHashes(installDir);
@@ -690,23 +780,88 @@ async function createPlan({ installDir, statePath, planPath, forceFull = false }
     forceFullPlan = true;
     process.stderr.write(`[fastdirect] ${error.message}; forcing complete win-unpacked fallback\n`);
   }
+  const bundleChanged = await bundleChanges(previous?.bundleInputs);
   const decision = decidePlan({
     previous,
     groups,
     installedMatches,
+    installed: hashes,
     forceFull: forceFullPlan,
+    bundleChanged,
   });
   const plan = {
     schemaVersion,
     installDir: resolve(installDir),
     statePath: resolve(statePath),
+    source: { commit },
     groups,
     prebuilt,
+    installed: hashes,
+    installedMatches,
+    forceFull: forceFullPlan,
+    bundleChanged,
     ...decision,
   };
+  await writePlan(planPath, plan);
+  return plan;
+}
+
+async function writePlan(planPath, plan) {
   await mkdir(dirname(planPath), { recursive: true });
   await writeFile(planPath, `${JSON.stringify(plan, null, 2)}\n`);
+}
+
+/** The plan once its core build has finished: the core is swapped only when the built programs differ from the
+ *  deployed ones (an edit cargo found irrelevant to them leaves the core running). */
+async function setCoreArtifact({ planPath, statePath, artifactDir }) {
+  const plan = JSON.parse(await readFile(planPath, 'utf8'));
+  plan.groups.core = { ...coreGroup(await readArtifactManifest(artifactDir)), templates: plan.groups.core?.templates };
+  const decision = decidePlan({
+    previous: await readState(statePath),
+    groups: plan.groups,
+    installedMatches: plan.installedMatches,
+    installed: plan.installed,
+    forceFull: plan.forceFull,
+    bundleChanged: plan.bundleChanged ?? {},
+  });
+  Object.assign(plan, decision);
+  await writePlan(planPath, plan);
   return plan;
+}
+
+/** Records, for each Electron target the build left in `out/`, the repository files Rollup bundled into it (the
+ *  output cache's record of that very build), so the next plan sees an edit to any of them. */
+async function recordBundleInputs({ planPath, cacheRoot }) {
+  const plan = JSON.parse(await readFile(planPath, 'utf8'));
+  const recorded = {};
+  for (const target of electronTargets) {
+    let meta;
+    try {
+      meta = JSON.parse(await readFile(join(cacheRoot, `${target}.meta.json`), 'utf8'));
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue;
+      throw error;
+    }
+    if (meta.targetHash !== plan.groups?.[target]?.hash || meta.packageHash !== plan.groups?.package?.hash) continue;
+    recorded[target] = meta.repoFiles;
+  }
+  plan.bundleInputs = recorded;
+  await writePlan(planPath, plan);
+  return recorded;
+}
+
+/** The installed files are the ones the last committed deploy recorded, its core the artifact it names. */
+export async function verifyInstalled({ installDir, statePath }) {
+  const state = await readState(statePath);
+  if (!state) throw new Error(`No deploy state at ${statePath}`);
+  const hashes = await installedHashes(installDir);
+  const differs = Object.keys(hashes).filter((name) => state.installed?.[name] !== hashes[name]);
+  const coreName = process.platform === 'win32' ? 'mixdogd.exe' : 'mixdogd';
+  if (state.coreArtifact?.files?.[coreName] && state.coreArtifact.files[coreName] !== hashes.coreExe) {
+    differs.push('coreArtifact');
+  }
+  if (differs.length) throw new Error(`${installDir} is not the deployed build (${differs.join(', ')} differ)`);
+  return { installDir, source: state.source ?? null, coreArtifact: state.coreArtifact ?? null, installed: hashes };
 }
 
 async function hashAsarHeader(path) {
@@ -922,18 +1077,32 @@ async function stageShell({ installDir, artifactDir }) {
 }
 
 async function commitState({ installDir, statePath, plan }) {
+  const previous = await readState(statePath);
+  const installed = await installedHashes(installDir);
+  // The installed shell is this build's only when one was staged; otherwise it is still the one recorded before.
+  const shellStaged = plan.full || (plan.targets ?? []).length > 0;
   const state = {
     schemaVersion,
     installDir: resolve(installDir),
+    source: plan.source ?? null,
     groups: plan.groups,
-    installed: await installedHashes(installDir),
+    coreArtifact: plan.groups?.core?.artifactDir ? plan.groups.core : (previous?.coreArtifact ?? null),
+    bundleInputs: shellStaged ? (plan.bundleInputs ?? {}) : (previous?.bundleInputs ?? {}),
+    installed,
     deployedAt: new Date().toISOString(),
   };
   await mkdir(dirname(statePath), { recursive: true });
+  // On disk before it is renamed over the state: a deploy interrupted here leaves the old state or this one whole, and
+  // its journal has the next deploy record it again.
   const temporary = `${statePath}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`);
-  await cp(temporary, statePath);
-  await rm(temporary, { force: true });
+  const handle = await open(temporary, 'w');
+  try {
+    await handle.writeFile(`${JSON.stringify(state, null, 2)}\n`);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await rename(temporary, statePath);
 }
 
 async function main() {
@@ -959,6 +1128,9 @@ async function main() {
       statePath,
       planPath,
       forceFull: String(args['force-full']).toLowerCase() === 'true',
+      coreArtifactDir: args['core-artifact'] || '',
+      coreBinary: args['core-binary'] || '',
+      commit: args.commit || '',
     });
     process.stdout.write(`${JSON.stringify(plan)}\n`);
     return;
@@ -968,14 +1140,20 @@ async function main() {
     process.stdout.write(`${JSON.stringify(await currentPrebuilt(groups))}\n`);
     return;
   }
-  if (action === 'needs-core-build') {
-    const result = await checkNeedsCoreBuild({
-      installDir,
-      statePath,
-      sourceRoot: resolve(args['source-root'] || repoRoot),
-      forceFull: String(args['force-full']).toLowerCase() === 'true',
-    });
-    process.stdout.write(`${JSON.stringify(result)}\n`);
+  if (action === 'set-core-artifact') {
+    const plan = await setCoreArtifact({ planPath, statePath, artifactDir: args['core-artifact'] || '' });
+    process.stdout.write(`${JSON.stringify(plan)}\n`);
+    return;
+  }
+  if (action === 'record-bundle-inputs') {
+    const recorded = await recordBundleInputs({ planPath, cacheRoot: resolve(args['cache-root'] || '') });
+    process.stdout.write(
+      `[fastdirect] recorded the bundled inputs of ${Object.keys(recorded).join(', ') || 'no target'}\n`
+    );
+    return;
+  }
+  if (action === 'verify-installed') {
+    process.stdout.write(`${JSON.stringify(await verifyInstalled({ installDir, statePath }))}\n`);
     return;
   }
   if (action === 'stamp-core-binary' || action === 'assert-core-binary') {
@@ -1010,17 +1188,14 @@ async function main() {
     process.stdout.write('[fastdirect] planned inputs are still current\n');
     return;
   }
-  if (action === 'assert-core-source') {
-    // The core is built in the real checkout (cargo's incremental state lives there), not in the frozen
-    // snapshot the plan was fingerprinted in: its inputs must still be the ones the plan names.
-    const root = resolve(args['source-root'] || repoRoot);
-    const { hash } = await coreSourceFingerprint(root);
-    if (hash !== plan.groups.core.hash) {
-      throw new Error(
-        `The core sources in ${root} changed after planning; rerun the deploy so a mixed build is never installed`
-      );
-    }
-    process.stdout.write('[fastdirect] core sources are still current\n');
+  if (action === 'kind') {
+    process.stdout.write(
+      `${deployKind(plan, {
+        relayEnvChanged: String(args['relay-changed']).toLowerCase() === 'true',
+        runningCore: args['running-core'] || '',
+        appReleasesCore: String(args['app-releases-core']).toLowerCase() !== 'false',
+      })}\n`
+    );
     return;
   }
   if (action === 'stage-shell') {

@@ -38,6 +38,8 @@ supported `setup` action, and read its result as the change receipt.
   explicit approval; disabling preserves.
 - Notification permission/subscription, pairing credentials, and authentication
   remain user-operated UI handoffs. Do not imitate them by editing storage.
+  A paired device's notification choices (scope, events, quiet hours) are
+  plain settings (`set_notification_preferences`).
 - Most changes affect new sessions. Report `appliedToCurrentSession` and
   `appliesTo` exactly when the result supplies them.
 - Ownership: source edits, builds, installation deployment, releases and app
@@ -62,7 +64,8 @@ supported `setup` action, and read its result as the change receipt.
 3. For a supported mutation, send only the fields the user intends to change.
    Partial route and profile updates preserve omitted fields.
 4. Read the mutation result, including `saved`, `scope`, `appliesTo`,
-   `appliedToCurrentSession`, and `requiresReload` when present. Background
+   `appliedToCurrentSession`, `requiresReload` and `previous` (the value before
+   the write) when present. Background
    installation receipts are not evidence of completed installation.
    Call the narrow `status` domain afterward only when the receipt does not
    already prove the persisted value.

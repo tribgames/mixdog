@@ -151,6 +151,8 @@ async fn completions(
         } else if let Some(incarnation) = done.incarnation {
             shells.mark_undeliverable(&done.task_id, incarnation);
         }
+        // The owner's queue entry holds the report's loops from here (or the report was refused).
+        drop(done.hold);
     }
 }
 

@@ -19,6 +19,7 @@ use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_core_base::support::{FsFailure, FsStep, io_failure};
 use mixdog_js::{js_trim, json_number, number_to_string, to_number, value_to_string};
 use mixdog_rt::DurabilityIo;
+use mixdog_rt::time::Instant;
 use mixdog_tools::orch::service::{ServiceCall, ToolService};
 use mixdog_tools::orch::util::PortError;
 use serde_json::{Map, Value, json};
@@ -1287,6 +1288,8 @@ fn job_view(job: &Value, now: i64) -> Map<String, Value> {
         ("waitingFor", "waitingFor"),
         ("waitUntil", "waitUntil"),
         ("waitReason", "waitReason"),
+        ("waitingBehind", "waitingBehind"),
+        ("queuedAhead", "queuedAhead"),
     ] {
         if let Some(value) = job.get(key) {
             view.insert(name.into(), value.clone());
@@ -1613,7 +1616,8 @@ impl MediaToolService {
         self
     }
 
-    /// A clock and a polling interval of the caller's (the tests').
+    /// A wall clock for the times a reply reports and a polling interval of the caller's (the tests'); the wait itself
+    /// runs on the runtime's clock.
     pub fn with_timing(mut self, now: Arc<dyn Fn() -> i64 + Send + Sync>, poll: Duration) -> Self {
         self.now = now;
         self.poll = poll;
@@ -1678,36 +1682,28 @@ impl MediaToolService {
         (self.now)()
     }
 
-    async fn wait_for_job(&self, started: Value, kind: &str, cancel: &CancellationToken) -> Done<WaitOutcome> {
-        // A song or a long reading is composed in one call of up to ten minutes, as long as a video can take.
-        let timeout_ms: i64 = if kind == "image" { 180_000 } else { 900_000 };
+    /// Follows the job until it ends or the call's bound `give_up_at` (`bound` after the call began) passes.
+    async fn wait_for_job(&self, started: Value, give_up_at: Instant, bound: Duration, cancel: &CancellationToken) -> Done<WaitOutcome> {
         let mut job = started;
-        let mut running_since = (job.get("status").and_then(Value::as_str) == Some("running")).then(|| self.now());
         let job_id = text(&job, "id");
         let waiting = WaitingJob { graph: self.graph.as_ref(), id: &job_id, cancel };
-        while let Some(status) = job.get("status").and_then(Value::as_str).filter(|s| matches!(*s, "running" | "queued")) {
+        while job.get("status").and_then(Value::as_str).is_some_and(|s| matches!(s, "running" | "queued")) {
             if cancel.is_cancelled() {
                 return Err(ToolFailure::new("generation canceled"));
             }
-            if status == "running" {
-                let since = *running_since.get_or_insert_with(|| self.now());
-                if self.now() > since + timeout_ms {
-                    drop(waiting);
-                    return Ok(WaitOutcome::TimedOut { job, timeout_s: timeout_ms / 1000 });
-                }
-            } else {
-                // A job held for its provider's limit is queued again; each send after the hold is one more request.
-                running_since = None;
+            if Instant::now() >= give_up_at {
+                drop(waiting);
+                return Ok(WaitOutcome::TimedOut { job, timeout_s: bound.as_secs() });
             }
-            mixdog_rt::time::sleep(self.poll).await;
+            mixdog_rt::time::sleep_until(give_up_at.min(Instant::now() + self.poll)).await;
             job = self.graph.get(&job_id).unwrap_or(job);
         }
         drop(waiting);
         Ok(WaitOutcome::Finished(job))
     }
 
-    async fn generate(&self, args: &Value, cwd: &Path, session_id: &str, cancel: &CancellationToken) -> Done<Value> {
-        let kind = kind_of(args, "generate")?;
+    /// Everything of a generate call up to its job's start: the job as the start names it, or the reply that ends the call.
+    async fn begin(&self, kind: &str, args: &Value, cwd: &Path, session_id: &str) -> Done<Begun> {
         let inputs = Inputs::of(args)?;
         let prompt = self.prompt_of(args, &inputs).await;
         if prompt.is_empty() {
@@ -1718,9 +1714,9 @@ impl MediaToolService {
         let target = (!requested_path.is_empty()).then(|| full_path(&requested_path, cwd));
         let overwrite = args.get("overwrite") == Some(&Value::Bool(true));
         let can_ask = (self.can_ask)(session_id).await;
-        let request = match self.request(&kind, &prompt, args, &inputs, cwd).await? {
+        let request = match self.request(kind, &prompt, args, &inputs, cwd).await? {
             RequestOutcome::Ready(request) => request,
-            RequestOutcome::NeedsDefault { choices, edit } => return self.needs_default_reply(&kind, choices, edit.as_deref(), can_ask),
+            RequestOutcome::NeedsDefault { choices, edit } => return self.needs_default_reply(kind, choices, edit.as_deref(), can_ask).map(Begun::Reply),
         };
         if let Some(target) = target.as_ref().filter(|target| !overwrite && !extname(&target.to_string_lossy()).is_empty()) {
             // Several results are written as name-1, name-2, …: each must be free before a paid run starts.
@@ -1736,11 +1732,11 @@ impl MediaToolService {
         input.insert("sessionId".into(), json!(session_id));
         input.insert("sourceType".into(), json!((self.source_type)(session_id)));
         input.insert("recordLastUsed".into(), json!((self.attended)(session_id).await));
-        let started = self.graph.start(&Value::Object(input)).await.map_err(super::edits::for_agent)?;
+        let job = self.graph.start(&Value::Object(input)).await.map_err(super::edits::for_agent)?;
         // What runs is what the start names: an edit may run on the model that makes it, with that edit's options.
-        let lane_id = Some(text(&started, "lane")).filter(|named| !named.is_empty()).unwrap_or(lane);
-        let model_id = Some(text(&started, "model")).filter(|named| !named.is_empty()).unwrap_or(model);
-        let options = started.get("options").filter(|named| named.is_object()).cloned().unwrap_or(options);
+        let lane_id = Some(text(&job, "lane")).filter(|named| !named.is_empty()).unwrap_or(lane);
+        let model_id = Some(text(&job, "model")).filter(|named| !named.is_empty()).unwrap_or(model);
+        let options = job.get("options").filter(|named| named.is_object()).cloned().unwrap_or(options);
         let mut base = Map::new();
         for (key, value) in [
             ("lane", json!(lane_id)),
@@ -1754,6 +1750,28 @@ impl MediaToolService {
         if clips > 0 {
             base.insert("clipCount".into(), json!(clips));
         }
+        Ok(Begun::Started(Started { job, prompt, requested_path, target, overwrite, lane_id, model_id, base }))
+    }
+
+    async fn generate(&self, args: &Value, cwd: &Path, session_id: &str, cancel: &CancellationToken) -> Done<Value> {
+        let kind = kind_of(args, "generate")?;
+        // One bound from the call's start on the runtime's clock, its job's start within it: a song or a long reading is
+        // composed in one call of up to ten minutes, as long as a video can take. Copying a finished result to its path
+        // follows the bound, not within it: a copy cut short would leave a partial file at the path.
+        let bound = Duration::from_secs(if kind == "image" { 180 } else { 900 });
+        let give_up_at = Instant::now() + bound;
+        let begun = match mixdog_rt::time::timeout_at(give_up_at, self.begin(&kind, args, cwd, session_id)).await {
+            Ok(begun) => begun?,
+            Err(_) => {
+                return Err(
+                    ToolFailure::new(format!("the generation did not start within {}s, so nothing was started", bound.as_secs())).with_code("MEDIA_TIMEOUT")
+                );
+            }
+        };
+        let Started { job: started, prompt, requested_path, target, overwrite, lane_id, model_id, base } = match begun {
+            Begun::Reply(reply) => return Ok(reply),
+            Begun::Started(started) => started,
+        };
         if args.get("wait") == Some(&Value::Bool(false)) {
             let mut out = Map::new();
             out.insert("ok".into(), json!(true));
@@ -1763,14 +1781,18 @@ impl MediaToolService {
             return Ok(Value::Object(out));
         }
         let job_id = text(&started, "id");
-        let job = match self.wait_for_job(started, &kind, cancel).await? {
+        let job = match self.wait_for_job(started, give_up_at, bound, cancel).await? {
             WaitOutcome::TimedOut { job, timeout_s } => {
                 let mut out = Map::new();
                 out.insert("ok".into(), json!(true));
                 out.extend(job_view(&job, self.now()));
                 out.extend(base);
                 let poll = next_action("poll", &job_id, &requested_path);
-                out.insert("nextAction".into(), json!(format!("Still {} after {timeout_s}s; {poll}", text(&job, "status"))));
+                let behind = job
+                    .get("waitingBehind")
+                    .and_then(Value::as_array)
+                    .map_or(String::new(), |held| format!(" behind {} job(s) holding the lane's slots (waitingBehind)", held.len()));
+                out.insert("nextAction".into(), json!(format!("Still {}{behind} after {timeout_s}s; {poll}", text(&job, "status"))));
                 return Ok(Value::Object(out));
             }
             WaitOutcome::Finished(job) => job,
@@ -2210,7 +2232,7 @@ impl MediaToolService {
             out.insert(
                 "error".into(),
                 json!(
-                    "Dreamina already submitted this run; it was not canceled, keeps running on Dreamina, and is still charged. Mixdog stopped waiting and the result will stay on your Dreamina canvas."
+                    "Dreamina already submitted this run; it was not canceled, keeps running on Dreamina, and is still charged. Canceling stopped only Mixdog's waiting in this session: the next start of Mixdog collects the result, and until then it stays on your Dreamina canvas."
                 ),
             );
             return Ok(Value::Object(out));
@@ -2502,7 +2524,25 @@ struct Request {
 
 enum WaitOutcome {
     Finished(Value),
-    TimedOut { job: Value, timeout_s: i64 },
+    TimedOut { job: Value, timeout_s: u64 },
+}
+
+/// How a generate call's start ended: a reply that ends the call, or its job.
+enum Begun {
+    Reply(Value),
+    Started(Started),
+}
+
+/// A generate call's job as its start named it, with what its reply carries.
+struct Started {
+    job: Value,
+    prompt: String,
+    requested_path: String,
+    target: Option<PathBuf>,
+    overwrite: bool,
+    lane_id: String,
+    model_id: String,
+    base: Map<String, Value>,
 }
 
 /// `mediaToolResult(value, isError)`.
@@ -2534,31 +2574,7 @@ impl ToolService for MediaToolService {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
-
     use super::*;
-
-    fn openai_lane() -> Value {
-        json!({
-            "id": "openai-oauth",
-            "label": "OpenAI Images",
-            "authType": "oauth",
-            "authenticated": true,
-            "kinds": ["image"],
-            "image": {
-                "defaultModel": "gpt-image-2",
-                "models": [{
-                    "id": "gpt-image-2",
-                    "label": "GPT Image 2",
-                    "controls": {
-                        "maxReferences": 5,
-                        "quality": ["auto", "low", "medium", "high"],
-                        "background": ["auto", "transparent", "opaque"]
-                    }
-                }]
-            }
-        })
-    }
 
     #[test]
     fn build_options_takes_the_chatgpt_size_it_lists_and_refuses_an_aspect_it_does_not() {
@@ -2575,88 +2591,114 @@ mod tests {
         assert!(build_options("image", "gpt-image-2", &controls, &json!({ "aspectRatio": "16:9" }), none).is_err());
     }
 
-    #[tokio::test]
-    async fn image_wait_excludes_time_spent_queued() {
-        struct QueuedGraph {
-            polls: AtomicUsize,
-            clock: Arc<AtomicI64>,
-            /// Per poll: the time it advances the clock by, and the job's status then; past it the job is done.
-            script: Vec<(i64, Value)>,
+    #[tokio::test(start_paused = true)]
+    async fn a_job_answers_status_alike_before_and_after_it_is_swept() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::super::jobs::{GeneratedMedia, GenerationRequest, MediaGenerator, ResolvedMedia};
+        use super::super::store::Marks;
+        /// Answers hours after its slot time whatever it is told: the paid run charged through its job's gate first, the
+        /// other without asking for a charge.
+        #[derive(Default)]
+        struct Late {
+            asked: AtomicUsize,
+            answered: AtomicUsize,
         }
         #[async_trait]
-        impl MediaGraph for QueuedGraph {
-            async fn lanes(&self, _: Option<(&str, &str)>) -> Result<Vec<Value>, String> {
-                Ok(vec![openai_lane()])
+        impl MediaGenerator for Late {
+            async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+                Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 0, request_model: None, controls: json!({}) })
             }
-            fn account_provider(&self, _: &str) -> String {
-                String::new()
+            async fn generate(&self, request: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+                self.asked.fetch_add(1, Ordering::SeqCst);
+                let paid = request.prompt == "paid";
+                if paid && !dreamina::try_mark_submitted_for_test(request.options[dreamina::JOB_ID_OPTION].as_str().unwrap_or_default()) {
+                    return Err(MediaFailure::new("canceled", "MEDIA_CANCELED"));
+                }
+                let after = Duration::from_secs(3 * 3600);
+                mixdog_rt::time::sleep(after).await;
+                self.answered.fetch_add(1, Ordering::SeqCst);
+                Ok(GeneratedMedia::single(b"png".to_vec(), "image/png", None, None, None))
             }
-            async fn start(&self, _: &Value) -> Result<Value, MediaFailure> {
-                Ok(json!({ "id": "j-q", "status": "queued", "kind": "image", "lane": "openai-oauth", "model": "gpt-image-2" }))
-            }
-            fn get(&self, id: &str) -> Option<Value> {
-                let n = self.polls.fetch_add(1, Ordering::SeqCst);
-                let Some((advance, job)) = self.script.get(n) else { return Some(json!({ "id": id, "status": "done", "assetId": "a-1" })) };
-                self.clock.fetch_add(*advance, Ordering::SeqCst);
-                let mut job = job.clone();
-                job["id"] = json!(id);
-                Some(job)
-            }
-            fn cancel(&self, id: &str) -> Value {
-                json!({ "id": id, "canceled": true })
-            }
-            async fn original_path(&self, _: &str) -> Option<PathBuf> {
-                None
-            }
-            async fn remembered(&self, _: &str) -> Option<Value> {
-                None
-            }
-            async fn pin(&self, _: &str) -> Option<Value> {
-                None
-            }
-            async fn job_assets(&self, _: &str) -> Vec<Value> {
-                Vec::new()
-            }
-            async fn price(&self, _: &Value) -> Result<Value, MediaFailure> {
-                Ok(json!({ "credits": null }))
-            }
-            fn jobs(&self) -> Vec<Value> {
-                Vec::new()
-            }
-            async fn gallery(&self, _: GalleryCall) -> Result<Value, String> {
-                Ok(json!({}))
-            }
-            async fn dreamina(&self) -> Option<Value> {
-                None
+            async fn lanes(&self) -> Value {
+                json!([])
             }
         }
-        let running = json!({ "status": "running" });
-        let held = json!({ "status": "queued", "waitingFor": "providerLimit", "waitUntil": "2026-12-11T02:01:00.000Z" });
-        for (script, why) in [
-            // 250s queued (past the 180s image budget), then 100s running.
-            (vec![(250_000, json!({ "status": "queued" })), (1_000, running.clone()), (100_000, running.clone())], "queued time must not count"),
-            // 171s running until the provider refused, 60s held for its limit, then 100s for the send after it.
-            (
-                vec![(1_000, running.clone()), (170_000, running.clone()), (60_000, held), (1_000, running.clone()), (100_000, running.clone())],
-                "the send after a hold has its own wait",
-            ),
-        ] {
-            let clock = Arc::new(AtomicI64::new(1_000_000));
-            let graph = Arc::new(QueuedGraph { polls: AtomicUsize::new(0), clock: clock.clone(), script });
-            let now = clock.clone();
-            let service = MediaToolService::new(graph, mixdog_rt::testing::tokens().durability_io, Arc::new(|_| String::new()))
-                .with_timing(Arc::new(move || now.load(Ordering::SeqCst)), Duration::from_millis(1));
-            let outcome = service.wait_for_job(json!({ "id": "j-q", "status": "queued" }), "image", &CancellationToken::new()).await.unwrap();
-            match outcome {
-                WaitOutcome::Finished(job) => assert_eq!(job["status"], "done"),
-                WaitOutcome::TimedOut { .. } => panic!("{why} against the 180s image wait"),
+        async fn status(service: &MediaToolService, cwd: &Path, job: &str, path: &str) -> Value {
+            let envelope = service.execute(&json!({ "action": "status", "job": job, "path": path }), cwd, "s", &CancellationToken::new()).await;
+            serde_json::from_str(envelope["content"][0]["text"].as_str().unwrap()).unwrap()
+        }
+        let wrote = |body: &Value| body["output"].as_str().is_some_and(|output| Path::new(output).exists());
+
+        let dir = tempfile::tempdir().unwrap();
+        let io = mixdog_rt::testing::tokens().durability_io;
+        let base = Instant::now();
+        let wall: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(move || 1_800_000_000_000 + base.elapsed().as_millis() as i64);
+        let store = Arc::new(MediaStore::with_marks(dir.path(), io, Marks { now: wall.clone(), ..Marks::default() }));
+        let lane = Arc::new(Late::default());
+        let jobs = MediaJobs::new(store.clone(), lane.clone(), Some(4));
+        let start = |prompt: &str| json!({ "lane": DREAMINA_LANE, "kind": "image", "model": "m", "prompt": prompt });
+        let paid = text(&jobs.start(&start("paid")).await.unwrap(), "id");
+        let unpaid = text(&jobs.start(&start("unpaid")).await.unwrap(), "id");
+        while lane.answered.load(Ordering::SeqCst) < 2 || jobs.get(&paid).is_some_and(|job| job["status"] == "running") {
+            mixdog_rt::time::sleep(Duration::from_secs(1)).await;
+        }
+        assert_eq!(lane.asked.load(Ordering::SeqCst), 2);
+        let graph = Arc::new(StudioGraph { jobs: jobs.clone(), store, accounts: None, dreamina: None });
+        let service = MediaToolService::new(graph, io, Arc::new(|_| String::new())).with_timing(wall, Duration::from_secs(1));
+        let cwd = dir.path().join("project");
+        let before = [status(&service, &cwd, &paid, "paid-before.png").await, status(&service, &cwd, &unpaid, "unpaid-before.png").await];
+        mixdog_rt::time::sleep(Duration::from_secs(11 * 60)).await;
+        jobs.list();
+        assert!(jobs.get(&paid).is_none() && jobs.get(&unpaid).is_none(), "both are swept");
+        let after = [status(&service, &cwd, &paid, "paid-after.png").await, status(&service, &cwd, &unpaid, "unpaid-after.png").await];
+        for body in before.iter().chain(&after) {
+            assert!(body["ok"] == true && body["status"] == "done" && wrote(body), "a late result is the job's: {body}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_generate_call_returns_while_its_job_still_waits_for_a_slot() {
+        use super::super::jobs::{GeneratedMedia, GenerationRequest, MediaGenerator, ResolvedMedia};
+        /// Answers only once told to stop.
+        struct Endless;
+        #[async_trait]
+        impl MediaGenerator for Endless {
+            async fn resolve(&self, lane: &str, kind: &str, model: &str) -> Result<ResolvedMedia, MediaFailure> {
+                Ok(ResolvedMedia { kind: kind.into(), lane: lane.into(), model: model.into(), max_references: 0, request_model: None, controls: json!({}) })
+            }
+            async fn generate(&self, request: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
+                request.cancel.cancelled().await;
+                Err(MediaFailure::new("stopped", "MEDIA_CANCELED"))
+            }
+            async fn lanes(&self) -> Value {
+                json!([])
             }
         }
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+        let jobs = MediaJobs::new(store.clone(), Arc::new(Endless), Some(1));
+        let request = json!({ "lane": "gemini", "kind": "image", "model": "m", "prompt": "draw" });
+        let first = jobs.start(&request).await.unwrap();
+        let second = jobs.start(&request).await.unwrap();
+        assert_eq!(second["status"], "queued");
+        let graph = Arc::new(StudioGraph { jobs, store, accounts: None, dreamina: None });
+        let base = mixdog_rt::time::Instant::now();
+        let service = MediaToolService::new(graph, mixdog_rt::testing::tokens().durability_io, Arc::new(|_| String::new()))
+            .with_timing(Arc::new(move || base.elapsed().as_millis() as i64), Duration::from_secs(1));
+        let bound = Duration::from_secs(180);
+        let waited =
+            mixdog_rt::time::timeout(Duration::from_secs(3600), service.wait_for_job(second, Instant::now() + bound, bound, &CancellationToken::new())).await;
+        let Ok(Ok(WaitOutcome::TimedOut { job, timeout_s })) = waited else { panic!("the call must return while its job waits for a slot") };
+        assert_eq!(timeout_s, 180);
+        assert_eq!((job["status"].as_str(), job["waitingFor"].as_str(), job["queuedAhead"].as_u64()), (Some("queued"), Some("laneSlot"), Some(0)));
+        assert_eq!(job["waitingBehind"], json!([first["id"]]), "it names the job holding the lane's slot");
     }
 
     #[test]
     fn a_held_job_says_what_it_waits_for_and_until_when() {
-        let job = json!({ "id": "j", "status": "queued", "waitingFor": "providerLimit", "waitUntil": "2026-12-11T02:01:00.000Z", "waitReason": "rate limited" });
+        let job =
+            json!({ "id": "j", "status": "queued", "waitingFor": "providerLimit", "waitUntil": "2026-12-11T02:01:00.000Z", "waitReason": "rate limited" });
         let view = job_view(&job, 0);
         assert_eq!((&view["waitingFor"], &view["waitUntil"], &view["waitReason"]), (&job["waitingFor"], &job["waitUntil"], &job["waitReason"]));
     }

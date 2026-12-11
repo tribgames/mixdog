@@ -499,12 +499,24 @@ impl AccountRotation {
     /// when the provider has no roster account or none is eligible.
     pub async fn planned_account_id(&self, provider: &str, ctx: &SendContext) -> Result<Option<String>, AccountError> {
         let pool = self.pool_for_send(provider, ctx).await?;
+        Ok(self.planned_in(provider, &pool, ctx))
+    }
+
+    /// [`Self::planned_account_id`] over the roster as it is on disk, touching nothing: `Ok(None)` when the roster is damaged
+    /// and a send would recover it first.
+    pub async fn peeked_planned_account_id(&self, provider: &str, ctx: &SendContext) -> Result<Option<Option<String>>, AccountError> {
+        let Some(pool) = self.store.peek_pool(provider).await? else { return Ok(None) };
+        let pool = ctx.pinned(self.scoped_pool(provider, pool, ctx.plan_meters_apply).await);
+        Ok(Some(self.planned_in(provider, &pool, ctx)))
+    }
+
+    fn planned_in(&self, provider: &str, pool: &Pool, ctx: &SendContext) -> Option<String> {
         if pool.accounts.is_empty() {
-            return Ok(None);
+            return None;
         }
         let key = Self::session_key(provider, ctx);
         let bound = self.bound_id(key.as_deref(), ctx);
-        Ok(policy::choose_account(&pool, &HashSet::new(), self.now(), &ctx.model, bound.as_deref()).map(|r| r.id.clone()))
+        policy::choose_account(pool, &HashSet::new(), self.now(), &ctx.model, bound.as_deref()).map(|r| r.id.clone())
     }
 
     // refusal judgement
@@ -691,9 +703,15 @@ impl AccountRotation {
     // roster-level verdicts
 
     async fn pool_for_service(&self, provider: &str, plan_meters_apply: bool) -> Result<Pool, AccountError> {
-        let mut pool = SendContext::scope(self.store.pool(provider).await?, plan_meters_apply);
+        Ok(self.scoped_pool(provider, self.store.pool(provider).await?, plan_meters_apply).await)
+    }
+
+    /// `pool` as the service sees it: scoped to whether plan meters apply, and a plan reading kept only for the sign-in it
+    /// describes.
+    async fn scoped_pool(&self, provider: &str, pool: Pool, plan_meters_apply: bool) -> Pool {
+        let mut pool = SendContext::scope(pool, plan_meters_apply);
         if !plan_meters_apply || !uses_bound_plan_evidence(provider) {
-            return Ok(pool);
+            return pool;
         }
         let now = self.now();
         for row in &mut pool.accounts {
@@ -707,7 +725,7 @@ impl AccountRotation {
                 stamp.as_deref().is_some_and(|stamp| window.extra.get(super::model::CREDENTIAL).and_then(serde_json::Value::as_str) == Some(stamp))
             });
         }
-        Ok(pool)
+        pool
     }
 
     /// The roster as `ctx`'s send sees it: the service's, narrowed to the pinned account when the route has one.

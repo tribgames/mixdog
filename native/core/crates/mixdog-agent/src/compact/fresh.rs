@@ -41,11 +41,12 @@ pub const LATEST_TURN_EXCEEDS_CONTEXT: &str = "LATEST_TURN_EXCEEDS_CONTEXT";
 
 /// Floor for the reserve-adjusted compact budget.
 const MIN_EFFECTIVE_COMPACT_BUDGET_TOKENS: u64 = 1024;
-const ACTIVE_TURN_CONTINUATION_HEAD: [&str; 5] = [
+const ACTIVE_TURN_CONTINUATION_HEAD: [&str; 6] = [
     "<system-reminder>",
     crate::project::ACTIVE_TURN_CONTINUATION_ANCHOR,
     "The latest real user request or task notification was already in progress when Compact ran.",
     "The handoff and retained execution records above describe progress so far. A plan is not evidence that a tool succeeded; use the recorded outcomes.",
+    "A summary, plan, todo item or agent report is not permission: commit, push and other irreversible actions need a user request for that action that still stands, and without one they stay pending.",
     "Continue from that state without repeating progress messages or completed tool calls.",
 ];
 const ACTIVE_TURN_CONTINUATION_TOOLS_WITH_ARCHIVE: &str =

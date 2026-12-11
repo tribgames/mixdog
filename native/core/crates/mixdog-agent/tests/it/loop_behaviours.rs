@@ -359,7 +359,16 @@ impl Tool for CloseTodos {
 }
 
 async fn with_todos(h: &Harness, list: &Arc<List>, tools: Vec<Arc<dyn Tool>>) -> Run {
-    let guards = TodoGuards::new(list.clone(), false);
+    todo_run(h, list, tools, false).await
+}
+
+/// A delegated agent's run: its owner receives its last report.
+async fn with_agent_todos(h: &Harness, list: &Arc<List>, tools: Vec<Arc<dyn Tool>>) -> Run {
+    todo_run(h, list, tools, true).await
+}
+
+async fn todo_run(h: &Harness, list: &Arc<List>, tools: Vec<Arc<dyn Tool>>, agent: bool) -> Run {
+    let guards = TodoGuards::new(list.clone(), false).delegated(agent);
     guards.start_turn(true).await;
     let mut env = h.run_env();
     env.guards = Arc::new(guards);
@@ -368,7 +377,7 @@ async fn with_todos(h: &Harness, list: &Arc<List>, tools: Vec<Arc<dyn Tool>>) ->
         env,
         h.cancel.clone(),
         h.provider.clone(),
-        ToolSet::with_builtins(tools, names),
+        ToolSet::with_builtins(tools, names).for_agent(agent),
         h.tool_env(),
         config(),
         vec![AgentMessage::user("go")],
@@ -406,6 +415,68 @@ async fn a_report_followed_only_by_closing_its_todos_is_delivered_with_the_closi
     ]);
     let output = finish(with_todos(&h, &list, vec![todo_tool(&list)]).await).await;
     assert_eq!(report_of(&output), "Status: done. Full report.\n\nEvery step is closed; the report above is unchanged.");
+}
+
+#[tokio::test]
+async fn a_report_after_closing_its_todos_replaces_the_report_the_reminder_cut_short() {
+    let list = List::open(&["First", "Second"]);
+    let h = Harness::new(vec![
+        turn(vec![text("Status: done. Full report."), done(StopReason::EndTurn)]),
+        turn(vec![call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
+        turn(vec![text("Status: done. Full report, todos settled."), done(StopReason::EndTurn)]),
+    ]);
+    let output = finish(with_agent_todos(&h, &list, vec![todo_tool(&list)]).await).await;
+    assert_eq!(report_of(&output), "Status: done. Full report, todos settled.");
+}
+
+#[tokio::test]
+async fn an_empty_end_after_a_second_reminded_report_delivers_that_report_alone() {
+    let list = List::open(&["First"]);
+    let h = Harness::new(vec![
+        turn(vec![text("Status: partial. First report."), done(StopReason::EndTurn)]),
+        turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]),
+        turn(vec![text("Status: done. Second report."), done(StopReason::EndTurn)]),
+        turn(vec![call("c2", "todo", json!({})), done(StopReason::ToolUse)]),
+        turn(vec![done(StopReason::EndTurn)]),
+    ]);
+    let output = finish(with_agent_todos(&h, &list, vec![todo_tool(&list), Echo::tool()]).await).await;
+    assert_eq!(report_of(&output).trim(), "Status: done. Second report.");
+}
+
+#[tokio::test]
+async fn an_agents_text_beside_its_todo_settle_is_left_out_of_the_report_that_replaces_the_reminded_one() {
+    let list = List::open(&["First"]);
+    let h = Harness::new(vec![
+        turn(vec![text("Status: done. Report A."), done(StopReason::EndTurn)]),
+        turn(vec![text("Closing todos."), call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
+        turn(vec![text("Status: done. Report B."), done(StopReason::EndTurn)]),
+    ]);
+    let output = finish(with_agent_todos(&h, &list, vec![todo_tool(&list)]).await).await;
+    assert_eq!(report_of(&output), "Status: done. Report B.");
+}
+
+#[tokio::test]
+async fn an_agents_text_beside_its_todo_settle_follows_the_reminded_report_that_stands() {
+    let list = List::open(&["First"]);
+    let h = Harness::new(vec![
+        turn(vec![text("Status: done. Report A."), done(StopReason::EndTurn)]),
+        turn(vec![text("Closing todos."), call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
+        turn(vec![done(StopReason::EndTurn)]),
+    ]);
+    let output = finish(with_agent_todos(&h, &list, vec![todo_tool(&list)]).await).await;
+    assert_eq!(report_of(&output).trim(), "Status: done. Report A.\n\nClosing todos.");
+}
+
+#[tokio::test]
+async fn a_result_an_agent_writes_beside_its_todo_settle_reaches_its_owner_after_the_reminded_report() {
+    let list = List::open(&["First"]);
+    let h = Harness::new(vec![
+        turn(vec![text("Status: partial. Validation pending."), done(StopReason::EndTurn)]),
+        turn(vec![text("Validation passed."), call("c1", "todo", json!({})), done(StopReason::ToolUse)]),
+        turn(vec![done(StopReason::EndTurn)]),
+    ]);
+    let output = finish(with_agent_todos(&h, &list, vec![todo_tool(&list)]).await).await;
+    assert_eq!(report_of(&output).trim(), "Status: partial. Validation pending.\n\nValidation passed.");
 }
 
 #[tokio::test]

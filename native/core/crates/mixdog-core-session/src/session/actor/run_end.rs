@@ -93,6 +93,7 @@ impl SessionActor {
                     if error.data.get("failureReason").and_then(Value::as_str)
                         == Some(mixdog_agent::agent_tool::flow::worker_turns::COMPACT_FAILED_FAILURE)
             ),
+            queued: self.queue_starts_unasked(),
         };
         // A worker's turn hears the final result first (`onTerminalResult`), then its outcome.
         // The outcome follows once the turn settled, as `askSession` returns after `runTurn`.
@@ -258,6 +259,7 @@ impl SessionActor {
             self.late_turn_changes.clear();
         }
         let changes = changes.or(late);
+        let turn_loop = self.close_loop(&turn, self.deps.clock.now_ms());
         match error {
             Some(error) => {
                 // `transcriptMeta` carries the turn's `completionVerb` (`beginTurn`), which the failure's end and completion name.
@@ -274,6 +276,7 @@ impl SessionActor {
                         .filter(|typed| slot.last_model.as_ref().is_some_and(|last| last.iid == typed.iid))
                         .or(slot.last_model.as_ref()),
                     started_at: slot.started_at,
+                    turn_loop,
                     transcript: &transcript,
                     live: &mut slot.live,
                     changes: changes.as_ref(),
@@ -307,6 +310,7 @@ impl SessionActor {
                         route_meta: &slot.route_meta,
                         last: slot.last_model.as_ref(),
                         started_at: slot.started_at,
+                        turn_loop,
                         transcript: &slot.transcript,
                         live: &mut slot.live,
                         changes: changes.as_ref(),
@@ -316,6 +320,8 @@ impl SessionActor {
                 self.settle_goal(settle);
             }
         }
+        // An end the turn stored carries the settlement of the loop it closed; with none stored, a row of its own does.
+        self.show_loop_closing();
         // `acknowledgePendingGoalReminder`: only an accepted turn clears the marker it carried.
         if let (RunOutcome::Completed(_), Some(revision)) = (&outcome, slot.goal_reminder)
             && let Some(change) = super::super::goal_reminder::acknowledge(&self.projected.header, revision, self.deps.clock.now_ms())
@@ -508,7 +514,8 @@ impl SessionActor {
         if failed.refused {
             return self.settle_goal(settle);
         }
-        let row = super::super::live_end::live_end_row(failed.live, &facts, failed.route_meta, "failed", None, &live_record, failed.changes, &new_id());
+        let mut row = super::super::live_end::live_end_row(failed.live, &facts, failed.route_meta, "failed", None, &live_record, failed.changes, &new_id());
+        self.stamp_end(&mut row, failed.turn_loop);
         // The completion on the last message is what a retry reads; the turn's end is the record written here. The two
         // are one unit: an end is stored only with the completion it stands on.
         self.outbox.begin_unit(false);
@@ -516,6 +523,7 @@ impl SessionActor {
             self.amend_last_with(last, super::super::failure_record::failed_completion(&record, &facts));
         }
         let stored = self.store_end(turn, row, vec![Effect::TurnClosed { turn: turn.clone(), settle }]);
+        self.end_stored(failed.turn_loop);
         self.outbox.end_unit();
         if let Err(effects) = stored {
             // No end is shown, so no quota settles on it: the Goal still settles, as when the end's record fails.
@@ -601,7 +609,11 @@ impl SessionActor {
         if done.interrupt_end == Some(InterruptEnd::Message) {
             row.insert("cause".into(), json!(MESSAGE_CAUSE));
         }
+        self.stamp_end(&mut row, done.turn_loop);
+        self.outbox.begin_unit(false);
         let _ = self.store_end(turn, row, Vec::new());
+        self.end_stored(done.turn_loop);
+        self.outbox.end_unit();
     }
 
     /// Today's `terminalSave.then(() => ingestSessionTurn(session))`: once the completed turn's

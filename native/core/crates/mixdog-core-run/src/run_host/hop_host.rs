@@ -18,7 +18,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use mixdog_agent::effort::EffortWiring;
@@ -45,7 +45,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 
 use super::model_display::display_model_name;
-use super::route_chain::BotRoutes;
+use super::route_chain::{BotRoutes, next_turn_header};
 use super::route_fallback::{HopHost, HopWrite, RouteEligibility, Runner};
 use super::session_context_meta::session_context_meta;
 use mixdog_core_ports::ports::domain_sessions::Obj;
@@ -252,6 +252,27 @@ impl HopFactory {
             accounts: self.accounts.clone(),
             vertex_metadata_probe: self.vertex_metadata_probe.clone(),
             metadata_project: Arc::new(OnceCell::new()),
+            peek: None,
+        }))
+    }
+
+    /// The hop host of `thread` for a reading of its next turn ([`RouteHop::outlook`](super::route_fallback::RouteHop::outlook))
+    /// that changes nothing: the session is read as that turn starts it ([`next_turn_header`]); no provider is started, no
+    /// agent checked, no network asked, no roster or credential file recovered (the roster is read in place, as without a
+    /// store), and no hop written. What it would have had to start or check is noted ([`HopHost::looked_away`]). `None`
+    /// when the thread has no open session.
+    pub fn peek_host(&self, thread: &ThreadId) -> Option<Arc<dyn HopHost>> {
+        let session = self.sessions.open(thread)?;
+        Some(Arc::new(RegistryHopHost {
+            deps: self.deps.clone(),
+            session,
+            eligibility: self.eligibility.clone(),
+            keys: self.keys.clone(),
+            env: self.env.clone(),
+            accounts: None,
+            vertex_metadata_probe: None,
+            metadata_project: Arc::new(OnceCell::new()),
+            peek: Some(Arc::new(AtomicBool::new(false))),
         }))
     }
 }
@@ -265,6 +286,8 @@ pub struct RegistryHopHost {
     accounts: Option<Arc<AccountStore>>,
     vertex_metadata_probe: Option<VertexMetadataProbe>,
     metadata_project: Arc<OnceCell<Option<String>>>,
+    /// A read-only host ([`HopFactory::peek_host`]): set once a read needed what it does not look at.
+    peek: Option<Arc<AtomicBool>>,
 }
 
 fn text(value: Option<&Value>) -> String {
@@ -836,7 +859,17 @@ impl RegistryHopHost {
             .unwrap_or_else(|| ApiKeyStore::new(Arc::new(MemoryVault::default()), self.env.clone(), model_proxy_client_mode(&|name| self.env.var(name))))
     }
 
+    /// Notes on a read-only host that a read needed what it does not look at; `false` on a host that looks.
+    fn look_away(&self) -> bool {
+        let Some(peek) = &self.peek else { return false };
+        peek.store(true, Ordering::Relaxed);
+        true
+    }
+
     async fn vertex_metadata_project(&self) -> Option<String> {
+        if self.look_away() {
+            return None;
+        }
         self.metadata_project
             .get_or_init(|| async {
                 if let Some(probe) = &self.vertex_metadata_probe {
@@ -848,6 +881,30 @@ impl RegistryHopHost {
             })
             .await
             .clone()
+    }
+
+    /// Who runs a turn on `provider` as a read-only host can tell without starting it: a provider registered now, an agent's
+    /// route (asked nothing), or none for a provider without credentials; one with credentials that a turn would start
+    /// first is looked away from.
+    async fn peeked_runner(&self, config: &Obj, provider: &str) -> Result<Option<Runner>, String> {
+        let keys = self.key_store();
+        let proxy_client = model_proxy_client_mode(&|name| self.env.var(name));
+        if let Some(adapter) = self.deps.facts.registered(provider) {
+            if !proxy_client && !is_oauth_provider(provider) && !self.has_credentials(config, provider, &keys, true).await? {
+                return Ok(None);
+            }
+            return Ok(Some(Runner::Loop(adapter)));
+        }
+        if provider.starts_with("acp-") {
+            return match self.deps.facts.sender(None, provider).await {
+                Ok(Some(RouteSender::Agent(_))) => Ok(Some(Runner::Agent)),
+                Ok(_) | Err(_) => Ok(None),
+            };
+        }
+        if is_oauth_provider(provider) || self.has_credentials(config, provider, &keys, false).await? {
+            self.look_away();
+        }
+        Ok(None)
     }
 
     async fn has_credentials(&self, config: &Obj, provider: &str, keys: &ApiKeyStore, already_registered: bool) -> Result<bool, String> {
@@ -921,7 +978,12 @@ impl HopHost for RegistryHopHost {
     }
 
     fn session(&self) -> Option<Value> {
-        self.session.header().map(|h| Value::Object((*h).clone()))
+        let header = Value::Object((*self.session.header()?).clone());
+        Some(if self.peek.is_some() { next_turn_header(&header) } else { header })
+    }
+
+    fn looked_away(&self) -> bool {
+        self.peek.as_ref().is_some_and(|peek| peek.load(Ordering::Relaxed))
     }
 
     fn config(&self) -> Obj {
@@ -954,6 +1016,9 @@ impl HopHost for RegistryHopHost {
     }
 
     async fn credential_fingerprint(&self, provider: &str) -> Option<String> {
+        if self.look_away() {
+            return None;
+        }
         let proxy_client = model_proxy_client_mode(&|name| self.env.var(name));
         if is_oauth_provider(provider) {
             if proxy_client {
@@ -989,6 +1054,9 @@ impl HopHost for RegistryHopHost {
         if provider_switched_off(&config, provider) {
             return Ok(None);
         }
+        if self.peek.is_some() {
+            return self.peeked_runner(&config, provider).await;
+        }
         let keys = self.key_store();
         let proxy_client = model_proxy_client_mode(&|name| self.env.var(name));
         match self.deps.facts.sender(None, provider).await {
@@ -1016,6 +1084,9 @@ impl HopHost for RegistryHopHost {
     /// The agent's readiness as a pick of its route reads it: model admission, and once the check of its program that
     /// runs, or that this starts, has ended, whether a turn on it can start, and in the agent's words why not.
     async fn agent_ready(&self, provider: &str, model: &str) -> Result<(), String> {
+        if self.look_away() {
+            return Ok(());
+        }
         self.deps.facts.ensure_route_ready(&self.config(), provider, model).await
     }
 
@@ -1046,6 +1117,9 @@ impl HopHost for RegistryHopHost {
     /// rebuild fails or the future is cancelled/dropped mid-flight after the header write, rolls
     /// back the hop-owned header fields so the session never advertises an uncommitted destination.
     async fn apply_hop(&self, route: Obj, write: HopWrite) -> Result<Option<Value>, String> {
+        if self.peek.is_some() {
+            return Err("a read of the next turn's route writes no hop".to_owned());
+        }
         static NEXT_HOP_TOKEN: AtomicU64 = AtomicU64::new(1);
 
         struct HopRollbackGuard {

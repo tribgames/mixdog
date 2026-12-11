@@ -30,8 +30,8 @@ export interface CoreStopQuitOptions {
 }
 
 /** The core's end at a quit, as 1.4.5's `stopInTreeDaemon` did it: ask it to stop with its running work aborted, wait for
- *  its own exit within `timeoutMs` (the request counts against it), and record what happened. The app exits after this,
- *  so a core that did not leave in time is the only one the app's exit still ends. */
+ *  its own exit within `timeoutMs` (the request counts against it), and record what happened. The app exits after this;
+ *  a core that did not leave in time is ended by the caller (`forceEndCore`). */
 export async function stopCoreForQuit(options: CoreStopQuitOptions): Promise<CoreStopOutcome> {
   const timeoutMs = options.timeoutMs ?? DESKTOP_DAEMON_STOP_TIMEOUT_MS;
   const now = options.now ?? Date.now;

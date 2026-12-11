@@ -4,9 +4,11 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
+let stylesBuild;
 async function openTablePage(t) {
-  const styles = await build({
+  stylesBuild ??= build({
     stdin: {
       resolveDir: fileURLToPath(new URL('.', import.meta.url)),
       loader: 'css',
@@ -18,14 +20,11 @@ async function openTablePage(t) {
     write: false,
     loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' },
   });
-  const browser = await launchPuppeteerBrowser(puppeteer, {
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
+  const styles = await stylesBuild;
+  const page = await freshPage(t, {
     // The app's scrollbars take room; puppeteer hides them by default.
-    ignoreDefaultArgs: ['--hide-scrollbars'],
+    launch: (options) => launchPuppeteerBrowser(puppeteer, { ...options, ignoreDefaultArgs: ['--hide-scrollbars'] }),
   });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
   return { page, css: styles.outputFiles[0].text };
 }
 
@@ -72,9 +71,10 @@ const SURFACES = {
 /** A page that renders Markdown through the app's own components into a
  *  transcript column `width` px wide with a 24px inset on each side, inside a
  *  600px vertical scroller (#viewport) standing in for the transcript. */
+let harnessBuild;
 async function openMarkdownPage(t) {
   const { page, css } = await openTablePage(t);
-  const bundle = await build({
+  harnessBuild ??= build({
     stdin: { resolveDir: fileURLToPath(new URL('.', import.meta.url)), loader: 'tsx', contents: HARNESS },
     outfile: 'markdown-table-harness.js',
     bundle: true,
@@ -97,6 +97,7 @@ async function openMarkdownPage(t) {
       },
     ],
   });
+  const bundle = await harnessBuild;
   const script = bundle.outputFiles.find((file) => file.path.endsWith('.js')).text;
   const styles = [css, ...bundle.outputFiles.filter((file) => file.path.endsWith('.css')).map((file) => file.text)];
   const render = async (width, markdown, { phone = false, surface = 'reply' } = {}) => {

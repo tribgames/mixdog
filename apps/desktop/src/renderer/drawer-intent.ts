@@ -10,6 +10,10 @@ export function paintDrawerIntent(open: boolean): void {
  *  the committed class on it (touch-gestures.ts). */
 export const DRAWER_COMMITTED_EVENT = 'mixdog-drawer-committed';
 
+/** On the sheet while a gesture paints it inline (touch-gestures.ts): `drag`
+ *  under the finger, then `open` or `closed` for the release's glide and hold. */
+export const DRAWER_LIVE_ATTRIBUTE = 'data-drawer-live';
+
 const dismissListeners = new Set<() => void>();
 
 /** The drawer was asked to close (tap, swipe, back gesture, a navigation): said

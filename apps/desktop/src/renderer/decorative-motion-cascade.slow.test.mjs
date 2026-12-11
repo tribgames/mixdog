@@ -1,7 +1,8 @@
+// @test-exclusive: the writes must start within 100 ms of the timeline origin.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import puppeteer from 'puppeteer-core';
+import { freshPage } from './test-support/shared-chrome.mjs';
 import React, { act } from 'react';
 import { appStyles } from './test-support/app-styles.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
@@ -91,12 +92,7 @@ function loopStates() {
 }
 
 async function launch(t) {
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await freshPage(t);
   await page.setViewport({ width: 1200, height: 900 });
   const rooms = await readFile(new URL('./agent-rooms.css', import.meta.url), 'utf8');
   await page.setContent(
@@ -105,14 +101,16 @@ async function launch(t) {
   return page;
 }
 
+let motionSyncBundle;
 async function addMotionSync(page) {
-  const bundle = await build({
+  motionSyncBundle ??= build({
     entryPoints: [new URL('./decorative-motion-sync.ts', import.meta.url).pathname.replace(/^\/(\w:)/, '$1')],
     bundle: true,
     format: 'iife',
     globalName: 'motionSync',
     write: false,
   });
+  const bundle = await motionSyncBundle;
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
 }
 

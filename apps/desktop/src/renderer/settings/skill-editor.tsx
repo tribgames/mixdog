@@ -127,9 +127,11 @@ export function SkillEditorDialog({
   readOnly = false,
   scopeField,
   tools = [],
+  userOnly = false,
   onClose,
   onSave,
   onToggle,
+  onUserOnly,
 }: {
   skill: RecordValue | null;
   instructions: string;
@@ -138,9 +140,12 @@ export function SkillEditorDialog({
   readOnly?: boolean;
   scopeField?: ReactNode;
   tools?: RecordValue[];
+  /** The skill stays out of the model's list and runs only when the user invokes it. */
+  userOnly?: boolean;
   onClose(): void;
   onSave(payload: RecordValue): void;
   onToggle?(): void;
+  onUserOnly?(value: boolean): void;
 }) {
   const editing = Boolean(skill);
   const name = String(skill?.name || '');
@@ -204,6 +209,21 @@ export function SkillEditorDialog({
       }
     >
       {editing ? scopeField : null}
+      {editing && onUserOnly ? (
+        <ExtensionField
+          className="extensions-user-only-field"
+          label={t('Only when I ask')}
+          note={t('Hidden from the model; loads only when you pick it with /skills or $name.')}
+        >
+          <input
+            type="checkbox"
+            className="settings-check"
+            checked={userOnly}
+            disabled={busy}
+            onChange={(event) => onUserOnly(event.currentTarget.checked)}
+          />
+        </ExtensionField>
+      ) : null}
       <ExtensionField label={t('Name')} note={t('Shown in skill lists and menus.')}>
         <input
           name="skill-name"

@@ -26,7 +26,7 @@ import {
 } from '../next-message-suggestion-preference';
 import { ComposerStyleGroup } from './composer-style-preview';
 import { record } from '../record-utils';
-import { getStartupView, setStartupView, type StartupView } from '../startup-view-preference';
+import { getStartupView, setStartupView, subscribeStartupView, type StartupView } from '../startup-view-preference';
 import { getTimeFormat, setTimeFormat, subscribeTimeFormat, type TimeFormat } from '../time-format-preference';
 import { isNativeDesktopWindow, isRemoteBrowserRenderer, isRemoteHostRenderer } from '../remote-ui-projection';
 import {
@@ -208,7 +208,7 @@ function MarkdownDefaultViewChoice({ pending }: Pick<PanelContext, 'pending'>) {
 
 /** What a launch opens; applies the next time the app starts. */
 function StartupViewChoice({ pending }: Pick<PanelContext, 'pending'>) {
-  const [view, setView] = useState<StartupView>(() => getStartupView());
+  const view = useSyncExternalStore(subscribeStartupView, getStartupView, getStartupView);
   const [error, setError] = useState('');
   return (
     <>
@@ -220,14 +220,7 @@ function StartupViewChoice({ pending }: Pick<PanelContext, 'pending'>) {
           { value: 'last', label: t('Last working position') },
           { value: 'new-projectless', label: t('New session') },
         ]}
-        onChange={(next) => {
-          if (!setStartupView(next as StartupView)) {
-            setError(t('The setting could not be saved.'));
-            return;
-          }
-          setError('');
-          setView(next as StartupView);
-        }}
+        onChange={(next) => setError(setStartupView(next as StartupView) ? '' : t('The setting could not be saved.'))}
       />
       {error && <p role="alert">{error}</p>}
     </>

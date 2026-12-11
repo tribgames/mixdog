@@ -110,6 +110,9 @@ function connection(answer = async () => ({})) {
     change,
     follow,
     notify,
+    edge: (method, params) => {
+      for (const listener of [...eventListeners]) listener({ type: 'notification', notification: { method, params } });
+    },
     replaced: () =>
       [...replacedListeners].forEach((listener) => {
         listener();
@@ -1083,4 +1086,61 @@ test('the roster stays detached until subscribeSessions or listSessions is calle
   core.replaced();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(core.calls.length, 0, 'disposed lane sends no further thread/list calls');
+});
+
+test("a session's record is its thread/read header, no items; the core's threadNotFound reaches the caller as it came", async () => {
+  const notFound = Object.assign(new Error('conversation not found'), {
+    detail: { kind: 'rpc', data: { reason: 'threadNotFound', threadId: 'sess_gone' } },
+  });
+  const core = connection(async (method, params) => {
+    assert.equal(method, 'thread/read');
+    if (params.threadId === 'sess_gone') throw notFound;
+    return {
+      thread: { id: params.threadId, title: 'Ada', preview: 'hi', sessionMode: 'agent', agentDeleted: true },
+      state: {},
+      items: [],
+      hasOlder: false,
+    };
+  });
+  const lane = createSessionLane({ protocol: core.protocol });
+  assert.deepEqual(await lane.readSessionRecord('sess_home_ada'), {
+    id: 'sess_home_ada',
+    title: 'Ada',
+    preview: 'hi',
+    sessionMode: 'agent',
+    agentDeleted: true,
+  });
+  assert.deepEqual(core.calls[0].params, { threadId: 'sess_home_ada', window: { none: true } });
+  await assert.rejects(lane.readSessionRecord('sess_gone'), (error) => error.detail?.data?.reason === 'threadNotFound');
+  lane.dispose();
+});
+
+test('an unlisted session leaves the pushed catalog with its event and is told as no deletion; thread/started lists it again', async () => {
+  const row = (id, activityAt) => ({
+    id,
+    preview: 'p',
+    title: `T ${id}`,
+    updatedAt: activityAt,
+    messageCount: 2,
+    cwd: 'C:\\Project\\mixdog',
+    classification: 'project',
+    projectPath: 'C:\\Project\\mixdog',
+    activityAt,
+  });
+  const core = connection(async () => ({ data: [row('sess_room', 2), row('sess_lead', 1)] }));
+  const lane = createSessionLane({ protocol: core.protocol });
+  const pushed = [];
+  const deleted = [];
+  lane.subscribeSessions((rows) => pushed.push(rows.map((session) => session.id)));
+  lane.subscribeSessionDeleted((id) => deleted.push(id));
+  await lane.listSessions();
+  pushed.length = 0;
+  core.edge('thread/unlisted', { threadId: 'sess_room' });
+  assert.deepEqual(pushed, [['sess_lead']], 'the row leaves with the event, no debounce later');
+  assert.deepEqual(deleted, [], 'no deletion is told');
+  assert.equal(lane.currentSession('sess_room'), undefined);
+  core.edge('thread/started', { thread: row('sess_room', 3) });
+  assert.equal(lane.currentSession('sess_room')?.id, 'sess_room', 'listed again');
+  assert.deepEqual(deleted, []);
+  lane.dispose();
 });

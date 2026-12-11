@@ -303,6 +303,8 @@ impl MediaGenerator for StudioGenerator {
                     .map(str::trim)
                     .filter(|ar| !ar.is_empty() && !ar.eq_ignore_ascii_case("auto"))
                     .map(str::to_owned);
+                // No limit of its own: a turn the agent never answers ends with the agent's session or a cancel, and the
+                // job gives up its lane slot at its slot time meanwhile.
                 let out = backend.generate(AcpImageRequest { provider: lane.to_owned(), prompt, aspect_ratio, references: acp_refs }, &cancel).await?;
                 Ok(GeneratedMedia::single(out.bytes, out.mime, out.revised_prompt, None, out.usage))
             }
@@ -338,7 +340,7 @@ impl MediaGenerator for StudioGenerator {
                         if let Some(lyrics) = out.lyrics {
                             output.meta.insert("lyrics".into(), json!(lyrics));
                         }
-                        Ok(GeneratedMedia { outputs: vec![output], revised_prompt: None, usage: out.usage, credits: None })
+                        Ok(GeneratedMedia { outputs: vec![output], revised_prompt: None, usage: out.usage, credits: None, warning: None })
                     }
                     _ => {
                         let (out, suggestions) =
@@ -404,7 +406,7 @@ impl StudioGenerator {
 /// Every image a GPT Image engine drew, with the usage its request reported.
 fn engine_result(out: codex_image::CodexImage) -> GeneratedMedia {
     let outputs = out.images.into_iter().map(|bytes| MediaOutput::new(bytes, out.mime.clone(), None)).collect();
-    GeneratedMedia { outputs, revised_prompt: out.revised_prompt, usage: out.usage, credits: None }
+    GeneratedMedia { outputs, revised_prompt: out.revised_prompt, usage: out.usage, credits: None, warning: None }
 }
 
 fn image_result(out: image_api::GeneratedImage) -> GeneratedMedia {
@@ -416,7 +418,7 @@ fn images_result(images: Vec<image_api::GeneratedImage>) -> GeneratedMedia {
     let revised_prompt = images.iter().find_map(|image| image.revised_prompt.clone());
     let usage = images.iter().find_map(|image| image.usage.clone());
     let outputs = images.into_iter().map(|image| MediaOutput::new(image.bytes, image.mime, None)).collect();
-    GeneratedMedia { outputs, revised_prompt, usage, credits: None }
+    GeneratedMedia { outputs, revised_prompt, usage, credits: None, warning: None }
 }
 
 /// `recordMediaUsage`'s account: `ACCOUNT_PROVIDERS.includes(lane) ? currentProviderAccountId(lane) : ''`

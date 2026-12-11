@@ -38,8 +38,11 @@ export function RouteChainEditor({
   label,
   fallbacks: allowFallbacks = true,
   providerNames,
+  accountPin = false,
   onChange,
 }: {
+  /** The primary row offers the account pin (sessions and agents run on it; Web Search does not). */
+  accountPin?: boolean;
   route: RecordValue;
   models: DesktopModelOption[];
   /** Setup-derived custom provider names (customProviderDisplayNames), keyed by provider id. */
@@ -56,7 +59,9 @@ export function RouteChainEditor({
   const list = useRef<HTMLDivElement>(null);
   const grabbed = useRef<number | null>(null);
   const save = (next: RecordValue[]) => {
-    const [primary, ...fallbacks] = next;
+    const [primary, ...rest] = next;
+    // A pin belongs to the primary: a row moved down leaves it behind.
+    const fallbacks = rest.map(({ account: _pin, ...leaf }) => leaf);
     onChange(allowFallbacks ? { ...primary, fallbacks } : primary);
   };
   const move = (from: number, to: number) => {
@@ -150,6 +155,7 @@ export function RouteChainEditor({
               providerNames={providerNames}
               // One model may sit on two rows (API key and subscription).
               providerLabel
+              accountPin={accountPin && index === 0}
               // A chain row sits in a narrow panel or dialog column: the picker
               // drops down under its chip, and its panes open beside it only where they fit.
               dropdown

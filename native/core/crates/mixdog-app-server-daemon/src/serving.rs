@@ -179,6 +179,8 @@ pub struct StartIn {
     pub runtime_root: PathBuf,
     pub exiter: Arc<dyn Exiter>,
     pub update_text: String,
+    /// The launcher owns the core and holds the other end of its stdin pipe (`serve --owner-stdin`): the core ends with that process.
+    pub owner: bool,
 }
 
 /// The lifecycle's `CorePort` while the core is not yet composed (LR §3 steps 2 to 5 run before composition: the control listener must answer a blocked verdict
@@ -287,7 +289,7 @@ pub struct Booting {
 /// LR §3 step 2: binds the control listener, builds the one `Lifecycle` and starts serving the control socket. The lifecycle is `booting`; the verdict, the barrier and the
 /// migration (`startup::start`) run next, and `attach` opens the RPC listener once the core is composed.
 pub async fn begin(tokens: &LaneTokens, given: StartIn) -> Result<Booting, ServingError> {
-    let StartIn { runtime_root, exiter, update_text } = given;
+    let StartIn { runtime_root, exiter, update_text, owner } = given;
     let release = Arc::new(ReleaseSlot::default());
 
     let root = runtime_root;
@@ -352,6 +354,9 @@ pub async fn begin(tokens: &LaneTokens, given: StartIn) -> Result<Booting, Servi
         lifecycle.clone(),
     )
     .map_err(ServingError::Control)?;
+    if owner {
+        lifecycle.watch_launcher(blocking(tokens, crate::lifecycle::launcher).await.and_then(|launcher| launcher));
+    }
     Ok(Booting { lifecycle, release, discovery, core_port, runtime_root: root, token, control })
 }
 
@@ -448,10 +453,12 @@ mod tests {
         let tokens = mixdog_rt::testing::tokens();
         let (exited, _exit) = oneshot::channel();
         let root = dir.path().join("runtime");
-        let booting =
-            begin(&tokens, StartIn { runtime_root: root.clone(), exiter: Arc::new(RecordedExit(Mutex::new(Some(exited)))), update_text: "Update.".into() })
-                .await
-                .unwrap();
+        let booting = begin(
+            &tokens,
+            StartIn { runtime_root: root.clone(), exiter: Arc::new(RecordedExit(Mutex::new(Some(exited)))), update_text: "Update.".into(), owner: false },
+        )
+        .await
+        .unwrap();
         booting.lifecycle.set_serving().unwrap();
         let writer = booting.discovery.clone();
         tokio::task::spawn_blocking(move || writer.flush()).await.unwrap();
@@ -517,7 +524,12 @@ mod tests {
                     &tokens,
                     core,
                     outgoing,
-                    StartIn { runtime_root: root.clone(), exiter: Arc::new(RecordedExit(Mutex::new(Some(exited)))), update_text: "Update.".into() },
+                    StartIn {
+                        runtime_root: root.clone(),
+                        exiter: Arc::new(RecordedExit(Mutex::new(Some(exited)))),
+                        update_text: "Update.".into(),
+                        owner: false,
+                    },
                 )
                 .await
                 .unwrap();

@@ -352,8 +352,8 @@ impl HookBus {
 
     fn emit_load_errors(&self, loaded: &SharedLoaded) {
         if loaded.fresh_errors_pending.swap(false, Ordering::AcqRel) {
-            for (file, problem) in &loaded.config.errors {
-                self.emit("hook:error", json!({"error": format!("failed to parse hooks file {}: {problem}", file.display())}));
+            for error in loaded.config.problem_errors() {
+                self.emit("hook:error", error);
             }
         }
     }
@@ -391,7 +391,7 @@ impl HookBus {
             let fast = hooks_io::run(move || config::load_config_fast(&sources_for_fast, &data_dir, &cwd_owned, env_owned.as_deref(), previous_for_fast)).await;
             let loaded = match fast {
                 Ok(FastLoad::Ready(loaded)) => Ok(loaded),
-                Ok(FastLoad::NeedsRecovery) => {
+                Ok(FastLoad::NeedsRecovery(_)) => {
                     let (data_dir, cwd_rec, env_rec) = (self.data_dir.clone(), key.cwd.clone(), key.env_file.clone());
                     let job = self
                         .maintenance
@@ -409,7 +409,7 @@ impl HookBus {
                 Err(error) => Err(error),
             };
             let shared = loaded.map(|loaded| SharedLoaded {
-                fresh_errors_pending: Arc::new(AtomicBool::new(loaded.fresh && !loaded.config.errors.is_empty())),
+                fresh_errors_pending: Arc::new(AtomicBool::new(loaded.fresh && !loaded.config.problems.is_empty())),
                 config: loaded.config,
                 project_exists: loaded.project_exists,
             });

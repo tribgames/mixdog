@@ -518,6 +518,9 @@ export function createChatAdapter(options: {
       feed = createRosterFeed({
         summaries: options.roster.summaries,
         publish: (rows) => host.ctx.sessionsCatalog.publish(rows as never),
+        deleted: (id) => {
+          for (const listener of [...host.ctx.sessionDeletedListeners]) listener(id);
+        },
         ...(options.roster.timers ? { timers: options.roster.timers } : {}),
       });
       feeds.set(host.ctx, feed);

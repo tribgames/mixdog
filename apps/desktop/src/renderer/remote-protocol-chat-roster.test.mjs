@@ -282,6 +282,7 @@ const SESSION_CALLS_ON_PAGE = [
   'resyncSessionState',
   'setVisibleSessions',
   'subscribeAgentPool',
+  'subscribeSessionDeleted',
   'subscribeSessionState',
   'subscribeSessions',
   'subscribeState',
@@ -292,6 +293,7 @@ const DESKTOP_ONLY_SESSION_CALLS = [
   'listAgentMemory',
   'previewSession',
   'readSessionAttachment',
+  'readSessionRecord',
   'subscribeRelayPayloadRefused',
 ];
 const SESSION_CALLS_ELSEWHERE = [...SESSION_CALLS_ON_PAGE, ...DESKTOP_ONLY_SESSION_CALLS];
@@ -340,6 +342,7 @@ test('each session call the chat adapter leaves out is answered on the remote pa
     agentsCatalog: held,
     sessionInbox: held,
     viewSettledListeners: new Set(),
+    sessionDeletedListeners: new Set(),
     phone: { follows: () => true, setVisibleSessions: async () => true },
     call: async (method) => {
       routed.push(method);

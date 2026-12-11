@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { paneFrames } from './test-support/session-switch-rig.mjs';
-import { COLD, assertAtEnd, assertHandover, assertMountedWithinMargin, assertPainted, assertStill, describe, one, open, rig, switchTo } from './test-support/session-switch-transcript.mjs';
+import {
+  COLD,
+  assertAtEnd,
+  assertHandover,
+  assertMountedWithinMargin,
+  assertPainted,
+  assertStill,
+  describe,
+  one,
+  open,
+  rig,
+  switchTo,
+} from './test-support/session-switch-transcript.mjs';
 
 // ───────────────────────────── split panes ─────────────────────────────
 
@@ -101,7 +113,6 @@ test('two panes on different sessions: a switch in one moves nothing in the othe
 
 // ───────────────────────────── memory ─────────────────────────────
 
-
 test('a session followed while turns run: every frame mounts the rows in view and the margin, however long it grows', async (t) => {
   const p = await rig(t);
   await p.act(() => {
@@ -147,7 +158,8 @@ test('a session followed from its first turn through forty turns of streamed tex
   // streamed and stored, the end.
   const step = ({ core }) => {
     const t = core.threads.get('A');
-    const s = (window.__step = (window.__step ?? 0) + 1) % 14;
+    window.__step = (window.__step ?? 0) + 1;
+    const s = window.__step % 14;
     const round = s < 6 ? 0 : 1;
     const call = (k) => `A-c${t.turn}.${round}.${k}`;
     if (s === 1) core.prompt('A');
@@ -268,7 +280,7 @@ test('a cold return after forty sessions whose rows parse late, a minute and mor
   const [rested] = await p.act(() => window.rig.core.release());
   assert.ok(heldAt > 0, 'replies of the return were waiting to be parsed');
   const all = [...frames, rested];
-  const arrived = all.findIndex((view) => view.session === 'A');
+  const arrived = all.findIndex((view) => view.session === 'A' && view.shown !== null);
   assert.ok(
     arrived >= 24,
     `the return is presented once its rows are parsed (frame ${arrived}, ${heldAt} parses held)`

@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use mixdog_core_api::work_provenance::{
-    AdmissionFenceGuard, AdmitError, LaunchProvenance, SuppressedCompletion, SuppressionTarget, WorkKind, WorkProvenance, WorkState,
+    AdmissionFenceGuard, AdmitError, Holding, LaunchProvenance, LeaseEnd, ReleaseListener, SuppressedCompletion, SuppressionTarget, WorkKind, WorkLease,
+    WorkProvenance, WorkState,
 };
 use mixdog_rt::{CancellationToken, DurabilityIo, LaneToken};
 use rand::RngCore;
@@ -25,6 +26,11 @@ const FORMAT_VERSION: u32 = 1;
 #[serde(rename_all = "camelCase")]
 struct PersistedState {
     version: u32,
+    /// When `saved_by` (a runtime id) last wrote the file: a moment that runtime is known to have been alive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_by: Option<String>,
     #[serde(default)]
     records: Vec<LaunchProvenance>,
     #[serde(default)]
@@ -35,6 +41,10 @@ struct PersistedState {
 #[serde(rename_all = "camelCase")]
 struct PersistedStateRef<'a> {
     version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_by: Option<&'a str>,
     records: Vec<&'a LaunchProvenance>,
     suppressions: Vec<&'a SuppressedCompletion>,
 }
@@ -60,6 +70,70 @@ struct StoreState {
     next_fence_id: u64,
     /// Live `(worker_session_id, worker_turn_id) -> parent_task_id` bindings for descendant calls.
     live_turns: HashMap<(String, String), String>,
+    /// The live [`WorkLease`]s of each task, in memory only: the work holds its loops while any lives.
+    leases: HashMap<String, Leased>,
+    /// When the last lease of a task ended.
+    released: HashMap<String, u64>,
+    /// An earlier runtime's unsettled work whose lease waits for what adopts it ([`WorkProvenance::adopt`]).
+    adoptable: HashSet<String>,
+    /// The last moment each earlier runtime is known to have been alive: its work that ends with no moment of its own ended
+    /// by then, as far as this runtime can know.
+    alive: HashMap<String, u64>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Leased {
+    running: u32,
+    reports: u32,
+    /// The latest moment an ended lease named.
+    ended_at: Option<u64>,
+}
+
+/// What every [`WorkLease`] of the store ends into, and who is told when a task's last one ends.
+struct LeaseBook {
+    state: Arc<Mutex<StoreState>>,
+    listeners: Mutex<Vec<ReleaseListener>>,
+}
+
+impl LeaseBook {
+    fn count(state: &mut StoreState, task_id: &str, running: bool) {
+        let leased = state.leases.entry(task_id.to_owned()).or_default();
+        if running {
+            leased.running += 1;
+        } else {
+            leased.reports += 1;
+        }
+    }
+
+    fn lease(self: &Arc<Self>, task_id: &str, running: bool) -> WorkLease {
+        Self::count(&mut lock(&self.state), task_id, running);
+        WorkLease::new(task_id, running, self.clone())
+    }
+}
+
+impl LeaseEnd for LeaseBook {
+    fn ended(&self, task_id: &str, running: bool, at_ms: Option<u64>) {
+        let (threads, at) = {
+            let mut state = lock(&self.state);
+            let Some(leased) = state.leases.get_mut(task_id) else { return };
+            let count = if running { &mut leased.running } else { &mut leased.reports };
+            *count = count.saturating_sub(1);
+            leased.ended_at = leased.ended_at.max(at_ms);
+            if leased.running + leased.reports > 0 {
+                return;
+            }
+            let ended_at = leased.ended_at;
+            state.leases.remove(task_id);
+            let record = state.records.get(task_id);
+            let at = ended_at.or_else(|| record?.settled_at_ms).or_else(|| state.alive.get(&record?.runtime_id).copied()).unwrap_or_else(current_time_ms);
+            state.released.insert(task_id.to_owned(), at);
+            (WorkProvenanceStore::loop_threads_locked(&state, task_id), at)
+        };
+        let listeners = self.listeners.lock().unwrap_or_else(|poison| poison.into_inner()).clone();
+        for listener in listeners {
+            listener(&threads, at);
+        }
+    }
 }
 
 struct DiskBacking {
@@ -73,6 +147,7 @@ pub struct WorkProvenanceStore {
     runtime_id: String,
     state: Arc<Mutex<StoreState>>,
     disk: Option<DiskBacking>,
+    book: Arc<LeaseBook>,
 }
 
 fn lock(state: &Mutex<StoreState>) -> MutexGuard<'_, StoreState> {
@@ -126,7 +201,13 @@ fn load_persisted<P: mixdog_fsio::ReadProof + mixdog_fsio::WriteProof>(proof: &P
 impl WorkProvenanceStore {
     /// Ephemeral in-memory store (useful for isolated unit tests that do not test restart recovery).
     pub fn in_memory() -> Arc<Self> {
-        Arc::new(Self { runtime_id: new_runtime_id(), state: Arc::new(Mutex::new(StoreState::default())), disk: None })
+        Self::over(StoreState::default(), None)
+    }
+
+    fn over(state: StoreState, disk: Option<DiskBacking>) -> Arc<Self> {
+        let state = Arc::new(Mutex::new(state));
+        let book = Arc::new(LeaseBook { state: state.clone(), listeners: Mutex::default() });
+        Arc::new(Self { runtime_id: new_runtime_id(), state, disk, book })
     }
 
     /// Open (or create on first write) a durable provenance store at `path`, loading any records
@@ -141,16 +222,33 @@ impl WorkProvenanceStore {
 
         let mut state = StoreState::default();
         let mut reconciled_agents = false;
-        let now_ms = current_time_ms();
         if let Some(persisted) = loaded {
+            // The last moment each earlier runtime is known to have been alive: its latest admission, and its last write.
+            let mut alive: HashMap<&str, u64> = HashMap::new();
+            for record in &persisted.records {
+                let at = alive.entry(record.runtime_id.as_str()).or_default();
+                *at = (*at).max(record.admitted_at_ms);
+            }
+            if let (Some(saved_at), Some(saved_by)) = (persisted.saved_at_ms, persisted.saved_by.as_deref()) {
+                let at = alive.entry(saved_by).or_default();
+                *at = (*at).max(saved_at);
+            }
+            let alive: HashMap<String, u64> = alive.into_iter().map(|(runtime, at)| (runtime.to_owned(), at)).collect();
             for mut record in persisted.records {
-                // In-process agent tasks from an earlier runtime cannot survive a process restart.
-                // Queued follow-up sends remain durable in the worker thread's queue and are stopped
-                // against that queue rather than assumed gone.
-                if record.kind == WorkKind::AgentTask && !record.state.is_terminal() && record.operation.as_deref() != Some("queued-send") {
+                // In-process agent tasks from an earlier runtime cannot survive a process restart: each ended no later than
+                // its runtime was last seen alive. Queued follow-up sends remain durable in the worker thread's queue and are
+                // stopped against that queue rather than assumed gone.
+                let queued_send = record.operation.as_deref() == Some("queued-send");
+                if record.kind == WorkKind::AgentTask && !record.state.is_terminal() && !queued_send {
                     record.state = WorkState::Failed;
-                    record.settled_at_ms = Some(now_ms);
+                    record.settled_at_ms = Some(alive.get(&record.runtime_id).copied().unwrap_or_default().max(record.admitted_at_ms));
                     reconciled_agents = true;
+                }
+                // What may still run holds its loops until what adopts it here decides: a shell job (the restart reconcile), a
+                // queued send (its worker's queue).
+                if !record.state.is_terminal() && (record.kind == WorkKind::ShellJob || queued_send) {
+                    LeaseBook::count(&mut state, &record.task_id, true);
+                    state.adoptable.insert(record.task_id.clone());
                 }
                 if !state.records.contains_key(&record.task_id) {
                     state.order.push(record.task_id.clone());
@@ -161,12 +259,9 @@ impl WorkProvenanceStore {
                 state.suppressed_by_qid.insert((sup.owner_thread.clone(), sup.completion_qid.clone()), sup.task_id.clone());
                 state.suppressed_by_task.insert(sup.task_id.clone(), sup);
             }
+            state.alive = alive;
         }
-        let store = Arc::new(Self {
-            runtime_id: new_runtime_id(),
-            state: Arc::new(Mutex::new(state)),
-            disk: Some(DiskBacking { path, lane, write_gate: Semaphore::new(1) }),
-        });
+        let store = Self::over(state, Some(DiskBacking { path, lane, write_gate: Semaphore::new(1) }));
         if reconciled_agents {
             let _ = store.flush().await;
         }
@@ -203,11 +298,13 @@ impl WorkProvenanceStore {
         })
     }
 
-    fn serialize_persisted(state: &StoreState) -> Result<Vec<u8>, serde_json::Error> {
+    /// The file's bytes; `saved` names the runtime writing it and when.
+    fn serialize_persisted(state: &StoreState, saved: Option<(u64, &str)>) -> Result<Vec<u8>, serde_json::Error> {
         let records: Vec<&LaunchProvenance> = state.order.iter().filter_map(|id| state.records.get(id)).collect();
         let mut suppressions: Vec<&SuppressedCompletion> = state.suppressed_by_task.values().collect();
         suppressions.sort_by(|a, b| a.task_id.cmp(&b.task_id));
-        let persisted = PersistedStateRef { version: FORMAT_VERSION, records, suppressions };
+        let (saved_at_ms, saved_by) = saved.map_or((None, None), |(at, by)| (Some(at), Some(by)));
+        let persisted = PersistedStateRef { version: FORMAT_VERSION, saved_at_ms, saved_by, records, suppressions };
         let mut bytes = serde_json::to_vec_pretty(&persisted)?;
         bytes.push(b'\n');
         Ok(bytes)
@@ -220,7 +317,8 @@ impl WorkProvenanceStore {
         let _permit = disk.write_gate.acquire().await.map_err(|_| AdmitError::PersistenceFailed { reason: "provenance write gate closed".to_owned() })?;
         let bytes = {
             let state = lock(&self.state);
-            Self::serialize_persisted(&state).map_err(|error| AdmitError::PersistenceFailed { reason: error.to_string() })?
+            Self::serialize_persisted(&state, Some((current_time_ms(), &self.runtime_id)))
+                .map_err(|error| AdmitError::PersistenceFailed { reason: error.to_string() })?
         };
         let path = disk.path.clone();
         let job = disk
@@ -339,6 +437,26 @@ impl WorkProvenanceStore {
         }
         record
     }
+
+    /// The threads whose turn loops the record `task_id` holds: its origin's and each ancestor's origin's, each once.
+    fn loop_threads_locked(state: &StoreState, task_id: &str) -> Vec<String> {
+        let mut threads: Vec<String> = Vec::new();
+        let mut cursor = Some(task_id.to_owned());
+        let mut visited = HashSet::new();
+        while let Some(id) = cursor {
+            if !visited.insert(id.clone()) {
+                break;
+            }
+            let Some(record) = state.records.get(&id) else {
+                break;
+            };
+            if !threads.contains(&record.origin_thread) {
+                threads.push(record.origin_thread.clone());
+            }
+            cursor = record.parent_task_id.clone();
+        }
+        threads
+    }
 }
 
 struct StoreFenceGuard {
@@ -380,7 +498,7 @@ impl WorkProvenance for WorkProvenanceStore {
         Ok(())
     }
 
-    async fn admit(&self, record: LaunchProvenance) -> Result<(), AdmitError> {
+    async fn admit(&self, record: LaunchProvenance) -> Result<WorkLease, AdmitError> {
         let (task_id, previous, had_order) = {
             let mut state = lock(&self.state);
             let record = self.normalize_record(record, &state);
@@ -395,8 +513,11 @@ impl WorkProvenance for WorkProvenanceStore {
             if !had_order {
                 state.order.push(task_id.clone());
             }
+            LeaseBook::count(&mut state, &task_id, true);
             (task_id, previous, had_order)
         };
+        // Ended by whatever runs the work, or here when it never runs.
+        let lease = WorkLease::new(task_id.clone(), true, self.book.clone());
 
         if let Err(error) = self.flush().await {
             let mut state = lock(&self.state);
@@ -408,6 +529,8 @@ impl WorkProvenance for WorkProvenanceStore {
                     state.order.retain(|id| id != &task_id);
                 }
             }
+            drop(state);
+            drop(lease);
             return Err(error);
         }
 
@@ -427,13 +550,14 @@ impl WorkProvenance for WorkProvenanceStore {
             reason
         };
         if let Some(reason) = fenced_reason {
+            drop(lease);
             let _ = self.flush().await;
             return Err(AdmitError::Fenced { reason });
         }
-        Ok(())
+        Ok(lease)
     }
 
-    async fn admit_or_promote_shell(&self, mut record: LaunchProvenance) -> Result<(), AdmitError> {
+    async fn admit_or_promote_shell(&self, mut record: LaunchProvenance) -> Result<WorkLease, AdmitError> {
         record.promoted = true;
         self.admit(record).await
     }
@@ -514,7 +638,7 @@ impl WorkProvenance for WorkProvenanceStore {
     }
 
     async fn link_queued_task(&self, queued_task_id: &str, board_task_id: &str) {
-        let changed = {
+        {
             let mut state = lock(&self.state);
             let Some(base) = state.records.get(queued_task_id).cloned() else {
                 return;
@@ -537,11 +661,8 @@ impl WorkProvenance for WorkProvenanceStore {
             if let Some(queued) = state.records.get_mut(queued_task_id) {
                 queued.state = WorkState::Completed;
             }
-            true
-        };
-        if changed {
-            let _ = self.flush().await;
         }
+        let _ = self.flush().await;
     }
 
     async fn set_queued_id(&self, task_id: &str, queued_id: &str) {
@@ -562,20 +683,59 @@ impl WorkProvenance for WorkProvenanceStore {
     async fn mark_settled(&self, task_id: &str, terminal: WorkState, settled_at_ms: u64) {
         let changed = {
             let mut state = lock(&self.state);
-            if let Some(rec) = state.records.get_mut(task_id) {
-                rec.state = terminal;
-                rec.settled_at_ms = Some(settled_at_ms);
-                if terminal.is_terminal() {
-                    rec.has_survivors = false;
+            match state.records.get_mut(task_id) {
+                Some(rec) => {
+                    rec.state = terminal;
+                    rec.settled_at_ms = Some(settled_at_ms);
+                    if terminal.is_terminal() {
+                        rec.has_survivors = false;
+                    }
+                    true
                 }
-                true
-            } else {
-                false
+                None => false,
             }
         };
         if changed {
             let _ = self.flush().await;
         }
+    }
+
+    fn hold(&self, task_id: &str) -> Option<WorkLease> {
+        Some(self.book.lease(task_id, false))
+    }
+
+    fn adopt(&self, filter: &dyn Fn(&LaunchProvenance) -> bool) -> Vec<WorkLease> {
+        let picked: Vec<String> = {
+            let mut state = lock(&self.state);
+            let picked: Vec<String> =
+                state.adoptable.iter().filter(|id| state.records.get(id.as_str()).is_some_and(|record| filter(record))).cloned().collect();
+            for id in &picked {
+                state.adoptable.remove(id);
+            }
+            picked
+        };
+        // Counted when the store opened.
+        picked.into_iter().map(|id| WorkLease::new(id, true, self.book.clone())).collect()
+    }
+
+    fn holding(&self, thread: &str) -> Vec<Holding> {
+        let state = lock(&self.state);
+        state
+            .order
+            .iter()
+            .filter_map(|id| Some((state.records.get(id)?, state.leases.get(id)?)))
+            .filter(|(rec, _)| Self::loop_threads_locked(&state, &rec.task_id).iter().any(|held| held == thread))
+            .map(|(rec, leased)| Holding { work: rec.clone(), running: leased.running > 0 })
+            .collect()
+    }
+
+    fn released_at(&self, task_id: &str) -> Option<u64> {
+        let state = lock(&self.state);
+        state.released.get(task_id).copied().or_else(|| state.records.get(task_id).and_then(|record| record.settled_at_ms))
+    }
+
+    fn on_release(&self, listener: ReleaseListener) {
+        self.book.listeners.lock().unwrap_or_else(|poison| poison.into_inner()).push(listener);
     }
 
     fn get(&self, task_id: &str) -> Option<LaunchProvenance> {
@@ -690,15 +850,20 @@ mod tests {
         }
     }
 
+    /// Admits `record` for a test that keeps no hold of it.
+    async fn admitted(store: &WorkProvenanceStore, record: LaunchProvenance) {
+        drop(store.admit(record).await.unwrap());
+    }
+
     #[tokio::test]
     async fn query_returns_direct_and_transitive_descendants_only() {
         let store = WorkProvenanceStore::in_memory();
-        store.admit(record("t-old", "lead", Some("turn-1"), None)).await.unwrap();
-        store.admit(record("t-old-child", "worker-1", Some("w1-turn-1"), Some("t-old"))).await.unwrap();
-        store.admit(record("t-new", "lead", Some("turn-2"), None)).await.unwrap();
-        store.admit(record("t-new-child", "worker-1", Some("w1-turn-2"), Some("t-new"))).await.unwrap();
-        store.admit(record("t-new-grandchild", "worker-2", Some("w2-turn-1"), Some("t-new-child"))).await.unwrap();
-        store.admit(record("t-other-session", "lead-2", Some("turn-2"), None)).await.unwrap();
+        admitted(&store, record("t-old", "lead", Some("turn-1"), None)).await;
+        admitted(&store, record("t-old-child", "worker-1", Some("w1-turn-1"), Some("t-old"))).await;
+        admitted(&store, record("t-new", "lead", Some("turn-2"), None)).await;
+        admitted(&store, record("t-new-child", "worker-1", Some("w1-turn-2"), Some("t-new"))).await;
+        admitted(&store, record("t-new-grandchild", "worker-2", Some("w2-turn-1"), Some("t-new-child"))).await;
+        admitted(&store, record("t-other-session", "lead-2", Some("turn-2"), None)).await;
 
         let affected: Vec<String> = store.query_affected("lead", &["turn-2".to_owned()]).into_iter().map(|r| r.task_id).collect();
         assert_eq!(affected, vec!["t-new", "t-new-child", "t-new-grandchild"]);
@@ -707,8 +872,8 @@ mod tests {
     #[tokio::test]
     async fn fence_blocks_new_descendants_while_preserving_unrelated_turns() {
         let store = WorkProvenanceStore::in_memory();
-        store.admit(record("t-keep", "lead", Some("turn-1"), None)).await.unwrap();
-        store.admit(record("t-cut", "lead", Some("turn-2"), None)).await.unwrap();
+        admitted(&store, record("t-keep", "lead", Some("turn-1"), None)).await;
+        admitted(&store, record("t-cut", "lead", Some("turn-2"), None)).await;
 
         let (_fence, affected) = store.acquire_fence("lead", &["turn-2".to_owned()]);
         assert_eq!(affected.len(), 1);
@@ -721,8 +886,8 @@ mod tests {
         assert!(matches!(child_err, AdmitError::Fenced { .. }));
 
         // Unrelated turn on same thread and unrelated parent survive admission.
-        store.admit(record("t-keep-child", "worker-1", Some("w1-turn-1"), Some("t-keep"))).await.unwrap();
-        store.admit(record("t-other", "lead-other", Some("turn-2"), None)).await.unwrap();
+        admitted(&store, record("t-keep-child", "worker-1", Some("w1-turn-1"), Some("t-keep"))).await;
+        admitted(&store, record("t-other", "lead-other", Some("turn-2"), None)).await;
     }
 
     #[tokio::test]
@@ -733,7 +898,7 @@ mod tests {
 
         let store1 = WorkProvenanceStore::open(path.clone(), tokens.durability_io).await.unwrap();
         let rt1 = store1.runtime_id().to_owned();
-        store1.admit(record("task-a", "lead", Some("turn-2"), None)).await.unwrap();
+        admitted(&store1, record("task-a", "lead", Some("turn-2"), None)).await;
         let suppressed =
             store1.suppress_completions("undo-1", &[SuppressionTarget { task_id: "task-a".to_owned(), owner_thread: "lead".to_owned() }], 500).await.unwrap();
         assert_eq!(suppressed.len(), 1);
@@ -757,16 +922,16 @@ mod tests {
         let store1 = WorkProvenanceStore::open(path.clone(), tokens.durability_io).await.unwrap();
         let mut agent = record("agent-prior", "lead", Some("turn-2"), None);
         agent.operation = Some("spawn".to_owned());
-        store1.admit(agent).await.unwrap();
+        admitted(&store1, agent).await;
 
         let mut queued_send = record("agent-queued-send", "lead", Some("turn-2"), None);
         queued_send.operation = Some("queued-send".to_owned());
-        store1.admit(queued_send).await.unwrap();
+        admitted(&store1, queued_send).await;
 
         let mut shell = record("shell-prior", "lead", Some("turn-2"), None);
         shell.kind = WorkKind::ShellJob;
         shell.operation = Some("shell".to_owned());
-        store1.admit(shell).await.unwrap();
+        admitted(&store1, shell).await;
         drop(store1);
 
         let store2 = WorkProvenanceStore::open(path, tokens.durability_io).await.unwrap();
@@ -781,6 +946,146 @@ mod tests {
         assert_eq!(reloaded_shell.state, WorkState::Admitted);
     }
 
+    /// A lease holds the loops of its work from admission until whatever ran the work lets it go; a report's own lease carries
+    /// the hold on past the run's end until the owner has it; a descendant holds its ancestors' threads too. Nothing of it is
+    /// written.
+    #[tokio::test]
+    async fn a_lease_holds_the_loops_of_its_work_until_it_ends_and_a_report_carries_them_on() {
+        let store = WorkProvenanceStore::in_memory();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let tell = told.clone();
+        store.on_release(Arc::new(move |threads: &[String], at: u64| tell.lock().unwrap().push((threads.to_vec(), at))));
+        let silent = store.admit(record("silent", "lead", Some("turn-1"), None)).await.unwrap();
+        let reported = store.admit(record("reported", "lead", Some("turn-1"), None)).await.unwrap();
+        let child = store.admit(record("child", "worker-1", Some("w1-turn-1"), Some("reported"))).await.unwrap();
+        let held = |thread: &str| store.holding(thread).into_iter().map(|held| (held.work.task_id, held.running)).collect::<Vec<_>>();
+        assert_eq!(held("lead"), [("silent".to_owned(), true), ("reported".to_owned(), true), ("child".to_owned(), true)]);
+        assert_eq!(held("worker-1"), [("child".to_owned(), true)]);
+
+        silent.end_at(300);
+        assert_eq!(told.lock().unwrap().pop(), Some((vec!["lead".to_owned()], 300)), "its run ended with no report: let go of at once");
+        let report = store.hold("reported").expect("a report's lease");
+        reported.end_at(400);
+        assert_eq!(held("lead"), [("reported".to_owned(), false), ("child".to_owned(), true)], "the report on its way holds on past the run");
+        drop(report);
+        assert_eq!(told.lock().unwrap().pop(), Some((vec!["lead".to_owned()], 400)), "the owner has it: let go of as of the run's end");
+        assert_eq!(store.released_at("reported"), Some(400));
+        drop(child);
+        assert_eq!(told.lock().unwrap().pop().map(|(threads, _)| threads), Some(vec!["worker-1".to_owned(), "lead".to_owned()]));
+        assert!(held("lead").is_empty());
+    }
+
+    /// What an earlier runtime left that may still run holds its loops after the restart until what adopts it here decides: its
+    /// shell jobs (the restart reconcile), a send queued on a worker (that worker's queue). Its agent work died with it.
+    #[tokio::test]
+    async fn an_earlier_runtimes_shells_and_queued_sends_hold_their_loops_until_adopted() {
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("work-provenance.json");
+        let store1 = WorkProvenanceStore::open(path.clone(), tokens.durability_io).await.unwrap();
+        admitted(&store1, record("agent-prior", "lead", Some("turn-2"), None)).await;
+        let mut queued_send = record("agent-queued-send", "lead", Some("turn-2"), None);
+        queued_send.operation = Some("queued-send".to_owned());
+        admitted(&store1, queued_send).await;
+        let mut shell = record("shell-prior", "lead", Some("turn-2"), None);
+        shell.kind = WorkKind::ShellJob;
+        admitted(&store1, shell).await;
+        drop(store1);
+
+        let store = WorkProvenanceStore::open(path, tokens.durability_io).await.unwrap();
+        let held = || store.holding("lead").into_iter().map(|held| held.work.task_id).collect::<Vec<_>>();
+        assert_eq!(held(), ["agent-queued-send", "shell-prior"]);
+        let shells = store.adopt(&|record| record.kind == WorkKind::ShellJob);
+        assert_eq!(shells.iter().map(WorkLease::task_id).collect::<Vec<_>>(), ["shell-prior"]);
+        assert!(store.adopt(&|record| record.kind == WorkKind::ShellJob).is_empty(), "adopted once");
+        drop(shells);
+        assert_eq!(held(), ["agent-queued-send"], "the queued send holds on until its worker's queue gives it up");
+    }
+
+    /// Work that died with its runtime ended as of the last moment that runtime is known to have been alive (its last write of
+    /// the file, else its latest admission), not as of the next start: an agent is settled so, and a shell job that adopting it
+    /// found no end of (one that waited for capacity and never started) lets its loops go as of then.
+    #[tokio::test]
+    async fn work_that_died_with_its_runtime_ends_when_that_runtime_was_last_seen_alive() {
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let mut dead = record("agent-dead", "lead", Some("turn-1"), None);
+        dead.runtime_id = "rt-gone".to_owned();
+        dead.admitted_at_ms = 1_000;
+        let mut later = record("agent-later", "lead", Some("turn-2"), None);
+        later.runtime_id = "rt-gone".to_owned();
+        later.admitted_at_ms = 3_000;
+        later.state = WorkState::Completed;
+        let mut waiting = record("shell-waiting", "lead", Some("turn-1"), None);
+        waiting.kind = WorkKind::ShellJob;
+        waiting.operation = Some("shell-queued".to_owned());
+        waiting.runtime_id = "rt-gone".to_owned();
+        waiting.admitted_at_ms = 2_000;
+        let files = [
+            (
+                "saved.json",
+                PersistedState {
+                    version: FORMAT_VERSION,
+                    saved_at_ms: Some(7_000),
+                    saved_by: Some("rt-gone".to_owned()),
+                    records: vec![dead.clone(), waiting.clone()],
+                    ..PersistedState::default()
+                },
+            ),
+            ("legacy.json", PersistedState { version: FORMAT_VERSION, records: vec![dead, later, waiting], ..PersistedState::default() }),
+        ];
+        let mut settled = Vec::new();
+        for (name, persisted) in files {
+            let path = dir.path().join(name);
+            let (write_path, bytes) = (path.clone(), serde_json::to_vec_pretty(&persisted).unwrap());
+            tokens
+                .durability_io
+                .submit(&CancellationToken::new(), move |proof| mixdog_statefile::write_file(proof, &write_path, &bytes, &state_opts()).map(drop))
+                .unwrap()
+                .await
+                .unwrap()
+                .unwrap();
+            let store = WorkProvenanceStore::open(path, tokens.durability_io).await.unwrap();
+            drop(store.adopt(&|record| record.kind == WorkKind::ShellJob));
+            let agent = store.get("agent-dead").map(|record| (record.state, record.settled_at_ms));
+            settled.push((agent, store.released_at("shell-waiting")));
+        }
+        assert_eq!(settled, [(Some((WorkState::Failed, Some(7_000))), Some(7_000)), (Some((WorkState::Failed, Some(3_000))), Some(3_000))]);
+    }
+
+    /// A report's hold, its hand-on to the owner's queue and the release of the work's loops are memory only: delivering a report
+    /// writes nothing to the store file.
+    #[tokio::test]
+    async fn delivering_a_report_writes_nothing_to_the_store_file() {
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("work-provenance.json");
+        let store = WorkProvenanceStore::open(path.clone(), tokens.durability_io).await.unwrap();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let tell = told.clone();
+        store.on_release(Arc::new(move |threads: &[String], at: u64| tell.lock().unwrap().push((threads.to_vec(), at))));
+        let run = store.admit(record("reported", "lead", Some("turn-1"), None)).await.unwrap();
+        store.mark_settled("reported", WorkState::Completed, 500).await;
+        let marker_path = path.clone();
+        tokens
+            .durability_io
+            .submit(&CancellationToken::new(), move |proof| mixdog_fsio::write(proof, &marker_path, b"marker"))
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+
+        let report = store.hold("reported").expect("a report's lease");
+        run.end_at(500);
+        let queued = store.hold("reported").expect("the owner's queue entry");
+        drop(report);
+        drop(queued);
+        assert_eq!(told.lock().unwrap().pop(), Some((vec!["lead".to_owned()], 500)), "the loop was let go of");
+
+        let bytes = tokens.durability_io.submit(&CancellationToken::new(), move |proof| mixdog_fsio::read(proof, &path)).unwrap().await.unwrap().unwrap();
+        assert_eq!(bytes, b"marker", "no write of the store file");
+    }
+
     #[tokio::test]
     async fn serialize_persisted_matches_legacy_value_json_bytes() {
         let store = WorkProvenanceStore::in_memory();
@@ -788,12 +1093,12 @@ mod tests {
         first.label = Some("build \"quoted\" & \\path".to_owned());
         first.settled_at_ms = Some(250);
         first.state = WorkState::Completed;
-        store.admit(first).await.unwrap();
+        admitted(&store, first).await;
 
         let mut second = record("task-a", "worker-1", None, Some("task-b"));
         second.kind = WorkKind::ShellJob;
         second.tool_call_id = None;
-        store.admit(second).await.unwrap();
+        admitted(&store, second).await;
 
         store
             .suppress_completions(
@@ -809,11 +1114,11 @@ mod tests {
 
         let (direct, legacy_bytes) = {
             let state = lock(&store.state);
-            let direct = WorkProvenanceStore::serialize_persisted(&state).unwrap();
+            let direct = WorkProvenanceStore::serialize_persisted(&state, None).unwrap();
             let records: Vec<LaunchProvenance> = state.order.iter().filter_map(|id| state.records.get(id).cloned()).collect();
             let mut suppressions: Vec<SuppressedCompletion> = state.suppressed_by_task.values().cloned().collect();
             suppressions.sort_by(|a, b| a.task_id.cmp(&b.task_id));
-            let legacy = PersistedState { version: FORMAT_VERSION, records, suppressions };
+            let legacy = PersistedState { version: FORMAT_VERSION, records, suppressions, ..PersistedState::default() };
             let value = serde_json::to_value(&legacy).unwrap();
             let legacy_bytes = mixdog_statefile::json_bytes(&value, &state_opts());
             (direct, legacy_bytes)
@@ -836,7 +1141,8 @@ mod tests {
         let mut persisted_rec = record("bom-task", "lead", Some("turn-1"), None);
         persisted_rec.state = WorkState::Completed;
         persisted_rec.settled_at_ms = Some(420);
-        let payload = serde_json::to_vec_pretty(&PersistedState { version: FORMAT_VERSION, records: vec![persisted_rec], suppressions: Vec::new() }).unwrap();
+        let payload =
+            serde_json::to_vec_pretty(&PersistedState { version: FORMAT_VERSION, records: vec![persisted_rec], ..PersistedState::default() }).unwrap();
         bom_bytes.extend_from_slice(&payload);
 
         let write_path = path.clone();

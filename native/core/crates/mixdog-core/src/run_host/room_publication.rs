@@ -21,7 +21,7 @@ pub struct RoomPublication {
     pub edges: Arc<ThreadEdges>,
 }
 
-/// The index writer's row writes reach the app feed (`thread/started`, `thread/summary/updated`, `thread/deleted`), and the room
+/// The index writer's row writes reach the app feed (`thread/started`, `thread/summary/updated`, `thread/unlisted`), and the room
 /// host publishes through the summaries ([`RoomSummaries::republish_catalog`]). Fails when the index already has a row sink.
 pub fn wire<A>(
     thread_list: Arc<ThreadListService>,

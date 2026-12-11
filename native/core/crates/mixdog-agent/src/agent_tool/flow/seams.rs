@@ -300,6 +300,9 @@ pub struct TurnOutcome {
     pub stalled: bool,
     /// The turn ended in [`crate::run::AgentError::CompactFailed`].
     pub compact_failed: bool,
+    /// A later turn starts from the session's queue unasked: a follow-up queued behind this turn that it did not take as
+    /// steering runs next. A queue left with only what waits for a decision (a slash command, a held prompt) starts none.
+    pub queued: bool,
 }
 
 pub trait TurnListener: Send + Sync {

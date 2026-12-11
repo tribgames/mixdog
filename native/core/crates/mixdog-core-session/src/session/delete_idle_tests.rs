@@ -105,6 +105,7 @@ impl World {
                 hop: 0,
                 live: true,
                 durable: None,
+                hold: None,
             })
             .await
             .expect("the actor runs");

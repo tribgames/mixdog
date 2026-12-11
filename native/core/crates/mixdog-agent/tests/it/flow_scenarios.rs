@@ -644,6 +644,9 @@ impl SendWorld for SendHost {
     }
     async fn enqueue_turn(&self, _: &Value, prompt: &str, attachments: &[Value], context: Option<&Value>) -> Result<Option<Value>, String> {
         log(&self.shared.log, json!(["enqueueTurn", handoff_content(prompt, attachments), context]));
+        if let Some(refused) = self.scenario["enqueueRefuses"].as_str() {
+            return Err(refused.to_owned());
+        }
         Ok(Some(self.scenario["enqueueReturns"].clone()).filter(|v| !v.is_null()))
     }
     fn enqueue_pending(&self, id: &str, prompt: &str, attachments: &[Value]) -> Option<u64> {

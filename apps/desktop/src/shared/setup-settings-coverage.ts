@@ -10,8 +10,7 @@ export const DESKTOP_SETUP_SETTING_ACTIONS: Record<
   botHandoffLimit: 'status',
   // Site permissions are a person's to change (Settings → Browser); setup can only read them.
   browserPermissions: 'status',
-  // Auto cleanup of the status bar is set in Settings → General; setup can only read it.
-  autoCleanupFinished: 'status',
+  autoCleanupFinished: 'set_desktop_settings',
   notificationVolume: 'set_desktop_settings',
   sessionAutoArchiveDays: 'set_desktop_settings',
   sessionAutoDeleteDays: 'set_desktop_settings',
@@ -34,3 +33,19 @@ export const DESKTOP_SETUP_SETTING_ACTIONS: Record<
   computerInstalled: 'install_builtin',
   browserInstalled: 'install_builtin',
 };
+
+/** User choices kept outside the Desktop settings record, with the setup action that writes each. */
+export const SETUP_PREFERENCE_ACTIONS = {
+  dictationVocabulary: 'set_dictation_vocabulary',
+  notificationScope: 'set_notification_preferences',
+  notificationEvents: 'set_notification_preferences',
+  notificationQuietHours: 'set_notification_preferences',
+  nextMessageSuggestion: 'set_appearance',
+  startScreen: 'set_appearance',
+  sessionTabs: 'set_appearance',
+  terminalScrollback: 'set_appearance',
+  mainRouteAccount: 'set_route',
+  agentRouteAccount: 'set_agent_route',
+  accountUsageCap: 'set_provider_account',
+  userOnlySkills: 'set_disabled_skills',
+} as const;

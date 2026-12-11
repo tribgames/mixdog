@@ -2,7 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DESKTOP_TRANSCRIPT_TAIL_ITEMS } from '../shared/desktop-transcript-limits.ts';
 import { paneFrames, seededKeys } from './test-support/session-switch-rig.mjs';
-import { COLD, assertAtEnd, assertHandover, assertMountedWithinMargin, assertPainted, assertRowsOf, assertRowsStayPut, assertStill, describe, leftLongSession, longKeys, one, open, readAroundAsked, rig, switchTo } from './test-support/session-switch-transcript.mjs';
+import {
+  COLD,
+  assertAtEnd,
+  assertCovered,
+  assertHandover,
+  assertMountedWithinMargin,
+  assertPainted,
+  assertRowsOf,
+  assertRowsStayPut,
+  assertStill,
+  describe,
+  leftLongSession,
+  longKeys,
+  one,
+  open,
+  readAroundAsked,
+  rig,
+  switchTo,
+} from './test-support/session-switch-transcript.mjs';
 
 // ───────────────────────────── the window ─────────────────────────────
 
@@ -201,6 +219,47 @@ test('a search hit in old history of the session on screen: its rows stay until 
   assertAtEnd(back.slice(returned), 'A:A-r300', 'back after the hit');
 });
 
+test('a search hit in old history of a kept session, opened from another: its transcript is covered under its usable composer from the frame of the switch until the hit is read', async (t) => {
+  const p = await rig(t);
+  const kept = await leftLongSession(p);
+  await p.run(() => window.rig.core.hold());
+  const READ = 9;
+  const frames = paneFrames(
+    await p.frames(({ openAt }) => openAt('A', 'A-u40'), {
+      count: 16,
+      at: { [READ]: ({ core }) => core.release() },
+      rest: false,
+    })
+  );
+  const [rested] = await p.act(() => window.rig.core.release());
+  const all = [...frames, rested];
+  t.diagnostic(
+    all
+      .slice(0, READ + 2)
+      .map((view, index) => `frame ${index + 1}: ${describe(view)} composer:${view.composerUsable}`)
+      .join('; ')
+  );
+  assert.ok(await readAroundAsked(p, 'A'), 'the read around the hit was asked');
+  const arrived = all.findIndex((view) => view.session === 'A' && view.shown !== null);
+  assert.ok(arrived >= READ - 1, `A is shown once the hit is read (frame ${arrived + 1})`);
+  // The switch runs inside frame 1's animation callbacks: that frame still paints B, and the next is A's.
+  const covered = all.findIndex((view) => view.shown === null);
+  assert.ok(covered >= 0 && covered <= 1, `A is covered from the frame after the switch (frame ${covered + 1})`);
+  assertPainted(all.slice(0, covered), 'before the handover');
+  for (const view of all.slice(0, covered)) assert.notEqual(view.session, 'A');
+  for (const [index, view] of all.slice(covered, arrived).entries())
+    assertCovered(view, `frame ${covered + index + 1}`);
+  assertPainted(all.slice(arrived), 'kept session at a hit');
+  assert.notDeepEqual(all.at(-1).shown, kept.shown, 'A is shown at the hit, not where it was kept');
+  for (const view of all.slice(arrived)) {
+    assert.equal(view.session, 'A');
+    assert.ok(
+      view.shown.some((entry) => entry.startsWith('A:A-u40@')),
+      `the hit is on screen (${describe(view)})`
+    );
+  }
+});
+
 /** Session A opened from session B at the hit `A-u40` while the core holds its answers: A is followed in frame 3, which
  *  sends the read around the hit, and `ending` runs in frame 6 with that read out. `before` runs before the switch.
  *  Returns the view before the switch and every frame after it, the last one at rest. */
@@ -231,6 +290,37 @@ test('a search hit whose read around it is out when the connection drops: the ou
   const arrived = assertHandover(all, away, 'A', 'connection lost under a hit');
   assert.ok(arrived >= 5 && arrived <= 8, `the hold ends with the read (frame ${arrived + 1})`);
   assertAtEnd(all.slice(arrived), 'A:A-r300', 'connection lost under a hit');
+});
+
+test('a cold switch whose read of older rows is out when the connection drops: covered under a usable composer until then, and in that frame the session is shown at its end with the rows it has', async (t) => {
+  const p = await rig(t);
+  await p.act(() => {
+    window.rig.core.seed('A', 300, { tools: 1 });
+    window.rig.core.seed('B', 12);
+    window.rig.ws.open(window.rig.ws.session('B'));
+  });
+  const away = await one(p);
+  await p.run(() => window.rig.core.hold());
+  // Frame 3: A is followed with its tail, shorter than the pane's lead, and the pane asks the page above it, held.
+  const followed = ({ core }) => {
+    core.release();
+    core.hold();
+  };
+  const CUT = 12;
+  const frames = paneFrames(
+    await p.frames(open('A'), { count: 20, at: { 3: followed, [CUT]: ({ core }) => core.cut() }, rest: false })
+  );
+  const [rested] = await p.act(() => {});
+  const all = [...frames, rested];
+  const read = await p.run(() =>
+    window.rig.core.moves().some((move) => move.id === 'A' && move.kind === 'read' && move.end === true)
+  );
+  assert.ok(read, 'the page above the tail was asked');
+  const arrived = assertHandover(all, away, 'A', 'connection lost under the page above');
+  assert.ok(arrived >= CUT - 1, `covered while the read is out (shown in frame ${arrived + 1})`);
+  assert.ok(arrived <= CUT + 1, `the read's end reveals the session (frame ${arrived + 1}, cut in frame ${CUT})`);
+  assertAtEnd(all.slice(arrived), 'A:A-r300', 'connection lost under the page above');
+  t.diagnostic(`cut in frame ${CUT}, shown in frame ${arrived + 1}`);
 });
 
 test('a search hit whose read is granted with no row of its record: the outgoing view goes when the window lands, and the session is shown at its end, followed', async (t) => {
@@ -291,15 +381,12 @@ async function returnEndedBy(p, ending) {
   return { away, frames };
 }
 
-test('the session is deleted with its read out on a return: the pane says it cannot be read, and never keeps the outgoing view', async (t) => {
+test('the session is deleted with its read out on a return: its transcript is covered under its composer until the pane says it cannot be read', async (t) => {
   const p = await rig(t);
-  const { away, frames } = await returnEndedBy(p, ({ core }) => core.delete('A'));
-  const arrived = frames.findIndex((view) => view.session !== away.session || view.unavailable);
-  assert.ok(
-    arrived >= 1,
-    `the outgoing view stands until the session is gone (frame ${arrived + 1}: ${frames.map((view) => `${view.session}${view.unavailable ? '!' : ''}${view.preparing ? `>${view.preparing}` : ''}`).join(' ')})`
-  );
-  assertStill(frames.slice(0, arrived), away, 'deleted, before the handover');
+  const { frames } = await returnEndedBy(p, ({ core }) => core.delete('A'));
+  const arrived = frames.findIndex((view) => view.unavailable);
+  assert.ok(arrived >= 1, `the notice comes once the session is gone (frame ${arrived + 1})`);
+  for (const [index, view] of frames.slice(0, arrived).entries()) assertCovered(view, `deleted: frame ${index + 1}`);
   for (const view of frames.slice(arrived))
     assert.equal(view.unavailable, true, `the notice stays (${describe(view)})`);
   assert.equal(await p.run(() => document.querySelectorAll('.persistent-pane-surface[data-preparing]').length), 0);
@@ -310,11 +397,8 @@ test('the tab is closed with the session read out on a return: the pane goes on 
   const { away, frames } = await returnEndedBy(p, ({ ws }) => ws.close(ws.session('A')));
   const [rested] = await p.act(() => window.rig.core.release());
   const all = [...frames, rested];
-  assertPainted(all, 'tab closed');
   for (const view of all) assert.notEqual(view.session, 'A', `the closed session is never shown (${describe(view)})`);
-  const arrived = all.findIndex((view) => view.session === rested.session);
-  assertStill(all.slice(0, arrived), away, 'tab closed, before the handover');
-  assertStill(all.slice(arrived), rested, 'tab closed, from the handover on');
+  assertHandover(all, away, rested.session, 'tab closed');
   assert.equal(await p.run(() => document.querySelectorAll('.persistent-pane-surface[data-preparing]').length), 0);
 });
 
@@ -354,7 +438,7 @@ test('a read of the session answered while a pane comes back to it from old hist
 
 // ───────────────────────────── a switch during a switch ─────────────────────────────
 
-test('A to B and back to A before B answers: A is shown where it was in every frame', async (t) => {
+test('A to B and back to A before B answers: B is covered under its composer, then A is shown where it was', async (t) => {
   const p = await rig(t);
   await p.act(() => {
     window.rig.core.seed('A', 300, { tools: 1 });
@@ -372,10 +456,12 @@ test('A to B and back to A before B answers: A is shown where it was in every fr
     })
   );
   const [rested] = await p.act(() => window.rig.core.release());
-  assertStill([...frames, rested], left, 'there and back');
+  const all = [...frames, rested];
+  const arrived = assertHandover(all, left, 'A', 'there and back', left);
+  assert.ok(arrived <= 2, `A is shown in the frame it is opened again (frame ${arrived + 1})`);
 });
 
-test('a page of A still out when the pane goes back to B, left read from above: A stands while B is read, and B is shown at its end, followed', async (t) => {
+test('a page of A still out when the pane goes back to B, left read from above: B is covered under its composer while it is read, and shown at its end, followed', async (t) => {
   const p = await rig(t);
   await p.act(() => {
     window.rig.core.seed('A', 300, { tools: 1 });
@@ -406,18 +492,12 @@ test('a page of A still out when the pane goes back to B, left read from above: 
   );
   const [rested] = await p.act(() => window.rig.core.release());
   assert.ok(!(await readAroundAsked(p, 'B')), 'no read around the place the reader left in B is asked');
-  // A's page lands above its rows while it is still shown: they stand where they were, as when it is the session read.
   const all = [...frames, rested];
-  assertPainted(all, 'back to B');
-  const arrived = all.findIndex((view) => view.session === 'B');
-  assert.ok(arrived >= 2, 'A is shown while B is read');
-  for (const view of all.slice(0, arrived)) assert.equal(view.session, 'A');
-  assertRowsStayPut(all.slice(0, arrived), away, 'back to B, before the handover');
-  assertStill(all.slice(arrived), rested, 'back to B, from the handover on');
+  const arrived = assertHandover(all, away, 'B', 'back to B');
   assertAtEnd(all.slice(arrived), 'B:B-r300', 'back to B');
 });
 
-test('A to B to C before either answers: A stays until C is shown, B never is, and C lands where it stays', async (t) => {
+test('A to B to C before either answers: covered under the composer until C is shown, B never is, and C lands where it stays', async (t) => {
   const p = await rig(t);
   await p.act(() => {
     for (const id of ['A', 'B', 'C']) window.rig.core.seed(id, 40, { tools: 1 });

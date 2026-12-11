@@ -807,8 +807,18 @@ impl mixdog_tools::exec::TaskNotifier for SessionDirectory {
     }
 }
 impl SessionDirectory {
-    /// Attaches the durable launch provenance store used to suppress discarded completion wakes.
+    /// Attaches the durable launch provenance store used to suppress discarded completion wakes. A loaded thread whose turn loop
+    /// some work stopped holding is told, to see whether the loop is over.
     pub fn set_provenance(&self, provenance: Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>) {
+        let directory = Arc::downgrade(&self.inner);
+        provenance.on_release(Arc::new(move |threads: &[String], at: u64| {
+            let Some(directory) = directory.upgrade() else { return };
+            for thread in threads {
+                if let Some(handle) = directory.loaded(&ThreadId::from(thread.as_str())) {
+                    tell_loop(&handle, Some(i64::try_from(at).unwrap_or(i64::MAX)));
+                }
+            }
+        }));
         *lock(&self.inner.provenance) = Some(provenance);
     }
 
@@ -874,6 +884,8 @@ impl SessionDirectory {
             }
             return false;
         }
+        // The report goes into the owner's inbox with a hold of its own, taken while the one it came with still lives.
+        let hold = if origin.is_none() && !task_id.is_empty() { self.provenance().and_then(|prov| prov.hold(task_id)) } else { None };
         let msg = |live, durable| Inbox::TaskNotification {
             surface: surface.to_owned(),
             task_id: task_id.to_owned(),
@@ -883,15 +895,24 @@ impl SessionDirectory {
             hop,
             live,
             durable,
+            hold,
         };
-        if let Some(handle) = self.inner.loaded(owner) {
-            return handle.inbox.send(msg(true, durable)).await.is_ok();
+        match self.inner.loaded(owner) {
+            Some(handle) => handle.inbox.send(msg(true, durable)).await.is_ok(),
+            None => match self.inner.open(owner, &CallContext::internal("task-notification")).await {
+                Ok(handle) => handle.inbox.send(msg(origin.is_some(), durable)).await.is_ok(),
+                Err(_) => false,
+            },
         }
-        let ctx = CallContext::internal("task-notification");
-        match self.inner.open(owner, &ctx).await {
-            Ok(handle) => handle.inbox.send(msg(origin.is_some(), durable)).await.is_ok(),
-            Err(_) => false,
-        }
+    }
+}
+
+/// Tells `handle`'s actor its open loop may have let go of work (`at`, when it did), or that it was just published and may have
+/// missed that while it loaded. A busy inbox gets it later, never not at all: no other step may check the loop again.
+fn tell_loop(handle: &SessionHandle, at: Option<i64>) {
+    if let Err(mpsc::error::TrySendError::Full(released)) = handle.inbox.try_send(Inbox::LoopWorkReleased { at }) {
+        let inbox = handle.inbox.clone();
+        drop(mixdog_rt::spawn("loop-work-released", TaskClass::Work, async move { inbox.send(released).await }));
     }
 }
 /// The refusal of a create whose id is taken.
@@ -994,6 +1015,8 @@ impl DirInner {
                 }
                 shard.insert(id.clone(), Slot_::Loaded(handle.clone()));
                 self.deps.store.retain(id);
+                // Work let go of while it loaded told nobody: the loop it opened with is checked again now it can be told.
+                tell_loop(&handle, None);
                 Ok(handle)
             }
             result => {

@@ -6,7 +6,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 function installDrawerDom(t, { phone }) {
   const { root, document } = installTestDom(t, {
     rootId: 'root',
-    expose: ['HTMLElement', 'CustomEvent'],
+    expose: ['HTMLElement', 'CustomEvent', 'MutationObserver'],
     globals: {
       ResizeObserver: class {
         observe() {}
@@ -71,73 +71,53 @@ async function mount(t, { phone }) {
   return { render, aside, end, document, slide: (value) => (sliding = value) };
 }
 
-// On the phone the drawer's inert is owned by its panel (WorkbenchSidePanel),
-// never by the sidebar inside it (session-sidebar.tsx); these drive the panel.
-test('phone: a closing drawer stays non-inert with focus moved out until the slide ends', async (t) => {
-  const { render, aside, end, document, slide } = await mountPanel(t, { phone: true });
+// On the phone the drawer's content inert is owned by WorkbenchSidePanel's
+// usePhoneDrawerReach, never by the sidebar inside it (session-sidebar.tsx).
+// These drive the panel.
+const twoFrames = () =>
+  act(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+test('phone: a close moves focus out at once and makes the content inert two frames later', async (t) => {
+  const { render, aside, document, slide } = await mountPanel(t, { phone: true });
   await render(true);
   assert.equal(aside().hasAttribute('inert'), false);
   document.getElementById('inside').focus();
   assert.equal(document.activeElement.id, 'inside');
   slide(true);
   await render(false);
-  assert.equal(aside().hasAttribute('inert'), false, 'not inert mid-slide');
+  assert.equal(aside().hasAttribute('inert'), false, 'not inert in the frame that starts the slide');
+  assert.equal(aside().closest('.sidebar-drawer-frame').hasAttribute('data-drawer-shut'), true, 'shut at once');
   assert.equal(aside().getAttribute('aria-hidden'), 'true');
-  assert.equal(aside().hidden, true);
   assert.equal(aside().contains(document.activeElement), false, 'focus left the drawer');
-  await end('transitionend');
+  await twoFrames();
   assert.equal(aside().hasAttribute('inert'), true);
+  assert.equal(document.querySelector('.activity-rail').hasAttribute('inert'), true, 'the rail too');
 });
 
-test('phone: open clears inert when the slide ends; a re-open mid-close stays interactive', async (t) => {
-  const { render, aside, end, slide } = await mountPanel(t, { phone: true });
+test('phone: an open drops inert at once, and a reopen before it landed never goes inert', async (t) => {
+  const { render, aside, slide } = await mountPanel(t, { phone: true });
   await render(false);
-  assert.equal(aside().hasAttribute('inert'), true, 'settled closed drawer is inert');
+  await twoFrames();
+  assert.equal(aside().hasAttribute('inert'), true, 'a settled closed drawer is inert');
   slide(true);
   await render(true);
-  assert.equal(aside().hasAttribute('inert'), true, 'inert is not flipped in the first frame');
-  assert.equal(aside().hasAttribute('aria-hidden'), false);
-  await end('transitionend');
-  assert.equal(aside().hasAttribute('inert'), false);
+  assert.equal(aside().hasAttribute('inert'), false, 'not inert from the open commit');
+  assert.equal(aside().closest('.sidebar-drawer-frame').hasAttribute('data-drawer-shut'), false);
   await render(false);
   await render(true);
-  await end('transitioncancel');
-  await end('transitionend');
-  assert.equal(aside().hasAttribute('inert'), false, 'cancelled close never lands inert');
-  assert.equal(aside().hidden, false);
+  await twoFrames();
+  assert.equal(aside().hasAttribute('inert'), false, 'the cancelled close left nothing pending');
 });
 
-test('phone: with no slide running the flip is immediate', async (t) => {
-  const { render, aside } = await mountPanel(t, { phone: true });
-  await render(true);
+test('phone: a tap stamp opens and closes ahead of the commit', async (t) => {
+  const { render, aside, document } = await mountPanel(t, { phone: true });
   await render(false);
-  assert.equal(aside().hasAttribute('inert'), true);
-  await render(true);
-  assert.equal(aside().hasAttribute('inert'), false);
-});
-
-test("phone: a reversal's cancel of the old slide does not settle while the replacement runs", async (t) => {
-  const { render, aside, end, slide } = await mountPanel(t, { phone: true });
-  await render(false);
-  slide(true);
-  await render(true);
-  await render(false);
-  await render(true);
-  assert.equal(aside().hasAttribute('inert'), true, 'still inert mid-slide');
-  await end('transitioncancel');
-  assert.equal(aside().hasAttribute('inert'), true, "the old transition's cancel leaves the replacement running");
-  await end('transitionend');
-  assert.equal(aside().hasAttribute('inert'), false, "the replacement's end settles");
-  slide(true);
-  await render(false);
-  await render(true);
-  await render(false);
-  assert.equal(aside().hasAttribute('inert'), false);
-  await end('transitioncancel');
-  assert.equal(aside().hasAttribute('inert'), false, 'cancel mid-replacement does not settle');
-  slide(false);
-  await end('transitioncancel');
-  assert.equal(aside().hasAttribute('inert'), true, 'a cancel with nothing left running settles');
+  await twoFrames();
+  await act(async () => document.documentElement.setAttribute('data-drawer-intent', 'open'));
+  assert.equal(aside().hasAttribute('inert'), false, 'the open stamp drops inert before any commit');
+  await act(async () => document.documentElement.setAttribute('data-drawer-intent', 'closed'));
+  await twoFrames();
+  assert.equal(aside().hasAttribute('inert'), true, 'the close stamp makes it inert before any commit');
 });
 
 test('desktop: inert follows open at once', async (t) => {
@@ -230,33 +210,31 @@ test('the sidebar follows a layout flip with unchanged props', async (t) => {
 });
 
 test('the drawer panel follows a layout flip with unchanged props', async (t) => {
-  const { render, aside, end, document, slide } = await mountPanel(t, { phone: false });
+  const { render, aside, document, slide } = await mountPanel(t, { phone: false });
   await render(true);
   slide(true);
   await flipMarker(document, true);
   await render(false);
-  assert.equal(aside().hasAttribute('inert'), false, 'phone: not inert mid-slide');
-  await end('transitionend');
-  assert.equal(aside().hasAttribute('inert'), true);
+  assert.equal(aside().hasAttribute('inert'), false, 'phone: not inert in the frame that starts the slide');
+  await twoFrames();
+  assert.equal(aside().hasAttribute('inert'), true, 'phone: inert once the slide runs');
   await flipMarker(document, false);
   await render(true);
   assert.equal(aside().hasAttribute('inert'), false);
+  assert.equal(document.querySelector('.activity-rail').hasAttribute('inert'), false, 'desktop: the rail is left alone');
   await render(false);
   assert.equal(aside().hasAttribute('inert'), true, 'desktop: inert follows open at once');
 });
 
-test('phone: the drawer panel stays non-inert through the close slide and takes inert at its end', async (t) => {
+test('phone: the drawer panel keeps its closing display through the close slide and drops it at the end', async (t) => {
   const { render, aside, end, slide } = await mountPanel(t, { phone: true });
   await render(true);
-  assert.equal(aside().hasAttribute('inert'), false);
   slide(true);
   await render(false);
-  assert.equal(aside().hasAttribute('inert'), false, 'not inert mid-slide');
   assert.equal(aside().hidden, true);
   assert.equal(aside().getAttribute('aria-hidden'), 'true');
   assert.equal(aside().dataset.closing, 'true', 'the existing closing display is kept');
   await end('transitionend');
-  assert.equal(aside().hasAttribute('inert'), true);
   assert.equal(aside().dataset.closing, undefined);
 });
 

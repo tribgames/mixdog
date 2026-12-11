@@ -257,6 +257,7 @@ export const METHOD_ARGS = Object.freeze({
   'usage/getUsageStats': { thread: true, args: ["options"] },
   'voice/getVoiceStatus': { thread: true, args: [] },
   'voice/prepareTranscription': { thread: true, args: [] },
+  'voice/setVoiceVocabulary': { thread: true, args: ["terms"] },
   'voice/toggleVoice': { thread: true, args: ["enabled"] },
   'voice/transcribeAudio': { thread: true, args: ["input"] },
 });

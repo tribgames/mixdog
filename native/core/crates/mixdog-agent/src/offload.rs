@@ -287,6 +287,23 @@ mod tests {
         assert!(!preview.contains('\u{fffd}'));
     }
 
+    /// An edit's line view tag stands where no preview holds it apart from the rows above it, by these two bounds
+    /// (`tag_below` in `mixdog-tools`).
+    #[test]
+    fn a_preview_keeps_at_least_the_head_and_at_most_the_tail_the_line_view_tags_rely_on() {
+        let (head_min, tail_max) = (mixdog_tools::fs::PREVIEW_HEAD, mixdog_tools::fs::PREVIEW_TAIL);
+        for at in 0..600 {
+            let text = format!("{}\n{}", "a".repeat(at), "b".repeat(2_000));
+            let (preview, truncated) = build_preview(&text, PREVIEW);
+            let head = &preview[..preview.find("\n... [preview middle omitted").expect("a cut preview")];
+            assert!(truncated && u16_len(head) >= head_min, "a break at {at} cut the head to {}", u16_len(head));
+            let text = format!("{}\n{}", "b".repeat(2_000), "c".repeat(at));
+            let (preview, _) = build_preview(&text, PREVIEW);
+            let tail = &preview[preview.find("] ...\n").expect("a cut preview") + "] ...\n".len()..];
+            assert!(u16_len(tail) <= tail_max, "a break {at} from the end kept a tail of {}", u16_len(tail));
+        }
+    }
+
     #[tokio::test]
     async fn a_large_result_becomes_a_pointer_and_a_head_tail_preview() {
         let store = Store(Mutex::new(Vec::new()));

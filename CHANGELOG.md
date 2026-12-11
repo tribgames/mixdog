@@ -5,6 +5,38 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+This release continues an ACP agent's turn on the fallback model when its quota runs out, keeps Browser Use working while you use the page, and adds session links.
+
+### New features
+
+- **Quota fallback mid-turn** — Added continuing an ACP agent's turn, with its work so far, on the fallback model when its quota runs out; new sessions use the fallback until reset (#510).
+- **Session links** — Added Session link to each session's Copy menu: a `mixdog://session/<id>` link that opens the session from other apps or a transcript, Linux AppImage included (#519).
+- **Custom cron schedules** — Added a Custom option to the schedule editor for your own cron expression, with an example while empty and errors shown at the field (#530).
+- **Sub-agent visual cards** — Added a card in the main conversation for each visual a sub-agent opens, so you can open it from where the work started.
+- **Message copy and pause times** — Added a copy button beside each sent message, and replaced the clock under every reply with the time shown where the conversation paused.
+
+### Changes
+
+- Changed Browser Use to wait while you are using its page instead of failing, and to hold back clicks and typing until the agent has looked at the page again.
+- Changed transcript cards to ease to their new height instead of snapping, keeping your reading place, and fixed closing a tool detail briefly flashing its full output.
+- Changed media generation so Auto uses your last-used generator, a pin in the Media generation settings (now Studio's picker) always wins, and agents ask when none is set.
+- Adjusted Visualize, Browser Use and Computer Use to start on first use instead of at launch, and idle ACP agent processes to close after ten minutes.
+
+### Bug fixes
+
+- Fixed the terminal starting at the wrong size and redrawing earlier output garbled, including when opened from your phone.
+- Fixed Undo deleting a file the turn had only renamed by letter case; it now keeps the file and says it was left untouched.
+- Fixed an agent's clicks and checks in a Visualize tab resetting or switching the page you were viewing; they now run off screen.
+- Fixed the composer flipping between its one-line and card layouts until the window crashed, or staying a card after the text fit again (#536).
+- Fixed the skin picture showing through the text of question cards in bot chat (#537).
+- Fixed agents running further tool calls, or cancelling the question themselves, while a background question waited for your answer (#535).
+- Fixed Browser Use actions failing after the page refreshed its elements, and its payment check calling pages it could not read payments (#531, #533).
+- Fixed worktree dependency setup failing to start `npm` on Windows, and `.cmd` and `.bat` scripts in paths with spaces failing or receiving altered arguments.
+
+### Other
+
+- Updated `serde_json` to 1.0.157 to clear a dependency audit advisory (#542, #543, thanks @22nsuk).
+
 ## v1.5.5 - 2026-12-09
 
 This release adds Goal revision in chat, steadies transcript scrolling, and fixes waiting question cards and shared worktree removal.

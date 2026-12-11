@@ -1,5 +1,5 @@
 import { useCallback, useRef, useSyncExternalStore } from 'react';
-import { EMPTY_SNAPSHOT, type Snapshot } from './desktop-types';
+import { EMPTY_SNAPSHOT, type Snapshot, type TranscriptItem } from './desktop-types';
 import { shellJobsStatusEqual } from '../shared/shell-jobs-status';
 import { defaultSessionLaneStore } from './session-lane-store';
 
@@ -156,6 +156,7 @@ const COMPOSER_ROUTE_FIELDS = [
   'promptHistoryList',
   'provider',
   'model',
+  'accountPin',
   'sessionProvider',
   'sessionModel',
   'effort',
@@ -326,6 +327,14 @@ export function desktopStreamingTailSnapshotsEqual(left: Snapshot, right: Snapsh
   if (left === right) return true;
   if (!preservesInitialBoundary(left, right)) return false;
   return left.items === right.items && left.streamingTail === right.streamingTail && left.sessionId === right.sessionId;
+}
+
+/** What a live assistant row of `id` shows from its lane (read with `desktopStreamingTailSnapshotsEqual`): the
+ *  streaming tail when it is that reply, else the lane's own copy of it; undefined when the lane holds neither. */
+export function liveAssistantItem(lane: Snapshot | null | undefined, id: unknown): TranscriptItem | undefined {
+  const tail = lane?.streamingTail as TranscriptItem | null | undefined;
+  if (tail && tail.id === id) return tail;
+  return lane?.items?.find((item) => item?.id === id) ?? undefined;
 }
 
 export function desktopHeaderSnapshotsEqual(left: Snapshot, right: Snapshot): boolean {

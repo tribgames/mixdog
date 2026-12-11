@@ -43,10 +43,9 @@ export const USAGE = `Usage: node scripts/test.mjs [--lane ${LANES.join('|')}] [
   --exclude-path  omit one file or directory relative to the invoking package,
                   repeatable.
   --rerun-failed <n>  re-run the failed files up to n times to classify flaky
-                  tests. Default 0: every failure fails the run;
-                  MIXDOG_TEST_RERUN_FAILED overrides the default. A test that
-                  passes on a re-run is reported as flaky and does NOT fail the
-                  run; a test that fails every re-run still exits 1.
+                  tests. Default 0: no re-run; MIXDOG_TEST_RERUN_FAILED
+                  overrides the default. A test that passes on a re-run is
+                  reported as flaky; every failure still fails the run.
   Per-file timeout: --test-timeout (default 120000 ms for the fast lane, 600000
                   ms otherwise); MIXDOG_TEST_TIMEOUT_MS overrides, 0 disables.
   --import        forwarded to node (desktop passes its test-env and tsx loaders).

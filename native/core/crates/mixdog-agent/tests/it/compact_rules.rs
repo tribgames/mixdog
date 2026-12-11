@@ -176,6 +176,14 @@ fn compaction_prompts_and_schema_enforce_all_eight_sections_budget_and_runtime_s
     let forked = forked_compaction_prompt();
     assert!(in_order(&heading_positions(&forked)));
     assert!(forked.starts_with("<compaction-request>") && forked.ends_with("</compaction-request>"));
+    for rule in [
+        "write \"(none)\" in one only when the history shows nothing for it.",
+        "quote the user's own words that grant, limit or withdraw permission for an action",
+        "An approval the user was asked for and has not answered is not authorized: record that, and record separately what the recorded outcomes show ran; only an action that did not run goes under Next Steps as \"awaiting the user's approval, not run\".",
+        "carry forward every decision still in force from the earlier summary and the history, with who made it and why",
+    ] {
+        assert!(forked.contains(rule), "{rule}");
+    }
 
     let mut notif = AgentMessage::user("Async shell task s1 finished: tests green");
     notif.source = Some(Source::TaskNotification);

@@ -1,14 +1,13 @@
 // The actions on a message sent while a turn runs: "Send now", cancel, "Edit"
 // and "Send again", and how Enter sends meanwhile. The pane owns them (they address the session it paints); the
 // composer only lends its editor, for a message taken back.
-import { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopPromptContent, DesktopSubmitOptions, DesktopTurnTakeoverReceipt } from '../shared/contract';
 import type { ComposerProps } from './Composer';
 import { restoreAttachmentsFromRecord } from './composer-attachment-restore';
 import { composerSubmitErrorText } from './composer-submit-error';
 import { composerScopeHasContent } from './composer-draft';
 import { heldSendableNow, type PendingPromptItem } from './conversation-prompt-items';
-import { type SendWay, sendWayOf } from './composer-send-way';
 import type { RecordValue } from './desktop-types';
 import { t } from './i18n';
 import { queuedPlainAnswer, steerQueuedAsAnswer } from './question-card-logic';
@@ -55,10 +54,6 @@ export type SteerContextValue = {
   draft: { current: ComposerDraftHandoff | null };
   /** A turn runs that a message can take over: "Send now" has something to send. */
   canSendNow: boolean;
-  /** How Enter sends while the turn runs. */
-  way: SendWay;
-  /** Picks the way for the running turn; it falls back to "Insert now" when that turn ends. */
-  chooseWay(way: SendWay): void;
 };
 
 /** Provided by a pane that can act on its session (never a read-only view). */
@@ -202,9 +197,6 @@ export function useSteerActions({
 }) {
   const { invokeCapability } = useComposerCapability({ invokeResult, applySnapshot, sessionId });
   const { visibleSteerItems, heldItems, setHidden, setPressed } = useSteerVisibility(steerItems, sessionId);
-  // The turn "Run after this task" was picked in: Enter sends that way until another turn (or none) runs.
-  const [laterTurnId, setLaterTurnId] = useState('');
-  const way = sendWayOf(laterTurnId, turnId);
   const latest = useRef({
     steerItems,
     turnId,
@@ -350,10 +342,6 @@ export function useSteerActions({
     };
   }, [answerQuestion, setHidden, setPressed]);
   const canSendNow = Boolean(turnId);
-  const chooseWay = useCallback((next: SendWay) => setLaterTurnId(next === 'later' ? turnId : ''), [turnId]);
-  const context = useMemo<SteerContextValue>(
-    () => ({ actions, draft, canSendNow, way, chooseWay }),
-    [actions, canSendNow, way, chooseWay]
-  );
+  const context = useMemo<SteerContextValue>(() => ({ actions, draft, canSendNow }), [actions, canSendNow]);
   return { visibleSteerItems, heldItems, context };
 }

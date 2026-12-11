@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
-import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { _runIdleReclaimForTest } from './idle-reclaim.ts';
 import { ProviderAccountsList } from './ProviderAccountsList.tsx';
@@ -62,17 +61,17 @@ test('SSH provider settings display PC availability without account or credentia
 });
 
 function harness(t) {
-  const { dom } = installTestDom(null, {
-    html: '<!doctype html><html><body><main></main></body></html>',
+  const { dom, root } = installTestDom(null, {
+    html: '<!doctype html><html><body><main id="root"></main></body></html>',
     jsdom: { url: 'https://mixdog.test/' },
     expose: ['HTMLElement'],
     actEnvironment: false,
+    rootId: 'root',
   });
   globalThis.ResizeObserver = class {
     observe() {}
     disconnect() {}
   };
-  const root = createRoot(document.querySelector('main'));
   t.after(async () => {
     await act(async () => root.unmount());
     dom.window.close();
@@ -1037,6 +1036,78 @@ test('account names are edited inline and persisted through the account API', as
   );
   assert.deepEqual(changes, [{ rename: { id: 'a', label: 'Work' } }]);
   assert.equal(document.querySelector('.provider-account-name').textContent, 'Work');
+});
+
+test('an account has one usage cap: every window’s handle moves together, the far right clears it, and the cap shows where reached', async (t) => {
+  const render = harness(t);
+  const changes = [];
+  const pool = {
+    selectedId: 'a',
+    auto: true,
+    accounts: [
+      {
+        id: 'a',
+        label: 'Work',
+        authenticated: true,
+        usage: { windows: [{ label: '5H', usedPct: 47 }, { label: '7D', usedPct: 61 }] },
+      },
+      {
+        id: 'b',
+        label: 'Personal',
+        authenticated: true,
+        usageCap: 80,
+        capReached: true,
+        limit: { scope: 'account' },
+        usage: { windows: [{ label: '5H', usedPct: 82 }] },
+      },
+    ],
+  };
+  const api = {
+    async invokeCapability({ capability, args }) {
+      if (capability === 'getUsageDashboard') return { value: { rows: [] } };
+      if (capability === 'updateProviderAccounts') {
+        changes.push(args[1]);
+        pool.accounts[0].usageCap = args[1].usageCap.percent;
+      }
+      return { value: structuredClone(pool) };
+    },
+  };
+  await render(React.createElement(ProviderAccountsList, { api, provider: 'openai-oauth', title: 'OpenAI' }));
+  const row = (id) => document.querySelector(`[data-account-id="${id}"]`);
+  const handles = (id) => [...row(id).querySelectorAll('.provider-account-cap input[type="range"]')];
+  assert.deepEqual(
+    handles('a').map((handle) => handle.value),
+    ['100', '100'],
+    'no cap: every handle at the far right'
+  );
+  assert.equal(document.querySelector('.provider-accounts-cap-note').textContent.length > 0, true);
+  // The capped account: a warning in place of the provider's limit, its window marked at the cap.
+  assert.deepEqual(
+    [...row('b').querySelectorAll('.settings-status')].map((pill) => pill.textContent),
+    ['Usage cap reached']
+  );
+  assert.ok(row('b').querySelector('.provider-account-usage > span[data-at-cap]'));
+
+  const drag = async (handle, value) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(handle, String(value));
+      handle.dispatchEvent(new window.Event('input', { bubbles: true }));
+      handle.dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+  };
+  await drag(handles('a')[0], 70);
+  assert.deepEqual(
+    handles('a').map((handle) => handle.value),
+    ['70', '70'],
+    'one cap per account'
+  );
+  assert.deepEqual(changes, [], 'nothing is saved while dragging');
+  await act(async () => handles('a')[0].dispatchEvent(new window.Event('pointerup', { bubbles: true })));
+  assert.deepEqual(changes, [{ usageCap: { id: 'a', percent: 70 } }]);
+
+  await drag(handles('a')[1], 100);
+  await act(async () => handles('a')[1].dispatchEvent(new window.KeyboardEvent('keyup', { bubbles: true })));
+  assert.deepEqual(changes.at(-1), { usageCap: { id: 'a', percent: null } }, 'the far right is no cap');
 });
 
 test('credit line renders only with credits, formats Codex count vs Claude USD, and the switch persists', async (t) => {

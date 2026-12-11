@@ -1,10 +1,15 @@
-import { CircleCheck, CircleX, TriangleAlert } from 'lucide-react';
+import { CircleCheck, CircleDashed, CircleMinus, CircleOff, CircleX, TriangleAlert } from 'lucide-react';
 import { t } from './i18n';
 import { record } from './record-utils';
 import { resolveDesktopSlashCommand, type SettingsSection } from './slash-commands';
 import { emptyStateHost } from './empty-state-host';
 
-type DoctorLevel = 'ok' | 'warn' | 'fail';
+/** The core's verdicts: `absent` is a part the subsystem needs that is missing, `notApplicable` a subsystem that is not set
+ * up, `notChecked` a check that did not look. */
+type DoctorLevel = 'ok' | 'warn' | 'fail' | 'absent' | 'notApplicable' | 'notChecked';
+
+/** What a row's verdict rests on: configuration it read, the running system it asked, or nothing (it did not run). */
+type DoctorEvidence = 'config' | 'live' | 'none';
 
 /** One clause of a check as the core states it: its English text, which is the catalog key, and its slots' values. */
 interface DoctorPhrase {
@@ -16,6 +21,8 @@ interface DoctorCheck {
   id: string;
   label: string;
   level: DoctorLevel;
+  /** `null` when the row names none (an older core's). */
+  evidence: DoctorEvidence | null;
   detail: string;
   /** The detail's clauses; a core that sends none has only the English detail. */
   phrases: DoctorPhrase[];
@@ -41,13 +48,23 @@ interface DoctorReport {
   summary: Record<DoctorLevel, number>;
 }
 
-const LEVEL_ORDER: Record<DoctorLevel, number> = { fail: 0, warn: 1, ok: 2 };
+/** Problems first, then what was not looked at, then what does not apply, then what is fine. */
+const LEVELS: readonly DoctorLevel[] = ['fail', 'absent', 'warn', 'notChecked', 'notApplicable', 'ok'];
+
+/** A level this surface does not know is a warning, never ok. */
+function doctorLevel(value: unknown): DoctorLevel {
+  return LEVELS.find((level) => level === value) ?? 'warn';
+}
+
+function doctorEvidence(value: unknown): DoctorEvidence | null {
+  return value === 'config' || value === 'live' || value === 'none' ? value : null;
+}
 
 /** The runtime's runDoctor result: { busy } or { summary, checks }. Anything
  * else (an older runtime's text report, a failed read) is not a report. */
 export function doctorReport(value: unknown): DoctorReport | null {
   const source = record(value);
-  const summary: Record<DoctorLevel, number> = { ok: 0, warn: 0, fail: 0 };
+  const summary = Object.fromEntries(LEVELS.map((level) => [level, 0])) as Record<DoctorLevel, number>;
   if (source.busy === true) return { busy: true, checks: [], summary };
   if (!Array.isArray(source.checks)) return null;
   const checks = source.checks
@@ -55,12 +72,13 @@ export function doctorReport(value: unknown): DoctorReport | null {
     .filter((entry) => typeof entry.id === 'string' && entry.id)
     .map((entry): DoctorCheck => {
       const fix = record(entry.fix);
-      const level: DoctorLevel = entry.level === 'ok' || entry.level === 'fail' ? entry.level : 'warn';
+      const level = doctorLevel(entry.level);
       summary[level] += 1;
       return {
         id: String(entry.id),
         label: String(entry.label || entry.id),
         level,
+        evidence: doctorEvidence(entry.evidence),
         detail: String(entry.detail || ''),
         phrases: (Array.isArray(entry.phrases) ? entry.phrases : []).flatMap((phrase) => doctorPhrase(phrase) ?? []),
         command: typeof fix.command === 'string' ? fix.command : '',
@@ -68,9 +86,21 @@ export function doctorReport(value: unknown): DoctorReport | null {
         hintPhrase: doctorPhrase(fix.hintPhrase),
       };
     })
-    // Problems first; the runtime's order is kept within each level.
-    .sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level]);
+    // The runtime's order is kept within each level.
+    .sort((a, b) => LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level));
   return { busy: false, checks, summary };
+}
+
+/** The counts beside the verdict: ok, warnings and failures always, the other states when a row has them. */
+const COUNTED: readonly DoctorLevel[] = ['ok', 'warn', 'fail', 'absent', 'notChecked', 'notApplicable'];
+const ALWAYS_COUNTED: readonly DoctorLevel[] = ['ok', 'warn', 'fail'];
+
+/** The verdict of the whole run: a failure, else anything missing or warned about, else a check that did not look. */
+function overallLevel(summary: Record<DoctorLevel, number>): DoctorLevel {
+  if (summary.fail) return 'fail';
+  if (summary.absent || summary.warn) return 'warn';
+  if (summary.notChecked) return 'notChecked';
+  return 'ok';
 }
 
 function checkLabel(check: DoctorCheck): string {
@@ -89,6 +119,16 @@ function checkLabel(check: DoctorCheck): string {
       return t('Local Provider');
     case 'builtins':
       return t('Built-ins');
+    case 'git':
+      return t('Git');
+    case 'office':
+      return t('Office');
+    case 'tidy':
+      return t('Tidy');
+    case 'browser':
+      return t('Browser Use');
+    case 'computer':
+      return t('Computer Use');
     case 'voice':
       return t('Voice transcription');
     case 'automation':
@@ -115,7 +155,33 @@ function checkLabel(check: DoctorCheck): string {
 function LevelIcon({ level, size = 16 }: { level: DoctorLevel; size?: number }) {
   if (level === 'fail') return <CircleX size={size} aria-hidden="true" />;
   if (level === 'warn') return <TriangleAlert size={size} aria-hidden="true" />;
+  if (level === 'absent') return <CircleOff size={size} aria-hidden="true" />;
+  if (level === 'notApplicable') return <CircleMinus size={size} aria-hidden="true" />;
+  if (level === 'notChecked') return <CircleDashed size={size} aria-hidden="true" />;
   return <CircleCheck size={size} aria-hidden="true" />;
+}
+
+function levelName(level: DoctorLevel): string {
+  switch (level) {
+    case 'fail':
+      return t('Failed');
+    case 'warn':
+      return t('Warning');
+    case 'absent':
+      return t('Missing');
+    case 'notApplicable':
+      return t('Not applicable');
+    case 'notChecked':
+      return t('Not checked');
+    default:
+      return t('Passing');
+  }
+}
+
+function evidenceName(evidence: DoctorEvidence): string {
+  if (evidence === 'config') return t('Read from configuration');
+  if (evidence === 'live') return t('Live probe');
+  return t('Not run');
 }
 
 /** The settings page a check's fix command opens on the desktop, if any. */
@@ -140,12 +206,11 @@ export function DoctorBody({
   onOpenSettings?: (section: SettingsSection) => void;
 }) {
   const report = doctorReport(value);
-  let overall: DoctorLevel = 'ok';
-  if (report?.summary.fail) overall = 'fail';
-  else if (report?.summary.warn) overall = 'warn';
+  const overall: DoctorLevel = report ? overallLevel(report.summary) : 'ok';
   let headline = t('Everything looks healthy');
   if (overall === 'fail') headline = t('Problems found');
   else if (overall === 'warn') headline = t('Some checks need attention');
+  else if (overall === 'notChecked') headline = t('Some checks were not run');
 
   return (
     <div className="doctor-surface">
@@ -165,8 +230,8 @@ export function DoctorBody({
             <LevelIcon level={overall} size={20} />
             <strong>{headline}</strong>
             <span className="doctor-surface-counts">
-              {(['ok', 'warn', 'fail'] as const).map((level) => (
-                <span key={level} data-level={level}>
+              {COUNTED.filter((level) => ALWAYS_COUNTED.includes(level) || report.summary[level] > 0).map((level) => (
+                <span key={level} data-level={level} title={levelName(level)}>
                   <LevelIcon level={level} size={14} />
                   {report.summary[level]}
                 </span>
@@ -180,11 +245,21 @@ export function DoctorBody({
                 (check.hintPhrase ? phraseText(check.hintPhrase) : check.hint) || (!section && check.command) || '';
               const detail = check.phrases.length ? check.phrases.map(phraseText).join(' · ') : check.detail;
               return (
-                <li key={check.id} className="doctor-check" data-level={check.level}>
+                <li
+                  key={check.id}
+                  className="doctor-check"
+                  data-level={check.level}
+                  data-evidence={check.evidence ?? undefined}
+                >
                   <LevelIcon level={check.level} />
                   <div className="doctor-check-text">
                     <span className="doctor-check-label">{checkLabel(check)}</span>
                     <span className="doctor-check-detail">{detail}</span>
+                    <span className="doctor-check-evidence">
+                      {check.evidence
+                        ? `${levelName(check.level)} · ${evidenceName(check.evidence)}`
+                        : levelName(check.level)}
+                    </span>
                     {hint && <span className="doctor-check-hint">{hint}</span>}
                   </div>
                   {section && onOpenSettings && (

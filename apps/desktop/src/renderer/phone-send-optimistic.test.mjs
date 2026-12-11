@@ -280,7 +280,7 @@ test('key capture: a printable or IME key pressed outside a field refocuses the 
 test('key capture: Space on a focused button presses it instead of moving to the composer', async () => {
   const { log, press } = await keyCapture();
   press(' ', { onButton: true });
-  assert.deepEqual(log, [], 'the send-way chevron opens its menu on Space');
+  assert.deepEqual(log, [], 'a focused button takes Space');
   press('a', { onButton: true });
   press(' ');
   assert.deepEqual(log, [

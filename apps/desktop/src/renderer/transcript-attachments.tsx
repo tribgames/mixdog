@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useState, useSyncExternalStore } from 'react';
 import { submissionIdentity } from './transcript-rows';
 import {
   fitImageThumbnail,
@@ -21,6 +21,7 @@ import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { VISUALIZE_TWEAKS_MARK } from './visualize-feedback-store';
 import { imagePreviewCache, imagePreviewKey, sentImagePreview, sentImageSlot } from './transcript-metrics';
+import { RendererLruCache } from './renderer-lru-cache';
 
 export function stripImageTokens(text: string): string {
   return text
@@ -254,6 +255,76 @@ function chipAttachments(
   return { files, pasted };
 }
 
+/** The sessions a row or find reads stored pastes for now, by how many: their pastes are not let go. */
+const storedPasteReaders = new Map<string, number>();
+const storedPasteSession = (key: string): string => key.slice(0, key.indexOf('\n'));
+/** The stored pastes read back, by session and attachment id: those of sessions no longer read go first (read back
+ *  again on return). */
+const storedPastes = new RendererLruCache<string, string>({
+  name: 'stored-pastes',
+  maxEntries: 64,
+  maxChars: Number.POSITIVE_INFINITY,
+  measure: (text, key) => text.length + key.length,
+  isPinned: (key) => storedPasteReaders.has(storedPasteSession(key)),
+});
+const storedPasteKey = (session: string, id: string): string => `${session}\n${id}`;
+
+function holdStoredPastes(session: string): () => void {
+  storedPasteReaders.set(session, (storedPasteReaders.get(session) ?? 0) + 1);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    const left = (storedPasteReaders.get(session) ?? 1) - 1;
+    if (left > 0) storedPasteReaders.set(session, left);
+    else {
+      storedPasteReaders.delete(session);
+      storedPastes.trim(Number.POSITIVE_INFINITY);
+    }
+  };
+}
+let storedPastesRead = 0;
+const storedPasteListeners = new Set<() => void>();
+
+export function subscribeStoredPastes(listener: () => void): () => void {
+  storedPasteListeners.add(listener);
+  return () => void storedPasteListeners.delete(listener);
+}
+
+/** Moves each time a stored paste is read back. */
+export function storedPastesVersion(): number {
+  return storedPastesRead;
+}
+
+function keepStoredPaste(session: string, id: string, text: string): void {
+  storedPastes.set(storedPasteKey(session, id), text);
+  storedPastesRead += 1;
+  for (const listener of [...storedPasteListeners]) listener();
+}
+
+/** The original of each pasted-text token of a sent user message, in token order, as far as it is known now; the id
+ *  of the stored attachment each token not in the sent cache stands for. */
+function sentPastes(
+  item: TranscriptItem,
+  session: string
+): Array<{ text: string | undefined; sent: boolean; id: string }> {
+  if (item.kind !== 'user') return [];
+  const records = sentPastedRecords(item);
+  return extractPastedTextMarkers(String(item.text || '')).chips.map((chip, index) => {
+    const cached = sentPastedTextSource(chip.token, chip.name, item.id);
+    const id = records[index]?.id ?? '';
+    const sent = cached.kind === 'pasted-text' ? cached.text : undefined;
+    const text = sent ?? (id ? storedPastes.get(storedPasteKey(session, id)) : undefined);
+    return { text, sent: sent !== undefined, id };
+  });
+}
+
+/** The original text of each pasted-text token of a sent user message, in token order, as its row shows it and the
+ *  conversation's find reads it; undefined where it is not known (yet). */
+export function sentPastedTexts(item: TranscriptItem, session: string): Array<string | undefined> {
+  return sentPastes(item, session).map((paste) => paste.text);
+}
+
 /** The original text of each pasted-text token in a sent user message, in
  *  token order; undefined where it is unavailable (the card stays).
  *  Source: this run's in-memory sent cache first, else the stored attachment
@@ -263,30 +334,43 @@ export function useSentPastedTexts(
   item: TranscriptItem,
   session: string
 ): { texts: Array<string | undefined>; records: Array<SentAttachmentRecord | undefined> } {
-  const chips = item.kind === 'user' ? extractPastedTextMarkers(String(item.text || '')).chips : [];
+  useSyncExternalStore(subscribeStoredPastes, storedPastesVersion, storedPastesVersion);
   const records = item.kind === 'user' ? sentPastedRecords(item) : [];
-  const [loaded, setLoaded] = useState<Record<string, string>>({});
-  const wanted = chips.map((chip, index) => {
-    const cached = sentPastedTextSource(chip.token, chip.name, item.id);
-    const text = cached.kind === 'pasted-text' ? cached.text : undefined;
-    return { text, id: records[index]?.id ?? '' };
-  });
-  // Every id still needed, whether or not it has loaded yet: a completed read
-  // must not change the key, or it would restart the reads still in flight.
+  const wanted = sentPastes(item, session);
+  // Every id the sent cache lacks, whether or not it has been read back yet: a completed read must not change the
+  // key, or it would restart the reads still in flight.
   const requiredKey = wanted
-    .filter((entry) => entry.text === undefined && entry.id)
-    .map((entry) => entry.id)
+    .filter((paste) => !paste.sent && paste.id)
+    .map((paste) => paste.id)
     .join(',');
-  useEffect(() => {
-    const read = window.mixdogDesktop?.readSessionAttachment;
-    if (!session || !requiredKey || !read) return;
-    return readStoredPastes(read, session, requiredKey.split(','), (id, text) =>
-      setLoaded((previous) => ({ ...previous, [id]: text }))
-    );
-  }, [session, requiredKey]);
-  return {
-    texts: wanted.map((entry) => entry.text ?? (entry.id ? loaded[entry.id] : undefined)),
-    records,
+  useEffect(() => readBackStoredPastes(session, requiredKey), [session, requiredKey]);
+  return { texts: wanted.map((paste) => paste.text), records };
+}
+
+/** The stored pastes of `items` the sent cache lacks, read back or not: what a find reads back for the rows not
+ *  mounted, joined so that a completed read never changes it. */
+export function storedPasteIds(items: readonly TranscriptItem[], session: string): string {
+  const ids = new Set<string>();
+  for (const item of items) {
+    for (const paste of sentPastes(item, session)) if (!paste.sent && paste.id) ids.add(paste.id);
+  }
+  return [...ids].join(',');
+}
+
+/** Reads back those of `ids` (as `storedPasteIds` joins them) not read yet, for every row and find of the session, and
+ *  keeps the session's pastes until the returned function drops the reads still outstanding. */
+export function readBackStoredPastes(session: string, ids: string): (() => void) | undefined {
+  const read = window.mixdogDesktop?.readSessionAttachment;
+  if (!session || !ids || !read) return undefined;
+  const release = holdStoredPastes(session);
+  const missing = ids.split(',').filter((id) => storedPastes.peek(storedPasteKey(session, id)) === undefined);
+  const drop =
+    missing.length > 0
+      ? readStoredPastes(read, session, missing, (id, text) => keepStoredPaste(session, id, text))
+      : undefined;
+  return () => {
+    drop?.();
+    release();
   };
 }
 

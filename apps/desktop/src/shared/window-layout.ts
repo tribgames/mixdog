@@ -5,7 +5,7 @@ export const DESKTOP_UTILITY_DOCK_MIN_WIDTH = 300;
    conversation at its full reading width, with the sidebar open. */
 export const DESKTOP_WINDOW_DEFAULT_WIDTH = 1460;
 export const DESKTOP_WINDOW_DEFAULT_HEIGHT = 864;
-export const DESKTOP_SIDEBAR_DEFAULT_WIDTH = DESKTOP_SIDEBAR_MIN_WIDTH;
+export const DESKTOP_SIDEBAR_DEFAULT_WIDTH = 280;
 export const DESKTOP_UTILITY_DOCK_DEFAULT_WIDTH = DESKTOP_UTILITY_DOCK_MIN_WIDTH;
 
 export function clampDesktopPanelWidth(value: number, minWidth: number, maxWidth: number): number {

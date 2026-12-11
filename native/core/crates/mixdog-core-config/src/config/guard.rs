@@ -39,7 +39,7 @@ pub(super) enum Seen {
     Malformed(String),
 }
 
-fn classify(bytes: Option<Vec<u8>>) -> Seen {
+pub(super) fn classify(bytes: Option<Vec<u8>>) -> Seen {
     let Some(bytes) = bytes else { return Seen::Missing };
     match mixdog_statefile::parse_json_text(&bytes) {
         Ok(Value::Object(doc)) => Seen::Object(doc),

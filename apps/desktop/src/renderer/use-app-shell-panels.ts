@@ -195,7 +195,7 @@ function useCommandSurfaceState() {
   const openConversationCommandSurface = useCallback((surface: CommandSurfaceName, sessionId = '') => {
     if (surface === 'stats' && !desktopFeatureEnabled('usage')) return;
     setSettingsOpen(false);
-    setCommandSurfaceSessionId(surface === 'context' || surface === 'inherit' ? sessionId : '');
+    setCommandSurfaceSessionId(surface === 'context' || surface === 'inherit' || surface === 'doctor' ? sessionId : '');
     setCommandSurface(surface);
   }, []);
   return {

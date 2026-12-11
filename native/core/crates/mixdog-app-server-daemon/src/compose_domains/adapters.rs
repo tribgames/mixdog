@@ -27,6 +27,7 @@ use mixdog_core_domains::domains::Domains;
 use mixdog_core_domains::domains::ai_admin::provider_status::ProviderRoster;
 use mixdog_core_domains::domains::client::AppInputSink;
 use mixdog_core_domains::domains::client::DraftRouteSink;
+use mixdog_core_domains::domains::diagnostics::BridgeState;
 use mixdog_core_domains::domains::diagnostics::DoctorSources;
 use mixdog_core_domains::domains::diagnostics::Probe;
 use mixdog_core_domains::domains::diagnostics::ProbeFailed;
@@ -76,6 +77,19 @@ pub(super) struct CatalogRefresh(Arc<CatalogService>);
 impl CatalogRefresh {
     pub(super) fn new(catalog: Arc<CatalogService>) -> Self {
         Self(catalog)
+    }
+}
+
+/// The notify domain's audience as the setup notification preferences read it.
+pub struct AudienceDevices(pub Arc<mixdog_core_domains::notify::audience::LiveAudience>);
+
+#[async_trait]
+impl mixdog_core_agents::setup::NotificationDevices for AudienceDevices {
+    fn paired(&self) -> Vec<mixdog_core_config::config::PairedClient> {
+        self.0.paired()
+    }
+    async fn pc_supported(&self) -> bool {
+        self.0.pc_supported().await
     }
 }
 
@@ -274,21 +288,22 @@ impl WorkflowFacts for WorkflowGetters {
 }
 
 /// The statuses of the doctor that no domain answers: the session layer, the channel worker, the
-/// hook bus and the JS runtime own them.
+/// hook bus and the JS runtime own them. Each is a read: none builds, restores, starts or fetches anything.
 #[async_trait]
 pub trait DoctorHost: Send + Sync {
     /// The JS runtime: `{version, engines}`.
     async fn node_runtime(&self) -> Probe;
-    /// `getProviderSetup()` (cached).
+    /// The provider setup as last built; `Ok(None)` while none is.
     async fn provider_setup(&self) -> Probe;
-    /// The route provider of the session state.
-    fn active_provider(&self) -> Option<String>;
+    /// The route a turn of `thread` would take now, else the configured default route (`DoctorSources::provider_route`).
+    async fn provider_route(&self, thread: Option<&ThreadId>) -> Probe;
     async fn channel_worker_status(&self) -> Probe;
-    async fn channel_setup(&self) -> Probe;
+    /// The schedule worker's own start decision (`DoctorSources::automation_active`).
+    async fn automation_active(&self) -> Result<bool, ProbeFailed>;
     async fn hooks_status(&self) -> Probe;
     async fn session_log_migration(&self) -> Probe;
-    /// `builtinFeatureActive(undefined, id)` for `browser` and `computer`.
-    fn bridge_active(&self, id: &str) -> bool;
+    /// Whether the `browser` or `computer` feature is switched on and its bridge served, looked at now.
+    async fn bridge(&self, id: &str) -> BridgeState;
     /// The text report as a notice of `thread`.
     async fn notice(&self, thread: Option<&ThreadId>, text: &str);
 }
@@ -317,7 +332,7 @@ impl ServiceDoctor {
 #[async_trait]
 impl DoctorSources for ServiceDoctor {
     async fn update(&self) -> Probe {
-        self.status("update/checkForUpdate", json!({})).await
+        self.status("config/getUpdateSettings", json!({})).await
     }
 
     async fn node_runtime(&self) -> Probe {
@@ -328,10 +343,9 @@ impl DoctorSources for ServiceDoctor {
         self.host.provider_setup().await
     }
 
-    fn active_provider(&self) -> Option<String> {
-        self.host.active_provider()
+    async fn provider_route(&self, thread: Option<&ThreadId>) -> Probe {
+        self.host.provider_route(thread).await
     }
-
     async fn mcp_status(&self, thread: Option<&ThreadId>) -> Probe {
         self.status("mcp/mcpStatus", thread.map_or_else(|| json!({}), |thread| json!({"threadId": thread.as_str()}))).await
     }
@@ -356,8 +370,8 @@ impl DoctorSources for ServiceDoctor {
         self.host.channel_worker_status().await
     }
 
-    async fn channel_setup(&self) -> Probe {
-        self.host.channel_setup().await
+    async fn automation_active(&self) -> Result<bool, ProbeFailed> {
+        self.host.automation_active().await
     }
 
     async fn skills_status(&self, thread: Option<&ThreadId>) -> Probe {
@@ -378,8 +392,8 @@ impl DoctorSources for ServiceDoctor {
         self.host.session_log_migration().await
     }
 
-    fn bridge_active(&self, id: &str) -> bool {
-        self.host.bridge_active(id)
+    async fn bridge(&self, id: &str) -> BridgeState {
+        self.host.bridge(id).await
     }
 
     async fn notice(&self, thread: Option<&ThreadId>, text: &str) {

@@ -7,7 +7,7 @@ import { createChatAdapter, createRosterFeed } from './remote-protocol-chat.ts';
 const row = (id, at, name = id) => ({ id, name, activityAt: at, updatedAt: at });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-function rig(listing = [], pageSize = 2) {
+function rig(listing = [], pageSize = 2, deleted = undefined) {
   const requests = [];
   const listeners = new Set();
   const stores = new Set();
@@ -38,6 +38,7 @@ function rig(listing = [], pageSize = 2) {
   const feed = createRosterFeed({
     summaries: (rows) => rows.map((r) => `${r.id}:${r.name}`),
     publish: (rows) => published.push(rows),
+    deleted,
   });
   feed.attach(client);
   return {
@@ -46,14 +47,21 @@ function rig(listing = [], pageSize = 2) {
     requests,
     published,
     setListing: (rows) => (listing = rows),
-    /** Holds the answer to page two of the next reads. */
+    /** Holds the answer to page two of the next reads; the release answers it, or fails it with `error`. */
     holdPageTwo() {
       let release;
-      hold = { promise: new Promise((resolve) => (release = resolve)) };
-      return () => {
+      let fail;
+      hold = {
+        promise: new Promise((resolve, reject) => {
+          release = resolve;
+          fail = reject;
+        }),
+      };
+      return (error) => {
         const h = hold;
         hold = null;
-        release();
+        if (error) fail(error);
+        else release();
         return h;
       };
     },
@@ -93,6 +101,38 @@ test('the changes a replay carries are applied to the held list, still without a
   assert.deepEqual(r.feed.current(), ['b:renamed', 'a:a']);
 });
 
+test('a deletion leaves the published list with its event, before the deletion is told; other edges wait for the debounce', async () => {
+  const told = [];
+  const r = rig([], 2, (id) => told.push([id, r.published.at(-1)]));
+  await attached(r, [row('a', 30), row('b', 20)]);
+  const before = r.published.length;
+  r.edge('thread/summary/updated', { thread: row('a', 40, 'renamed') });
+  assert.equal(r.published.length, before, 'a rename waits for the debounce');
+  r.edge('thread/deleted', { threadId: 'b' });
+  assert.deepEqual(told, [['b', ['a:renamed']]], 'the list without it is published first');
+});
+
+for (const [what, start] of [
+  ['a snapshot', (r) => r.store({ type: 'appSnapshot' })],
+  ['a refresh', (r) => r.feed.list(r.client).catch(() => undefined)],
+]) {
+  test(`an unlist while ${what} is read leaves the published list with its event, and stays out when the read fails`, async () => {
+    const told = [];
+    const r = rig([], 2, (id) => told.push(id));
+    await attached(r, [row('a', 30), row('b', 20), row('c', 10)]);
+    const fail = r.holdPageTwo();
+    start(r);
+    await settle();
+    r.edge('thread/unlisted', { threadId: 'a' });
+    assert.deepEqual(r.published.at(-1), ['b:b', 'c:c'], 'the row leaves with its event');
+    fail(new Error('the connection dropped'));
+    await settle();
+    await settle();
+    assert.deepEqual(r.published.at(-1), ['b:b', 'c:c'], 'the failed read does not bring it back');
+    assert.deepEqual(told, [], 'no deletion is told');
+  });
+}
+
 test('a snapshot (a core restart, a position the core no longer holds) reads the list in pages and lays the edges that arrive over it', async () => {
   const r = rig();
   await attached(r, [row('a', 30), row('b', 20)]);
@@ -130,6 +170,66 @@ test('a retired roster serves nothing of the old list', async () => {
   assert.equal(r.feed.current(), undefined);
 });
 
+test('on the phone, an unlisted session leaves the catalog with its event, is told as no deletion, and thread/started lists it again', async () => {
+  const catalogs = [];
+  const told = [];
+  const listeners = new Set();
+  const stores = new Set();
+  const due = [];
+  const client = {
+    call: async () => ({ data: [row('a', 30), row('b', 20)] }),
+    on: (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    store: {
+      subscribe: (l) => {
+        stores.add(l);
+        return () => stores.delete(l);
+      },
+    },
+  };
+  const adapter = createChatAdapter({
+    sharedFor: () => ({}),
+    remoteSession: () => undefined,
+    roster: {
+      summaries: (rows) => rows.map((r) => r.id),
+      timers: { now: () => 0, setTimeout: (run) => due.push(run) },
+    },
+  });
+  const host = {
+    ctx: {
+      sessionsCatalog: { publish: (rows) => catalogs.push(rows) },
+      phone: { start: async () => undefined },
+      sessionInbox: { publish() {} },
+      viewSettledListeners: new Set(),
+      sessionDeletedListeners: new Set([(id) => told.push(id)]),
+    },
+    client: () => client,
+    declareLane() {},
+    onClient: (listener) => {
+      listener(client);
+      return () => undefined;
+    },
+    onPairingReset: () => () => undefined,
+  };
+  adapter.install(host);
+  for (const l of stores) l({ type: 'appSnapshot' });
+  await settle();
+  const edge = (method, params) => {
+    for (const l of listeners) l({ type: 'notification', notification: { method, params } });
+  };
+  catalogs.length = 0;
+  edge('thread/unlisted', { threadId: 'a' });
+  assert.deepEqual(catalogs, [['b']], 'the row leaves with the event');
+  assert.deepEqual(told, [], 'no deletion is told');
+  assert.deepEqual(await adapter.calls.listSessions([], host), ['b']);
+  edge('thread/started', { thread: row('a', 40) });
+  for (const run of due.splice(0)) run();
+  assert.deepEqual(catalogs, [['b'], ['a', 'b']], 'listed again on the catalog clock');
+  assert.deepEqual(told, []);
+});
+
 test('a client that replaces the first one (a re-pairing in the same page) is listened to, and starts from an empty list', async () => {
   const catalogs = [];
   const makeClient = (rows) => {
@@ -165,6 +265,7 @@ test('a client that replaces the first one (a re-pairing in the same page) is li
       phone: { start: async () => undefined },
       sessionInbox: { publish() {} },
       viewSettledListeners: new Set(),
+      sessionDeletedListeners: new Set(),
     },
     client: () => first,
     declareLane() {},

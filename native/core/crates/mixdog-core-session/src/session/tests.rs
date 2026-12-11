@@ -4059,7 +4059,12 @@ async fn spinner_gone(rig: &Rig, run: &StageTurn) {
 }
 
 /// A client attaching now: the spinner its first snapshot carries.
-async fn attached_spinner(handle: &Arc<SessionHandle>, connection: u64) -> Value {
+pub(crate) async fn attached_spinner(handle: &Arc<SessionHandle>, connection: u64) -> Value {
+    attached_runtime(handle, connection).await["spinner"].clone()
+}
+
+/// A client attaching now: the runtime section its first snapshot carries.
+pub(crate) async fn attached_runtime(handle: &Arc<SessionHandle>, connection: u64) -> Value {
     use mixdog_core_api::mock::{MockConnection, MockLimits};
     use mixdog_core_api::sink::ConnectionSink;
     let resume = request("thread/resume", json!({ "threadId": handle.id, "window": { "lastItems": 10 } }), &format!("op-resume-{connection}"));
@@ -4071,7 +4076,7 @@ async fn attached_spinner(handle: &Arc<SessionHandle>, connection: u64) -> Value
     let texts = client.drain_text_until(|texts| texts.iter().any(|text| text.contains("thread/snapshot"))).await;
     // `drain_text` names the lane before the frame (`<subscription>:{...}`).
     let frame = texts.iter().find(|text| text.contains("thread/snapshot")).expect("a snapshot");
-    serde_json::from_str::<Value>(&frame[frame.find('{').expect("a json frame")..]).expect("a frame")["params"]["state"]["runtime"]["spinner"].clone()
+    serde_json::from_str::<Value>(&frame[frame.find('{').expect("a json frame")..]).expect("a frame")["params"]["state"]["runtime"].clone()
 }
 
 /// The Rig's Goal timers fire at their time on the test runtime's clock (here paused, so exactly),
@@ -5551,6 +5556,7 @@ async fn session_actor_raises_notification_wake_only_for_deliverable_running_tur
             hop: 0,
             live: true,
             durable: Some(durable),
+            hold: None,
         })
         .await
         .unwrap();

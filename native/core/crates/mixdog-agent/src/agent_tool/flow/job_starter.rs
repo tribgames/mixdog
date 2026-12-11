@@ -203,12 +203,15 @@ impl JobStarter {
         Fut: Future<Output = Result<Option<WorkerResult>, String>> + Send + 'static,
     {
         let (job, published, pending_record) = self.start_job_inner(operation, meta, context, true, run)?;
-        if let (Some(prov), Some(record)) = (self.board.provenance(), pending_record)
-            && let Err(error) = prov.admit(record).await
-        {
-            self.board.cancel(job.task_id(), &error.to_string(), crate::agent_tool::board::CancelNotice::Never);
-            drop(published);
-            return Err(error.to_string());
+        if let (Some(prov), Some(record)) = (self.board.provenance(), pending_record) {
+            match prov.admit(record).await {
+                Ok(lease) => self.board.lease_run(job.task_id(), lease),
+                Err(error) => {
+                    self.board.cancel(job.task_id(), &error.to_string(), crate::agent_tool::board::CancelNotice::Never);
+                    drop(published);
+                    return Err(error.to_string());
+                }
+            }
         }
         let _ = published.send(true);
         Ok(job)
@@ -296,12 +299,14 @@ impl JobStarter {
                         if !matches!(announced.await, Ok(true)) {
                             return Ok(None);
                         }
-                        if !pre_admit
-                            && let (Some(prov), Some(rec)) = (prov_for_run.as_deref(), record)
-                            && let Err(error) = prov.admit(rec).await
-                        {
-                            board.cancel(&id, &error.to_string(), crate::agent_tool::board::CancelNotice::Never);
-                            return Err(error.to_string());
+                        if !pre_admit && let (Some(prov), Some(rec)) = (prov_for_run.as_deref(), record) {
+                            match prov.admit(rec).await {
+                                Ok(lease) => board.lease_run(&id, lease),
+                                Err(error) => {
+                                    board.cancel(&id, &error.to_string(), crate::agent_tool::board::CancelNotice::Never);
+                                    return Err(error.to_string());
+                                }
+                            }
                         }
                         let lease = admission.acquire(&label, owner_key.as_deref(), &admission_cancel).await?;
                         job.set_slot(lease.yielder());

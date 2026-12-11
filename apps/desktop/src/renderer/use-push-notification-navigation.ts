@@ -16,6 +16,10 @@ import {
   type PushHostEnvironment,
 } from './push-notification-bridge';
 import { OPEN_SESSION_LINK_EVENT } from './session-link-events';
+import { logViewChange, shownView } from './view-change-log';
+
+/** What opened a session from outside the page (logged, view-change-log.ts); null for a link clicked in the page. */
+type OutsideOpen = 'notification-open' | 'link-open' | null;
 
 const PUSH_OPEN_SESSION_MESSAGE = 'mixdog:open-session';
 /** A tapped notification is about the newest reply: the pane showing that
@@ -52,8 +56,8 @@ export function usePushNotificationNavigation({
   routeRef.current = { switchHost, hostEnvironment };
   const hasSessionRef = useRef(hasSession);
   hasSessionRef.current = hasSession;
-  const openRef = useRef((sessionId: string, _link?: boolean) => openSession(sessionId));
-  openRef.current = (sessionId: string, link = false) => {
+  const openRef = useRef((sessionId: string, _link?: boolean, _cause?: OutsideOpen) => openSession(sessionId));
+  openRef.current = (sessionId: string, link = false, cause: OutsideOpen = null) => {
     // A session the loaded catalog no longer has (deleted since the
     // notification) is consumed here: the window is already forward, and
     // opening it would only make an empty "Untitled session" tab. A link may
@@ -62,6 +66,7 @@ export function usePushNotificationNavigation({
       if (link) showDesktopToast(t('Session not found on this PC.'), 'warn');
       return;
     }
+    if (cause) logViewChange(cause, `session:${sessionId}`);
     openSession(sessionId);
     if (!link) requestJumpToLatest(sessionId);
   };
@@ -69,14 +74,14 @@ export function usePushNotificationNavigation({
   readyRef.current = ready;
   // A session for this PC that lands before the catalog exists waits here
   // instead of being dropped on the floor.
-  const deferred = useRef<{ sessionId: string; link: boolean } | null>(null);
-  const openHere = (sessionId: string, link = false): void => {
-    if (readyRef.current) openRef.current(sessionId, link);
-    else deferred.current = { sessionId, link };
+  const deferred = useRef<{ sessionId: string; link: boolean; cause: OutsideOpen } | null>(null);
+  const openHere = (sessionId: string, link: boolean, cause: OutsideOpen): void => {
+    if (readyRef.current) openRef.current(sessionId, link, cause);
+    else deferred.current = { sessionId, link, cause };
   };
   const deliver = (tap: NotificationTap): void => {
     const route = routeNotificationTap(tap, routeRef.current.hostEnvironment);
-    if (route.action === 'open') openHere(route.sessionId);
+    if (route.action === 'open') openHere(route.sessionId, false, 'notification-open');
     else if (route.action === 'switch') routeRef.current.switchHost?.(route.url);
   };
   const deliverRef = useRef(deliver);
@@ -84,13 +89,15 @@ export function usePushNotificationNavigation({
   // A conversation whose tab is not open (a bot chat or room never opened this
   // run, a closed task or sub-agent session) is opened like any other tap, once
   // the catalog can resolve it.
-  const focusDesktop = (sessionId: string, link = false): void => {
+  const focusDesktop = (sessionId: string, link: boolean, cause: OutsideOpen): void => {
     // The newest accepted click wins: an older one still waiting for the
     // catalog must not open over it later.
     deferred.current = null;
+    const from = shownView();
     if (focusDesktopSession(sessionId)) {
+      if (cause) logViewChange(cause, `session:${sessionId}`, from);
       if (!link) requestJumpToLatest(sessionId);
-    } else openHere(sessionId, link);
+    } else openHere(sessionId, link, cause);
   };
   const focusDesktopRef = useRef(focusDesktop);
   focusDesktopRef.current = focusDesktop;
@@ -124,7 +131,7 @@ export function usePushNotificationNavigation({
     () =>
       subscribeNativeNotificationActions(({ sessionId }) => {
         // The native bridge already matched the action to this page's host.
-        openHere(sessionId);
+        openHere(sessionId, false, 'notification-open');
       }),
     []
   );
@@ -134,7 +141,7 @@ export function usePushNotificationNavigation({
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     return window.mixdogDesktop?.onNotificationOpenSession?.((sessionId) => {
-      if (sessionId) focusDesktopRef.current(sessionId);
+      if (sessionId) focusDesktopRef.current(sessionId, false, 'notification-open');
     });
   }, []);
 
@@ -143,13 +150,13 @@ export function usePushNotificationNavigation({
   // sent or resumed.
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
-    const follow = (sessionId: string) => {
-      if (sessionId) focusDesktopRef.current(sessionId, true);
+    const follow = (sessionId: string, cause: OutsideOpen) => {
+      if (sessionId) focusDesktopRef.current(sessionId, true, cause);
     };
     const followClicked = (event: Event) =>
-      follow(String((event as CustomEvent<{ sessionId?: unknown }>).detail?.sessionId || ''));
+      follow(String((event as CustomEvent<{ sessionId?: unknown }>).detail?.sessionId || ''), null);
     window.addEventListener(OPEN_SESSION_LINK_EVENT, followClicked);
-    const unsubscribe = window.mixdogDesktop?.onSessionLinkOpen?.(follow);
+    const unsubscribe = window.mixdogDesktop?.onSessionLinkOpen?.((sessionId) => follow(sessionId, 'link-open'));
     return () => {
       window.removeEventListener(OPEN_SESSION_LINK_EVENT, followClicked);
       unsubscribe?.();
@@ -184,6 +191,6 @@ export function usePushNotificationNavigation({
     if (!ready) return;
     const held = deferred.current;
     deferred.current = null;
-    if (held) openRef.current(held.sessionId, held.link);
+    if (held) openRef.current(held.sessionId, held.link, held.cause);
   }, [ready]);
 }

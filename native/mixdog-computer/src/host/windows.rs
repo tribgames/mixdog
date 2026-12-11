@@ -7,6 +7,7 @@ use crate::obj;
 use crate::platform::{CaptureFailure, Cleanup, Surface, UNKNOWN_CAPTURE_BACKEND, Wid, WinState, WindowInfo, window_id};
 use crate::protocol::{Obj, Req};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::time::Instant;
 
 /// The work one capture attempt may spend: NATIVE_CAPTURE_TIMEOUT_MS less
@@ -132,6 +133,9 @@ impl Host {
         let mut reply = capture_reply(&served, capture);
         if let (Ok(result), Some(delivery)) = (reply.result.as_mut(), delivery) {
             delivery.apply(result);
+        }
+        if let Ok(result) = reply.result.as_mut() {
+            self.note_content_parked(served.handle, result);
         }
         if let (true, Ok(result)) = (through_owner, reply.result.as_mut()) {
             result.insert("requested_window_id".into(), json!(info.id()));
@@ -405,6 +409,7 @@ impl Host {
     /// Do-Focus (input-window.ps1:1-26) once the target is authorized.
     fn focus_body(&self, info: &WindowInfo, previous: Wid) -> Res<Obj> {
         self.assert_continue()?;
+        let parked = self.desktop.content_parked(info.handle) == Some(true);
         self.mark_own();
         if !self.desktop.focus(info.handle) {
             return Ok(self.action_result(
@@ -438,9 +443,67 @@ impl Host {
             ));
         }
         self.session(|session| session.last_focus = info.handle);
+        if parked && !self.content_returned(info.handle)? {
+            return Ok(self.action_result(
+                "focus_window",
+                "foreground",
+                "unverifiable",
+                false,
+                &format!("focused {}, but its page content did not come back; its captures still warn that the page is covered", info.title),
+                Some("covered_content_not_restored"),
+                "foreground",
+                Some(info.id()),
+            ));
+        }
         Ok(self.action_result("focus_window", "foreground", "confirmed", true, &format!("focused: {}", info.title), None, "foreground", Some(info.id())))
     }
+
+    /// Whether a browser frame focused while covered draws its page again
+    /// within `CONTENT_RETURN_MS`: Chromium hands the renderer back to the
+    /// frame only once it sees the frame uncovered, after the activation.
+    /// Only the frame's own page shown again counts; a frame that no longer
+    /// tells (gone, or its renderer not yet back) is not.
+    fn content_returned(&self, handle: Wid) -> Res<bool> {
+        let mut waited = 0;
+        loop {
+            if self.desktop.content_parked(handle) == Some(false) {
+                return Ok(true);
+            }
+            if waited >= CONTENT_RETURN_MS {
+                return Ok(false);
+            }
+            sleep_ms(CONTENT_RETURN_POLL_MS);
+            waited += CONTENT_RETURN_POLL_MS;
+            self.assert_continue()?;
+        }
+    }
+
+    /// Says on a reply whether the window's browser stopped drawing its
+    /// page, where the desktop can tell, or that the window is no browser
+    /// frame and has no page to park; a reply with neither was not checked.
+    /// Nothing addresses a parked page: the refs this session holds in the
+    /// window, and the marks naming them, are revoked.
+    pub(super) fn note_content_parked(&self, handle: Wid, reply: &mut Obj) {
+        if self.desktop.browser_frame(handle) == Some(false) {
+            reply.insert("browser_frame".into(), json!(false));
+            return;
+        }
+        let Some(parked) = self.desktop.content_parked(handle) else { return };
+        reply.insert("content_parked".into(), json!(parked));
+        if parked {
+            let window = window_id(handle);
+            self.session(|session| {
+                let revoked: HashSet<String> =
+                    session.refs.iter().filter(|(_, record)| record.window_id == window).map(|(reference, _)| reference.clone()).collect();
+                session.refs.retain(|reference, _| !revoked.contains(reference));
+                session.marks.retain(|_, reference| !revoked.contains(reference));
+            });
+        }
+    }
 }
+
+const CONTENT_RETURN_MS: u64 = if cfg!(test) { 0 } else { 2000 };
+const CONTENT_RETURN_POLL_MS: u64 = 100;
 
 pub(super) fn effect(verified: bool) -> &'static str {
     if verified { "confirmed" } else { "unverifiable" }

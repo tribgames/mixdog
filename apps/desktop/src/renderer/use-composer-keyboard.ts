@@ -96,9 +96,7 @@ interface ComposerKeyboardOptions {
   };
   runtime: {
     turnBusy: boolean;
-    /** How plain Enter sends while the turn runs. */
-    way: SendWay;
-    /** The send disc offers the two ways: Ctrl+Enter sends the one `way` is not. */
+    /** "Run after this task" is offered: Ctrl+Enter sends the message that way. */
     wayOffered: boolean;
     draftMode?: boolean;
     /** The prompt this pane sent last that has not settled yet. */
@@ -473,7 +471,6 @@ export function useComposerKeyboard({
         key === 'Enter'
           ? composerEnterAction(
               { shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey },
-              runtime.way,
               runtime.wayOffered
             )
           : null;
@@ -546,7 +543,8 @@ export function useComposerKeyboard({
       }
       if (navigateHistory(event)) return;
       if (event.key === 'Enter') {
-        if (mobile) return;
+        // A phone's hardware keyboard has the advertised Ctrl+Enter.
+        if (mobile && enterAction !== 'later') return;
         event.preventDefault();
         if (enterAction === 'newline') insertNewline(event.currentTarget);
         else if (enterAction) void actions.send('', 'keyboard-enter', undefined, enterAction);

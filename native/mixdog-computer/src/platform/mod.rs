@@ -351,6 +351,19 @@ pub trait Desktop {
     fn integrity(&self, _handle: Wid) -> Option<Integrity> {
         None
     }
+    /// Whether a browser frame has stopped drawing its page because other
+    /// windows cover all of it: its pixels and its accessibility tree may
+    /// show an old page. A page found so stays so until the frame draws it
+    /// again. `None` where the desktop cannot tell, and for any window that
+    /// is not such a frame.
+    fn content_parked(&self, _handle: Wid) -> Option<bool> {
+        None
+    }
+    /// Whether the window is a browser frame, the only kind whose page
+    /// `content_parked` can find parked; `None` where the desktop cannot tell.
+    fn browser_frame(&self, _handle: Wid) -> Option<bool> {
+        None
+    }
     /// The window's own rendering; refuses where the platform has none.
     fn window_surface(&self, handle: Wid) -> Result<Surface, String> {
         Err(format!("capture_source_unavailable: {} has no native window surface backend; the composited capture covers {}", self.name(), window_id(handle)))

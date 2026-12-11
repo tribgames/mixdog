@@ -12,6 +12,7 @@ import { purgeSessionChanges } from './session-changes-store';
 import type { SessionTabsClosed } from './session-tab-cleanup';
 import { navigationKey } from './text-format';
 import { useStableEvent } from './use-stable-event';
+import { logViewChange, viewLabel } from './view-change-log';
 
 export function useAppSessionActions({
   sessions,
@@ -57,7 +58,7 @@ export function useAppSessionActions({
   openSession(sessionId: string): void | Promise<void>;
   navigationEpoch: MutableRefObject<number>;
   setRequestedSessionId: Dispatch<SetStateAction<string>>;
-  /** Sessions a host catalog no longer lists: deleted on another device, in another window, or by a sweep. */
+  /** Sessions the core announced deleted (`thread/deleted`): on another device, in another window, or by a sweep. */
   subscribeSessionsRemoved(listener: (sessionIds: string[]) => void): () => void;
   selectionRef: MutableRefObject<NavigationSelection>;
   viewedSessionRef: MutableRefObject<string>;
@@ -140,11 +141,20 @@ export function useAppSessionActions({
    *  it by hand: whether to move on is read from the focused pane as it is
    *  now, never from a selection captured when the request started. A
    *  `deleted` session is never left selected: behind a file tab the pane
-   *  shows, in an unfocused pane, or with no conversation to move to. */
+   *  shows, in an unfocused pane, or with no conversation to move to.
+   *  `elsewhere`: the core announced it deleted (`thread/deleted`), so moving on is no
+   *  gesture of this window's and is logged (view-change-log.ts). */
   const closeTabsAndFollow = useCallback(
-    (sessionId: string, deleted = false) => {
+    (sessionId: string, deleted = false, elsewhere = false) => {
       const { shown, fallback } = closeSessionTabs(sessionId);
       if (shown) {
+        if (elsewhere) {
+          logViewChange(
+            'session-deleted',
+            viewLabel(fallback?.selection) || 'new',
+            viewLabel({ kind: 'session', id: sessionId })
+          );
+        }
         navigationEpoch.current += 1;
         if (fallback?.selection.kind === 'session') {
           void openSession(fallback.selection.id);
@@ -176,22 +186,21 @@ export function useAppSessionActions({
   /** What a deleted session leaves in this window, wherever it was deleted:
    *  its surfaces, composer draft, image previews, cached changes, pending rename and tabs. */
   const forgetDeletedSession = useCallback(
-    (sessionId: string) => {
+    (sessionId: string, elsewhere = false) => {
       onSessionDeleted(sessionId);
       forgetComposerScope(sessionId);
       deleteSessionImagePreviews(sessionId);
       forgetHomeSessionAvatarImages(sessionId);
       purgeSessionChanges(sessionId);
       pendingRenames.current.delete(sessionId);
-      closeTabsAndFollow(sessionId, true);
+      closeTabsAndFollow(sessionId, true, elsewhere);
     },
     [closeTabsAndFollow, onSessionDeleted, pendingRenames]
   );
 
   const forgetRemovedSessions = useStableEvent((sessionIds: string[]) => {
-    // An agent's home keeps its fixed id for good: after 대화 초기화 it is
-    // empty, so the catalog leaves it out, yet its chat stays open.
-    for (const sessionId of sessionIds) if (!isAgentHomeSessionId(sessionId)) forgetDeletedSession(sessionId);
+    // An agent's home keeps its fixed id for good: 대화 초기화 empties it, yet its chat stays open.
+    for (const sessionId of sessionIds) if (!isAgentHomeSessionId(sessionId)) forgetDeletedSession(sessionId, true);
   });
   useEffect(() => subscribeSessionsRemoved(forgetRemovedSessions), [subscribeSessionsRemoved, forgetRemovedSessions]);
 

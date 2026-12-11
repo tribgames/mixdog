@@ -53,6 +53,8 @@ pub struct Finished {
     pub incarnation: Option<TaskIncarnation>,
     pub status: String,
     pub notification: String,
+    /// The report's hold on the turn loops waiting on the job, until the owner's queue has the report.
+    pub hold: Option<mixdog_core_api::work_provenance::WorkLease>,
 }
 
 /// The runtime's `TaskNotifier`: completions go into the channel the session directory drains.
@@ -73,6 +75,19 @@ impl TaskNotifier for ChannelNotifier {
         status: &str,
         notification: String,
     ) -> bool {
+        self.finished_held(owner, surface, task_id, incarnation, status, notification, None).await
+    }
+
+    async fn finished_held(
+        &self,
+        owner: &ThreadId,
+        surface: &str,
+        task_id: &str,
+        incarnation: Option<TaskIncarnation>,
+        status: &str,
+        notification: String,
+        hold: Option<mixdog_core_api::work_provenance::WorkLease>,
+    ) -> bool {
         let _ = self
             .0
             .send(Finished {
@@ -82,6 +97,7 @@ impl TaskNotifier for ChannelNotifier {
                 incarnation,
                 status: status.to_owned(),
                 notification,
+                hold,
             })
             .await;
         // Hand-off to the channel is not delivery; `exec_events::completions` marks delivery once the owner takes it.

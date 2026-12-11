@@ -16,6 +16,11 @@ pub const STOP_PATH: &str = "/mgmt/stop";
 pub const CANCEL_DRAIN_PATH: &str = "/mgmt/cancelDrain";
 pub const RELEASE_PATH: &str = "/mgmt/release";
 pub const TERMINATE_PATH: &str = "/mgmt/terminate";
+/// The app that owns the core leaves it running for the next app (a planned relaunch). No body: the caller is the process behind the
+/// loopback connection.
+pub const HANDOFF_PATH: &str = "/mgmt/handoff";
+/// The next app takes over the core its owner handed off; the core ends with that app from then on. No body, as [`HANDOFF_PATH`].
+pub const ADOPT_PATH: &str = "/mgmt/adopt";
 
 /// Why a stop was asked for. The reason changes the text a user sees, and for one reason the behaviour:
 /// a `whenIdle` stop for `Quit` is put off while any client is attached (Node's `POST /shutdown`, `daemon.mjs:506-529`) and the
@@ -261,7 +266,7 @@ pub struct StatusReply {
 
 /// A refusal: any non-2xx reply of `/mgmt/*` has exactly this body. `code` is a state refusal
 /// (409: `confirmationInvalid`, `notDraining`, `drainMismatch`, `pastIdleWait`, `migrating`,
-/// `notBlocked`, `windingDown`, `stopped`, `badPhase`), `badRequest` (400), `unauthorized`
+/// `notBlocked`, `windingDown`, `stopped`, `badPhase`, `notOwner`, `notReleased`, `unwatchable`), `badRequest` (400), `unauthorized`
 /// (401), `originRefused` (403), `unknownRoute` (404), `bodyTooLarge` (413) or `busy` (503).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorReply {

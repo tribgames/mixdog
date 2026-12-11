@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use super::dreamina::{
 use super::edits::{RECOVERY_AREA_UNBLENDED_WARNING, RECOVERY_EXPAND_UNBLENDED_WARNING};
 use super::jobs::{GeneratedMedia, GenerationRequest, JobEvent, MediaClip, MediaFailure, MediaGenerator, MediaJobs, PriceRequest, ResolvedMedia};
 use super::references::{ImageReference, Reference, References, Target};
-use super::store::MediaStore;
+use super::store::{Marks, MediaStore};
 use crate::tidy::process::DEFAULT_PROCESS_TIMEOUT;
 
 fn ok(data: Value) -> CliReply {
@@ -284,8 +284,10 @@ struct FakeCli {
     newer: AtomicBool,
     /// The runs of a batch, by language or by place (`"1"` the second), that end failed.
     failing: Mutex<Vec<String>>,
-    /// The runs of a batch, by language or by place, that cannot be followed (`operation wait` errs).
-    unfollowable: Mutex<Vec<String>>,
+    /// The runs of a batch, by language or by place, Dreamina holds no record of and says could be submitted again.
+    unknown: Mutex<Vec<String>>,
+    /// The runs of a batch, by language or by place, still running at every query.
+    running: Mutex<Vec<String>>,
     /// The team space is the selected one (`space use team 123`).
     team: AtomicBool,
     /// The signed-in account's user id.
@@ -323,7 +325,8 @@ impl FakeCli {
             refuse_saves: AtomicBool::new(false),
             newer: AtomicBool::new(false),
             failing: Mutex::default(),
-            unfollowable: Mutex::default(),
+            unknown: Mutex::default(),
+            running: Mutex::default(),
             team: AtomicBool::new(false),
             user: AtomicU64::new(1),
             selected: Mutex::default(),
@@ -561,13 +564,11 @@ impl FakeCli {
             ["operation", "wait", submit, ..] if batch_run(&self.calls(), submit).is_some() => {
                 let (position, run) = batch_run(&self.calls(), submit).unwrap_or_default();
                 let named = |listed: &Mutex<Vec<String>>| listed.lock().unwrap().iter().any(|entry| *entry == run || *entry == position.to_string());
-                if named(&self.unfollowable) {
-                    return CliReply {
-                        exit: 1,
-                        timed_out: false,
-                        body: json!({ "ok": false, "error": { "code": 1, "message": "The service did not answer." } }),
-                        output: String::new(),
-                    };
+                if named(&self.unknown) {
+                    return ok(json!({ "state": "unknown", "resources": [], "submission": { "state": "absent", "resubmittable": true } }));
+                }
+                if named(&self.running) {
+                    return CliReply { exit: 20, timed_out: false, body: json!({ "ok": false, "data": { "state": "running" } }), output: String::new() };
                 }
                 if named(&self.failing) {
                     return ok(
@@ -2000,12 +2001,7 @@ async fn submitted_run_survives_restart_and_resumes_or_reports_canvas_location()
                 self.wait_started.notify_one();
                 if self.fail_wait.load(Ordering::SeqCst) {
                     self.inner.calls.lock().unwrap().push(args);
-                    return CliReply {
-                        exit: 1,
-                        timed_out: false,
-                        body: json!({ "ok": false, "error": { "code": 404, "message": "Operation not found." } }),
-                        output: String::new(),
-                    };
+                    return ok(json!({ "state": "unknown", "resources": [], "submission": { "state": "absent", "resubmittable": true } }));
                 }
                 self.release_wait.notified().await;
             }
@@ -2068,7 +2064,8 @@ async fn submitted_run_survives_restart_and_resumes_or_reports_canvas_location()
     assert!(!restarted_cli.steps().contains(&"node run".to_owned()), "resumed run must not submit or charge a second time");
     assert!(restarted_dreamina.pending_submissions().await.is_empty(), "persisted submission cleared once saved");
 
-    // Second restart scenario: provider no longer has the operation -> tile reports charged status & canvas location.
+    // Second restart scenario: Dreamina holds no record of the run and says it could be submitted again -> the tile
+    // says so with the canvas location, nothing is sent again, and its record stays.
     let dir2 = tempfile::tempdir().unwrap();
     let inner2 = FakeCli::new(12);
     let wait_started2 = Arc::new(tokio::sync::Notify::new());
@@ -2111,6 +2108,7 @@ async fn submitted_run_survives_restart_and_resumes_or_reports_canvas_location()
         msg.contains("https://dreamina.example/canvas") && msg.contains(&sub2.project_id) && msg.contains(&sub2.node_id),
         "must name where the result is: {msg}"
     );
+    assert!(read_submissions(&dir2.path().join("media")).contains_key(&job_id2), "a run Dreamina holds no record of keeps its record");
 }
 
 /// Fix 2: Orphaned `<data>/media/dreamina/<uuid>` folders from killed runs are removed on startup without
@@ -2649,9 +2647,9 @@ async fn cancel_during_submission_persist_rolls_back_before_cli_run_for_all_path
     }
 }
 
-/// Review fix 4 & 5: Cancelling a restart-recovered job before `resume` starts settles as `failed`
-/// (`MEDIA_ALREADY_SUBMITTED`) with the canvas location (never `canceled`), and transparent cutout failure
-/// in `run_node` names the canvas location.
+/// Review fix 4: Cancelling a restart-recovered job before `resume` starts settles as `failed`
+/// (`MEDIA_ALREADY_SUBMITTED`) with the canvas location (never `canceled`); a cancel while a cutout is under way
+/// hands over the picture with its background, saying the removal was canceled.
 #[tokio::test]
 async fn cancelling_recovered_job_before_resume_and_cutout_failure_report_canvas_location() {
     struct HoldWait {
@@ -2709,7 +2707,7 @@ async fn cancelling_recovered_job_before_resume_and_cutout_failure_report_canvas
     assert!(err_msg.contains("https://dreamina.example/canvas") && err_msg.contains(&sub.project_id) && err_msg.contains(&sub.node_id), "{err_msg}");
     assert!(!restarted_cli.steps().contains(&"operation wait".to_owned()), "cancelled resume should not spawn operation wait");
 
-    // Review fix 5: transparent cutout failure in `run_node` names the canvas URL, project, and node.
+    // A cancel while the cutout is under way hands over the picture with its background, saying so.
     struct CancelOnCutout {
         inner: Arc<FakeCli>,
         cancel: CancellationToken,
@@ -2734,7 +2732,7 @@ async fn cancelling_recovered_job_before_resume_and_cutout_failure_report_canvas
     let inner2 = FakeCli::new(6);
     let dreamina2 = Dreamina::new(Arc::new(CancelOnCutout { inner: inner2.clone(), cancel: cancel.clone() }), dir2.path(), io);
     dreamina2.set(&json!({ "connected": true })).await.unwrap();
-    let failure = dreamina2
+    let media = dreamina2
         .generate(DreaminaRequest {
             kind: "image",
             model: "seedream_4.5",
@@ -2746,15 +2744,9 @@ async fn cancelling_recovered_job_before_resume_and_cutout_failure_report_canvas
             progress: &|_| {},
         })
         .await
-        .unwrap_err();
-    assert_eq!(failure.code.as_deref(), Some(MEDIA_ALREADY_SUBMITTED));
-    let created_call = inner2.call_of("node create");
-    let created_node = value_of(&created_call, "--node-id");
-    assert!(
-        failure.message.contains("https://dreamina.example/canvas") && failure.message.contains("project-1") && failure.message.contains(created_node),
-        "cutout fallback must name submission location: {}",
-        failure.message
-    );
+        .expect("the picture as made is handed over");
+    let warning = media.outputs[0].meta.get("warning").and_then(Value::as_str).unwrap_or_default();
+    assert!(warning.contains("not transparent") && warning.contains("canceled while its removal was under way"), "{warning}");
 }
 
 /// Defect 1: Local save failure keeps the remote canvas node and recovery records alive with canvas location,
@@ -2844,8 +2836,49 @@ async fn save_failure_preserves_canvas_node_and_partial_bundle_recovers_remainin
     assert_eq!(asset_ids[0], "id-1", "already-saved output 0 must be reused without duplicate save");
     assert_eq!(restarted_store.assets_of_job(&job_id).unwrap().len(), 2, "must not duplicate already-saved outputs");
     assert!(!restarted_inner.steps().contains(&"node run".to_owned()), "recovery must not re-run generation");
-    assert_eq!(deleted_nodes(&restarted_inner), vec![created_node], "remote canvas node is deleted only after all outputs save");
     assert!(restarted_dreamina.pending_submissions().await.is_empty(), "submission record cleared once all outputs save");
+    let mut deleted = restarted_inner.deleted.subscribe();
+    tokio::time::timeout(Duration::from_secs(10), deleted.wait_for(|nodes| !nodes.is_empty())).await.expect("its node comes off").unwrap();
+    assert_eq!(deleted_nodes(&restarted_inner), vec![created_node], "remote canvas node is deleted only after all outputs save");
+}
+
+/// A job whose results are saved settles at once and gives its slot to the next job; its nodes come off the canvas
+/// after it has settled, so a deletion that does not end keeps neither waiting.
+#[tokio::test]
+async fn a_saved_job_settles_before_its_nodes_come_off_the_canvas() {
+    let (dir, cli, dreamina) = connected(6).await;
+    cli.deletions.send_replace(false);
+    let store = Arc::new(MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io));
+    let jobs = MediaJobs::new(store.clone(), DreaminaTestGenerator::new(dreamina.clone()), Some(1));
+    let request = json!({
+        "lane": DREAMINA_LANE,
+        "kind": "image",
+        "model": "seedream_4.5",
+        "prompt": "a paper boat",
+        "options": { "aspectRatio": "1:1", "resolution": "2K" }
+    });
+    let first = jobs.start(&request).await.unwrap()["id"].as_str().unwrap().to_owned();
+    let next = jobs.start(&request).await.unwrap()["id"].as_str().unwrap().to_owned();
+    for id in [&first, &next] {
+        let done = settle_job(&jobs, id).await;
+        assert_eq!(done["status"], "done", "{done}");
+        assert_eq!(store.assets_of_job(id).unwrap().len(), 1);
+        assert!(!dreamina.pending_submissions().await.contains_key(id), "its run is no longer journaled");
+    }
+    assert!(deleted_nodes(&cli).is_empty(), "no deletion has ended yet");
+    let created: Vec<String> = cli
+        .calls()
+        .iter()
+        .filter(|call| call.starts_with(&["node".to_owned(), "create".to_owned()]))
+        .map(|call| value_of(call, "--node-id").to_owned())
+        .collect();
+    assert_eq!(created.len(), 2);
+    let mut deleted = cli.deleted.subscribe();
+    cli.deletions.send_replace(true);
+    tokio::time::timeout(Duration::from_secs(10), deleted.wait_for(|nodes| created.iter().all(|node| nodes.contains(node))))
+        .await
+        .expect("its nodes come off once deletions go through")
+        .unwrap();
 }
 
 /// Defect 2: Transparent image cutout persists its submission identity BEFORE `node cutout image` runs,
@@ -2926,6 +2959,8 @@ async fn transparent_cutout_persists_before_cli_run_and_resumes_without_double_c
     let waited_ids: Vec<String> =
         restarted_cli.calls().into_iter().filter(|c| c.starts_with(&["operation".to_owned(), "wait".to_owned()])).filter_map(|c| c.get(2).cloned()).collect();
     assert_eq!(waited_ids, vec![sub.submit_id.clone(), cutout_submit_id], "must observe parent and persisted cutout submit IDs");
+    let mut deleted = restarted_cli.deleted.subscribe();
+    tokio::time::timeout(Duration::from_secs(10), deleted.wait_for(|nodes| nodes.len() == 3)).await.expect("its nodes come off").unwrap();
     assert_eq!(
         deleted_nodes(&restarted_cli),
         vec![cutout_node_id, "node_output".to_owned(), sub.node_id],
@@ -2935,8 +2970,9 @@ async fn transparent_cutout_persists_before_cli_run_and_resumes_without_double_c
 }
 
 /// Defect 3: Journal write errors abort before spending credits (both `Dreamina::record_submission` and
-/// `MediaJobs::persist_job`), and live `observe` / `download_all` failures after submission keep the canvas node
-/// alive and include `submission_location`.
+/// `MediaJobs::persist_job`), and a live `download_all` failure after submission keeps the canvas node alive and
+/// includes `submission_location`. An `operation wait` error is asked again instead: see
+/// `a_charged_run_whose_query_goes_unanswered_is_asked_again_at_a_low_rate_and_collected`.
 #[tokio::test]
 async fn journal_write_failure_aborts_before_spending_and_live_observe_download_failure_keeps_node_with_location() {
     let io = mixdog_rt::testing::tokens().durability_io;
@@ -2969,7 +3005,7 @@ async fn journal_write_failure_aborts_before_spending_and_live_observe_download_
     assert_eq!(failed["errorCode"], "MEDIA_STORAGE_ERROR", "{failed}");
     assert!(!cli2.steps().contains(&"node create".to_owned()) && !cli2.steps().contains(&"node run".to_owned()), "must not spend when jobs.json write fails");
 
-    // 3. Live `observe` and `download_all` failures after submission keep the canvas node and name its location.
+    // 3. A live `download_all` failure after submission keeps the canvas node and names its location.
     struct FailStepCli {
         inner: Arc<FakeCli>,
         fail_step: &'static str,
@@ -2998,36 +3034,35 @@ async fn journal_write_failure_aborts_before_spending_and_live_observe_download_
         }
     }
 
-    for (fail_step, msg) in [("operation wait", "gateway timeout"), ("resource download", "download reset")] {
-        let dir = tempfile::tempdir().unwrap();
-        let inner = FakeCli::new(6);
-        let dreamina = Dreamina::new(Arc::new(FailStepCli { inner: inner.clone(), fail_step, message: msg }), dir.path(), io);
-        dreamina.set(&json!({ "connected": true })).await.unwrap();
-        let store = Arc::new(MediaStore::new(dir.path(), io));
-        let jobs = MediaJobs::new(store, DreaminaTestGenerator::new(dreamina.clone()), Some(4));
-        let started = jobs
-            .start(&json!({
-                "lane": DREAMINA_LANE,
-                "kind": "image",
-                "model": "seedream_4.5",
-                "prompt": "post-submit fail",
-                "options": { "aspectRatio": "1:1", "resolution": "2K" }
-            }))
-            .await
-            .unwrap();
-        let job_id = started["id"].as_str().unwrap().to_owned();
-        let failed = settle_job(&jobs, &job_id).await;
-        assert_eq!(failed["status"], "failed", "{fail_step}: {failed}");
-        let created_call = inner.call_of("node create");
-        let created_node = value_of(&created_call, "--node-id");
-        let err = failed["error"].as_str().unwrap();
-        assert!(
-            err.contains(msg) && err.contains("https://dreamina.example/canvas") && err.contains("project-1") && err.contains(created_node),
-            "{fail_step} error must include reason and canvas location: {err}"
-        );
-        assert!(deleted_nodes(&inner).is_empty(), "{fail_step}: remote canvas node must stay alive after submission");
-        assert!(dreamina.pending_submissions().await.contains_key(&job_id), "{fail_step}: submission record stays for restart recovery");
-    }
+    let (fail_step, msg) = ("resource download", "download reset");
+    let dir = tempfile::tempdir().unwrap();
+    let inner = FakeCli::new(6);
+    let dreamina = Dreamina::new(Arc::new(FailStepCli { inner: inner.clone(), fail_step, message: msg }), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let store = Arc::new(MediaStore::new(dir.path(), io));
+    let jobs = MediaJobs::new(store, DreaminaTestGenerator::new(dreamina.clone()), Some(4));
+    let started = jobs
+        .start(&json!({
+            "lane": DREAMINA_LANE,
+            "kind": "image",
+            "model": "seedream_4.5",
+            "prompt": "post-submit fail",
+            "options": { "aspectRatio": "1:1", "resolution": "2K" }
+        }))
+        .await
+        .unwrap();
+    let job_id = started["id"].as_str().unwrap().to_owned();
+    let failed = settle_job(&jobs, &job_id).await;
+    assert_eq!(failed["status"], "failed", "{failed}");
+    let created_call = inner.call_of("node create");
+    let created_node = value_of(&created_call, "--node-id");
+    let err = failed["error"].as_str().unwrap();
+    assert!(
+        err.contains(msg) && err.contains("https://dreamina.example/canvas") && err.contains("project-1") && err.contains(created_node),
+        "the error must include reason and canvas location: {err}"
+    );
+    assert!(deleted_nodes(&inner).is_empty(), "remote canvas node must stay alive after submission");
+    assert!(dreamina.pending_submissions().await.contains_key(&job_id), "submission record stays for restart recovery");
 }
 
 /// Defect 4: `MediaJobs::cancel` and `try_mark_submitted` synchronize under the same `MediaJobs::jobs` lock,
@@ -3469,6 +3504,7 @@ fn append_submission_location_preserves_canvas_location_even_on_500_char_diagnos
         duration_seconds: None,
         canvas_url: "https://dreamina.capcut.com/canvas/proj-42".into(),
         cutouts: Vec::new(),
+        handover: None,
         background_made: false,
         items: Vec::new(),
     };
@@ -4479,13 +4515,13 @@ async fn a_batch_reworks_every_source_under_one_ceiling_and_maps_results_back_in
     assert_eq!(runs_of(&cli, &["resource", "upload"]).len(), uploads);
 }
 
-/// Every run of a batch is followed on its own: one that cannot be followed now leaves the others' results handed
+/// Every run of a batch is followed on its own: one Dreamina holds no record of now leaves the others' results handed
 /// back and stays journaled by its id once they are saved, and after a restart only it is collected, without the
 /// batch being submitted again or a saved result taking its place.
 #[tokio::test]
 async fn a_batch_run_not_followed_now_is_collected_after_a_restart_beside_the_others() {
     let (dir, cli, dreamina) = connected(8).await;
-    cli.unfollowable.lock().unwrap().push("1".to_owned());
+    cli.unknown.lock().unwrap().push("1".to_owned());
     let mut options = json!({ "fps": 60 });
     options[JOB_ID_OPTION] = json!("job-batch-open");
     let clips = [clip("video", "video/mp4", None), clip("video", "video/mp4", None), clip("video", "video/mp4", None)];
@@ -4841,7 +4877,8 @@ async fn an_unreadable_journal_or_run_record_is_a_recovery_error_never_a_run_tha
     assert_eq!(std::fs::read(&runs_file).unwrap(), b"{ not a journal", "a damaged journal is kept as it is");
 }
 
-/// A CLI whose `operation wait` is held until the wait is cancelled, or fails at once while `lose` is set.
+/// A CLI whose `operation wait` is held until the wait is cancelled, or fails at once while `lose` is set; `waiting` is
+/// told of each.
 struct HeldOrLostWait {
     inner: Arc<FakeCli>,
     waiting: Arc<tokio::sync::Notify>,
@@ -4861,8 +4898,8 @@ impl DreaminaCli for HeldOrLostWait {
     async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
         if args.starts_with(&["operation".to_owned(), "wait".to_owned()]) {
             self.inner.calls.lock().unwrap().push(args);
+            self.waiting.notify_one();
             if !self.lose {
-                self.waiting.notify_one();
                 match cancel {
                     Some(cancel) => cancel.cancelled().await,
                     None => std::future::pending().await,
@@ -4879,8 +4916,8 @@ impl DreaminaCli for HeldOrLostWait {
     }
 }
 
-/// A charged run is never dropped from the journal by a cancel or by a recovery that could not reach it, and the
-/// space cannot be switched while a run is under way or a charged one is still journaled.
+/// A charged run is never dropped from the journal by a cancel or by a recovery that could not reach it, which keeps
+/// asking, and the space cannot be switched while a run is under way or a charged one is still journaled.
 #[tokio::test]
 async fn a_charged_run_stays_journaled_after_a_cancel_or_a_failed_recovery_and_holds_the_space() {
     let io = mixdog_rt::testing::tokens().durability_io;
@@ -4909,11 +4946,15 @@ async fn a_charged_run_stays_journaled_after_a_cancel_or_a_failed_recovery_and_h
     assert!(held.contains("charged run"), "{held}");
     assert!(runs_of(&inner, &["space", "use"]).is_empty());
 
-    let lost = Arc::new(HeldOrLostWait { inner: FakeCli::new(6), waiting: Arc::new(tokio::sync::Notify::new()), lose: true });
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let lost = Arc::new(HeldOrLostWait { inner: FakeCli::new(6), waiting: asked.clone(), lose: true });
     let restarted = Dreamina::new(lost, dir.path(), io);
     let restarted_jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(restarted), Some(4));
-    let failed = settle_job(&restarted_jobs, &job_id).await;
-    assert_eq!(failed["status"], "failed", "{failed}");
+    asked.notified().await;
+    assert_eq!(restarted_jobs.get(&job_id).unwrap()["status"], "running", "a query that went unanswered is asked again later");
+    restarted_jobs.cancel(&job_id);
+    let stopped = settle_job(&restarted_jobs, &job_id).await;
+    assert_eq!(stopped["errorCode"], MEDIA_ALREADY_SUBMITTED, "{stopped}");
     assert!(read_submissions(&journal).contains_key(&job_id), "a recovery that could not reach the run keeps it for the next start");
 }
 
@@ -5028,7 +5069,7 @@ impl MediaGenerator for BatchGenerator {
 async fn a_recovered_batch_job_reports_every_result_of_the_job_in_source_order() {
     let io = mixdog_rt::testing::tokens().durability_io;
     let (dir, cli, dreamina) = connected(8).await;
-    cli.unfollowable.lock().unwrap().push("1".to_owned());
+    cli.unknown.lock().unwrap().push("1".to_owned());
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), Arc::new(BatchGenerator(DreaminaTestGenerator::new(dreamina))), Some(4));
     let video = json!({ "base64": "Y2xpcCBieXRlcw==", "mime": "video/mp4" });
     let started = jobs
@@ -5068,4 +5109,725 @@ async fn an_update_required_for_team_spaces_wins_over_a_recommended_one() {
     let dreamina = Dreamina::new(cli, dir.path(), mixdog_rt::testing::tokens().durability_io);
     let status = dreamina.set(&json!({ "connected": true })).await.unwrap();
     assert_eq!((status["update"]["version"].clone(), status["update"]["required"].clone()), (json!("1.6.0"), json!(true)), "{status}");
+}
+
+/// A CLI whose runs stay unfinished whatever it is told: an `operation wait` takes its whole window, a single query a
+/// second, and answers that the run still runs, unless its run is in `done` (it has finished), in `absent` (Dreamina
+/// holds no record of it) or in `resubmittable` (it holds none and says it could be submitted again), or the query
+/// asks for a sign-in while `signed_out` is set, or fails at once while `unanswered` is. Downloads go through while
+/// `downloads` is open. Every query is kept with its window, and the most under way at once.
+struct Unfinished {
+    inner: Arc<FakeCli>,
+    done: Mutex<Vec<String>>,
+    absent: Mutex<Vec<String>>,
+    resubmittable: Mutex<Vec<String>>,
+    signed_out: AtomicBool,
+    unanswered: AtomicBool,
+    queries: Mutex<Vec<(String, String)>>,
+    under_way: AtomicUsize,
+    most_at_once: AtomicUsize,
+    downloads: watch::Sender<bool>,
+}
+
+impl Unfinished {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: FakeCli::new(6),
+            done: Mutex::default(),
+            absent: Mutex::default(),
+            resubmittable: Mutex::default(),
+            signed_out: AtomicBool::new(false),
+            unanswered: AtomicBool::new(false),
+            queries: Mutex::default(),
+            under_way: AtomicUsize::new(0),
+            most_at_once: AtomicUsize::new(0),
+            downloads: watch::channel(true).0,
+        })
+    }
+
+    /// The window of every query of `submit`, in order.
+    fn windows_of(&self, submit: &str) -> Vec<String> {
+        self.queries.lock().unwrap().iter().filter(|(asked, _)| asked == submit).map(|(_, window)| window.clone()).collect()
+    }
+}
+
+#[async_trait]
+impl DreaminaCli for Unfinished {
+    async fn installed(&self) -> bool {
+        true
+    }
+
+    async fn install(&self, terminal: &str, command: &str) -> Result<(), String> {
+        self.inner.install(terminal, command).await
+    }
+
+    async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+        if args.starts_with(&["operation".to_owned(), "wait".to_owned()]) {
+            let (submit, window) = (args[2].clone(), value_of(&args, "--timeout").to_owned());
+            self.queries.lock().unwrap().push((submit.clone(), window.clone()));
+            if self.done.lock().unwrap().contains(&submit) {
+                return self.inner.run(args, timeout, cancel).await;
+            }
+            if self.absent.lock().unwrap().contains(&submit) {
+                return ok(json!({ "state": "unknown", "resources": [], "submission": { "state": "absent", "resubmittable": false } }));
+            }
+            if self.resubmittable.lock().unwrap().contains(&submit) {
+                return ok(json!({ "state": "unknown", "resources": [], "submission": { "state": "absent", "resubmittable": true } }));
+            }
+            if self.signed_out.load(Ordering::SeqCst) {
+                return FakeCli::login_required();
+            }
+            if self.unanswered.load(Ordering::SeqCst) {
+                return CliReply {
+                    exit: 1,
+                    timed_out: false,
+                    body: json!({ "ok": false, "error": { "code": 1, "message": "The service did not answer." } }),
+                    output: String::new(),
+                };
+            }
+            let under_way = self.under_way.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most_at_once.fetch_max(under_way, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(if window == "15s" { 15 } else { 1 })).await;
+            self.under_way.fetch_sub(1, Ordering::SeqCst);
+            return CliReply { exit: 20, timed_out: false, body: json!({ "ok": false, "data": { "state": "running" } }), output: String::new() };
+        }
+        if args.starts_with(&["resource".to_owned(), "download".to_owned()]) {
+            let _ = self.downloads.subscribe().wait_for(|open| *open).await;
+        }
+        self.inner.run(args, timeout, cancel).await
+    }
+}
+
+/// The job once it has settled, followed on the runtime's clock however long that takes.
+async fn ended(jobs: &MediaJobs, id: &str) -> Value {
+    loop {
+        let job = jobs.get(id).unwrap();
+        if job["status"] != "running" && job["status"] != "queued" {
+            return job;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// `count` charged runs a start `ago` before now left for the next one: each charged, then canceled while it was followed,
+/// so only its records remain. Their jobs and submissions.
+async fn left_charged(dir: &std::path::Path, ago: Duration, count: usize) -> Vec<(String, String)> {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let waiting = Arc::new(tokio::sync::Notify::new());
+    let dreamina = Dreamina::new(Arc::new(HeldOrLostWait { inner: FakeCli::new(6), waiting: waiting.clone(), lose: false }), dir, io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let (wall, back) = (Marks::default().now, i64::try_from(ago.as_millis()).unwrap());
+    let then = Marks { now: Arc::new(move || wall() - back), ..Marks::default() };
+    let jobs = MediaJobs::new(Arc::new(MediaStore::with_marks(dir, io, then)), DreaminaTestGenerator::new(dreamina), Some(count));
+    let mut runs = Vec::new();
+    for _ in 0..count {
+        let request = json!({ "lane": DREAMINA_LANE, "kind": "image", "model": "seedream_4.5", "prompt": "a paper boat", "options": { "aspectRatio": "1:1", "resolution": "2K" } });
+        let id = jobs.start(&request).await.unwrap()["id"].as_str().unwrap().to_owned();
+        waiting.notified().await;
+        jobs.cancel(&id);
+        assert_eq!(ended(&jobs, &id).await["errorCode"], MEDIA_ALREADY_SUBMITTED);
+        let submit = read_submissions(&dir.join("media"))[&id].submit_id.clone();
+        runs.push((id, submit));
+    }
+    runs
+}
+
+/// Before a charged run is given up at the time Dreamina keeps one, Dreamina is asked about it once: a result it has is
+/// collected; a run still unfinished, or one it holds no record of (which its recovery guide counts as accepted unless
+/// it says the run could be submitted again, and then leaves to the user), is said to be so with where it is, its
+/// records kept for the next start. None is sent again.
+#[tokio::test(start_paused = true)]
+async fn a_charged_run_past_the_time_dreamina_keeps_it_is_asked_about_once_before_it_is_given_up() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let runs = left_charged(dir.path(), Duration::from_secs(8 * 24 * 3600), 4).await;
+    let [(made, made_submit), (open, open_submit), (absent, absent_submit), (unknown, unknown_submit)] = <[_; 4]>::try_from(runs).unwrap();
+    let cli = Unfinished::new();
+    cli.done.lock().unwrap().push(made_submit.clone());
+    cli.absent.lock().unwrap().push(absent_submit.clone());
+    cli.resubmittable.lock().unwrap().push(unknown_submit.clone());
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(cli.clone(), dir.path(), io)), Some(4));
+    let collected = ended(&jobs, &made).await;
+    assert_eq!(collected["status"], "done", "{collected}");
+    for id in [&open, &absent] {
+        let unfinished = ended(&jobs, id).await;
+        assert_eq!((unfinished["status"].as_str(), unfinished["errorCode"].as_str()), (Some("failed"), Some(MEDIA_ALREADY_SUBMITTED)), "{unfinished}");
+        let said = unfinished["error"].as_str().unwrap();
+        assert!(said.contains("7 days") && said.contains("project-1"), "it says why and where the result is: {unfinished}");
+    }
+    let left = ended(&jobs, &unknown).await;
+    assert_eq!((left["status"].as_str(), left["errorCode"].as_str()), (Some("failed"), Some(MEDIA_ALREADY_SUBMITTED)), "{left}");
+    let said = left["error"].as_str().unwrap();
+    assert!(said.contains("could be submitted again") && said.contains("project-1"), "it says what Dreamina said and where to look: {left}");
+    for submit in [&made_submit, &open_submit, &absent_submit, &unknown_submit] {
+        assert_eq!(cli.windows_of(submit), ["0"], "each is asked about once");
+    }
+    assert!(runs_of(&cli.inner, &["node", "run"]).is_empty(), "nothing is sent again");
+    let mut journaled: Vec<String> = read_submissions(&dir.path().join("media")).into_keys().collect();
+    journaled.sort();
+    let mut kept = vec![open.clone(), absent.clone(), unknown.clone()];
+    kept.sort();
+    assert_eq!(journaled, kept, "only the collected run gives up its record");
+    let next = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(Unfinished::new(), dir.path(), io)), Some(4));
+    assert!(next.get(&made).is_none(), "nothing of the collected run is left");
+    for id in [&open, &absent, &unknown] {
+        assert!(next.get(id).is_some(), "the next start asks about {id} again");
+    }
+}
+
+/// A charged run Dreamina holds no record of when it is followed is not taken as gone (its recovery guide counts it as
+/// accepted): it is asked about again at a low rate, keeps its records, and is collected once Dreamina has it.
+#[tokio::test(start_paused = true)]
+async fn a_charged_run_dreamina_holds_no_record_of_is_followed_on_and_collected_once_it_answers() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let runs = left_charged(dir.path(), Duration::from_secs(60), 1).await;
+    let (job, submit) = runs[0].clone();
+    let cli = Unfinished::new();
+    cli.absent.lock().unwrap().push(submit.clone());
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(cli.clone(), dir.path(), io)), Some(4));
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(jobs.get(&job).unwrap()["status"], "running", "{}", jobs.get(&job).unwrap());
+    let asked = cli.windows_of(&submit).len();
+    // A query after pauses of 30 s doubling to ten minutes: about ten in the hour.
+    assert!((2..=12).contains(&asked), "{asked} queries");
+    assert!(read_submissions(&dir.path().join("media")).contains_key(&job), "its records stay while Dreamina has no record of it");
+    cli.absent.lock().unwrap().clear();
+    cli.done.lock().unwrap().push(submit.clone());
+    let done = ended(&jobs, &job).await;
+    assert_eq!(done["status"], "done", "{done}");
+    assert!(runs_of(&cli.inner, &["node", "run"]).is_empty(), "nothing is sent again");
+    assert!(!read_submissions(&dir.path().join("media")).contains_key(&job), "its records go once the result is saved");
+}
+
+/// A query of a charged run that goes unanswered does not end its collection: it is asked again on the low rate of a
+/// run without its slot, and collected once Dreamina answers. The run is sent once.
+#[tokio::test(start_paused = true)]
+async fn a_charged_run_whose_query_goes_unanswered_is_asked_again_at_a_low_rate_and_collected() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let cli = Unfinished::new();
+    cli.unanswered.store(true, Ordering::SeqCst);
+    let dreamina = Dreamina::new(cli.clone(), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(1));
+    let request = json!({ "lane": DREAMINA_LANE, "kind": "image", "model": "seedream_4.5", "prompt": "a paper boat", "options": { "aspectRatio": "1:1", "resolution": "2K" } });
+    let id = jobs.start(&request).await.unwrap()["id"].as_str().unwrap().to_owned();
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(jobs.get(&id).unwrap()["status"], "running", "{}", jobs.get(&id).unwrap());
+    let submit = read_submissions(&dir.path().join("media"))[&id].submit_id.clone();
+    let asked = cli.windows_of(&submit).len();
+    // A query after pauses of 30 s doubling to ten minutes: about ten in the hour.
+    assert!((2..=12).contains(&asked), "{asked} queries");
+    cli.done.lock().unwrap().push(submit);
+    let done = ended(&jobs, &id).await;
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(runs_of(&cli.inner, &["node", "run"]).len(), 1, "the run is sent once");
+}
+
+/// A charged run followed while Dreamina asks for a sign-in is still asked about, and its job says it waits for the
+/// user to sign in to Dreamina and where; once signed in it is collected, and a job canceled meanwhile no longer says so.
+#[tokio::test(start_paused = true)]
+async fn a_charged_run_followed_while_dreamina_asks_for_a_sign_in_says_so_on_its_job_and_is_collected_after_it() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let runs = left_charged(dir.path(), Duration::from_secs(60), 2).await;
+    let [(job, submit), (stopped, _)] = <[_; 2]>::try_from(runs).unwrap();
+    let cli = Unfinished::new();
+    cli.signed_out.store(true, Ordering::SeqCst);
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(cli.clone(), dir.path(), io)), Some(4));
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    for id in [&job, &stopped] {
+        let waiting = jobs.get(id).unwrap();
+        assert_eq!((waiting["status"].as_str(), waiting["waitingFor"].as_str()), (Some("running"), Some("signIn")), "{waiting}");
+        let reason = waiting["waitReason"].as_str().unwrap_or_default();
+        assert!(reason.contains("sign in again") && reason.contains("Extensions → Connectors"), "it says what to do and where: {waiting}");
+    }
+    assert!(cli.windows_of(&submit).len() >= 2, "it keeps asking");
+    jobs.cancel(&stopped);
+    let canceled = ended(&jobs, &stopped).await;
+    assert_eq!(canceled["errorCode"], MEDIA_ALREADY_SUBMITTED, "{canceled}");
+    assert!(canceled.get("waitingFor").is_none() && canceled.get("waitReason").is_none(), "{canceled}");
+    cli.signed_out.store(false, Ordering::SeqCst);
+    cli.done.lock().unwrap().push(submit);
+    let done = ended(&jobs, &job).await;
+    assert_eq!(done["status"], "done", "{done}");
+    assert!(done.get("waitingFor").is_none() && done.get("waitReason").is_none(), "{done}");
+}
+
+/// How a cutout ends under [`CutoutEnds`].
+#[derive(Clone, Copy, Debug)]
+enum CutoutEnd {
+    /// Dreamina holds no record of it and says it could be submitted again.
+    Unknown,
+    /// Dreamina reports it failed.
+    Failed,
+    /// Dreamina reports it canceled.
+    Canceled,
+    /// It ends with no picture.
+    Empty,
+    /// The picture to cut out cannot be uploaded.
+    Unimported,
+}
+
+/// A CLI whose cutout ends as `end`, everything else as [`FakeCli`] answers.
+struct CutoutEnds {
+    inner: Arc<FakeCli>,
+    end: CutoutEnd,
+}
+
+#[async_trait]
+impl DreaminaCli for CutoutEnds {
+    async fn installed(&self) -> bool {
+        true
+    }
+
+    async fn install(&self, terminal: &str, command: &str) -> Result<(), String> {
+        self.inner.install(terminal, command).await
+    }
+
+    async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+        let cutout_sent = self.inner.calls().iter().any(|call| call.starts_with(&["node".to_owned(), "cutout".to_owned()]));
+        if cutout_sent && args.starts_with(&["operation".to_owned(), "wait".to_owned()]) {
+            match self.end {
+                CutoutEnd::Unknown => {
+                    return ok(json!({ "state": "unknown", "resources": [], "submission": { "state": "absent", "resubmittable": true } }));
+                }
+                CutoutEnd::Failed => {
+                    return ok(json!({ "state": "failed", "resources": [{ "resourceId": "lost", "state": "failed", "message": "No subject was found." }] }));
+                }
+                CutoutEnd::Canceled => return ok(json!({ "state": "canceled", "resources": [] })),
+                CutoutEnd::Empty => return ok(json!({ "state": "succeeded", "resources": [] })),
+                CutoutEnd::Unimported => {}
+            }
+        }
+        if matches!(self.end, CutoutEnd::Unimported) && args.starts_with(&["resource".to_owned(), "upload".to_owned()]) {
+            return CliReply {
+                exit: 1,
+                timed_out: false,
+                body: json!({ "ok": false, "error": { "code": 1, "message": "The upload was refused." } }),
+                output: String::new(),
+            };
+        }
+        self.inner.run(args, timeout, cancel).await
+    }
+}
+
+/// A picture asked for without its background whose cutout does not happen, whatever the cause, is handed over with its
+/// background and a warning that says so and why; none is handed over as transparent, and no cutout is sent twice.
+#[tokio::test]
+async fn a_cutout_that_does_not_happen_hands_over_the_picture_with_its_background_and_says_why() {
+    let said = |media: &GeneratedMedia, number: usize| media.outputs[number].meta.get("warning").and_then(Value::as_str).unwrap_or_default().to_owned();
+    for (end, why) in [
+        (CutoutEnd::Unknown, "holds no record"),
+        (CutoutEnd::Failed, "No subject was found"),
+        (CutoutEnd::Empty, "without a result"),
+        (CutoutEnd::Unimported, "The upload was refused"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = FakeCli::new(6);
+        let dreamina = Dreamina::new(Arc::new(CutoutEnds { inner: inner.clone(), end }), dir.path(), mixdog_rt::testing::tokens().durability_io);
+        dreamina.set(&json!({ "connected": true })).await.unwrap();
+        let media = generate_image(&dreamina, json!({ "aspectRatio": "1:1", "background": "transparent" })).await.unwrap();
+        assert_eq!((media.outputs.len(), media.credits), (1, Some(6)), "{end:?}: the picture as made, with only its generation spent");
+        let warning = said(&media, 0);
+        assert!(warning.contains("with its background, not transparent") && warning.contains(why), "{end:?}: {warning}");
+        assert!(runs_of(&inner, &["node", "cutout"]).len() <= 1, "{end:?}: no cutout is sent twice");
+    }
+
+    let (_dir, cli, dreamina) = connected(6).await;
+    cli.refuse_cutout.store(true, Ordering::SeqCst);
+    let refused = generate_image(&dreamina, json!({ "background": "transparent" })).await.unwrap();
+    assert!(said(&refused, 0).contains("with its background, not transparent"), "{}", said(&refused, 0));
+
+    let (_dir, cli, dreamina) = connected(6).await;
+    dreamina.set(&json!({ "creditLimit": 12 })).await.unwrap();
+    let over = generate_image(&dreamina, json!({ "aspectRatio": "1:1", "count": 2, "background": "transparent" })).await.unwrap();
+    assert_eq!(runs_of(&cli, &["node", "cutout"]).len(), 1);
+    assert!(said(&over, 0).is_empty(), "the first picture is cut out: {}", said(&over, 0));
+    let warning = said(&over, 1);
+    assert!(warning.contains("picture 2 of 2") && warning.contains("credit limit"), "{warning}");
+    let whole = over.warning.unwrap_or_default();
+    assert!(whole.contains("picture 2 of 2") && whole.contains("credit limit"), "the job's warning names it: {whole}");
+}
+
+/// A job whose cutout did not happen settles with the picture as made, and its status and saved result both say the
+/// background was not removed and why.
+#[tokio::test]
+async fn a_job_whose_cutout_did_not_happen_says_so_in_its_status_and_result() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let (dir, cli, dreamina) = connected(6).await;
+    cli.refuse_cutout.store(true, Ordering::SeqCst);
+    let store = Arc::new(MediaStore::new(dir.path(), io));
+    let jobs = MediaJobs::new(store.clone(), DreaminaTestGenerator::new(dreamina), Some(4));
+    let request = json!({ "lane": DREAMINA_LANE, "kind": "image", "model": "seedream_4.5", "prompt": "a paper fox",
+        "options": { "aspectRatio": "1:1", "resolution": "2K", "background": "transparent" } });
+    let id = jobs.start(&request).await.unwrap()["id"].as_str().unwrap().to_owned();
+    let settled = settle_job(&jobs, &id).await;
+    assert_eq!(settled["status"], "done", "{settled}");
+    assert!(settled["warning"].as_str().is_some_and(|warning| warning.contains("with its background, not transparent")), "{settled}");
+    let saved = store.assets_of_job(&id).unwrap();
+    assert!(saved[0]["warning"].as_str().is_some_and(|warning| warning.contains("not transparent")), "{saved:?}");
+}
+
+/// Starts a transparent picture as a job on `dreamina`.
+async fn transparent_job(jobs: &Arc<MediaJobs>, count: u64) -> String {
+    let request = json!({ "lane": DREAMINA_LANE, "kind": "image", "model": "seedream_4.5", "prompt": "a paper fox",
+        "options": { "aspectRatio": "1:1", "resolution": "2K", "count": count, "background": "transparent" } });
+    jobs.start(&request).await.unwrap()["id"].as_str().unwrap().to_owned()
+}
+
+/// A store whose ids run `id-0` (the job), `id-1`, … (its pictures), and whose pictures `id-{n}` for each `n` of `blocked`
+/// cannot be saved until [`unblock`] removes the folders returned.
+fn store_blocking(dir: &std::path::Path, blocked: &[usize]) -> (Arc<MediaStore>, Vec<PathBuf>) {
+    let seq = Arc::new(AtomicUsize::new(0));
+    let marks = Marks { now: Arc::new(|| 1_000), id: Arc::new(move || format!("id-{}", seq.fetch_add(1, Ordering::SeqCst))) };
+    let date = mixdog_js::time::local_fields(1_000.0).unwrap();
+    let day = dir.join("media/assets/images/dreamina/seedream_4.5").join(format!("{}-{:02}-{:02}", date.year, date.month, date.day));
+    let blockers: Vec<PathBuf> = blocked.iter().map(|n| day.join(format!("id-{n}.png"))).collect();
+    for blocker in &blockers {
+        std::fs::create_dir_all(blocker).unwrap();
+        std::fs::write(blocker.join("keep"), b"block").unwrap();
+    }
+    (Arc::new(MediaStore::with_marks(dir, mixdog_rt::testing::tokens().durability_io, marks)), blockers)
+}
+
+fn unblock(blockers: &[PathBuf]) {
+    for blocker in blockers {
+        std::fs::remove_dir_all(blocker).unwrap();
+    }
+}
+
+/// A restart after a job's cutout stage handed its picture over with the background, before the picture was saved,
+/// finishes that handover with the same warning: no cutout is queried, submitted or collected, and the removal Dreamina
+/// may still finish stays on the canvas.
+#[tokio::test]
+async fn a_restart_after_a_handover_neither_queries_nor_submits_a_cutout_and_finishes_the_handover() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, blockers) = store_blocking(dir.path(), &[1]);
+    let inner = FakeCli::new(6);
+    let dreamina = Dreamina::new(Arc::new(CutoutEnds { inner: inner.clone(), end: CutoutEnd::Unknown }), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let jobs = MediaJobs::new(store, DreaminaTestGenerator::new(dreamina), Some(4));
+    let id = transparent_job(&jobs, 1).await;
+    let interrupted = settle_job(&jobs, &id).await;
+    assert_eq!(interrupted["status"], "failed", "its picture could not be saved: {interrupted}");
+    assert!(deleted_nodes(&inner).is_empty(), "nothing comes off the canvas: {:?}", deleted_nodes(&inner));
+
+    unblock(&blockers);
+    let restarted_cli = FakeCli::new(6);
+    let store = Arc::new(MediaStore::new(dir.path(), io));
+    let restarted = MediaJobs::new(store.clone(), DreaminaTestGenerator::new(Dreamina::new(restarted_cli.clone(), dir.path(), io)), Some(4));
+    let done = settle_job(&restarted, &id).await;
+    assert_eq!(done["status"], "done", "{done}");
+    let warning = done["warning"].as_str().unwrap_or_default();
+    assert!(
+        warning.contains("holds no record") && warning.contains("stays on your Dreamina canvas") && warning.contains("node_output"),
+        "it says why and where the removal stays: {done}"
+    );
+    assert_eq!(store.assets_of_job(&id).unwrap().len(), 1);
+    for step in ["operation wait", "node cutout", "node run"] {
+        assert!(!restarted_cli.steps().contains(&step.to_owned()), "{step} after the handover: {:?}", restarted_cli.steps());
+    }
+    assert!(!read_submissions(&dir.path().join("media")).contains_key(&id), "its records go once the handover is saved");
+    let base = value_of(&inner.call_of("node create"), "--node-id").to_owned();
+    let mut deleted = restarted_cli.deleted.subscribe();
+    tokio::time::timeout(Duration::from_secs(10), deleted.wait_for(|nodes| !nodes.is_empty())).await.expect("its generation comes off").unwrap();
+    assert_eq!(deleted_nodes(&restarted_cli), [base], "the removal Dreamina may still finish stays on the canvas");
+}
+
+/// A three-picture job interrupted after two of its pictures were saved ends, after a restart, with three pictures and
+/// the one warning its cutout stage gave, without taking up a cutout again.
+#[tokio::test]
+async fn a_three_picture_job_interrupted_after_two_saved_pictures_ends_with_three_and_one_warning() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, blockers) = store_blocking(dir.path(), &[3]);
+    let inner = FakeCli::new(6);
+    let dreamina = Dreamina::new(inner.clone(), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    dreamina.set(&json!({ "creditLimit": 12 })).await.unwrap();
+    let jobs = MediaJobs::new(store, DreaminaTestGenerator::new(dreamina), Some(4));
+    let id = transparent_job(&jobs, 3).await;
+    let interrupted = settle_job(&jobs, &id).await;
+    assert_eq!((interrupted["status"].as_str(), interrupted["assetIds"].as_array().map(Vec::len)), (Some("failed"), Some(2)), "{interrupted}");
+    let said = interrupted["warning"].as_str().unwrap_or_default().to_owned();
+    assert!(said.contains("pictures 2 and 3 of 3") && said.matches("not transparent").count() == 1, "{interrupted}");
+
+    unblock(&blockers);
+    let restarted_cli = FakeCli::new(6);
+    let store = Arc::new(MediaStore::new(dir.path(), io));
+    let restarted = MediaJobs::new(store.clone(), DreaminaTestGenerator::new(Dreamina::new(restarted_cli.clone(), dir.path(), io)), Some(4));
+    let done = settle_job(&restarted, &id).await;
+    assert_eq!((done["status"].as_str(), done["assetIds"].as_array().map(Vec::len)), (Some("done"), Some(3)), "{done}");
+    assert_eq!(store.assets_of_job(&id).unwrap().len(), 3, "the two saved before are not saved again");
+    assert_eq!(done["warning"].as_str(), Some(said.as_str()), "the one warning of its cutout stage");
+    for step in ["operation wait", "node cutout", "node run"] {
+        assert!(!restarted_cli.steps().contains(&step.to_owned()), "{step} after the handover: {:?}", restarted_cli.steps());
+    }
+}
+
+/// A five-picture job whose first removal Dreamina holds no record of, so the rest stop, says each reason once and
+/// keeps whole where that removal stays on the canvas.
+#[tokio::test]
+async fn a_five_picture_handover_states_each_reason_once_and_keeps_its_canvas_notice_whole() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let inner = FakeCli::new(6);
+    let dreamina = Dreamina::new(Arc::new(CutoutEnds { inner: inner.clone(), end: CutoutEnd::Unknown }), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(4));
+    let id = transparent_job(&jobs, 5).await;
+    let done = settle_job(&jobs, &id).await;
+    assert_eq!(done["status"], "done", "{done}");
+    let warning = done["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains("pictures 1, 2, 3, 4 and 5 of 5"), "{warning}");
+    assert_eq!(warning.matches("holds no record").count(), 1, "a shared reason is said once: {warning}");
+    assert!(
+        warning.contains("stays on your Dreamina canvas") && warning.contains("node_output") && warning.ends_with("Mixdog does not collect it."),
+        "the canvas notice is never the part cut: {warning}"
+    );
+}
+
+/// A CLI after a restart: the generation's run has `count` results and the first cutout followed has its one; every
+/// later cutout is followed until the following is canceled, and `waiting` is told when one is.
+struct RecoveredCutouts {
+    inner: Arc<FakeCli>,
+    count: usize,
+    waits: AtomicUsize,
+    waiting: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl DreaminaCli for RecoveredCutouts {
+    async fn installed(&self) -> bool {
+        true
+    }
+
+    async fn install(&self, terminal: &str, command: &str) -> Result<(), String> {
+        self.inner.install(terminal, command).await
+    }
+
+    async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+        if args.starts_with(&["operation".to_owned(), "wait".to_owned()]) {
+            self.inner.calls.lock().unwrap().push(args);
+            return match self.waits.fetch_add(1, Ordering::SeqCst) {
+                0 => {
+                    let resources: Vec<Value> = (1..=self.count).map(|n| json!({ "resourceId": format!("resource-{n}"), "state": "succeeded" })).collect();
+                    ok(json!({ "state": "succeeded", "resources": resources }))
+                }
+                1 => ok(json!({ "state": "succeeded", "resources": [{ "resourceId": "cut-1", "state": "succeeded" }] })),
+                _ => {
+                    self.waiting.notify_one();
+                    if let Some(cancel) = cancel {
+                        cancel.cancelled().await;
+                    }
+                    CliReply { exit: 20, timed_out: false, body: json!({ "ok": false, "data": { "state": "running" } }), output: String::new() }
+                }
+            };
+        }
+        self.inner.run(args, timeout, cancel).await
+    }
+}
+
+/// A handover a recovery makes, after the cut first picture was saved, gives the job its own warning naming the
+/// pictures handed over with their background, not the warning of whichever picture comes first.
+#[tokio::test]
+async fn a_handover_made_by_a_recovery_gives_the_job_the_warning_of_the_handover() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, blockers) = store_blocking(dir.path(), &[2, 3]);
+    let dreamina = Dreamina::new(FakeCli::new(6), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let jobs = MediaJobs::new(store, DreaminaTestGenerator::new(dreamina), Some(4));
+    let id = transparent_job(&jobs, 3).await;
+    let interrupted = settle_job(&jobs, &id).await;
+    assert_eq!((interrupted["status"].as_str(), interrupted["assetIds"].as_array().map(Vec::len)), (Some("failed"), Some(1)), "{interrupted}");
+    assert!(interrupted.get("warning").is_none(), "every picture was cut out: {interrupted}");
+
+    unblock(&blockers);
+    let waiting = Arc::new(tokio::sync::Notify::new());
+    let restarted_cli = Arc::new(RecoveredCutouts { inner: FakeCli::new(6), count: 3, waits: AtomicUsize::new(0), waiting: waiting.clone() });
+    let restarted =
+        MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(restarted_cli, dir.path(), io)), Some(4));
+    waiting.notified().await;
+    restarted.cancel(&id);
+    let done = settle_job(&restarted, &id).await;
+    assert_eq!((done["status"].as_str(), done["assetIds"].as_array().map(Vec::len)), (Some("done"), Some(3)), "{done}");
+    let warning = done["warning"].as_str().unwrap_or_default();
+    assert!(
+        warning.contains("pictures 2 and 3 of 3")
+            && warning.contains("canceled while its removal was under way")
+            && warning.contains("stays on your Dreamina canvas"),
+        "{done}"
+    );
+}
+
+/// A CLI whose cutout is followed until the following is canceled; `waiting` is told when it is.
+struct HeldCutout {
+    inner: Arc<FakeCli>,
+    waiting: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl DreaminaCli for HeldCutout {
+    async fn installed(&self) -> bool {
+        true
+    }
+
+    async fn install(&self, terminal: &str, command: &str) -> Result<(), String> {
+        self.inner.install(terminal, command).await
+    }
+
+    async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+        let cutout_sent = self.inner.calls().iter().any(|call| call.starts_with(&["node".to_owned(), "cutout".to_owned()]));
+        if cutout_sent && args.starts_with(&["operation".to_owned(), "wait".to_owned()]) {
+            self.waiting.notify_one();
+            if let Some(cancel) = cancel {
+                cancel.cancelled().await;
+            }
+            return CliReply { exit: 20, timed_out: false, body: json!({ "ok": false, "data": { "state": "running" } }), output: String::new() };
+        }
+        self.inner.run(args, timeout, cancel).await
+    }
+}
+
+/// A cutout canceled, on Dreamina or here, ends alike: the picture is handed over with its background and the answer says
+/// the removal was canceled. One Dreamina reports canceled has ended and comes off the canvas; a cancel here stops only
+/// the waiting, so that removal stays on the canvas, which the answer says, and only its record goes.
+#[tokio::test]
+async fn a_cutout_canceled_on_dreamina_or_here_hands_over_the_picture_saying_its_removal_was_canceled() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let inner = FakeCli::new(6);
+    let dreamina = Dreamina::new(Arc::new(CutoutEnds { inner: inner.clone(), end: CutoutEnd::Canceled }), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let media = generate_image(&dreamina, json!({ "aspectRatio": "1:1", "background": "transparent" })).await.unwrap();
+    let warning = media.outputs[0].meta.get("warning").and_then(Value::as_str).unwrap_or_default();
+    assert!(warning.contains("not transparent") && warning.contains("Dreamina reports its removal canceled"), "{warning}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let inner = FakeCli::new(6);
+    let waiting = Arc::new(tokio::sync::Notify::new());
+    let dreamina = Dreamina::new(Arc::new(HeldCutout { inner: inner.clone(), waiting: waiting.clone() }), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(4));
+    let id = transparent_job(&jobs, 1).await;
+    waiting.notified().await;
+    jobs.cancel(&id);
+    let settled = settle_job(&jobs, &id).await;
+    assert_eq!(settled["status"], "done", "{settled}");
+    let warning = settled["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains("canceled while its removal was under way") && warning.contains("stays on your Dreamina canvas"), "{settled}");
+    assert!(!read_submissions(&dir.path().join("media")).contains_key(&id), "its records go with the handover");
+    let base = value_of(&inner.call_of("node create"), "--node-id").to_owned();
+    let mut deleted = inner.deleted.subscribe();
+    tokio::time::timeout(Duration::from_secs(10), deleted.wait_for(|nodes| !nodes.is_empty())).await.expect("its generation comes off").unwrap();
+    assert_eq!(deleted_nodes(&inner), [base], "the canceled removal stays on the canvas");
+}
+
+/// A job some of whose pictures kept their background names every one of them in one sentence of its answer.
+#[tokio::test]
+async fn a_job_names_every_picture_that_kept_its_background_in_one_sentence() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let (dir, _cli, dreamina) = connected(6).await;
+    dreamina.set(&json!({ "creditLimit": 12 })).await.unwrap();
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(4));
+    let id = transparent_job(&jobs, 3).await;
+    let settled = settle_job(&jobs, &id).await;
+    assert_eq!(settled["status"], "done", "{settled}");
+    let warning = settled["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains("pictures 2 and 3 of 3") && warning.contains("credit limit"), "{settled}");
+    assert_eq!(warning.matches("not transparent").count(), 1, "one sentence, not one per picture: {warning}");
+}
+
+/// A batch that collects nothing fails as one run does: with the code of its runs left open (each unknown to Dreamina,
+/// or still running at its last query), never as a failure of Dreamina's, and its records stay for the next start.
+#[tokio::test]
+async fn a_batch_that_collects_nothing_keeps_the_code_and_records_of_its_open_runs() {
+    struct LastQuery;
+    impl SubmissionHook for LastQuery {
+        fn try_mark_submitted(&self) -> bool {
+            true
+        }
+        fn clear_submitted(&self) {}
+        fn follow_until(&self) -> Option<mixdog_rt::time::Instant> {
+            Some(mixdog_rt::time::Instant::now())
+        }
+    }
+    for (job, open) in [("job-batch-unknown", false), ("job-batch-running", true)] {
+        let (_dir, cli, dreamina) = connected(8).await;
+        let listed = if open { &cli.running } else { &cli.unknown };
+        listed.lock().unwrap().extend(["0", "1", "2"].map(str::to_owned));
+        let _guard = open.then(|| register_submitted_hook(job, Arc::new(LastQuery)));
+        let mut options = json!({ "fps": 60 });
+        options[JOB_ID_OPTION] = json!(job);
+        let clips = [clip("video", "video/mp4", None), clip("video", "video/mp4", None), clip("video", "video/mp4", None)];
+        let failure = generate(&dreamina, ("video", EDIT_INTERPOLATE), options, Vec::new(), &clips).await.unwrap_err();
+        assert_eq!(failure.code.as_deref(), Some(MEDIA_ALREADY_SUBMITTED), "{job}: {}", failure.message);
+        assert!(failure.message.contains("project-1"), "{job}: {}", failure.message);
+        let journaled = dreamina.pending_submissions().await.remove(job).expect("its runs stay journaled");
+        assert!(journaled.items.iter().all(|item| item.failed.is_none() && !item.collected), "{job}: {journaled:?}");
+    }
+}
+
+/// A download under way when its run reaches the time Dreamina keeps it is not cut: the result is saved, and its records
+/// go only then.
+#[tokio::test(start_paused = true)]
+async fn a_download_under_way_is_not_cut_when_its_run_reaches_the_time_dreamina_keeps_it() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let runs = left_charged(dir.path(), super::dreamina::RUN_RETENTION - Duration::from_secs(60), 1).await;
+    let (job, submit) = runs[0].clone();
+    let cli = Unfinished::new();
+    cli.done.lock().unwrap().push(submit.clone());
+    cli.downloads.send_replace(false);
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(cli.clone(), dir.path(), io)), Some(4));
+    tokio::time::sleep(Duration::from_secs(2 * 3600)).await;
+    assert_eq!(cli.windows_of(&submit), ["0"], "its result was found at once");
+    assert_eq!(jobs.get(&job).unwrap()["status"], "running", "its download goes on past the time Dreamina keeps the run");
+    assert!(read_submissions(&dir.path().join("media")).contains_key(&job), "its records stay while the result is on its way");
+    cli.downloads.send_replace(true);
+    let done = ended(&jobs, &job).await;
+    assert_eq!(done["status"], "done", "{done}");
+    assert!(!read_submissions(&dir.path().join("media")).contains_key(&job), "its records go once the result is saved");
+}
+
+/// A run whose job has given up its lane slot is followed at a low rate: single queries, each after a longer pause.
+#[tokio::test(start_paused = true)]
+async fn a_charged_run_past_its_slot_time_is_followed_at_a_low_rate() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let cli = Unfinished::new();
+    let dreamina = Dreamina::new(cli.clone(), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(1));
+    let request = json!({ "lane": DREAMINA_LANE, "kind": "image", "model": "seedream_4.5", "prompt": "a paper boat", "options": { "aspectRatio": "1:1", "resolution": "2K" } });
+    let id = jobs.start(&request).await.unwrap()["id"].as_str().unwrap().to_owned();
+    tokio::time::sleep(Duration::from_secs(2 * 3600)).await;
+    assert_eq!(jobs.get(&id).unwrap()["status"], "running");
+    let submit = read_submissions(&dir.path().join("media"))[&id].submit_id.clone();
+    let windows = cli.windows_of(&submit);
+    let (followed, queried) = (windows.iter().filter(|window| *window == "15s").count(), windows.iter().filter(|window| *window == "0").count());
+    // 15 s windows for the ten minutes it holds its slot, then a query after pauses of 30 s doubling to ten minutes.
+    assert!(followed <= 42 && (1..=20).contains(&queried), "{followed} windows and {queried} queries: {windows:?}");
+}
+
+/// Charged runs collected after a restart are queried a few at a time and each at a low rate, never all together.
+#[tokio::test(start_paused = true)]
+async fn charged_runs_collected_after_a_restart_are_queried_a_few_at_a_time_at_a_low_rate() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let runs = left_charged(dir.path(), Duration::from_secs(60), 5).await;
+    let cli = Unfinished::new();
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(Dreamina::new(cli.clone(), dir.path(), io)), Some(4));
+    tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+    for (job, submit) in &runs {
+        assert_eq!(jobs.get(job).unwrap()["status"], "running", "{job}");
+        let windows = cli.windows_of(submit);
+        // A query after pauses of 30 s doubling to ten minutes: six hours of them and the seven while the pauses grow.
+        assert!(!windows.is_empty() && windows.len() <= 44 && windows.iter().all(|window| window == "0"), "{job}: {windows:?}");
+    }
+    assert!(cli.most_at_once.load(Ordering::SeqCst) <= 2, "{} queries were under way at once", cli.most_at_once.load(Ordering::SeqCst));
 }

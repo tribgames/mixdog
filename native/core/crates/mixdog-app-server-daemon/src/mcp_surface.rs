@@ -245,6 +245,17 @@ fn feature_method(capability: HostCapability) -> Option<Method> {
     }
 }
 
+impl ToolBridges {
+    /// [`feature_up`] over the claims held now, `helper` whether the computer helper resolves.
+    fn up(&self, feature: &str, helper: bool) -> bool {
+        let serves = |capability| match feature_method(capability) {
+            Some(method) => self.host.serves_method(capability, method),
+            None => self.host.serves(capability),
+        };
+        feature_up(feature, &serves, &(self.desktop)(), helper)
+    }
+}
+
 #[async_trait::async_trait]
 impl BridgeFeatures for ToolBridges {
     async fn refresh(&self) {
@@ -252,11 +263,12 @@ impl BridgeFeatures for ToolBridges {
     }
 
     fn present(&self, feature: &str) -> bool {
-        let serves = |capability| match feature_method(capability) {
-            Some(method) => self.host.serves_method(capability, method),
-            None => self.host.serves(capability),
-        };
-        feature_up(feature, &serves, &(self.desktop)(), self.computer.helper_resolvable())
+        self.up(feature, self.computer.helper_resolvable())
+    }
+
+    async fn present_now(&self, feature: &str) -> bool {
+        let helper = feature == "computer" && self.computer.helper_found_now().await;
+        self.up(feature, helper)
     }
 
     fn registered(&self, feature: &str) -> bool {

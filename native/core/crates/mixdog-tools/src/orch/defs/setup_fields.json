@@ -87,5 +87,7 @@
  "add_hook_rule": "hookRule",
  "set_hook_rule_enabled": "ruleIndex enabled",
  "delete_hook_rule": "ruleIndex",
- "set_media_default": "kind lane model? accountId?"
+ "set_media_default": "kind lane model? accountId?",
+ "set_dictation_vocabulary": "vocabulary",
+ "set_notification_preferences": "name notifications"
 }

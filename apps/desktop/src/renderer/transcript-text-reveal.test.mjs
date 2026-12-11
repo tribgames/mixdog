@@ -12,7 +12,7 @@ installTestDom(null, {
 const { TranscriptResponseFooter, TranscriptRow } = await import('./transcript-row.tsx');
 const { MarkdownSessionContext } = await import('./MarkdownLink.tsx');
 const { appendLiveTranscriptRows, projectSettledTranscriptRows } = await import('./transcript-rows.ts');
-const { REVEAL_INTERVAL_MS } = await import('./use-transcript-text-reveal.ts');
+const { REVEAL_INTERVAL_MS, TranscriptEnteringContext } = await import('./use-transcript-text-reveal.ts');
 const { STREAM_FADE_DURATION_MS } = await import('./markdown-stream-fade.ts');
 const { preloadMarkdownBody } = await import('./markdown-body-loader.ts');
 const { preloadSyncMarkdownParser } = await import('./markdown-worker-client.ts');
@@ -338,6 +338,48 @@ test('agent chat: deltas closer than 33 ms land in one paint, unfaded; unfinishe
   await view.render([prompt('u1'), live('chat', 'h1', 'Hi there friend\n\n| a | b', true, false)]);
   assert.doesNotMatch(view.host.textContent, /\| a/, 'the unfinished row is held back');
   await view.cleanup();
+});
+
+test('coding: what arrives while the conversation enters shows whole when it is revealed, paced only from there', async (t) => {
+  const tick = installClock(t);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(() => act(async () => root.unmount()));
+  const render = async (text, entering) => {
+    await act(async () =>
+      root.render(
+        React.createElement(
+          MarkdownSessionContext.Provider,
+          { value: 'entering' },
+          React.createElement(
+            TranscriptEnteringContext.Provider,
+            { value: entering },
+            [prompt('u1'), live('entering', 'n1', text)].map((props) =>
+              React.createElement(TranscriptRow, { key: String(props.item.id), ...props })
+            )
+          )
+        )
+      )
+    );
+    await parsed(host);
+  };
+  const delivered = `Hi ${'word '.repeat(60)}`;
+  const more = `${delivered}${'more '.repeat(60)}`;
+  await render('Hi ', true);
+  // A second delivery inside the unpaced interval, before the reveal.
+  tick(10);
+  await render(delivered, true);
+  assert.equal(painted(host), delivered.trim().length, 'entering: all of it shows');
+  await render(delivered, false);
+  assert.equal(painted(host), delivered.trim().length, 'revealed: all that arrived before shows');
+  tick(10);
+  await render(more, false);
+  const shown = painted(host);
+  assert.ok(
+    shown >= delivered.trim().length && shown < more.trim().length,
+    `what arrives after the reveal is paced (${shown})`
+  );
 });
 
 test('a mounted live row keeps revealing when more than 64 other live rows are recorded', async (t) => {

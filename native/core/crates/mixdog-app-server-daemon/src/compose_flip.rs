@@ -2472,8 +2472,9 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         },
     );
     let agent_listed: Arc<std::sync::OnceLock<mixdog_core_agents::agents::section::ListedHook>> = Arc::new(std::sync::OnceLock::new());
-    // Every `thread/deleted` (the explicit delete and a row that stopped being listed) leaves through this one publisher, which tells the paired
-    // phones' downloads the conversation is gone in the same step, before the notification (bound once the workspace exists).
+    // Every `thread/deleted` (a delete) and `thread/unlisted` (a row that stopped being listed) leaves through this one publisher, which
+    // tells the paired phones' downloads and the notifier the conversation left the catalog in the same step, before the notification
+    // (bound once the workspace exists).
     let thread_deletions = mixdog_core_session::session::thread_edges::ThreadDeletions::new(b.sections.clone());
     mixdog_core_agents::agents::section::spawn_agents_section(
         agents.clone(),
@@ -2778,6 +2779,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         quota_resume: quota_store.clone(),
         feature_activity: Arc::new(crate::compose_mcp::BridgeActivity::new(b.env.clone(), bridges.clone())),
         live_route: live_route.clone(), // a late cell: SessionRoutePositions::new takes the built directory (flip-ce-2 LateLiveRoute)
+        notification_devices: Arc::new(crate::compose_domains::AudienceDevices(audience.clone())),
         settings_effects: settings_effects.clone(),
         feature_effects: crate::domain_seams::feature_effects::DaemonFeatureEffects::new(
             crate::domain_seams::office_fonts::OfficeFonts::new(
@@ -4210,6 +4212,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let late_turn_admission = Arc::new(crate::late_session::LateTurnAdmission::default()); // `SessionDeps.turn_admission`, bound with the session workspaces
     let late_live_workspace = Arc::new(crate::late_session::LateLiveWorkspace::default()); // `SessionDeps.live_workspace`, bound with the session workspaces
     let late_room_members = Arc::new(mixdog_core::run_host::room_approvals::LateRoomMembers::default()); // `SessionDeps.room_members`: bound to the rooms below
+    let late_list_rooms = Arc::new(crate::late_session::LateListRooms::default()); // `SessionDeps.rooms`: bound to the room rows of the thread list below
     let late_live_rooms: Arc<std::sync::OnceLock<std::sync::Weak<mixdog_core_rooms::rooms::live::LiveRooms>>> = Arc::default();
     let route_change = Arc::new(mixdog_core::run_host::route_change::RunHostRouteChange::new(route_facts, clock_agent.clone()));
     // The manual compaction and the inheritance fit (composition values, built before the path: they need the compaction world and the hook bus).
@@ -4439,10 +4442,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 job_board.clone(),
                 blobs.clone(),
             );
-            let (late_agent_status, late_turn_admission, late_room_members, handoff_hub, activity, turn_review, computer_pool) = (
+            let (late_agent_status, late_turn_admission, late_room_members, late_list_rooms, handoff_hub, activity, turn_review, computer_pool) = (
                 late_agent_status.clone(),
                 late_turn_admission.clone(),
                 late_room_members.clone(),
+                late_list_rooms.clone(),
                 handoff_hub.clone(),
                 activity.clone(),
                 turn_review.clone(),
@@ -4651,6 +4655,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 runtime_hooks: Arc::new(SavedLoginRuntimeHooks { inner: office_startup, clock: saved_login_turns.clone() }),
                 resumed_tools: route_facts_ai.clone(), // `AiRouteFacts` is the `ResumedTools` too
                 room_members: late_room_members.clone(),
+                rooms: late_list_rooms.clone(),
                 new_tools: surface_host.clone(), // `thread/start` composes its tools and prompt through it (flip-surface-2, -6)
                 new_tasks: mixdog_core_session::session::new_task::NewTaskReceipts::new(&data_dir.join("userdata"), tokens.durability_io), // the receipts of `thread/start` new tasks (<data>/userdata/new-task-receipts)
                 new_place,      // the registered Projects (`thread/fork`) and the draft's worktree step (`thread/start`); bound with the workspaces
@@ -5163,7 +5168,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         let exec = b.exec.clone();
         drop(mixdog_rt::spawn("shell-restart-reconcile", mixdog_rt::TaskClass::Work, async move {
             let alive = |pid: u32| mixdog_core_session::session::agent_registry::restart::ProcessProbe::alive(&crate::os_probe::OsProbe, u64::from(pid));
-            exec.reconcile_lost_jobs(&alive).await;
+            exec.reconcile_lost_jobs(Arc::new(alive)).await;
         }));
     }
     // The maintenance pass's deadline timer: a worker row leaves the index when its reap deadline comes, not at the next agent event.
@@ -5232,10 +5237,17 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 io: b.tokens.interactive_io,
                 providers: provider_setup.clone(),
                 routes: config_hosts.clone(),
+                sessions: Arc::new(crate::domain_seams::doctor::DirectorySessions {
+                    directory: directory.clone(),
+                    accounts: account_gate.clone(),
+                    hops: path.hops.clone(),
+                }),
+                eligibility: Arc::new(mixdog_core_run::run_host::hop_host::RegisteredEligibility(provider_facts.clone())),
                 channel_runtime: channel_runtime.clone(),
                 channel_admin: channel_admin.clone(),
                 hooks: hook_status.clone(),
                 bridge: bridges.clone(),
+                config: config.clone(),
                 live: live_surface.clone(),
             }),
         },
@@ -5568,6 +5580,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // The thread list with the room rows, and the room summaries over it (wp-session-32).
     let room_rows: Arc<dyn mixdog_core_session::session::thread_list::ListRooms> =
         Arc::new(mixdog_core::run_host::room_list::RoomListRows::new(rooms.clone(), room_runner.clone(), definition_names.clone()));
+    late_list_rooms.bind(room_rows.clone()).map_err(ComposeError::AlreadyBound)?;
     // `BotWork` (also the report host's bot-work registry): its `on_change` republishes the session's row (flip-agent-worlds-7), through a cell bound once the list service exists.
     let bot_summaries = mixdog_core::run_host::bot_work_summaries::BotWorkSummaries::new();
     let bot_work = Arc::new(mixdog_services::task_reports::host::BotWork::new({
@@ -5590,7 +5603,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     thread_list.fence(store_threads.clone()); // a list is never older than a write whose reply or notification has gone out
     late_list_catalog.bind(thread_list.clone()).map_err(|_| ComposeError::AlreadyBound("session list catalog"))?;
     // A session counts as seen when a published catalog lists it (Node's seenSessions); the downloads of one that leaves the catalog end in the
-    // step its `thread/deleted` is published (`ThreadDeletions`).
+    // step its `thread/deleted` or `thread/unlisted` is published (`ThreadDeletions`).
     thread_list.observe(phone_grants.clone());
     thread_list.on_row(Arc::new({
         let input = notifier_input.clone();
@@ -5668,7 +5681,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         marks: heartbeats.clone(),
     });
     bot_summaries.bind(thread_list.clone(), b.sections.clone()).map_err(|_| ComposeError::AlreadyBound("bot work summaries"))?;
-    // The index writer's row writes reach the app feed: `thread/started`, `thread/summary/updated`, `thread/deleted` (Node's roster push).
+    // The index writer's row writes reach the app feed: `thread/started`, `thread/summary/updated`, `thread/unlisted` (Node's roster push);
+    // only a delete publishes `thread/deleted`.
     let room_publication = mixdog_core::run_host::room_publication::wire(
         thread_list.clone(),
         b.sections.clone(),
@@ -6625,6 +6639,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         &*late_dispatcher,
         &*late_catalog,
         &*late_list_catalog,
+        &*late_list_rooms,
         &*late_listing,
         &*late_send,
         &*late_attachments,

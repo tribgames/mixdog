@@ -119,8 +119,6 @@ function composer(draft = '') {
       },
     },
     canSendNow: false,
-    way: 'now',
-    chooseWay() {},
   };
   return { steer, restores, draft: () => draft, focused: () => focused };
 }

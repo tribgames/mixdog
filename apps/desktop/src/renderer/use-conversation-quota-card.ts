@@ -60,6 +60,7 @@ export function useConversationQuotaCard({
   sessionId,
   chatProvider = '',
   chatModel = '',
+  chatAccount = '',
   settledItems,
   settledTurnKeys,
   pendingPromptCount,
@@ -71,6 +72,8 @@ export function useConversationQuotaCard({
   /** The route this chat runs on now; '' when unknown. */
   chatProvider?: string;
   chatModel?: string;
+  /** The account the chat's route is pinned to now; '' when unpinned. */
+  chatAccount?: string;
   settledItems: TranscriptItem[];
   settledTurnKeys: string[];
   pendingPromptCount: number;
@@ -80,7 +83,7 @@ export function useConversationQuotaCard({
   const [toggling, setToggling] = useState(false);
   const live = !draftMode && Boolean(sessionId);
   const stopped = live ? latestQuotaFailure(settledItems, settledTurnKeys) : null;
-  const switchedAway = Boolean(stopped && quotaRouteSwitchedAway(stopped, chatProvider, chatModel));
+  const switchedAway = Boolean(stopped && quotaRouteSwitchedAway(stopped, chatProvider, chatModel, chatAccount));
   const waitingResume = live ? (snapshot.quotaResume ?? null) : null;
   const waiting = waitingResume?.state === 'waiting';
   const quotaVisible =
@@ -117,6 +120,7 @@ export function useConversationQuotaCard({
     const resettable = stopped.kind === 'quota_exhausted';
     quotaCard = {
       kind: stopped.kind,
+      ...(stopped.quota.hold ? { hold: stopped.quota.hold } : {}),
       resetAt: resettable ? resetAt : null,
       otherAccount: otherAccount.provider === stopped.quota.provider && otherAccount.offered,
       reserved: waiting,

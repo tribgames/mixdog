@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 const HARNESS = `
   import { Suspense, useLayoutEffect, useRef, useState } from 'react';
@@ -466,9 +466,10 @@ async function checkScrollFade(page) {
   return fade;
 }
 
+let assets;
 async function openDockPage(t) {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url));
-  const [bundle, styles] = await Promise.all([
+  assets ??= Promise.all([
     build({
       stdin: { resolveDir, loader: 'tsx', contents: HARNESS },
       outfile: 'transcript-dock-layout.js',
@@ -504,12 +505,8 @@ async function openDockPage(t) {
       loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' },
     }),
   ]);
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const [bundle, styles] = await assets;
+  const page = await freshPage(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setContent('<!doctype html><html><head></head><body><div id="root"></div></body></html>');

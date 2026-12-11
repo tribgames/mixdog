@@ -1280,7 +1280,7 @@ mod tests {
         let route = obj(json!({"provider": "openai", "model": "gpt-6", "effort": null, "fast": true, "other": 1}));
         let error = follow.follow("bot", &route).await.unwrap_err();
         assert_eq!(error, PortError::Failed { capability: "agent route".into(), message: "1 chat(s) of bot did not take the route".into() });
-        let pick = "fast,model,provider,sessionOnly \"gpt-6\"";
+        let pick = "account,fast,model,provider,sessionOnly \"gpt-6\"";
         assert_eq!(calls.all(), [format!("home {pick} defer=true"), format!("room {pick} defer=true")]);
         assert!(follow.follow("nobody", &route).await.is_ok());
         assert!(follow.follow("bot", &obj(json!({"provider": "openai"}))).await.is_ok());

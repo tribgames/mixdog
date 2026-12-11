@@ -18,6 +18,7 @@ mod features_status;
 mod mcp;
 mod media_default;
 mod models;
+mod preferences;
 mod requests;
 mod settings;
 mod status;
@@ -47,6 +48,8 @@ pub use features_status::FeatureStatus;
 pub use mcp::McpSetup;
 pub use media_default::MediaDefaultSetup;
 pub use media_default::ProviderAccounts;
+pub use preferences::NotificationDevices;
+pub use preferences::PreferenceSetup;
 pub use requests::SetupRequests;
 pub use requests::SetupRequestsService;
 pub use requests::SetupUiSurface;
@@ -281,6 +284,10 @@ fn applies_to(action: &str) -> &'static str {
         "set_webhook_config" => "the webhook worker after configuration reload",
         "add_hook_rule" | "set_hook_rule_enabled" | "delete_hook_rule" => "subsequent tool calls; no restart required",
         "set_media_default" => "media generations that name no lane/model; lane \"\" returns the kind to Auto",
+        "set_dictation_vocabulary" => {
+            "Desktop and phone dictation from the next recording; a recording already being transcribed keeps the list it started with"
+        }
+        "set_notification_preferences" => "that device's notifications from the next one decided; notifications already shown are unchanged",
         _ => "new sessions unless appliedToCurrentSession is true",
     }
 }

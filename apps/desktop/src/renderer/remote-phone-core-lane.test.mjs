@@ -127,6 +127,7 @@ const pageOf = (first) => {
     sessionsCatalog: { publish() {} },
     sessionInbox: createRemoteSessionInbox({ onGap() {} }),
     viewSettledListeners: new Set(),
+    sessionDeletedListeners: new Set(),
     phone: { start: () => new Promise(() => undefined) },
   };
   let client = first;

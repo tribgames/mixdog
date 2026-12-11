@@ -146,8 +146,11 @@ function core(items) {
   return c;
 }
 
-/** The questions the rendered thread shows. */
-const questionsShown = (log) => [...log.textContent.matchAll(/question (\d+)/g)].map((match) => Number(match[1]));
+/** The questions the rendered thread shows, read from the messages' text (their send times follow it). */
+const questionsShown = (log) =>
+  [...log.querySelectorAll('.message-body')].flatMap((body) =>
+    [...body.textContent.matchAll(/question (\d+)/g)].map((match) => Number(match[1]))
+  );
 
 /** The phone pane, its rows 40px tall, showing thread `t1` as the phone's chat adapter hands it the core's states.
  *

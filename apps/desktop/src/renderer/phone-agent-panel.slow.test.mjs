@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
+import { pageAtRest } from './test-support/page-at-rest.mjs';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 // PHONE_AGENT_PANEL_SHOT=<file.png> keeps a picture of the open phone sheet.
 
@@ -77,7 +78,16 @@ const ENTRY = `
 `;
 
 const PROBES = `
-  window.settle = () => new Promise((resolve) => setTimeout(resolve, 700));
+  window.atRest = ${pageAtRest};
+  // A released drag's paint leaves the sheet at its commit or when the gesture's hold ends.
+  window.settle = async () => {
+    const deadline = performance.now() + 4000;
+    do {
+      if (performance.now() > deadline) throw new Error('the drag paint never left the sheet');
+      await atRest();
+    } while (window.dock()?.hasAttribute('data-drawer-live'));
+    await atRest();
+  };
   window.waitFor = async (selector) => {
     for (let i = 0; i < 80 && !document.querySelector(selector); i++) await new Promise((r) => setTimeout(r, 50));
     return Boolean(document.querySelector(selector));
@@ -158,12 +168,7 @@ async function bundle() {
 
 async function launch(t, { phone }) {
   const { script, styles } = await bundle();
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await freshPage(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.stack ?? error.message));
   if (phone) {

@@ -1900,6 +1900,11 @@ pub struct ThreadRuntime {
     // Node's setupChanged (notification-router.mjs): the last settings change a setup action reported, { action, seq, at }; absent until one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_changed: Option<JsonValue>,
+    /// The session's open turn loop, absent while none is open: `{ startedAt, turnId, running, queued, shells, reports }`, its
+    /// start (epoch ms) and first turn, and what holds it by kind (agents at work, agents waiting to start or for execution
+    /// capacity, shell jobs, reports on their way or queued continuations), for a label only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_loop: Option<JsonValue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

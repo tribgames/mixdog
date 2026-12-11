@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
+import { freshContext } from './test-support/shared-chrome.mjs';
 
 const resolveDir = fileURLToPath(new URL('.', import.meta.url));
 const loader = { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' };
@@ -236,12 +236,8 @@ async function launchSendFixture(t, surface) {
       loader,
     }),
   ]);
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const { page, errors } = await openPage(browser, bundle, styles, { phone: surface === 'phone' });
+  const context = await freshContext(t);
+  const { page, errors } = await openPage(context, bundle, styles, { phone: surface === 'phone' });
   await page.evaluate(() => {
     window.rowCost = 60;
   });

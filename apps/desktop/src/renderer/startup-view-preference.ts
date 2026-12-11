@@ -3,6 +3,7 @@ import { isNativeDesktopWindow } from './remote-ui-projection';
 export type StartupView = 'last' | 'new-projectless';
 
 const STARTUP_VIEW_KEY = 'mixdog.desktop.startup-view.v1';
+const CHANGE_EVENT = 'mixdog:startup-view-changed';
 // sessionStorage outlives a window reload but not the window, so it tells a
 // launch apart from a reload of the running window.
 const WINDOW_LAUNCHED_KEY = 'mixdog.desktop.window-launched';
@@ -23,10 +24,24 @@ export function setStartupView(view: StartupView): boolean {
   fallbackView = view === 'last' ? 'last' : 'new-projectless';
   try {
     window.localStorage.setItem(STARTUP_VIEW_KEY, fallbackView);
-    return true;
   } catch {
     return false;
   }
+  window.dispatchEvent(new window.Event(CHANGE_EVENT));
+  return true;
+}
+
+export function subscribeStartupView(listener: () => void): () => void {
+  // Another window of the app changed the choice.
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === STARTUP_VIEW_KEY || event.key === null) listener();
+  };
+  window.addEventListener(CHANGE_EVENT, listener);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(CHANGE_EVENT, listener);
+    window.removeEventListener('storage', onStorage);
+  };
 }
 
 /** True once per window launch when the preference asks for a projectless new

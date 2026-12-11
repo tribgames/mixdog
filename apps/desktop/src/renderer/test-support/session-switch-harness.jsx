@@ -5,7 +5,7 @@ import { parseMarkdownToHast } from '../markdown-ast';
 import { resetTurnChangesCache } from '../turn-changes-model';
 import { _failMarkdownParsersForTest } from '../markdown-worker-client';
 import { _runIdleReclaimForTest } from '../idle-reclaim';
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { PaneConversation } from '../app-snapshot-views';
@@ -18,9 +18,12 @@ import {
   createPaneLeaf,
   findPaneLeaf,
   openTabInPaneLeaf,
+  paneActiveSelection,
   paneLeaves,
   splitPaneLeaf,
 } from '../pane-layout';
+import { PaneSideDock } from '../pane-side-dock';
+import { setSessionPanelShown } from '../side-panel-preferences';
 import { navigationKey } from '../text-format';
 import { DESKTOP_TRANSCRIPT_TAIL_ITEMS } from '../../shared/desktop-transcript-limits';
 import { desktopSessionState, sessionReducer, windowWant } from '../../../../../packages/protocol-client/src/index.ts';
@@ -523,6 +526,54 @@ const core = {
     }));
     tell(thread(id), ['thread/shellJobs/updated', { value: { count, elapsedLabel: '', jobs, finished: [] } }]);
   },
+  /** The session's sub-agents: `running` tags at work (`steps` each: its turn count so far), `done` tags finished. */
+  agents(id, running, { done = [], steps = 1, startedAt = Date.now() - 60_000 } = {}) {
+    const row = (tag, status) => ({
+      tag,
+      agent: 'worker',
+      status,
+      stage: status === 'running' ? 'running' : 'done',
+      task_id: `${id}-${tag}`,
+      startedAt: new Date(startedAt).toISOString(),
+      turnStartedAt: new Date(startedAt).toISOString(),
+      turns: steps,
+    });
+    const agentWorkers = [...running.map((tag) => row(tag, 'running')), ...done.map((tag) => row(tag, 'completed'))];
+    const agentJobs = agentWorkers.map(({ tag, status, task_id, startedAt: at }) => ({
+      task_id,
+      tag,
+      status,
+      startedAt: at,
+    }));
+    tell(thread(id), ['thread/agents/updated', { value: { agentWorkers, agentJobs } }]);
+  },
+  /** The session's changed files as the dock's changes section reads them: `count` files, each with a small patch. */
+  sessionChanges(id, count) {
+    const files = Array.from({ length: count }, (_, at) => ({
+      path: `src/dir${at % 12}/file-${at}.ts`,
+      status: 'M',
+      additions: 3,
+      deletions: 1,
+    }));
+    const patch = files
+      .map(
+        ({ path }) =>
+          `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,2 +1,4 @@\n line\n-old\n+new\n+more\n+again\n`
+      )
+      .join('');
+    sessionChanges.set(id, { files, patch });
+  },
+  /** The session's step list: `done` of `total` steps completed, the next in progress. */
+  todo(id, total, done) {
+    const tasks = Array.from({ length: total }, (_, at) => ({
+      content: `Step ${at + 1}`,
+      status: at < done ? 'completed' : at === done ? 'in_progress' : 'pending',
+    }));
+    tell(thread(id), [
+      'thread/todo/updated',
+      { value: { phases: [{ name: 'Work', tasks }], completed: done, total, abandoned: 0 } },
+    ]);
+  },
   /** A question (`ask_user`) or an approval waits on the session. */
   ask(id, kind = 'question') {
     const t = thread(id);
@@ -579,25 +630,25 @@ window.mixdogDesktop = {
   resyncSessionState: (id) => publish(thread(id)),
   // A turn's changed files and the review bar: read, and empty, but for the turns `core.changes` gave files. A read of
   // a turn's changes waits while `core.holdReads` holds them.
-  invokeCapability: async ({ capability, args }) => {
+  invokeCapability: async ({ capability, args, sessionId }) => {
     capabilityCalls.push(capability);
     if (capability !== 'getTurnChanges') {
       // The dock's reads (a turn's review, the session's changes): never answered while `core.holdReviews` holds them.
       if (reviewsHeld) await new Promise((answer) => heldReviews.push(answer));
-      return NO_CHANGES(args);
+      const listed = capability === 'getSessionReviewDiff' ? sessionChanges.get(sessionId) : undefined;
+      if (listed) return { value: { ...NO_CHANGES().value, status: 'ready', ...listed } };
+      return NO_CHANGES();
     }
     if (readsHeld) await new Promise((answer) => heldReads.push(answer));
     const checkpointId = args?.[0]?.checkpointId ?? '';
     const files = changedFiles.get(checkpointId);
-    if (!files) return NO_CHANGES(args);
+    if (!files) return NO_CHANGES();
     const toolFiles = files.filter((entry) => !entry.outsideTools && !entry.outside);
     const appliedTools = toolFiles.filter((entry) => entry.state !== 'reverted');
     const canUndo = appliedTools.length > 0 && appliedTools.every((entry) => entry.revertable !== false);
     const canReapply = toolFiles.some((entry) => entry.state === 'reverted' && entry.revertable !== false);
     const reason =
-      toolFiles.length === 0 && files.some((entry) => entry.outsideTools)
-        ? OUTSIDE_FILE_TOOLS_REASON
-        : undefined;
+      toolFiles.length === 0 && files.some((entry) => entry.outsideTools) ? OUTSIDE_FILE_TOOLS_REASON : undefined;
     return {
       value: {
         status: 'ready',
@@ -659,6 +710,7 @@ function turnEndChangesOf(files) {
 }
 
 const changedFiles = new Map();
+const sessionChanges = new Map();
 const capabilityCalls = [];
 let readsHeld = false;
 const heldReads = [];
@@ -721,7 +773,7 @@ Object.assign(core, {
   },
 });
 
-const NO_CHANGES = (args) => ({
+const NO_CHANGES = () => ({
   value: {
     status: 'none',
     supported: true,
@@ -744,10 +796,64 @@ let setLayout = noop;
 let layoutNow = null;
 let focusedNow = '';
 
-function conversationProps(selection, focused, visible) {
+/** `rig.dock()`: each pane draws its side dock, folded, with its session panel beside the conversation, as the app's
+ *  renderPaneSideDockView does (app-shell-side-dock.tsx), and its conversation draws into that panel. */
+let docked = false;
+let dockOpen = false;
+const DOCK_GROUPS = [['source-control']];
+const DOCK_DESCRIPTORS = new Map([
+  ['source-control', { id: 'source-control', label: 'Source Control', icon: () => null }],
+]);
+const FOLDED_DOCK = { open: false, view: 'source-control', surface: '', diff: null };
+const OPEN_DOCK = { ...FOLDED_DOCK, open: true };
+/** An open dock's view: a list longer than the dock, as a changed-files list is. */
+const DOCK_FILES = Array.from({ length: 243 }, (_, at) => `src/feature/module-${at}/file-${at}.ts`);
+const dockView = () => (
+  <ul className="rig-dock-view">
+    {DOCK_FILES.map((path) => (
+      <li key={path}>{path}</li>
+    ))}
+  </ul>
+);
+const railOf = (selection) => ({
+  sessionId: selection?.kind === 'session' ? selection.id : '',
+  draftId: selection?.kind === 'new' ? selection.draftId || 'default' : '',
+});
+
+function sideDock(leaf, focused, presentedLeaf) {
+  if (!docked) return null;
+  const handingOver = Boolean(presentedLeaf && presentedLeaf !== leaf);
+  const shown = railOf(paneActiveSelection(handingOver ? presentedLeaf : leaf));
+  const incoming = handingOver ? railOf(paneActiveSelection(leaf)) : null;
+  return (
+    <PaneSideDock
+      leafId={leaf.id}
+      entry={dockOpen ? OPEN_DOCK : FOLDED_DOCK}
+      groups={DOCK_GROUPS}
+      descriptors={DOCK_DESCRIPTORS}
+      focused={focused}
+      sessionId={shown.sessionId}
+      draftId={shown.draftId || undefined}
+      handingOver={handingOver}
+      incomingRail={incoming && (incoming.sessionId || incoming.draftId) ? { ...incoming, dockOpen: false } : undefined}
+      sessionBound={Boolean(shown.sessionId)}
+      onSelect={noop}
+      onClose={noop}
+      onCloseDiff={noop}
+      onMoveGroup={noop}
+      onMoveView={noop}
+      onFocusPane={noop}
+      openFileTab={noop}
+      renderView={(_id, active) => (active ? dockView() : null)}
+    />
+  );
+}
+
+function conversationProps(selection, focused, visible, leafId) {
   const sessionId = selection.kind === 'session' ? selection.id : '';
   const draftKey = selection.kind === 'new' ? selection.draftId || 'default' : '';
   return {
+    ...(docked ? { paneLeafId: leafId } : {}),
     focused,
     sessionId,
     hidden: false,
@@ -806,9 +912,10 @@ function Workspace() {
           {leaf.tabs.map((tab) => navigationKey(tab)).join(' | ')}
         </div>
       )}
-      renderConversation={(selection, focused, _focusPane, _leafId, _warm, visible) => (
-        <PaneConversation {...conversationProps(selection, focused, visible)} />
+      renderConversation={(selection, focused, _focusPane, leafId, _warm, visible) => (
+        <PaneConversation {...conversationProps(selection, focused, visible, leafId)} />
       )}
+      renderSideDock={sideDock}
       onFocusSelection={noop}
     />
   );
@@ -868,6 +975,25 @@ const hostsOf = (leafId) => [...document.querySelectorAll(`#${SLOT}${leafId} > .
 const surfaceOf = (leafId) =>
   hostsOf(leafId).find((host) => !host.hasAttribute('data-retained') && !host.hasAttribute('data-preparing'));
 
+const paintedOpacity = (element) => {
+  let opacity = 1;
+  for (let at = element; at; at = at.parentElement) opacity *= Number(getComputedStyle(at).opacity);
+  return opacity;
+};
+
+function composerUsable(surface) {
+  const form = surface.querySelector('form.composer');
+  if (!form || form.closest('[inert]') || paintedOpacity(form) === 0) return false;
+  const box = form.getBoundingClientRect();
+  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  return Boolean(hit && form.contains(hit));
+}
+
+function indicatorOpacity(surface) {
+  const mark = surface.querySelector('.pane-surface-cover > .desktop-loading-surface');
+  return mark ? round(paintedOpacity(mark)) : null;
+}
+
 function paneView(cell) {
   const pane = paneIdOf(cell);
   const surface = surfaceOf(pane);
@@ -920,12 +1046,22 @@ function paneView(cell) {
     ),
     first: visible[0] ? { key: visible[0].key, offset: round(visible[0].box.top - box.top) } : null,
     last: visible.at(-1) ? { key: visible.at(-1).key, bottom: round(visible.at(-1).box.bottom - box.top) } : null,
+    /** The last row's content box across the page (its column's place and width). */
+    lastBox: (() => {
+      const body = visible.at(-1)?.row.querySelector('.message, .turn-status, .tool-activity, .transcript-row');
+      const area = (body ?? visible.at(-1)?.row)?.getBoundingClientRect();
+      return area ? { left: round(area.left), width: round(area.width) } : null;
+    })(),
     gap: round(view.scrollHeight - view.clientHeight - view.scrollTop),
     top: round(view.scrollTop),
     height: round(view.scrollHeight),
     column: threadBox ? { left: round(threadBox.left), width: round(threadBox.width) } : null,
     viewport: { left: round(box.left), width: round(box.width), top: round(box.top), height: round(box.height) },
     composer: composer ? { left: round(composer.left), width: round(composer.width), top: round(composer.top) } : null,
+    /** The composer is painted and takes the pointer: no inert host, and its middle hits it. */
+    composerUsable: composerUsable(surface),
+    /** How opaque the cover's loading indicator paints, or null with no cover. */
+    indicator: indicatorOpacity(surface),
     island: Boolean(surface.querySelector('.composer-island-slot')),
     rail: rail ? { left: round(rail.left), width: round(rail.width) } : null,
     busy: view.getAttribute('aria-busy') === 'true',
@@ -1006,7 +1142,8 @@ function frames(count, act, then = {}) {
     let frame = 0;
     let armed = false;
     const observer = new ResizeObserver(() => {
-      if (armed) out.push(view());
+      // `time`: the page's own clock when the frame was sampled, in ms.
+      if (armed) out.push(view().map((pane) => ({ ...pane, time: round(frameClock()) })));
     });
     observer.observe(probe);
     const tick = () => {
@@ -1115,6 +1252,18 @@ window.rig = {
     watched = key;
   },
   store: defaultSessionLaneStore,
+  /** Every pane draws its side dock, folded, and its session panel beside the conversation (`sideDock`). */
+  dock() {
+    docked = true;
+    setLayout((current) => ({ ...current }));
+  },
+  /** The session panel shown or hidden by the pane header's toggle (side-panel-preferences.ts). */
+  panelShown: setSessionPanelShown,
+  /** The side dock opened on its view (`open`), or folded. */
+  openDock(open) {
+    dockOpen = open;
+    setLayout((current) => ({ ...current }));
+  },
   /** The pane's session panel shown for session `id`, taking its conversation's island; closed without one. */
   panel(id) {
     if (id && !panelHost) {

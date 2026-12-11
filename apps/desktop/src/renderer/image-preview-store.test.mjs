@@ -13,7 +13,6 @@ import {
   previewKey,
   purgeEmptySessionPreviews,
 } from './image-preview-store.ts';
-import { purgeRemovedSessionPreviews } from './session-catalog-cache.ts';
 import { MarkdownSessionContext } from './MarkdownLink.tsx';
 import { TranscriptRow, loadAttachmentThumbnail } from './transcript-row.tsx';
 import { imagePreviewCache, imagePreviewKey, registerImagePreview } from './transcript-metrics.ts';
@@ -221,18 +220,6 @@ test('deleting a session clears this window even when another window already del
   await a.deleteSession('s');
   assert.equal(a.peek('s|1'), undefined);
   assert.equal(await a.get('s|1'), undefined);
-});
-
-test('a removed session in the catalog deletes its previews, a listed or kept one does not', async () => {
-  await persistentImagePreviews.put('gone|1', 'gone', url('1'));
-  await persistentImagePreviews.put('stay|1', 'stay', url('2'));
-  await persistentImagePreviews.put('new|1', 'new', url('3'));
-  const row = (id) => ({ id });
-  purgeRemovedSessionPreviews([row('gone'), row('stay'), row('new')], [row('stay')], new Set(['new']));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(await persistentImagePreviews.get('gone|1'), undefined);
-  assert.equal(await persistentImagePreviews.get('stay|1'), url('2'));
-  assert.equal(await persistentImagePreviews.get('new|1'), url('3'));
 });
 
 test('image preview hot map counts in the shared budget and clears on idle reclaim while keeping backend data; transcript imagePreviewCache clears on idle reclaim', async () => {

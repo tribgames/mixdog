@@ -70,7 +70,7 @@ use crate::compose::compose;
 use adapters::DoctorHost;
 use mixdog_core_domains::domains::diagnostics::Probe;
 
-const EXPECTED_SETUP_ACTIONS: [&str; 29] = [
+const EXPECTED_SETUP_ACTIONS: [&str; 31] = [
     "install_local_model",
     "start_local_installation",
     "cancel_local_installation",
@@ -100,6 +100,8 @@ const EXPECTED_SETUP_ACTIONS: [&str; 29] = [
     "set_reactions_enabled",
     "set_profile",
     "set_developer_option",
+    "set_dictation_vocabulary",
+    "set_notification_preferences",
 ];
 struct Quiet;
 
@@ -118,6 +120,16 @@ impl mixdog_core_agents::setup::LiveRoute for Quiet {
 
 impl mixdog_core_agents::setup::FeatureActivity for Quiet {
     fn active(&self, _: &str) -> bool {
+        false
+    }
+}
+
+#[async_trait]
+impl mixdog_core_agents::setup::NotificationDevices for Quiet {
+    fn paired(&self) -> Vec<mixdog_core_config::config::PairedClient> {
+        Vec::new()
+    }
+    async fn pc_supported(&self) -> bool {
         false
     }
 }
@@ -237,14 +249,14 @@ impl DoctorHost for Quiet {
     async fn provider_setup(&self) -> Probe {
         Ok(None)
     }
-    fn active_provider(&self) -> Option<String> {
-        None
+    async fn provider_route(&self, _: Option<&ThreadId>) -> Probe {
+        Ok(None)
     }
     async fn channel_worker_status(&self) -> Probe {
         Ok(None)
     }
-    async fn channel_setup(&self) -> Probe {
-        Ok(None)
+    async fn automation_active(&self) -> Result<bool, mixdog_core_domains::domains::diagnostics::ProbeFailed> {
+        Err(mixdog_core_domains::domains::diagnostics::ProbeFailed)
     }
     async fn hooks_status(&self) -> Probe {
         Ok(None)
@@ -252,8 +264,8 @@ impl DoctorHost for Quiet {
     async fn session_log_migration(&self) -> Probe {
         Ok(None)
     }
-    fn bridge_active(&self, _: &str) -> bool {
-        false
+    async fn bridge(&self, _: &str) -> mixdog_core_domains::domains::diagnostics::BridgeState {
+        mixdog_core_domains::domains::diagnostics::BridgeState::Off
     }
     async fn notice(&self, _: Option<&ThreadId>, _: &str) {}
 }
@@ -579,6 +591,7 @@ fn every_method_of_the_domains_built_here_has_a_real_service() {
                     workflow_host: quiet.clone(),
                     feature_activity: quiet.clone(),
                     live_route: quiet.clone(),
+                    notification_devices: quiet.clone(),
                     provider_roster: quiet.clone(),
                     quota_resume: Arc::new(QuotaResumeStore::open(&dir, tokens.durability_io, CancellationToken::new()).await.unwrap()),
                 },
@@ -612,7 +625,8 @@ fn every_method_of_the_domains_built_here_has_a_real_service() {
                     "features",
                     "summary",
                     "model",
-                    "media"
+                    "media",
+                    "notifications"
                 ]
             );
             let composed = crate::compose_domains::compose_domains_post(
@@ -660,4 +674,37 @@ fn every_method_of_the_domains_built_here_has_a_real_service() {
             core.run_stop_steps().await;
         },
     );
+}
+
+/// The update service's two reads, each recording that it was asked.
+struct Updates(std::sync::Mutex<Vec<String>>);
+
+#[async_trait]
+impl mixdog_core_api::DomainService for Updates {
+    fn methods(&self) -> &'static [&'static str] {
+        &["update/checkForUpdate", "config/getUpdateSettings"]
+    }
+    async fn call(&self, request: mixdog_core_api::CoreRequest) -> Result<mixdog_core_api::Reply, CoreError> {
+        self.0.lock().unwrap().push(request.method.as_str().to_owned());
+        Ok(mixdog_core_api::Reply::Value(serde_json::json!({ "currentVersion": "1.5.0", "latestVersion": "1.5.0", "lastCheckedAt": 1 })))
+    }
+    fn notify(&self, _: mixdog_core_api::ids::Method, _: serde_json::Value, _: mixdog_core_api::ids::ConnectionId) -> mixdog_core_api::service::Admit {
+        mixdog_core_api::service::Admit::Accepted
+    }
+}
+
+/// The doctor's update row reads the check the core last made: it never runs a check, which fetches the registry and writes
+/// the update cache. Before, it called `update/checkForUpdate`.
+#[tokio::test]
+async fn the_doctors_update_read_runs_no_check() {
+    use mixdog_core_domains::domains::diagnostics::DoctorSources;
+    let updates = Arc::new(Updates(std::sync::Mutex::new(Vec::new())));
+    let mut builder = DomainsBuilder::new();
+    builder.register(updates.clone()).unwrap();
+    let domains = Arc::new(builder.build());
+    let late = Arc::new(super::adapters::LateDomains::default());
+    assert!(late.bind(domains.clone()).is_ok());
+    let doctor = super::adapters::ServiceDoctor::new(late, Arc::new(Quiet));
+    assert!(doctor.update().await.unwrap().is_some());
+    assert_eq!(*updates.0.lock().unwrap(), ["config/getUpdateSettings"]);
 }

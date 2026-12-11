@@ -19,6 +19,8 @@ import { useConversationReleaseHold } from './conversation-release';
 import { ConversationComposerDock } from './conversation-pane-composer-dock';
 import { useConversationIsland } from './use-conversation-island';
 import { useConversationRowRenderer } from './use-conversation-row-renderer';
+import { TurnLoopContext } from './turn-loop';
+import { TranscriptEnteringContext } from './use-transcript-text-reveal';
 import { useConversationSubmission } from './use-conversation-submission';
 import { useConversationTranscriptSource } from './use-conversation-transcript-source';
 import { useConversationViewport } from './use-conversation-viewport';
@@ -26,6 +28,9 @@ import { useSteerActions } from './steer-actions';
 import { ComposerQueueTray } from './composer-queue-tray';
 import { MessageUndoProvider, useUndoLocked } from './message-undo';
 import { useSessionEntry } from './transcript-list-reader-place';
+import { ConversationFindBar, isConversationFindChord, useConversationFind } from './ConversationFindBar';
+import { ConversationFindQueryContext } from './conversation-find-hint';
+import { useMobileRemoteSurface } from './mobile-surface';
 
 export function Conversation(props: ConversationProps) {
   const {
@@ -44,6 +49,7 @@ export function Conversation(props: ConversationProps) {
     transcriptPending = false,
     onEntryRevealed,
     onTranscriptHiddenChange,
+    onTranscriptReadingChange,
   } = props;
   // Every effect below runs in the order its hook is called here: viewport,
   // approvals, paint handoff, prompt release (submission), timeline, quota.
@@ -130,8 +136,9 @@ export function Conversation(props: ConversationProps) {
     listHeld: props.transcriptListHeld,
     onEntryRevealed,
     onTranscriptHiddenChange,
+    onTranscriptReadingChange,
   });
-  const { renderTranscriptRow } = useConversationRowRenderer({
+  const { renderTranscriptRow, turnLoop } = useConversationRowRenderer({
     snapshot,
     disclosureScope: String(routeSnapshot.sessionId || 'new-task'),
     readOnly,
@@ -145,6 +152,20 @@ export function Conversation(props: ConversationProps) {
     agentMode,
     historyStart: source.transcriptHistoryStart,
   });
+  const find = useConversationFind({
+    rows: timeline.transcriptRows,
+    sessionKey: transcriptSessionKey,
+    sessionId: draftMode ? '' : routeSessionId,
+    viewport: view.viewport,
+    pauseFollow: view.follow.pause,
+    toEnd: timeline.jumpToLatest,
+    older:
+      source.transcriptHasOlder === true
+        ? { load: timeline.loadOlderHistory, reading: Boolean(source.transcriptOlderReading) }
+        : null,
+    offered: surfaceVisible,
+  });
+  const phone = useMobileRemoteSurface();
   const reveal = turnRowsRevealOf(timeline.transcriptRows);
   const links = useConversationLinkSurfaces(props, {
     // Per-turn changed-files cards. A read-only view mounts none: their
@@ -200,37 +221,50 @@ export function Conversation(props: ConversationProps) {
         ref={view.conversation}
         data-chat-mode={agentMode ? 'agent' : undefined}
         data-transcript-entering={timeline.transcriptRevealed ? undefined : 'true'}
-        onKeyDownCapture={(event) =>
+        onKeyDownCapture={(event) => {
+          if (isConversationFindChord(event.nativeEvent)) {
+            event.preventDefault();
+            event.stopPropagation();
+            find.openFind();
+            return;
+          }
           conversationKeyDownCapture(event, {
             readOnly,
             viewport: view.viewport,
             onTranscriptKey: view.follow.handleKeyDown,
-          })
-        }
+          });
+        }}
       >
+        {find.open && <ConversationFindBar find={find} docked={phone} />}
         <HandoffQuestionsContext.Provider value={handoffQuestionsContext}>
-          <ConversationTranscript
-            view={view}
-            source={source}
-            timeline={timeline}
-            links={links}
-            sessionKey={transcriptSessionKey}
-            busy={Boolean(snapshot.busy || snapshot.commandBusy)}
-            draftMode={draftMode}
-            routeSessionId={routeSessionId}
-            activeProjectPath={activeProjectPath}
-            transitioning={transitioning}
-            pendingPromptCount={pendingItems.length}
-            visibleWarmPaintHandoff={visibleWarmPaintHandoff}
-            project={routeProject}
-            multiDevice={approvals.multiDevice}
-            viewerDevice={approvals.viewerDevice}
-            renderRow={renderTranscriptRow}
-            itemCount={itemCount}
-            cover={props.transcriptCover}
-            intro={agentMode ? <AgentChatIntro sessionId={routeSessionId} /> : undefined}
-            agentMode={agentMode}
-          />
+          <ConversationFindQueryContext.Provider value={find.open ? find.query : ''}>
+            <TurnLoopContext.Provider value={turnLoop}>
+              <TranscriptEnteringContext.Provider value={!timeline.transcriptRevealed}>
+                <ConversationTranscript
+                  view={view}
+                  source={source}
+                  timeline={timeline}
+                  links={links}
+                  sessionKey={transcriptSessionKey}
+                  busy={Boolean(snapshot.busy || snapshot.commandBusy)}
+                  draftMode={draftMode}
+                  routeSessionId={routeSessionId}
+                  activeProjectPath={activeProjectPath}
+                  transitioning={transitioning}
+                  pendingPromptCount={pendingItems.length}
+                  visibleWarmPaintHandoff={visibleWarmPaintHandoff}
+                  project={routeProject}
+                  multiDevice={approvals.multiDevice}
+                  viewerDevice={approvals.viewerDevice}
+                  renderRow={renderTranscriptRow}
+                  itemCount={itemCount}
+                  cover={props.transcriptCover}
+                  intro={agentMode ? <AgentChatIntro sessionId={routeSessionId} /> : undefined}
+                  agentMode={agentMode}
+                />
+              </TranscriptEnteringContext.Provider>
+            </TurnLoopContext.Provider>
+          </ConversationFindQueryContext.Provider>
         </HandoffQuestionsContext.Provider>
         {/* The dock is the column's in-flow sibling below the transcript's shell;
           the scroller runs on under it, so its height changes move the

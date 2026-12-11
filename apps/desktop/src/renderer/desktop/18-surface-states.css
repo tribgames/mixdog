@@ -51,10 +51,10 @@
 :root .conversation > .transcript-shell > .pane-surface-cover {
   border-radius: 0;
 }
-/* A conversation entry that is still loading shows its spinner early; only a
-   switch that settles within a few frames stays silent. */
+/* A conversation entry that is still loading shows its spinner once the wait
+   passes 160ms; a switch that settles sooner stays silent. */
 .pane-surface-cover > .desktop-loading-surface--delayed {
-  animation-delay: 150ms;
+  animation-delay: 160ms;
 }
 .session-unavailable {
   align-items: center;

@@ -63,11 +63,13 @@ function RouteControls({
   ignoreSavedEffort = false,
   fallbacks,
   providerNames,
+  accountPin = false,
   onChange,
 }: {
   composerParity?: boolean;
   ignoreSavedEffort?: boolean;
   fallbacks?: boolean;
+  accountPin?: boolean;
   label: string;
   route: RecordValue;
   models: DesktopModelOption[];
@@ -85,6 +87,7 @@ function RouteControls({
         composerParity={composerParity}
         ignoreSavedEffort={ignoreSavedEffort}
         fallbacks={fallbacks}
+        accountPin={accountPin}
         route={route}
         onChange={onChange}
       />
@@ -315,6 +318,7 @@ export function AgentEditorDialog({
                 providerNames={providerNames}
                 disabled={busy}
                 composerParity
+                accountPin
                 onChange={(selection) => setRoute(selection as unknown as RecordValue)}
               />
             </div>
@@ -431,6 +435,7 @@ export function RouteEditorDialog({
                 disabled={busy}
                 composerParity={target.modelKind !== 'webSearch'}
                 ignoreSavedEffort={target.modelKind === 'webSearch'}
+                accountPin={target.modelKind !== 'webSearch'}
                 onChange={(selection) => {
                   const picked = selection as unknown as RecordValue;
                   setRoute(picked);

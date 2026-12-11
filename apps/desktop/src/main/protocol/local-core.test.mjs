@@ -160,8 +160,15 @@ test('the app is told the core process it starts', async () => {
     bin: 'mixdogd',
     environmentReady: async () => {},
     onLaunched: (started) => told.push(started),
-    spawnImpl: (_bin, _args, options) => {
-      assert.equal(options.detached, false);
+    spawnImpl: (_bin, args, options) => {
+      // On Windows an attached child joins the job that ends it with the app at once: a planned relaunch could not
+      // leave it running for the next app (core-handoff.ts). Started outside it, the core ends with this process by
+      // its own watch.
+      const outsideTheJob = process.platform === 'win32';
+      assert.equal(options.detached, outsideTheJob);
+      assert.deepEqual(args, outsideTheJob ? ['serve', '--owner-stdin'] : ['serve']);
+      // The core tells its owner by the stdin pipe this process holds.
+      assert.equal(options.stdio[0], outsideTheJob ? 'pipe' : 'ignore');
       return child;
     },
     // The routine starts a core and is done: discovery is not what this test reads.
@@ -1172,6 +1179,35 @@ test('a confirmed failure does not keep a working core behind the card: an attem
   assert.deepEqual(heard, [null], 'the windows are told once');
   assert.equal(launches, 0);
 });
+test('an attempt that attaches to a core this app did not start names its pid to the app; the core it started is not named', async () => {
+  const attached = [];
+  const found = resolveLocalCore({
+    runtimeRoot: 'unused',
+    bin: 'mixdogd',
+    environmentReady: async () => {},
+    onAttached: (pid) => attached.push(pid),
+    ensure: async () => ({ state: 'serving', rpcPort: 4242, pid: 77 }),
+  });
+  await found().catch((error) => assert.match(String(error), /daemon\.json|ENOENT/));
+  assert.deepEqual(attached, [77]);
+
+  const child = Object.assign(new EventEmitter(), { pid: 5, exitCode: null, signalCode: null, unref() {} });
+  const own = resolveLocalCore({
+    runtimeRoot: 'unused',
+    bin: 'mixdogd',
+    environmentReady: async () => {},
+    onAttached: (pid) => attached.push(pid),
+    spawnImpl: () => child,
+    ensure: async ({ launch }) => {
+      queueMicrotask(() => child.emit('spawn'));
+      await launch({ log() {} });
+      return { state: 'serving', rpcPort: 4242, pid: 5 };
+    },
+  });
+  await own().catch((error) => assert.match(String(error), /daemon\.json|ENOENT/));
+  assert.deepEqual(attached, [77], 'the core this app started is its own already');
+});
+
 test("a superseded boot's late readings never become current again: A:9, B:1, then A:8 leaves B's bar", () => {
   const reports = new BootReports();
   const a = reports.attempt();

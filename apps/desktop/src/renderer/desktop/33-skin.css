@@ -454,13 +454,8 @@ html[data-mixdog-skin]
 :root[data-mixdog-skin][data-mixdog-mobile-tabs] .tool-activity :is(.tool-activity-reveal, .tool-activity-content) {
   background: transparent;
 }
-/* A pause's time stands on the picture too: a pill of the same plate, inside the divider's own 34px. */
-html[data-mixdog-skin] .transcript-time-gap {
-  padding: 1px 0 11px;
-}
-html[data-mixdog-skin] .transcript-time-gap > time {
-  padding: 3px 12px;
-  border-radius: var(--mx-radius-pill);
+/* The date divider stands on the picture too: its pill on the same plate. */
+html[data-mixdog-skin] .transcript-day-divider > time {
   background: var(--mx-skin-card);
   backdrop-filter: blur(18px);
   box-shadow: inset 0 0 0 var(--mx-hairline, 1px) var(--mx-skin-edge);

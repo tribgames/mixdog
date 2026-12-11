@@ -1146,6 +1146,41 @@ test('after the core replies the switch shows the refreshed row, not the value i
   }
 });
 
+test("a skill's detail has the only-when-I-ask box, checked by its file, and a change saves the override or clears it", async () => {
+  const calls = [];
+  const skills = [
+    skillRow('deploy', 'global', { userOnly: true, userOnlyDefault: true }),
+    skillRow('ship', 'global', { userOnly: false, userOnlyDefault: true }),
+    skillRow('lint', 'plugin:acme', { userOnly: false, userOnlyDefault: false }),
+  ];
+  const rendered = await renderSourceSkills(skills, [], calls);
+  const box = () => document.querySelector('.extensions-skill-dialog .extensions-user-only-field input[type="checkbox"]');
+  const open = async (key) => {
+    await act(async () => skillRowElement(key).querySelector('.skills-row-open').click());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  };
+  const saved = () => calls.filter(([capability]) => capability === 'saveSkill').at(-1)?.[1];
+  try {
+    await open('global:deploy');
+    assert.equal(box().closest('label').textContent.includes('Only when I ask'), true);
+    assert.equal(box().checked, true, "the file's disable-model-invocation checks it");
+    await act(async () => box().click());
+    assert.deepEqual(saved(), [{ originalName: 'global:deploy', userOnly: false }]);
+
+    await open('global:ship');
+    assert.equal(box().checked, false, 'the saved override wins over the file');
+    await act(async () => box().click());
+    assert.deepEqual(saved(), [{ originalName: 'global:ship', userOnly: null }], "back to the file's own value");
+
+    await open('plugin:acme:lint');
+    assert.equal(box().checked, false, 'an unmarked skill is unchecked');
+    await act(async () => box().click());
+    assert.deepEqual(saved(), [{ originalName: 'plugin:acme:lint', userOnly: true }]);
+  } finally {
+    await rendered.cleanup();
+  }
+});
+
 test('opening the hidden row of a shared name asks for that row, not the one in use', async () => {
   const calls = [];
   const rendered = await renderSourceSkills(sourceSkills(), [], calls);

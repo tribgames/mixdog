@@ -615,6 +615,19 @@ async fn automation_is_present_while_something_enabled_exists() {
     assert!(e.admin.has_active_automation().await);
 }
 
+/// A finished one-shot keeps its switch on and is never armed again, so the worker's start decision does not count it, as
+/// the worker's arming does not. Before, the decision counted every switched-on schedule, and the doctor reported a
+/// stopped worker with active automation while nothing was due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_one_shot_is_not_active_automation() {
+    let e = env().await;
+    e.schedules.upsert(&sched("once")).await.unwrap();
+    assert!(e.admin.active_automation().await.unwrap(), "a schedule still to run is active");
+    e.schedules.mark_done("once").await.unwrap();
+    assert!(e.schedules.get("once").await.unwrap().unwrap().enabled, "finishing leaves the switch on");
+    assert!(!e.admin.active_automation().await.unwrap());
+}
+
 /// All or nothing (routines-db.mjs: one statement): a purge that fails partway leaves every
 /// routine of the bot, its webhook's delivery log included; names come back sorted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

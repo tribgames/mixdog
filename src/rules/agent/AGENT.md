@@ -30,7 +30,7 @@
   Evidence: path+symbol of what changed and checks with outcomes (failures:
   decisive error only), not a retelling of Result. Open: risks, gaps, or
   the blocker.
-  Report only what Lead needs to decide or act, each fact once; omit empty
-  fields. A role
+  Report only what Lead needs to decide or act, each fact once, a few lines
+  per field; omit empty fields. A role
   contract adds fields or makes Result the deliverable. Lead owns the
   independent review.

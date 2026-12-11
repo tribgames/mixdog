@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useSyncExternalStore } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useSyncExternalStore } from 'react';
 import { onSessionPreviewsDeleted } from './image-preview-store';
 import { dropStreamFadeTimelines, reducedMotion } from './markdown-stream-fade';
 import { pacedRevealCeiling, pacedRevealStep, revealHold } from './stream-reveal-hold';
@@ -25,6 +25,10 @@ const REVEAL_REJOIN_CHARS = 600;
 /** The backlog the fastest cadence drains within the target lag. */
 const CATCH_UP_FROM = (REVEAL_TARGET_LAG_MS * REVEAL_STEP_CHARS) / REVEAL_MIN_STEP_MS;
 const REGISTRY_LIMIT = 64;
+
+/** The conversation is entering, its rows laid out unseen: what a live part received before it was shown is no
+ *  arrival, and shows whole. Paced from the reveal on, from there. */
+export const TranscriptEnteringContext = createContext(false);
 /** A character that paints something (not whitespace or a markdown marker). */
 const PAINTING_CHAR = /[^`*_~[\]()<>#|\\!\s]/;
 
@@ -275,14 +279,16 @@ interface RevealView {
 
 /** What a render of the row whose committed reveal is `entry` shows of
  *  `text` at `now` (`live`: the part still streams; ended, small tails settle
- *  at once while large buffered backlogs drain smoothly across frames).
+ *  at once while large buffered backlogs drain smoothly across frames;
+ *  `entering`: shown whole as received, the next reveal going on from there).
  *  Worked out from the committed reveal; nothing is recorded. */
 function revealView(
   entry: RevealEntry | undefined,
   text: string,
   now: number,
   paced: boolean,
-  live: boolean
+  live: boolean,
+  entering: boolean
 ): RevealView {
   // Text that does not continue what showed is a rewrite: a new revision.
   const rewritten = entry !== undefined && !text.startsWith(entry.text.slice(0, entry.shown));
@@ -307,7 +313,7 @@ function revealView(
   let shown = rewritten ? commonPrefix(entry.text, text, Math.min(entry.shown, text.length)) : entry.shown;
   const ceiling = Math.max(held, shown);
   if (!paced) {
-    const paints = rewritten || shown === 0 || paced !== entry.paced || now >= entry.nextAt;
+    const paints = entering || rewritten || shown === 0 || paced !== entry.paced || now >= entry.nextAt;
     return { shown: paints ? ceiling : shown, ceiling, revision, draining: false };
   }
   const growth = text.length - entry.text.length;
@@ -401,9 +407,11 @@ export function useTranscriptTextReveal({
   streaming: boolean;
   paced?: boolean;
 }): { text: string; revision: number; draining: boolean } {
-  const mode = paced && !reducedMotion();
+  const entering = useContext(TranscriptEnteringContext);
+  const mode = paced && !reducedMotion() && !entering;
   const entry = key ? registry.get(key) : undefined;
-  const view = key && (streaming || entry) ? revealView(entry, text, performance.now(), mode, streaming) : null;
+  const view =
+    key && (streaming || entry) ? revealView(entry, text, performance.now(), mode, streaming, entering) : null;
   const active = Boolean(key) && (streaming || Boolean(view?.draining));
   const subscribeRow = useCallback(
     (listener: () => void) => (active ? subscribe(key, listener) : () => {}),
@@ -414,7 +422,7 @@ export function useTranscriptTextReveal({
   const committed = key ? registry.get(key) : undefined;
   const latest =
     committed !== entry && key && (streaming || committed)
-      ? revealView(committed, text, performance.now(), mode, streaming)
+      ? revealView(committed, text, performance.now(), mode, streaming, entering)
       : view;
   useLayoutEffect(() => {
     if (latest) recordReveal(key, text, latest, mode, streaming, performance.now());

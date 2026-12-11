@@ -20,6 +20,8 @@ pub const MAX_REMINDERS: u32 = 3;
 /// Successful mutating calls without a todo call before the mid-turn nudge.
 pub const STALE_MUTATIONS: u32 = 10;
 pub const TODO_TOOL: &str = "todo";
+/// The owner receives a delegated agent's last answer only.
+const REPORT_STANDS: &str = "Your last answer stands as your report if you end the turn without text. Any text you end with replaces it, so it must be the whole report again, not a note about the earlier one.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TodoStatus {
@@ -128,6 +130,8 @@ pub struct TodoGuards {
     view: Arc<dyn TodoView>,
     /// Hidden roles define their own output contract.
     hidden_agent: bool,
+    /// A delegated agent: its owner receives its last answer as the report.
+    delegated: bool,
     check: Mutex<Check>,
 }
 
@@ -137,7 +141,12 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl TodoGuards {
     pub fn new(view: Arc<dyn TodoView>, hidden_agent: bool) -> Self {
-        Self { view, hidden_agent, check: Mutex::new(Check::default()) }
+        Self { view, hidden_agent, delegated: false, check: Mutex::new(Check::default()) }
+    }
+
+    pub fn delegated(mut self, delegated: bool) -> Self {
+        self.delegated = delegated;
+        self
     }
 
     /// The cycle state the session record carries (`session.todoCheck`), when it has any.
@@ -278,6 +287,9 @@ impl TurnGuards for TodoGuards {
                 "Continue them. Mark finished steps done; drop a step only if its requirement was withdrawn or is covered elsewhere; leave blocked steps open."
                     .to_owned(),
             );
+            if self.delegated {
+                lines.push(REPORT_STANDS.to_owned());
+            }
             lines.push(format!("(Reminder {}/{MAX_REMINDERS})", check.reminders));
             return Some(reminder(lines));
         }
@@ -437,6 +449,17 @@ mod tests {
         guards.note_progress();
         assert!(guards.completion_reminder(false).await.is_none(), "cap of three");
         assert!(guards.completion_reminder(true).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn only_a_delegated_agent_is_told_how_its_report_stands() {
+        let reminder = |delegated: bool| async move {
+            let guards = TodoGuards::new(Arc::new(View { phases: open_list(), goal: false }), false).delegated(delegated);
+            guards.completion_reminder(false).await.unwrap()
+        };
+        let open = "<system-reminder>\nYou ended the turn with 1 open todo item(s):\n- write\nContinue them. Mark finished steps done; drop a step only if its requirement was withdrawn or is covered elsewhere; leave blocked steps open.\n";
+        assert_eq!(reminder(false).await, format!("{open}(Reminder 1/3)\n</system-reminder>"), "the lead's reminder is unchanged");
+        assert_eq!(reminder(true).await, format!("{open}{REPORT_STANDS}\n(Reminder 1/3)\n</system-reminder>"));
     }
 
     #[tokio::test]

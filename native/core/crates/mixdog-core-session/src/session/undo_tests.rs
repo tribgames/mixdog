@@ -2537,7 +2537,7 @@ async fn undo_contract_attention_job_labels_and_turn_review_error_codes() {
     // 2. NeedsAttention jobs carry human labels & kinds beside ids when background work cannot be stopped.
     let preview = env.preview(&handle, &sub2).await;
     let turn_id = preview.turns[0].turn_id.as_str().to_owned();
-    provenance
+    let _ = provenance
         .admit(mixdog_core_api::work_provenance::LaunchProvenance {
             task_id: "sh-build-1".to_owned(),
             kind: mixdog_core_api::work_provenance::WorkKind::ShellJob,
@@ -2562,7 +2562,7 @@ async fn undo_contract_attention_job_labels_and_turn_review_error_codes() {
         })
         .await
         .expect("admit shell provenance");
-    provenance
+    let _ = provenance
         .admit(mixdog_core_api::work_provenance::LaunchProvenance {
             task_id: "ag-review-1".to_owned(),
             kind: mixdog_core_api::work_provenance::WorkKind::AgentTask,
@@ -4578,7 +4578,7 @@ async fn undo_waits_for_worker_turn_detached_tool_write_before_prepare() {
     let preview = env.preview(&handle, &sub2).await;
     let lead_cut_turn = preview.turns[0].turn_id.as_str().to_owned();
     let worker_turn_id = worker_turn_slot.lock().unwrap().clone().expect("worker turn id");
-    provenance
+    let _ = provenance
         .admit(mixdog_core_api::work_provenance::LaunchProvenance {
             task_id: "ag-worker-open-write".to_owned(),
             kind: mixdog_core_api::work_provenance::WorkKind::AgentTask,

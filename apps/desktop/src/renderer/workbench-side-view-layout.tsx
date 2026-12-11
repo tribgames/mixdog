@@ -11,7 +11,7 @@ import {
   type RefObject,
 } from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { drawerCommitIsInstant, usePhoneDrawerInert } from './session-sidebar-drawer-inert';
+import { drawerCommitIsInstant, usePhoneDrawerReach } from './session-sidebar-drawer-inert';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import {
   DESKTOP_SIDEBAR_DEFAULT_WIDTH,
@@ -857,7 +857,7 @@ export function WorkbenchSidePanel({
   const splitCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => splitCleanupRef.current?.(), []);
   const drawerPhone = usePhoneSurfaceMarked() && !embedded;
-  usePhoneDrawerInert(panelRef, open, drawerPhone, Boolean(root) && groups.length > 0);
+  usePhoneDrawerReach(panelRef, open, drawerPhone, Boolean(root) && groups.length > 0);
   useDrawerClosingMark(panelRef, open);
   const startSplitResize = (index: number, event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;

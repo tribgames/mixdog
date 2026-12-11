@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 
 import { extractAll, statFile } from '@electron/asar';
 import { createAsarPackage } from './asar-pack.mjs';
@@ -11,13 +14,17 @@ import {
   asarPath,
   assertBuiltOutputPathsInAsar,
   assertPackagedProductionDependencyClosure,
+  binaryGroup,
+  bundleChanges,
   changedPlanGroups,
-  decideNeedsCoreBuild,
+  coreGroup,
   decidePlan,
+  deployKind,
   extractStagedShell,
   fastDirectAsarOptions,
   fastDirectRuntimeIdentityFiles,
   hashInstalledRuntime,
+  hashTree,
   coreInputs,
   hashBrowserImportNativeTools,
   koffiBindingPath,
@@ -42,6 +49,14 @@ const groups = Object.fromEntries(
     { hash: `${name}-same`, newestMtimeMs: 10 },
   ])
 );
+const coreName = process.platform === 'win32' ? 'mixdogd.exe' : 'mixdogd';
+const askpassName = process.platform === 'win32' ? 'mixdog-askpass.exe' : 'mixdog-askpass';
+groups.core = {
+  ...groups.core,
+  files: { [coreName]: 'mixdogd-same', [askpassName]: 'askpass-same' },
+  templates: 'templates-same',
+};
+const installed = { coreExe: 'mixdogd-same', coreAskpass: 'askpass-same', coreTemplates: 'templates-same' };
 const previous = {
   schemaVersion: 4,
   groups: Object.fromEntries(Object.entries(groups).map(([name, value]) => [name, { hash: value.hash }])),
@@ -155,7 +170,7 @@ test('renderer build cache stays warm briefly and then releases memory', () => {
 });
 
 test('unchanged installed build is a no-op', () => {
-  assert.deepEqual(decidePlan({ previous, groups, installedMatches: true }), {
+  assert.deepEqual(decidePlan({ previous, groups, installedMatches: true, installed }), {
     full: false,
     targets: [],
     core: false,
@@ -174,7 +189,7 @@ test('unchanged installed build is a no-op', () => {
 });
 
 test('an explicit release version forces a shell rebuild without rebuilding unchanged runtime', () => {
-  const plan = decidePlan({ previous, groups, installedMatches: true, forceFull: true });
+  const plan = decidePlan({ previous, groups, installedMatches: true, installed, forceFull: true });
   assert.equal(plan.full, true);
   assert.deepEqual(plan.targets, []);
   assert.equal(plan.changed.package, true);
@@ -185,7 +200,7 @@ test('an explicit release version forces a shell rebuild without rebuilding unch
 test('renderer-only change builds only renderer', () => {
   const changedGroups = structuredClone(groups);
   changedGroups.renderer.hash = 'renderer-new';
-  const plan = decidePlan({ previous, groups: changedGroups, installedMatches: true });
+  const plan = decidePlan({ previous, groups: changedGroups, installedMatches: true, installed });
   assert.deepEqual(plan.targets, ['renderer']);
   assert.equal(plan.full, false);
   assert.equal(plan.core, false);
@@ -194,8 +209,8 @@ test('renderer-only change builds only renderer', () => {
 
 test('a core change swaps only the core; a runtime change swaps only the package root', () => {
   const coreGroups = structuredClone(groups);
-  coreGroups.core.hash = 'core-new';
-  const core = decidePlan({ previous, groups: coreGroups, installedMatches: true });
+  coreGroups.core.files[coreName] = 'mixdogd-new';
+  const core = decidePlan({ previous, groups: coreGroups, installedMatches: true, installed });
   assert.deepEqual(core.targets, []);
   assert.equal(core.core, true);
   assert.equal(core.runtime, false);
@@ -203,7 +218,7 @@ test('a core change swaps only the core; a runtime change swaps only the package
 
   const runtimeGroups = structuredClone(groups);
   runtimeGroups.runtime.hash = 'runtime-new';
-  const runtime = decidePlan({ previous, groups: runtimeGroups, installedMatches: true });
+  const runtime = decidePlan({ previous, groups: runtimeGroups, installedMatches: true, installed });
   assert.deepEqual(runtime.targets, []);
   assert.equal(runtime.core, false);
   assert.equal(runtime.runtime, true);
@@ -215,7 +230,7 @@ test('runtime dependency changes take the complete directory build', () => {
   const changedGroups = structuredClone(groups);
   changedGroups.runtime.hash = 'runtime-new';
   changedGroups.runtimeDependencies.hash = 'dependencies-new';
-  const plan = decidePlan({ previous, groups: changedGroups, installedMatches: true });
+  const plan = decidePlan({ previous, groups: changedGroups, installedMatches: true, installed });
   assert.equal(plan.full, true);
   assert.equal(plan.runtime, false);
   assert.equal(plan.core, false);
@@ -224,7 +239,7 @@ test('runtime dependency changes take the complete directory build', () => {
 test('packaging change falls back to the complete directory build', () => {
   const changedGroups = structuredClone(groups);
   changedGroups.package.hash = 'package-new';
-  const plan = decidePlan({ previous, groups: changedGroups, installedMatches: true });
+  const plan = decidePlan({ previous, groups: changedGroups, installedMatches: true, installed });
   assert.equal(plan.full, true);
   assert.deepEqual(plan.targets, []);
 });
@@ -233,22 +248,142 @@ test('an install this script did not deploy last is replaced completely', () => 
   // No state: a Node-core install, or a fresh machine.
   assert.equal(decidePlan({ previous: null, groups, installedMatches: false }).full, true);
   // A state of the previous schema (the Node daemon era), even when the installed files match it.
-  assert.equal(decidePlan({ previous: { ...previous, schemaVersion: 2 }, groups, installedMatches: true }).full, true);
+  assert.equal(
+    decidePlan({ previous: { ...previous, schemaVersion: 2 }, groups, installedMatches: true, installed }).full,
+    true
+  );
   // Installed files that moved since the last deploy.
   assert.equal(decidePlan({ previous, groups, installedMatches: false }).full, true);
 });
 
-test('the core fingerprint names the workspace and the Node-tree files its include_str! reads', () => {
+test('a prebuilt core is stamped with what mixdogd.d reads: vendored crates, the crates beside the workspace, include_str! targets', () => {
   const root = join('checkout');
   const inputs = coreInputs(root).map((path) => relative(root, path).replaceAll('\\', '/'));
+  const covered = (file) => inputs.some((input) => file === input || file.startsWith(`${input}/`));
   for (const expected of [
     'native/core/Cargo.lock',
-    'native/core/crates',
+    'native/core/vendor/regress/src/lib.rs',
+    'native/core/crates/mixdog-cli/src/main.rs',
+    'native/mixdog-spawn/src/tasks.rs',
+    'native/mixdog-graph/rules/calls/bash.yml',
+    'native/mixdog-patch/src/lib.rs',
+    'native/mixdog-secure-desktop/src/protocol.rs',
     'src/defaults/agents.json',
+    'src/runtime/shared/secret-search.json',
     'src/runtime/agent/orchestrator/tools/graph-manifest.json',
+    'apps/desktop/src/shared/native-ui-catalogs.json',
+    'apps/desktop/build/mixdog.ico',
   ]) {
-    assert.ok(inputs.includes(expected), expected);
+    assert.ok(covered(expected), expected);
   }
+});
+
+const kindPlan = (overrides = {}) => ({
+  full: false,
+  targets: ['renderer'],
+  core: false,
+  runtime: false,
+  installed: { coreExe: 'core-installed' },
+  groups: { core: { hash: 'artifact-1' } },
+  ...overrides,
+});
+
+test('a deploy is renderer-only when only the shell changes and the running core is the installed one', () => {
+  assert.equal(deployKind(kindPlan(), { runningCore: 'core-installed' }), 'renderer-only');
+  // No core running: the new app starts the installed one.
+  assert.equal(deployKind(kindPlan()), 'renderer-only');
+});
+
+test('a deploy restarts the core when its bytes, its package root or its relay change, or the running core is not the installed one', () => {
+  assert.equal(deployKind(kindPlan({ core: true })), 'core');
+  assert.equal(deployKind(kindPlan({ runtime: true })), 'core');
+  assert.equal(deployKind(kindPlan(), { relayEnvChanged: true }), 'core');
+  assert.equal(deployKind(kindPlan(), { runningCore: 'core-older' }), 'core');
+  // An app older than the release request ends its core with it.
+  assert.equal(deployKind(kindPlan(), { appReleasesCore: false }), 'core');
+  assert.equal(deployKind(kindPlan({ full: true })), 'full');
+  assert.equal(deployKind(kindPlan({ targets: [] })), 'noop');
+});
+
+test('the core is swapped exactly when the built programs differ from the installed ones', () => {
+  const with_ = (artifact) => ({ ...groups, core: { ...coreGroup(artifact), templates: 'templates-same' } });
+  const sameFiles = { [coreName]: 'mixdogd-same', [askpassName]: 'askpass-same' };
+  const same = decidePlan({
+    previous,
+    groups: with_({ digest: 'digest-1', dir: 'a', files: sameFiles }),
+    installedMatches: true,
+    installed,
+  });
+  assert.equal(same.core, false, 'an edit cargo found irrelevant to the programs leaves the core running');
+  const built = decidePlan({
+    previous,
+    groups: with_({ digest: 'digest-2', dir: 'b', files: { ...sameFiles, [askpassName]: 'askpass-new' } }),
+    installedMatches: true,
+    installed,
+  });
+  assert.equal(built.core, true);
+});
+
+test('what decides a core swap is the installed core, never a marker the last deploy recorded', async (context) => {
+  // Two -CoreBinary deploys in a row both recorded `pending` before; the second binary was then skipped.
+  const recordedPending = { ...previous, groups: { ...previous.groups, core: { hash: 'pending' } } };
+  const pending = { ...groups, core: { hash: 'pending', templates: 'templates-same' } };
+  assert.equal(
+    decidePlan({ previous: recordedPending, groups: pending, installedMatches: true, installed }).core,
+    true,
+    'a build still running is not the installed core'
+  );
+  const dir = await mkdtemp(join(tmpdir(), 'mixdog-core-binary-'));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, coreName), 'second binary');
+  await writeFile(join(dir, askpassName), 'askpass');
+  const second = { ...groups, core: { ...(await binaryGroup(join(dir, coreName))), templates: 'templates-same' } };
+  assert.equal(decidePlan({ previous: recordedPending, groups: second, installedMatches: true, installed }).core, true);
+  const nowInstalled = {
+    ...installed,
+    coreExe: second.core.files[coreName],
+    coreAskpass: second.core.files[askpassName],
+  };
+  assert.equal(
+    decidePlan({ previous: recordedPending, groups: second, installedMatches: true, installed: nowInstalled }).core,
+    false
+  );
+});
+
+test('an edit of the Office templates alone deploys the core group, which copies them', () => {
+  const edited = structuredClone(groups);
+  edited.core.templates = 'templates-edited';
+  const plan = decidePlan({ previous, groups: edited, installedMatches: true, installed });
+  assert.equal(plan.core, true);
+  assert.equal(deployKind({ ...plan, installed: { coreExe: 'mixdogd-same' } }), 'core');
+});
+
+test('the templates are hashed with their contents, so an edited template is a different core group', async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mixdog-templates-'));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'deck.pptx'), 'one');
+  const before = await hashTree(dir);
+  await writeFile(join(dir, 'deck.pptx'), 'two');
+  assert.notEqual(await hashTree(dir), before);
+  assert.equal(await hashTree(join(dir, 'missing')), '');
+});
+
+test('an Electron target is rebuilt when a file it bundled from outside its folders changed (the protocol client)', async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'mixdog-fast-bundle-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const rel = 'packages/protocol-client/src/session-state.ts';
+  await mkdir(join(root, 'packages', 'protocol-client', 'src'), { recursive: true });
+  await writeFile(join(root, ...rel.split('/')), 'export const v = 1;\n');
+  const digest = createHash('sha256').update('export const v = 1;\n').digest('hex');
+  const recorded = { main: { [rel]: digest }, preload: { [rel]: digest }, renderer: { [rel]: digest } };
+  assert.deepEqual(await bundleChanges(recorded, root), { main: false, preload: false, renderer: false });
+  await writeFile(join(root, ...rel.split('/')), 'export const v = 2;\n');
+  assert.deepEqual(await bundleChanges(recorded, root), { main: true, preload: true, renderer: true });
+  // A deploy that recorded nothing for a target cannot tell: it rebuilds it.
+  await writeFile(join(root, ...rel.split('/')), 'export const v = 1;\n');
+  assert.equal((await bundleChanges({ main: recorded.main }, root)).renderer, true);
+  const plan = decidePlan({ previous, groups, installedMatches: true, installed, bundleChanged: { renderer: true } });
+  assert.deepEqual(plan.targets, ['renderer']);
 });
 
 test('developer scripts do not invalidate the packaged application', () => {
@@ -571,48 +706,43 @@ test('packagingManifestForFingerprint ignores synthetic snapshot packageManager 
   assert.notDeepEqual(plain, realPm);
 });
 
-test('decideNeedsCoreBuild skips early cargo on renderer-only changes and starts it when core or full inputs change', () => {
-  const installDir = resolve('C:/fake/mixdog-desktop');
-  const state = {
-    schemaVersion: 4,
-    installDir,
-    installed: { coreExe: 'exe-1' },
-    groups: {
-      core: { hash: 'core-1' },
-      package: { hash: 'pkg-1' },
-      runtimeDependencies: { hash: 'deps-1' },
-    },
-  };
-  const base = {
-    previous: state,
-    installDir,
-    installedCoreExe: 'exe-1',
-    coreHash: 'core-1',
-    packageHash: 'pkg-1',
-    runtimeDependenciesHash: 'deps-1',
-    forceFull: false,
-  };
-  assert.deepEqual(decideNeedsCoreBuild(base), { needsCoreBuild: false, reason: 'core-unchanged' });
-  assert.deepEqual(decideNeedsCoreBuild({ ...base, coreHash: 'core-2' }), {
-    needsCoreBuild: true,
-    reason: 'core-sources-changed',
-  });
-  assert.deepEqual(decideNeedsCoreBuild({ ...base, installedCoreExe: 'exe-old' }), {
-    needsCoreBuild: true,
-    reason: 'installed-core-changed',
-  });
-  assert.deepEqual(decideNeedsCoreBuild({ ...base, packageHash: 'pkg-2' }), {
-    needsCoreBuild: true,
-    reason: 'full-deploy-required',
-  });
-  assert.deepEqual(decideNeedsCoreBuild({ ...base, forceFull: true }), {
-    needsCoreBuild: true,
-    reason: 'force-full',
-  });
-  assert.deepEqual(decideNeedsCoreBuild({ ...base, previous: null }), {
-    needsCoreBuild: true,
-    reason: 'no-matching-state',
-  });
+test('after the swap the install is checked against the deploy that recorded it: a replaced core is named', async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mixdog-fast-verify-'));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  const install = join(dir, 'install');
+  const resources = join(install, 'resources');
+  await mkdir(join(resources, 'runtime.asar.unpacked', 'node_modules', 'mixdog'), { recursive: true });
+  await mkdir(join(resources, 'core'), { recursive: true });
+  await writeFile(join(resources, 'app.asar'), 'shell');
+  await writeFile(join(resources, 'runtime.asar.unpacked', 'node_modules', 'mixdog', 'package.json'), '{}');
+  const coreName = process.platform === 'win32' ? 'mixdogd.exe' : 'mixdogd';
+  await writeFile(join(resources, 'core', coreName), 'core-1');
+  const coreDigest = createHash('sha256').update('core-1').digest('hex');
+  const plan = join(dir, 'plan.json');
+  const state = join(dir, 'state.json');
+  await writeFile(
+    plan,
+    JSON.stringify({
+      full: false,
+      targets: [],
+      source: { commit: 'c0ffee' },
+      groups: { core: { hash: 'digest', artifactDir: dir, files: { [coreName]: coreDigest } } },
+    })
+  );
+  const helper = join(import.meta.dirname, 'dev-fast-direct.mjs');
+  const run = (action) =>
+    promisify(execFile)(process.execPath, [
+      helper,
+      `--action=${action}`,
+      `--install-dir=${install}`,
+      `--state=${state}`,
+      `--plan=${plan}`,
+    ]);
+  await run('commit');
+  const verified = JSON.parse((await run('verify-installed')).stdout);
+  assert.equal(verified.source.commit, 'c0ffee');
+  await writeFile(join(resources, 'core', coreName), 'core-2');
+  await assert.rejects(run('verify-installed'), /coreExe, coreArtifact differ/);
 });
 
 test('assertBuiltOutputPathsInAsar passes on complete built output and rejects chunk-relative preload paths', async (context) => {

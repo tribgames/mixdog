@@ -1858,8 +1858,13 @@ impl RunFactory for ScriptRuns {
     /// of a draft too, is `RunHostFactory`'s.
     fn crashed(&self, run: super::seams::CrashedRun) -> super::seams::CrashedRows {
         lock(&self.crashed).push(run.input.clone());
-        let undrafted =
-            run.draft == super::turn_draft::RunDraft { input: run.draft.input.clone(), context_tokens: run.draft.context_tokens, ..Default::default() };
+        let undrafted = run.draft
+            == super::turn_draft::RunDraft {
+                input: run.draft.input.clone(),
+                context_tokens: run.draft.context_tokens,
+                loop_started_at: run.draft.loop_started_at,
+                ..Default::default()
+            };
         lock(&self.crashed_drafts).push(run.draft);
         if !undrafted {
             return super::seams::CrashedRows::default();
@@ -2249,8 +2254,30 @@ pub struct TestRoomMembers {
     pub hosted: Mutex<std::collections::HashMap<String, bool>>,
     /// The rooms a Stop reached, in order.
     pub stopped: Mutex<Vec<String>>,
+    /// Each room's summary, stamped on its log's row as `agentRoom`.
+    pub summaries: Mutex<std::collections::HashMap<String, Value>>,
     /// Wakes after each event is recorded.
     pub changed: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl super::thread_list::ListRooms for TestRoomMembers {
+    async fn with_rooms(&self, rows: Vec<mixdog_protocol::ThreadSummary>) -> Result<Vec<mixdog_protocol::ThreadSummary>, String> {
+        let summaries = lock(&self.summaries);
+        Ok(rows
+            .into_iter()
+            .map(|mut row| {
+                if let Some(room) = mixdog_core_base::rooms::ids::room_id_of_session(row.id.as_str()) {
+                    row.agent_room = summaries.get(&room).cloned();
+                }
+                row
+            })
+            .collect())
+    }
+
+    async fn room_threads(&self) -> Result<Vec<ThreadId>, String> {
+        Ok(lock(&self.summaries).keys().filter_map(|room| mixdog_core_base::rooms::ids::room_session_id(room)).map(ThreadId::from).collect())
+    }
 }
 
 impl super::RoomMemberEvents for TestRoomMembers {
@@ -3028,6 +3055,7 @@ impl Rig {
             new_tasks: super::new_task::NewTaskReceipts::new(&self._data.path().join("userdata"), tokens.durability_io),
             resumed_tools: self.resumed.clone(),
             room_members: self.room_members.clone(),
+            rooms: self.room_members.clone(),
             wakes: self.wakes.clone(),
             search: self.ingests.clone(),
             memory: self.closes.clone(),

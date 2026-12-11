@@ -22,6 +22,11 @@ fn tagged(message: String) -> ToolError {
     refuse(format!("{VALIDATION} {message}"))
 }
 
+/// Each `setup` action with the fields it takes, as `status capabilities` lists them.
+pub fn action_fields() -> Map<String, Value> {
+    serde_json::from_str(ACTION_FIELDS).expect("embedded action table")
+}
+
 /// The `setup` tool's input schema (`defs/setup.json` `inputSchema`): what an owner that validates its own calls
 /// is built with.
 pub fn input_schema() -> Value {
@@ -111,7 +116,7 @@ fn unknown_action_message(given: &str, names: &[&str]) -> String {
 /// Checks `args` against the `setup` contract; `schema` is the tool's input schema.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 pub fn validate(args: &Value, schema: &Value) -> Result<(), ToolError> {
-    let table: Map<String, Value> = serde_json::from_str(ACTION_FIELDS).expect("embedded action table");
+    let table = action_fields();
     let given = args.get("action").and_then(Value::as_str).map(mixdog_js::js_trim).unwrap_or_default();
     let Some(fields) = table.get(given).and_then(Value::as_str) else {
         let names: Vec<&str> = table.keys().map(String::as_str).collect();
@@ -140,7 +145,7 @@ pub fn validate(args: &Value, schema: &Value) -> Result<(), ToolError> {
     if let Some(route) = object.get("route").and_then(Value::as_object) {
         check_route(action, route)?;
     }
-    for field in ["desktop", "appearance", "webhook", "compaction", "providerAccount", "worktree", "networkProxy"] {
+    for field in ["desktop", "appearance", "webhook", "compaction", "providerAccount", "worktree", "networkProxy", "notifications"] {
         if object.get(field).and_then(Value::as_object).is_some_and(Map::is_empty) {
             return Err(refuse(format!("{field} requires at least one setting")));
         }
@@ -212,6 +217,17 @@ mod tests {
         }
     }
 
+    /// The notification values reach the action, which refuses one out of range with the accepted range: the schema's own
+    /// refusal could only say "must match the required format".
+    #[test]
+    fn notification_values_are_left_to_the_action_that_names_the_accepted_range() {
+        let def: Value = serde_json::from_str(include_str!("defs/setup.json")).unwrap();
+        for notifications in [json!({"quietHours": {"start": "25:00"}}), json!({"quietHours": {"end": "7am"}}), json!({"events": {"typing": true}})] {
+            let args = json!({"action": "set_notification_preferences", "name": "pc", "notifications": notifications});
+            assert!(validate(&args, &def["inputSchema"]).is_ok(), "{args}");
+        }
+    }
+
     /// The route pin and the account usage cap are settings the tool takes.
     #[test]
     fn a_route_account_pin_and_an_account_usage_cap_are_accepted() {
@@ -270,6 +286,8 @@ mod tests {
                 "activityRailPins" => json!(["sessions"]),
                 "hookRule" => json!({"action": "ask"}),
                 "ruleIndex" => json!(0),
+                "vocabulary" => json!(["Mixdog"]),
+                "notifications" => json!({"scope": "bots"}),
                 other => panic!("add minimal sample for required setup field `{other}` (action `{action}`)"),
             }
         };

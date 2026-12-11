@@ -94,6 +94,11 @@ pub trait WebSearchModels: Send + Sync {
 #[async_trait]
 pub trait ProviderSetup: Send + Sync {
     async fn get(&self, force: bool, refresh: bool, unlock_keychain: bool, recheck_keychain: bool) -> Result<Value, Failure>;
+    /// The setup as last built, without building one or scheduling its warmup: the complete one, else the one built
+    /// without secrets (`pendingSecrets`), else `None`.
+    fn peek(&self) -> Option<Value> {
+        None
+    }
     /// Ticks each time a complete setup fills the cache, which is what a cold read's background build ends in:
     /// Node's next read answers it, so a pushed section must follow.
     fn filled(&self) -> tokio::sync::watch::Receiver<u64>;

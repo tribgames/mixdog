@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
 import { sessionRailFit } from './session-rail-layout.ts';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 // Where the undo preview stands in Chromium's real layout: centred on the conversation of the pane its message is
 // in, not on the pane cell, whose box also holds the session panel and the side dock.
@@ -100,12 +100,7 @@ async function openPage(t) {
       loader,
     }),
   ]);
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await freshPage(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.stack.split('\n').slice(0, 4).join(' <- ')));
   await page.setViewport({ width: 2000, height: 800 });

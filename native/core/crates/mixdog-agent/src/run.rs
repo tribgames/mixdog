@@ -592,6 +592,8 @@ pub struct Run {
     pub(crate) outside: bool,
     /// When the agent outside must have the answer to the call the run makes now ([`crate::handed`]); its calls carry it.
     pub(crate) answer_by: crate::tools::AnswerBy,
+    /// The number of the model response whose calls run now ([`crate::batch::next_response`]); a new one once its batch is over.
+    pub(crate) response_number: u64,
     /// Pointer coordinate convention override for handed calls (`None` asks `self.provider.computer_coordinate_space` on the resolved model).
     pub(crate) computer_coordinate_space: Option<mixdog_core_api::domain::computer::CoordinateSpace>,
     /// Concrete model id last reported by [`StreamEvent::ServedModel`] on the active attempt/turn (e.g. a Devin router assignment).
@@ -757,6 +759,7 @@ impl Run {
             unprojected: false,
             outside: false,
             answer_by: Default::default(),
+            response_number: crate::batch::next_response(),
             computer_coordinate_space: None,
             served_model: None,
             skipped_fallbacks: Vec::new(),

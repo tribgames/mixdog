@@ -1,7 +1,7 @@
 //! `doctor`: the statuses of `/doctor` that no domain answers (`tui/app/doctor.mjs` check table).
-//! Each asks the service Node asks: the Node runtime retained for user scripts, the provider setup, the route, the channel
-//! worker and setup, the hook bus, the session-log migration, the bridge files and the live
-//! session surface.
+//! Each asks the service Node asks: the Node runtime retained for user scripts, the provider setup, the route a session's
+//! next turn would take, the channel worker and setup, the hook bus, the session-log migration, the tool bridges and the
+//! live session surface. Nothing here starts, repairs or spends anything.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -11,8 +11,16 @@ use async_trait::async_trait;
 use mixdog_agent::compact::settings_service::CompactionHost;
 use mixdog_core_base::support::on_lane;
 use mixdog_core_domains::domains::ai_account::collaborators::ProviderSetup;
+use mixdog_core_domains::domains::diagnostics::BridgeState;
 use mixdog_core_domains::domains::diagnostics::Probe;
 use mixdog_core_domains::domains::diagnostics::ProbeFailed;
+use mixdog_core_run::run_host::hop_host::HopFactory;
+use mixdog_core_run::run_host::hop_host::RouteEligibilitySource;
+use mixdog_core_run::run_host::route_chain::route_fallback_hopped;
+use mixdog_core_run::run_host::route_chain::session_route_primary;
+use mixdog_core_run::run_host::route_fallback::RouteEligibility;
+use mixdog_core_run::run_host::route_fallback::RouteHop;
+use mixdog_core_run::run_host::route_fallback::TurnOutlook;
 use mixdog_protocol::ThreadId;
 use mixdog_rt::InteractiveIo;
 use mixdog_services::bots::live::LiveSurface;
@@ -41,6 +49,160 @@ pub trait HooksStatus: Send + Sync {
     async fn status(&self) -> Value;
 }
 
+/// The account a send would try first, as [`DoctorSessions::planned_account`] answers it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlannedAccount {
+    /// The provider has no account roster: its one credential serves.
+    NoRoster,
+    Account(String),
+    /// No account of the roster (or not the pinned one) can serve the model now.
+    NoneEligible,
+    /// The roster file is damaged: a send would recover it first, which a read does not do.
+    RosterUnread,
+    /// A newer build wrote the roster: a send reads it as empty, so its accounts go unused.
+    RosterNewer,
+}
+
+/// What the doctor reads of a session: its header while it is loaded here, the account a send of its route would try
+/// first, and where its next turn would go. All are reads; none sends, moves a binding, starts a provider nor recovers a
+/// file.
+#[async_trait]
+pub trait DoctorSessions: Send + Sync {
+    /// The header of the session, `None` when it is not loaded in this core.
+    fn header(&self, thread: &ThreadId) -> Option<Value>;
+    /// The account a send of `model` on `provider` (a roster provider) for `thread` would try first now, `pin` the account
+    /// the route is pinned to.
+    async fn planned_account(&self, thread: &ThreadId, provider: &str, model: &str, pin: Option<&str>) -> Result<PlannedAccount, ProbeFailed>;
+    /// Where `thread`'s next turn would go now, as its pre-flight decides it ([`RouteHop::outlook`]).
+    async fn outlook(&self, thread: &ThreadId) -> TurnOutlook;
+}
+
+/// [`DoctorSessions`] over this core's session directory, its account gate and its route hop: the rotation's own choice of
+/// account (the session's binding, else the account its newest answer on the provider came from) over the roster as it is
+/// on disk, the gate's plan-meter scope, and the turn's pre-flight decision over a hop host that changes nothing.
+pub struct DirectorySessions {
+    pub directory: Arc<mixdog_core_session::session::SessionDirectory>,
+    pub accounts: Arc<mixdog_ai::warmer::gate::AccountGate>,
+    pub hops: Option<Arc<HopFactory>>,
+}
+
+/// The account the newest message `provider` answered was routed to (`providerMetadata.accountRouting`): the session's
+/// binding as its history states it.
+fn history_account(messages: &[Value], provider: &str) -> Option<String> {
+    messages.iter().rev().find_map(|message| {
+        let routing = message.get("providerMetadata")?.get("accountRouting")?;
+        let text = |key: &str| routing.get(key).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned);
+        (text("provider")? == provider).then(|| text("sessionAccountId").or_else(|| text("accountId"))).flatten()
+    })
+}
+
+#[async_trait]
+impl DoctorSessions for DirectorySessions {
+    fn header(&self, thread: &ThreadId) -> Option<Value> {
+        self.directory.handle(thread).map(|handle| Value::Object(handle.header_snapshot().as_ref().clone()))
+    }
+
+    async fn planned_account(&self, thread: &ThreadId, provider: &str, model: &str, pin: Option<&str>) -> Result<PlannedAccount, ProbeFailed> {
+        let roster = match self.accounts.store.peek_pool(provider).await {
+            Ok(Some(roster)) => roster,
+            Ok(None) => return Ok(PlannedAccount::RosterUnread),
+            Err(mixdog_ai::accounts::AccountError::Unsupported(_)) => return Ok(PlannedAccount::RosterNewer),
+            Err(_) => return Err(ProbeFailed),
+        };
+        if roster.accounts.is_empty() && pin.is_none() {
+            return Ok(PlannedAccount::NoRoster);
+        }
+        let messages = self.directory.handle(thread).map(|handle| handle.turn_messages_snapshot()).unwrap_or_default();
+        let send = mixdog_ai::accounts::rotation::SendContext {
+            model: model.to_owned(),
+            session_id: Some(thread.as_str().to_owned()),
+            bound_hint: history_account(&messages, provider),
+            cancel: CancellationToken::new(),
+            implicit_plan_usage: None,
+            plan_meters_apply: self.accounts.scope.plan_meters_apply(provider).await,
+            account_pin: pin.map(str::to_owned),
+        };
+        Ok(match self.accounts.rotation.peeked_planned_account_id(provider, &send).await.map_err(|_| ProbeFailed)? {
+            None => PlannedAccount::RosterUnread,
+            Some(Some(account)) => PlannedAccount::Account(account),
+            Some(None) => PlannedAccount::NoneEligible,
+        })
+    }
+
+    /// The quota a decision reads is the rotation's, which recovers a damaged roster as it reads it: over one, nothing is
+    /// decided.
+    async fn outlook(&self, thread: &ThreadId) -> TurnOutlook {
+        let Some(host) = self.hops.as_ref().and_then(|hops| hops.peek_host(thread)) else { return TurnOutlook::Unknown };
+        if !self.accounts.store.roster_reads_in_place().await {
+            return TurnOutlook::Unknown;
+        }
+        RouteHop::new(host).outlook().await.unwrap_or(TurnOutlook::Unknown)
+    }
+}
+
+/// The route the session's next turn would take now, from its header as the session state reads it: a pick held for the
+/// next turn (`pendingRoute`) over the session's own provider and model, the account that route is pinned to, the primary
+/// the session fell back from, the route's quota as the turn's pre-flight reads it (`eligibility`, the source the hop
+/// asks), and where the pre-flight takes the turn (`next`: it stays, moves to `nextRoute` further down the configured order
+/// or back up it, is refused, or `unknown`). A provider without an account roster sends on its one credential. The account,
+/// the quota and the decision are read only over a roster that reads without recovery. `Ok(None)` when the session is not
+/// loaded here.
+async fn session_route(sessions: &dyn DoctorSessions, eligibility: &dyn RouteEligibilitySource, thread: &ThreadId) -> Probe {
+    let Some(header) = sessions.header(thread) else { return Ok(None) };
+    let text = |route: &Value, key: &str| route.get(key).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned);
+    let pending = header.get("pendingRoute").filter(|pick| pick.is_object());
+    let selected = pending.unwrap_or(&header);
+    let provider = text(selected, "provider").or_else(|| text(&header, "provider"));
+    let model = text(selected, "model").or_else(|| text(&header, "model"));
+    let pin = text(selected, "account");
+    let fallback_from = route_fallback_hopped(&header)
+        .then(|| session_route_primary(&header))
+        .and_then(|primary| Some(format!("{}/{}", text(&primary, "provider")?, text(&primary, "model")?)));
+    let (account, state) = match (&provider, &model) {
+        (Some(provider), _) if pin.is_none() && !mixdog_ai::accounts::is_account_provider(provider) => (None, "noRoster"),
+        (Some(provider), Some(model)) => match sessions.planned_account(thread, provider, model, pin.as_deref()).await {
+            Ok(PlannedAccount::NoRoster) => (None, "noRoster"),
+            Ok(PlannedAccount::Account(account)) => (Some(account), if pin.is_some() { "pinned" } else { "selected" }),
+            Ok(PlannedAccount::NoneEligible) => (pin.clone(), if pin.is_some() { "pinnedUnavailable" } else { "noneEligible" }),
+            Ok(PlannedAccount::RosterUnread) => (pin.clone(), "rosterUnread"),
+            Ok(PlannedAccount::RosterNewer) => (pin.clone(), "rosterNewer"),
+            Err(ProbeFailed) => (pin.clone(), "unknown"),
+        },
+        _ => (pin.clone(), "unknown"),
+    };
+    let read = state != "rosterUnread" && state != "unknown";
+    let quota = match (&provider, &model) {
+        (Some(provider), Some(model)) if read => match eligibility.eligibility(provider, model, pin.as_deref()).await {
+            RouteEligibility::Exhausted => "exhausted",
+            RouteEligibility::Eligible => "eligible",
+            RouteEligibility::Unknown => "unknown",
+        },
+        _ => "unknown",
+    };
+    let outlook = if read { sessions.outlook(thread).await } else { TurnOutlook::Unknown };
+    let (next, next_route) = match &outlook {
+        TurnOutlook::Stay => ("stay", None),
+        TurnOutlook::Switch { route, back } => (
+            if *back { "return" } else { "switch" },
+            Some(format!("{}/{}", text(route, "provider").unwrap_or_default(), text(route, "model").unwrap_or_default())),
+        ),
+        TurnOutlook::Refuse => ("refuse", None),
+        TurnOutlook::Unknown => ("unknown", None),
+    };
+    Ok(Some(json!({
+        "scope": "session",
+        "provider": provider,
+        "model": model,
+        "account": account,
+        "accountState": state,
+        "quota": quota,
+        "fallbackFrom": fallback_from.filter(|_| pending.is_none()),
+        "pending": pending.is_some(),
+        "next": next,
+        "nextRoute": next_route,
+    })))
+}
+
 /// The script interpreter the install runs user scripts with; doctor asks it for its version on every check
 /// (Node's `process.versions.node`), so a removed or replaced interpreter shows as it is now.
 #[derive(Debug, Clone)]
@@ -57,11 +219,17 @@ pub struct DoctorInputs {
     pub package_root: PathBuf,
     pub io: InteractiveIo,
     pub providers: Arc<dyn ProviderSetup>,
+    /// The configured default route, the answer when no session asks.
     pub routes: Arc<dyn CompactionHost>,
+    pub sessions: Arc<dyn DoctorSessions>,
+    /// Whether a route can be sent on now, the evidence the turn's pre-flight leaves a route on.
+    pub eligibility: Arc<dyn RouteEligibilitySource>,
     pub channel_runtime: Arc<ChannelRuntime>,
     pub channel_admin: Arc<dyn AutomationAdmin>,
     pub hooks: Arc<dyn HooksStatus>,
     pub bridge: Arc<dyn BridgeFeatures>,
+    /// `desktop.browserControl` and `desktop.computerControl`: whether a bridge is switched on at all.
+    pub config: mixdog_core_config::config::Config,
     pub live: Arc<dyn LiveSurface>,
 }
 
@@ -285,19 +453,22 @@ impl DoctorHost for DaemonDoctorHost {
         Ok(Some(runtime_row(version, engines)))
     }
     async fn provider_setup(&self) -> Probe {
-        self.inputs.providers.get(false, false, false, false).await.map(Some).map_err(|_| ProbeFailed)
+        Ok(self.inputs.providers.peek())
     }
 
-    fn active_provider(&self) -> Option<String> {
-        self.inputs.routes.route_provider(None)
+    async fn provider_route(&self, thread: Option<&ThreadId>) -> Probe {
+        match thread {
+            Some(thread) => session_route(&*self.inputs.sessions, &*self.inputs.eligibility, thread).await,
+            None => Ok(Some(json!({ "scope": "default", "provider": self.inputs.routes.route_provider(None) }))),
+        }
     }
 
     async fn channel_worker_status(&self) -> Probe {
         Ok(Some(self.inputs.channel_runtime.status().to_json()))
     }
 
-    async fn channel_setup(&self) -> Probe {
-        self.inputs.channel_admin.get_channel_setup().await.map(Some).map_err(|_| ProbeFailed)
+    async fn automation_active(&self) -> Result<bool, ProbeFailed> {
+        self.inputs.channel_admin.active_automation().await.map_err(|_| ProbeFailed)
     }
 
     async fn hooks_status(&self) -> Probe {
@@ -316,8 +487,22 @@ impl DoctorHost for DaemonDoctorHost {
         status.map(Some).map_err(|_| ProbeFailed)
     }
 
-    fn bridge_active(&self, id: &str) -> bool {
-        self.inputs.bridge.present(id)
+    /// The switch, then whether something serves the bridge now: the computer helper is looked for again on disk, never
+    /// taken from the last listing's look.
+    async fn bridge(&self, id: &str) -> BridgeState {
+        let desktop = self.inputs.config.desktop_settings();
+        let switched_on = match id {
+            "browser" => desktop.browser_control,
+            "computer" => desktop.computer_control,
+            _ => true,
+        };
+        if !switched_on {
+            BridgeState::Off
+        } else if self.inputs.bridge.present_now(id).await {
+            BridgeState::Present
+        } else {
+            BridgeState::Absent
+        }
     }
 
     /// `options.notice` (the TUI's own doctor): the report is a muted line of the thread. With no
@@ -344,6 +529,173 @@ mod tests {
         for version in [None, Some(String::new()), Some("  ".to_owned())] {
             assert_eq!(runtime_row(version, Some(">=22".into())), json!({ "version": null, "engines": ">=22" }));
         }
+    }
+
+    struct Sessions {
+        header: Option<Value>,
+        planned: Result<PlannedAccount, ProbeFailed>,
+        asked: std::sync::Mutex<Vec<(String, String, Option<String>)>>,
+        outlook: TurnOutlook,
+        decided: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl DoctorSessions for Sessions {
+        fn header(&self, _: &ThreadId) -> Option<Value> {
+            self.header.clone()
+        }
+        async fn planned_account(&self, _: &ThreadId, provider: &str, model: &str, pin: Option<&str>) -> Result<PlannedAccount, ProbeFailed> {
+            self.asked.lock().unwrap().push((provider.to_owned(), model.to_owned(), pin.map(str::to_owned)));
+            self.planned.clone()
+        }
+        async fn outlook(&self, _: &ThreadId) -> TurnOutlook {
+            self.decided.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.outlook.clone()
+        }
+    }
+
+    /// The quota evidence the hop asks, one answer for every route; it records what it was asked.
+    struct Quota(RouteEligibility, std::sync::Mutex<Vec<String>>);
+
+    #[async_trait]
+    impl RouteEligibilitySource for Quota {
+        async fn eligibility(&self, provider: &str, model: &str, _account: Option<&str>) -> RouteEligibility {
+            self.1.lock().unwrap().push(format!("{provider}/{model}"));
+            self.0
+        }
+    }
+
+    async fn route_deciding(
+        header: Option<Value>,
+        planned: Result<PlannedAccount, ProbeFailed>,
+        quota: RouteEligibility,
+        outlook: TurnOutlook,
+    ) -> (Option<Value>, Vec<(String, String, Option<String>)>, Vec<String>, bool) {
+        let sessions = Sessions { header, planned, asked: std::sync::Mutex::new(Vec::new()), outlook, decided: Default::default() };
+        let quota = Quota(quota, std::sync::Mutex::new(Vec::new()));
+        let route = session_route(&sessions, &quota, &ThreadId::from("th-1")).await.unwrap();
+        (route, sessions.asked.into_inner().unwrap(), quota.1.into_inner().unwrap(), sessions.decided.into_inner())
+    }
+
+    async fn route_with(
+        header: Option<Value>,
+        planned: Result<PlannedAccount, ProbeFailed>,
+        quota: RouteEligibility,
+    ) -> (Option<Value>, Vec<(String, String, Option<String>)>, Vec<String>) {
+        let (route, asked, quota_asked, _) = route_deciding(header, planned, quota, TurnOutlook::Stay).await;
+        (route, asked, quota_asked)
+    }
+
+    async fn route_of(header: Option<Value>, planned: Result<PlannedAccount, ProbeFailed>) -> (Option<Value>, Vec<(String, String, Option<String>)>) {
+        let (route, asked, _) = route_with(header, planned, RouteEligibility::Eligible).await;
+        (route, asked)
+    }
+
+    /// The provider row of a session judges the route that session's next turn takes, never the one the core booted with: a
+    /// pick held for the next turn over the session's own route, the account pinned or chosen for it, and the primary the
+    /// session fell back from. A session not loaded here is not read.
+    #[tokio::test]
+    async fn the_session_route_is_the_one_its_next_turn_takes() {
+        let hopped = json!({
+            "provider": "openai-oauth", "model": "gpt-5",
+            "routeFallbackIndex": 1, "routeFallbackPrimary": { "provider": "anthropic-oauth", "model": "claude-opus-4" },
+        });
+        let (route, asked) = route_of(Some(hopped.clone()), Ok(PlannedAccount::Account("backup".into()))).await;
+        assert_eq!(
+            route,
+            Some(json!({
+                "scope": "session", "provider": "openai-oauth", "model": "gpt-5", "account": "backup", "accountState": "selected",
+                "quota": "eligible", "fallbackFrom": "anthropic-oauth/claude-opus-4", "pending": false, "next": "stay", "nextRoute": null,
+            }))
+        );
+        assert_eq!(asked, vec![("openai-oauth".to_owned(), "gpt-5".to_owned(), None)]);
+
+        let mut held = hopped;
+        held["pendingRoute"] = json!({ "provider": "xai", "model": "grok-4", "account": "work" });
+        let (route, asked) = route_of(Some(held.clone()), Ok(PlannedAccount::NoneEligible)).await;
+        let route = route.unwrap();
+        assert_eq!((route["provider"].as_str(), route["model"].as_str()), (Some("xai"), Some("grok-4")), "the held pick is the next turn's");
+        assert_eq!((route["account"].as_str(), route["accountState"].as_str()), (Some("work"), Some("pinnedUnavailable")));
+        assert_eq!((route["pending"].as_bool(), &route["fallbackFrom"]), (Some(true), &Value::Null), "a held pick is not a return to the primary");
+        assert_eq!(asked, vec![("xai".to_owned(), "grok-4".to_owned(), Some("work".to_owned()))]);
+
+        let (route, _) = route_of(Some(json!({ "provider": "openai-oauth", "model": "gpt-5" })), Err(ProbeFailed)).await;
+        let route = route.unwrap();
+        assert_eq!((route["accountState"].as_str(), route["quota"].as_str()), (Some("unknown"), Some("unknown")), "an unread account leaves it unknown");
+
+        let (route, asked) = route_of(None, Ok(PlannedAccount::NoRoster)).await;
+        assert_eq!((route, asked.len()), (None, 0), "a session not loaded here is not read");
+    }
+
+    /// A provider that keeps no account roster sends on its one credential: before, its roster read failed and the row said
+    /// "account not checked" and passed. A damaged roster is not read (a send would recover it) and leaves the account and
+    /// the quota unread.
+    #[tokio::test]
+    async fn a_provider_without_a_roster_has_one_credential_and_a_damaged_roster_is_unread() {
+        let (route, asked) = route_of(Some(json!({ "provider": "ollama", "model": "qwen3" })), Err(ProbeFailed)).await;
+        assert_eq!(route.unwrap()["accountState"], "noRoster");
+        assert!(asked.is_empty(), "no roster is read for it");
+
+        let (route, _, quota_asked, decided) = route_deciding(
+            Some(json!({ "provider": "openai-oauth", "model": "gpt-5" })),
+            Ok(PlannedAccount::RosterUnread),
+            RouteEligibility::Exhausted,
+            TurnOutlook::Refuse,
+        )
+        .await;
+        let route = route.unwrap();
+        assert_eq!((route["accountState"].as_str(), route["quota"].as_str()), (Some("rosterUnread"), Some("unknown")));
+        assert!(quota_asked.is_empty(), "the quota is not read over a roster a read would recover");
+        assert_eq!((route["next"].as_str(), decided), (Some("unknown"), false), "nor is the turn's decision, which reads that quota");
+    }
+
+    /// A roster a newer build wrote is read as empty by a send, so its accounts go unused: before, the row read it as no
+    /// roster at all and passed as a single credential.
+    #[tokio::test]
+    async fn a_newer_builds_roster_is_said_so_not_taken_for_no_roster() {
+        let (route, _) = route_of(Some(json!({ "provider": "openai-oauth", "model": "gpt-5" })), Ok(PlannedAccount::RosterNewer)).await;
+        assert_eq!(route.unwrap()["accountState"], "rosterNewer");
+    }
+
+    /// The quota of the route the next send would take, as the turn's pre-flight reads it: a route known exhausted is said so.
+    /// Before, the row named the stored route alone.
+    #[tokio::test]
+    async fn the_route_quota_is_read_as_the_pre_flight_reads_it() {
+        let header = Some(json!({ "provider": "openai-oauth", "model": "gpt-5" }));
+        let (route, _, asked) = route_with(header, Ok(PlannedAccount::Account("a".into())), RouteEligibility::Exhausted).await;
+        assert_eq!(route.unwrap()["quota"], "exhausted");
+        assert_eq!(asked, vec!["openai-oauth/gpt-5".to_owned()]);
+    }
+
+    /// The row carries the turn's own pre-flight decision: the route it moves to, down the configured order or back up it, a
+    /// refusal, or nothing decided. Before, an exhausted route was said to move to a fallback whether one existed or not.
+    #[tokio::test]
+    async fn the_row_carries_the_turns_own_decision() {
+        let header = || Some(json!({ "provider": "openai-oauth", "model": "gpt-5" }));
+        let route = json!({ "provider": "anthropic-oauth", "model": "claude-opus-4" });
+        for (outlook, next, next_route) in [
+            (TurnOutlook::Stay, "stay", Value::Null),
+            (TurnOutlook::Switch { route: route.clone(), back: false }, "switch", json!("anthropic-oauth/claude-opus-4")),
+            (TurnOutlook::Switch { route: route.clone(), back: true }, "return", json!("anthropic-oauth/claude-opus-4")),
+            (TurnOutlook::Refuse, "refuse", Value::Null),
+            (TurnOutlook::Unknown, "unknown", Value::Null),
+        ] {
+            let (row, _, _, decided) = route_deciding(header(), Ok(PlannedAccount::Account("a".into())), RouteEligibility::Exhausted, outlook).await;
+            let row = row.unwrap();
+            assert!(decided);
+            assert_eq!((row["next"].as_str(), &row["nextRoute"]), (Some(next), &next_route));
+        }
+    }
+
+    /// The account a session is bound to, as its history states it: the newest answer the provider gave, its session account
+    /// before the account that served it.
+    #[test]
+    fn the_history_account_is_the_newest_answer_of_the_provider() {
+        let routed = |provider: &str, account: &str, session: Option<&str>| json!({ "role": "assistant", "providerMetadata": { "accountRouting": { "provider": provider, "accountId": account, "sessionAccountId": session } } });
+        let messages = vec![routed("openai-oauth", "a", None), routed("openai-oauth", "b", Some("c")), routed("xai", "x", None), json!({ "role": "user" })];
+        assert_eq!(history_account(&messages, "openai-oauth").as_deref(), Some("c"));
+        assert_eq!(history_account(&messages, "xai").as_deref(), Some("x"));
+        assert_eq!(history_account(&messages, "anthropic-oauth"), None);
     }
 
     fn write_complete(data: &Path, text: &str) {

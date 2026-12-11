@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 // MIXDOG_QA_DIR keeps the screenshots (harmony-*.png).
 
@@ -184,12 +184,7 @@ async function buildPageAssets() {
 }
 
 async function openPage(t, viewport) {
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await freshPage(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewport(viewport);

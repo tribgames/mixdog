@@ -2338,6 +2338,12 @@ impl ComputerSessionPool {
         self.can_serve()
     }
 
+    /// Whether the helper is found on disk now, without keeping the answer: a status read that must not move what the
+    /// listings' reads answer ([`Self::probe`] keeps it).
+    pub async fn helper_found_now(&self) -> bool {
+        self.resolver.resolve(NativeTool::Computer).await.is_some()
+    }
+
     /// Whether the helper was there at the last ask ([`Self::probe`]), for the reads that cannot wait on the file system.
     pub fn helper_resolvable(&self) -> bool {
         self.binary().is_some()

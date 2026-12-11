@@ -417,7 +417,7 @@ function rowBody(item: Obj, m: Obj): Obj | null {
 
 /** The `turndone` row of a turn end (turn.mjs `turnDoneItem`, restore.mjs `restoredTranscriptItems` for a stored completion): the
  * typed members are the row's own attributes, and what only the live end states (`outputTokens`, `thinkingElapsedMs`, `toolCount`,
- * `attemptId`, `completionVerb`) is `meta.ext`, applied last by `rowOf`. */
+ * `attemptId`, `completionVerb`, `loopStartedAt`, `backgroundRemaining`) is `meta.ext`, applied last by `rowOf`. */
 function turnEndRow(item: Obj, m: Obj): Obj {
   return {
     kind: 'turndone',

@@ -13,7 +13,9 @@ const [
   { ComposerQueueTray },
   { useConversationComposerActions },
   { useConversationPendingPrompts },
-  { SendWayPill },
+  { SendButton },
+  { TOUCH_LONG_PRESS_MS },
+  { mountConversation },
 ] = await Promise.all([
   import('./composer-send-way.ts'),
   import('./conversation-prompt-items.ts'),
@@ -21,7 +23,9 @@ const [
   import('./composer-queue-tray.tsx'),
   import('./conversation-support.tsx'),
   import('./use-conversation-pending-prompts.ts'),
-  import('./composer-send-way-menu.tsx'),
+  import('./composer-surfaces.tsx'),
+  import('./remote-touch-gestures.ts'),
+  import('./test-support/conversation-mount.mjs'),
 ]);
 
 function mount(t) {
@@ -31,81 +35,18 @@ function mount(t) {
 const plain = { shiftKey: false, ctrlKey: false, metaKey: false, altKey: false };
 const ctrl = { ...plain, ctrlKey: true };
 
-test('while a turn runs, Enter sends the picked way and Ctrl+Enter the other one', () => {
-  assert.equal(composerEnterAction(plain, 'now', true), 'now');
-  assert.equal(composerEnterAction(ctrl, 'now', true), 'later');
-  assert.equal(composerEnterAction(plain, 'later', true), 'later');
-  assert.equal(
-    composerEnterAction(ctrl, 'later', true),
-    'now',
-    'with "Run after" picked, a message can still go in now'
-  );
+test('while a turn runs, Enter sends into it and Ctrl+Enter sends that one message after it', () => {
+  assert.equal(composerEnterAction(plain, true), 'now');
+  assert.equal(composerEnterAction(ctrl, true), 'later');
   // The other chords still break the line.
-  assert.equal(composerEnterAction({ ...plain, shiftKey: true }, 'now', true), 'newline');
-  assert.equal(composerEnterAction({ ...ctrl, shiftKey: true }, 'now', true), 'newline');
-  assert.equal(composerEnterAction({ ...plain, altKey: true }, 'later', true), 'newline');
+  assert.equal(composerEnterAction({ ...plain, shiftKey: true }, true), 'newline');
+  assert.equal(composerEnterAction({ ...ctrl, shiftKey: true }, true), 'newline');
+  assert.equal(composerEnterAction({ ...plain, altKey: true }, true), 'newline');
 });
 
-test('the chevron menu names the key of each way: Enter for the picked one, Ctrl+Enter for the other', async (t) => {
-  const { document, root } = mount(t);
-  const render = (way) =>
-    act(async () =>
-      root.render(
-        React.createElement(
-          SendWayPill,
-          { way, onChoose() {}, textarea: { current: null } },
-          React.createElement('button', { type: 'submit' })
-        )
-      )
-    );
-  const keys = () =>
-    [...document.querySelectorAll('.send-way-menu [role="menuitemradio"]')].map((row) => [
-      row.dataset.sendWay,
-      row.querySelector('kbd')?.textContent,
-    ]);
-  await render('now');
-  await act(async () => document.querySelector('.send-way-more').click());
-  assert.deepEqual(keys(), [
-    ['now', 'Enter'],
-    ['later', 'Ctrl+Enter'],
-  ]);
-  await render('later');
-  assert.deepEqual(keys(), [
-    ['now', 'Ctrl+Enter'],
-    ['later', 'Enter'],
-  ]);
-});
-
-test('a press on the chevron half opens the ways menu and holds that half pressed, not the disc', async (t) => {
-  const { document, root } = mount(t);
-  const window = document.defaultView;
-  await act(async () =>
-    root.render(
-      React.createElement(
-        SendWayPill,
-        { way: 'now', onChoose() {}, textarea: { current: null } },
-        React.createElement('button', { type: 'submit', className: 'send-button' })
-      )
-    )
-  );
-  const chevron = document.querySelector('.send-way-more');
-  await act(async () => {
-    chevron.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
-    chevron.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
-  });
-  assert.deepEqual(
-    [...document.querySelectorAll('.send-way-menu [role="menuitemradio"]')].map((row) => row.dataset.sendWay),
-    ['now', 'later'],
-    'one press opens the menu; its click does not close it again'
-  );
-  assert.equal(chevron.getAttribute('aria-expanded'), 'true');
-  assert.equal(document.querySelector('.send-button').hasAttribute('aria-expanded'), false);
-});
-
-test('with no way offered (idle, or nothing to send) Enter sends as today and Ctrl+Enter breaks the line', () => {
-  assert.equal(composerEnterAction(plain, 'now', false), 'now');
-  assert.equal(composerEnterAction(plain, 'later', false), 'now');
-  assert.equal(composerEnterAction(ctrl, 'now', false), 'newline');
+test('with nothing to send after a turn (idle, or an empty draft) Enter sends as today and Ctrl+Enter breaks the line', () => {
+  assert.equal(composerEnterAction(plain, false), 'now');
+  assert.equal(composerEnterAction(ctrl, false), 'newline');
 });
 
 test('the two ways are offered only while a named turn runs and the draft has something to send', () => {
@@ -260,22 +201,6 @@ async function mountSteer(t, { steerItems, turnId = 'turn-a', capability = () =>
   return { view, render, flush };
 }
 
-test('"Run after this task" is what Enter does until the turn it was picked in ends, then Insert now again', async (t) => {
-  const { view, render } = await mountSteer(t, { steerItems: [] });
-  assert.equal(view.steer.context.way, 'now');
-  await act(async () => view.steer.context.chooseWay('later'));
-  assert.equal(view.steer.context.way, 'later');
-  await render([], 'turn-a');
-  assert.equal(view.steer.context.way, 'later', 'the same turn still runs');
-  await render([], '');
-  assert.equal(view.steer.context.way, 'now', 'the turn ended');
-  await render([], 'turn-b');
-  assert.equal(view.steer.context.way, 'now', 'the next turn starts on Insert now');
-  await act(async () => view.steer.context.chooseWay('later'));
-  await act(async () => view.steer.context.chooseWay('now'));
-  assert.equal(view.steer.context.way, 'now', 'picked back');
-});
-
 test('held messages leave the transcript for the tray, in their order; an unread inserted one keeps its bubble', async (t) => {
   const { view } = await mountSteer(t, {
     steerItems: [held('h1'), queued('q1'), queued('c1', { steer: 'held', text: '/compact' }), held('h2')],
@@ -373,7 +298,7 @@ function mountTray(t, { coarse = false, canSendNow = true } = {}) {
     edit: (id) => calls.push(['edit', id]),
     retry: (id) => calls.push(['retry', id]),
   };
-  const context = { actions, draft: { current: null }, canSendNow, way: 'now', chooseWay() {} };
+  const context = { actions, draft: { current: null }, canSendNow };
   // As the composer lays it out: the tray, then the prompt card that covers its foot.
   const render = (items) =>
     act(async () =>
@@ -482,7 +407,7 @@ test('a held command or a message not yet in the session queue offers nothing it
   assert.equal(row.querySelector('.composer-queue-cancel'), null);
 });
 
-test('on touch every tray action is a 44px target that the prompt card does not cover', async (t) => {
+test('on touch every tray action is a 44px target', async (t) => {
   const { document, window, render } = mountTray(t, { coarse: true });
   await render([held('h1'), held('h2')]);
   const tray = document.querySelector('.composer-queue');
@@ -493,7 +418,277 @@ test('on touch every tray action is a 44px target that the prompt card does not 
   const cancel = window.getComputedStyle(tray.querySelector('.composer-queue-cancel'));
   assert.equal(cancel.width, '44px');
   assert.equal(cancel.height, '44px');
-  // The card overlaps the tray's last 22px: on touch that is padding alone.
-  assert.equal(window.getComputedStyle(tray).marginBottom, '-22px');
-  assert.equal(window.getComputedStyle(tray).paddingBottom, '22px');
+  // That the prompt card leaves them clear is laid out in Chrome (composer-send-way.slow.test.mjs).
+});
+
+const settleQueue = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+const ways = (submits) => submits.map((entry) => [entry.text, entry.options?.priority ?? 'now']);
+
+/** A pane whose session runs a turn. */
+async function runningPane(t, options) {
+  const pane = await mountConversation(t, options);
+  await pane.show({ shown: 'sess_l', selected: 'sess_l', lane: { busy: true, turnId: 'turn-1' } });
+  return pane;
+}
+
+const ctrlEnter = (pane) =>
+  act(async () => {
+    pane
+      .input()
+      .dispatchEvent(new pane.window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+
+/** A pointer event as the browser sends it (jsdom has no PointerEvent). */
+function pointerEvent(window, type, { pointerType, button = 0, relatedTarget = null }) {
+  const event = new window.MouseEvent(type, { bubbles: true, cancelable: true, button, detail: 1, relatedTarget });
+  Object.defineProperty(event, 'pointerType', { value: pointerType });
+  Object.defineProperty(event, 'pointerId', { value: 1 });
+  Object.defineProperty(event, 'isPrimary', { value: true });
+  return event;
+}
+
+test('while a turn runs a touch long press on the disc sends that one message after the turn, and the next send goes in again', async (t) => {
+  const pane = await runningPane(t);
+  const { window, document, type, click, submits } = pane;
+  const disc = () => document.querySelector('button.send-button');
+  await type('write the commit message');
+  // The product's touch long press reaches the disc as `contextmenu` while that touch is down (touch-gestures.ts).
+  await act(async () => {
+    disc().dispatchEvent(pointerEvent(window, 'pointerdown', { pointerType: 'touch' }));
+    disc().dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+  });
+  await act(async () => {
+    disc().dispatchEvent(pointerEvent(window, 'pointerup', { pointerType: 'touch' }));
+    disc().dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+  });
+  await settleQueue();
+  await type('also check lint');
+  await click(disc());
+  await settleQueue();
+  assert.deepEqual(ways(submits), [
+    ['write the commit message', 'later'],
+    ['also check lint', 'now'],
+  ]);
+});
+
+test('on the phone a hardware keyboard has the advertised Ctrl+Enter: that one message goes after the turn', async (t) => {
+  const pane = await runningPane(t, { rows: true, mobile: true });
+  await pane.type('after this');
+  assert.equal(pane.document.querySelector('button.send-button').getAttribute('aria-keyshortcuts'), 'Control+Enter');
+  await ctrlEnter(pane);
+  await settleQueue();
+  assert.deepEqual(ways(pane.submits), [['after this', 'later']]);
+});
+
+/** Pictures attached in the desktop app (its own window reads them whole); the reads go through Node (jsdom's Blob
+ *  has no arrayBuffer). `held` makes a picture whose read waits. */
+function pictures(t, window) {
+  Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'Electron' });
+  t.after(() => delete window.navigator.userAgent);
+  const previous = { FileReader: globalThis.FileReader };
+  globalThis.FileReader = class {
+    readAsDataURL(blob) {
+      void blob.arrayBuffer().then(
+        (buffer) => {
+          this.result = `data:${blob.type};base64,${Buffer.from(buffer).toString('base64')}`;
+          this.onload?.();
+        },
+        () => this.onerror?.()
+      );
+    }
+  };
+  t.after(() => Object.assign(globalThis, previous));
+  const picture = (name) => new File(['png'], name, { type: 'image/png' });
+  return {
+    picture,
+    held(name) {
+      const gate = Promise.withResolvers();
+      const file = picture(name);
+      const read = file.arrayBuffer.bind(file);
+      file.arrayBuffer = () => gate.promise.then(read);
+      return { file, land: () => gate.resolve() };
+    },
+  };
+}
+
+async function pastePictures(pane, files, { landed = true } = {}) {
+  const event = new pane.window.Event('paste', { bubbles: true, cancelable: true });
+  const items = files.map((file) => ({ kind: 'file', type: file.type, getAsFile: () => file }));
+  Object.defineProperty(event, 'clipboardData', {
+    value: { items, files, types: items.map((item) => item.type), getData: () => '' },
+  });
+  await act(async () => {
+    pane.input().dispatchEvent(event);
+  });
+  await settleQueue();
+  if (!landed) return;
+  assert.equal(
+    pane.document.querySelectorAll('.composer-attachments > *').length,
+    files.length,
+    `the pictures attach: ${JSON.stringify(pane.toasts)}`
+  );
+}
+
+test('a message sent after the turn while its picture still loads goes after the turn once the picture lands', async (t) => {
+  const pane = await runningPane(t);
+  const { held } = pictures(t, pane.window);
+  await pane.type('look at this');
+  const picture = held('photo.png');
+  await pastePictures(pane, [picture.file], { landed: false });
+  await ctrlEnter(pane);
+  await settleQueue();
+  assert.deepEqual(pane.submits, [], 'nothing goes before the picture lands');
+  await act(async () => picture.land());
+  await settleQueue();
+  await settleQueue();
+  assert.deepEqual(
+    pane.submits.map((entry) => entry.options?.priority ?? 'now'),
+    ['later']
+  );
+});
+
+test('a message sent after a turn that ends before it goes out is an ordinary message, never held for a turn that is gone', async (t) => {
+  // The picture's digest is still being worked out when the send is pressed.
+  const subtle = globalThis.crypto.subtle;
+  const digest = subtle.digest;
+  const gate = Promise.withResolvers();
+  subtle.digest = (...args) => gate.promise.then(() => digest.apply(subtle, args));
+  t.after(() => delete subtle.digest);
+  const pane = await runningPane(t);
+  const { picture } = pictures(t, pane.window);
+  await pane.type('look at this');
+  await pastePictures(pane, [picture('photo.png')]);
+  await ctrlEnter(pane);
+  await settleQueue();
+  assert.deepEqual(pane.submits, [], 'the send waits on the digest');
+  await pane.show({ shown: 'sess_l', selected: 'sess_l', lane: { busy: false } });
+  await act(async () => gate.resolve());
+  await settleQueue();
+  await settleQueue();
+  assert.deepEqual(
+    pane.submits.map((entry) => entry.options?.priority ?? 'now'),
+    ['now']
+  );
+});
+
+/** The disc as the footer renders it while a turn runs, in a form whose submits are counted, with a controlled clock
+ *  for its press timer. A long press queues the draft: the draft leaves, so the disc becomes Stop, as it does in the
+ *  composer. */
+async function mountDisc(t) {
+  const { document, root } = mount(t);
+  const window = document.defaultView;
+  const timers = [];
+  window.setTimeout = (callback, ms) => timers.push({ callback, ms });
+  window.clearTimeout = (handle) => {
+    if (timers[handle - 1]) timers[handle - 1].callback = null;
+  };
+  const counts = { submits: 0, later: 0, stops: 0 };
+  let queued = false;
+  const render = () =>
+    root.render(
+      React.createElement(
+        'form',
+        {
+          onSubmit: (event) => {
+            event.preventDefault();
+            counts.submits += 1;
+          },
+        },
+        React.createElement(SendButton, {
+          stopOnly: queued,
+          voiceSend: false,
+          submitting: false,
+          transitioning: false,
+          hasConversation: true,
+          dictationState: 'idle',
+          sendable: !queued,
+          laterOffered: !queued,
+          onSendLater: () => {
+            counts.later += 1;
+            queued = true;
+            render();
+          },
+          onStop: () => {
+            counts.stops += 1;
+          },
+          onStopDictationAndSend() {},
+        })
+      )
+    );
+  await act(async () => render());
+  const disc = document.querySelector('button.send-button');
+  const send = (type, init, target = disc) => target.dispatchEvent(pointerEvent(window, type, init));
+  /** The clock runs `ms` on: every press timer due by then fires. */
+  const hold = (ms) => {
+    for (const timer of timers) {
+      if (timer.callback && timer.ms <= ms) {
+        const callback = timer.callback;
+        timer.callback = null;
+        callback();
+      }
+    }
+  };
+  const click = () => disc.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+  /** Presses and releases the disc, `heldMs` passing while it is down; what the press did renders before the
+   *  release, as it does while a finger or button stays down. */
+  const press = async (pointerType, heldMs) => {
+    await act(async () => {
+      send('pointerdown', { pointerType });
+      hold(heldMs);
+    });
+    await act(async () => {
+      send('pointerup', { pointerType });
+      click();
+    });
+  };
+  const reset = () =>
+    act(async () => {
+      queued = false;
+      render();
+    });
+  return { window, document, disc, counts, press, send, hold, click, reset };
+}
+
+for (const pointerType of ['mouse', 'pen']) {
+  test(`a ${pointerType} long press on the disc sends after the turn, and its release never activates the Stop the disc became`, async (t) => {
+    const { counts, press, reset } = await mountDisc(t);
+    await press(pointerType, TOUCH_LONG_PRESS_MS - 1);
+    assert.deepEqual(counts, { submits: 1, later: 0, stops: 0 }, 'a short press sends into the turn');
+    await press(pointerType, TOUCH_LONG_PRESS_MS);
+    assert.deepEqual(counts, { submits: 1, later: 1, stops: 0 }, 'the long press queued, and its release stopped nothing');
+    await reset();
+    await press(pointerType, 0);
+    assert.deepEqual(counts, { submits: 2, later: 1, stops: 0 }, 'the next press is an ordinary one');
+  });
+}
+
+test('a press dragged off the disc and let go outside queues nothing and sends nothing', async (t) => {
+  const { document, counts, send, hold } = await mountDisc(t);
+  await act(async () => {
+    send('pointerdown', { pointerType: 'mouse' });
+    send('pointerout', { pointerType: 'mouse', relatedTarget: document.body });
+    hold(TOUCH_LONG_PRESS_MS);
+    send('pointerup', { pointerType: 'mouse' }, document.body);
+  });
+  assert.deepEqual(counts, { submits: 0, later: 0, stops: 0 });
+});
+
+test('a desktop right-click or the context key on the disc does nothing new; Ctrl+Enter on it sends after the turn', async (t) => {
+  const { window, disc, counts, send } = await mountDisc(t);
+  assert.equal(disc.getAttribute('aria-keyshortcuts'), 'Control+Enter');
+  assert.equal(disc.getAttribute('aria-description'), 'Hold or press Ctrl+Enter to run after this task');
+  let menus = 0;
+  await act(async () => {
+    send('pointerdown', { pointerType: 'mouse', button: 2 });
+    if (disc.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))) menus += 1;
+    send('pointerup', { pointerType: 'mouse', button: 2 });
+    // The context key: a contextmenu with no press.
+    if (disc.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))) menus += 1;
+  });
+  assert.deepEqual(counts, { submits: 0, later: 0, stops: 0 });
+  assert.equal(menus, 2, 'the platform keeps its own context menu');
+  await act(async () => {
+    disc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(counts, { submits: 0, later: 1, stops: 0 });
 });

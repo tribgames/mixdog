@@ -1594,8 +1594,16 @@ export function TranscriptList({
         if (rowElementsRef.current.get(row.key) === el) return 'shown';
         return arrivalsRef.current.has(row.key) ? 'arrived' : null;
       },
+      follows: () => followingRef.current,
+      // A row wholly above the view: no one sees it move, and the list could answer each step only with a scroll
+      // offset, which is whole pixels, so the rows in view would creep.
+      landsAtOnce: (box) => {
+        const row = box.closest<HTMLElement>('.transcript-virtual-row');
+        const view = viewport.current;
+        return Boolean(row && view && row.getBoundingClientRect().bottom <= view.getBoundingClientRect().top);
+      },
     }),
-    [model, dropEasingBox]
+    [model, dropEasingBox, viewport]
   );
 
   // Viewport-bound subscriptions (single ResizeObserver, passive scroll listener,

@@ -91,6 +91,7 @@ impl SessionActor {
             let mut ended = Vec::new();
             for (rid, draft) in runs {
                 let context_tokens = draft.context_tokens;
+                let loop_started_at = draft.loop_started_at;
                 // The run's own stored messages: what the context holds after its input row.
                 let own: Vec<(mixdog_core_api::ids::ItemId, Value)> = match (&context, &draft.input) {
                     (Ok(context), Some(input)) if marked.contains(&rid) => {
@@ -117,7 +118,13 @@ impl SessionActor {
                 match crashed {
                     Some(job) => match job.await {
                         Ok(rows) => {
-                            let end = marked.contains(&rid).then(|| crashed_end(&rid, &rows, &own)).flatten();
+                            let end = marked.contains(&rid).then(|| crashed_end(&rid, &rows, &own)).flatten().map(|mut end| {
+                                // The end closes a turn of the loop its draft names ([`SessionActor::recovered`] stamps it whole).
+                                if let Some(at) = loop_started_at {
+                                    end.insert(super::super::turn_loop::LOOP_STARTED_AT.into(), json!(at));
+                                }
+                                end
+                            });
                             ended.push((rid, super::super::seams::CrashedRows { context_tokens, ..rows }, end));
                         }
                         Err(error) => {
@@ -202,7 +209,17 @@ impl SessionActor {
             // The turn's end, where a turn that closes writes it: after what the run left, before its terminal record.
             if let Some(mut end) = end {
                 end.insert("id".into(), json!(new_id()));
+                // The end closes a turn of the loop the header keeps, else of the one its draft names (the header's record of it
+                // did not land), else of a loop of its own from the turn's start (a draft written before loops were recorded).
+                if self.turn_loop.is_none() {
+                    let own_start = || Some(end.get("at")?.as_i64()? - end.get("elapsedMs")?.as_i64()?);
+                    let started_at = end.get(super::super::turn_loop::LOOP_STARTED_AT).and_then(Value::as_i64).or_else(own_start).unwrap_or(at).min(at);
+                    self.turn_loop = Some(super::super::turn_loop::OpenLoop::opened(&rid, started_at));
+                }
+                let loop_end = self.close_loop(&turn, at);
+                self.stamp_end(&mut end, loop_end);
                 let _ = self.store_end(&turn, end, Vec::new());
+                self.end_stored(loop_end);
             }
             let record = Record::Run(RunRecord {
                 rid: id(&rid),

@@ -269,3 +269,38 @@ test('default price timeout stays above the core 50s sequential resolve+quote to
     window.clearTimeout = realClearTimeout;
   }
 });
+
+test('a transparent picture costs a cutout only on a model that cuts it out once made', async () => {
+  const api = { invokeCapability: () => Promise.resolve({ value: { credits: 6 }, snapshot: null }) };
+  const models = [
+    { id: 'cut', label: 'Cut', controls: { background: ['auto', 'transparent'], backgroundByCutout: true } },
+    { id: 'own', label: 'Own', controls: { background: ['auto', 'opaque', 'transparent'] } },
+  ];
+  const withModels = { ...lane, image: { defaultModel: 'cut', models } };
+  let shown = null;
+  function Credits({ model }) {
+    shown = useStudioPrice({
+      api,
+      lane: withModels,
+      kind: 'image',
+      model,
+      options: { background: 'transparent' },
+      prompt: 'A red ball',
+      references: [],
+      clips: [],
+    });
+    return null;
+  }
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(React.createElement(Credits, { model: 'cut' })));
+    assert.equal(shown.cutout, true, 'the cutout follows the generation and costs extra');
+    await act(async () => root.render(React.createElement(Credits, { model: 'own' })));
+    assert.notEqual(shown.cutout, true, 'the model makes its own transparent background');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

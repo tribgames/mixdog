@@ -26,6 +26,7 @@
 }
 .extensions-dialog[data-feature-id="localProvider"],
 .extensions-dialog[data-feature-id="git"],
+.extensions-dialog[data-feature-id="voice"],
 .extensions-plugin-detail-dialog,
 .projects-add-dialog:has(.host-folder-browser) {
   --mx-dialog-max-height: 600px;
@@ -478,6 +479,22 @@
   font-family: inherit;
   font-size: var(--mx-font-ui);
   line-height: var(--mx-line-ui);
+}
+/* Dictation vocabulary: a few lines visible, the count and the unused terms under it. */
+.voice-vocabulary-field > textarea {
+  height: 136px;
+  resize: vertical;
+}
+.voice-vocabulary-status {
+  display: grid;
+  gap: 4px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+.voice-vocabulary-status b {
+  color: var(--mx-warning);
+  font-weight: 400;
 }
 /* "Applies to": one dropdown — Shared, or a single project. */
 .extensions-scope-select {

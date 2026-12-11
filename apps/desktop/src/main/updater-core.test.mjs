@@ -98,6 +98,29 @@ test('the control client sends the discovery token and reads the status', async 
   });
 });
 
+test('an app hands off and adopts only the very core it names; a core not handed off leaves it an ordinary client', async () => {
+  const core = await fakeCore();
+  const control = createCoreControl({ discoveryPath: core.discoveryPath });
+  await assert.rejects(control.adopt('another'), /no longer serves/);
+  await assert.rejects(control.handOff('another'), /no longer serves/);
+  assert.deepEqual(core.requests, [], 'a core started since is neither handed off nor adopted');
+  await control.handOff('i');
+  assert.equal(await control.adopt('i'), true);
+  assert.deepEqual(
+    core.requests.map((r) => [r.method, r.path]),
+    [
+      ['POST', '/mgmt/handoff'],
+      ['POST', '/mgmt/adopt'],
+    ]
+  );
+  core.refuse['/mgmt/adopt'] = { code: 'notReleased', message: 'no handoff of this core is in force' };
+  assert.equal(await control.adopt('i'), false, 'another app took it, or none was made');
+  core.refuse['/mgmt/adopt'] = { code: 'unwatchable', message: 'the calling process cannot be watched' };
+  await assert.rejects(control.adopt('i'), (error) => error instanceof CoreControlError && error.code === 'unwatchable');
+  core.refuse['/mgmt/handoff'] = { code: 'notOwner', message: 'the calling process is not the app that owns this core' };
+  await assert.rejects(control.handOff('i'), (error) => error instanceof CoreControlError && error.code === 'notOwner');
+});
+
 test('no discovery file, or nothing listening, is no core; a refusal is an error with its code', async () => {
   const none = createCoreControl({ discoveryPath: join(makeTempDirSync('updater-core-none'), 'daemon.json') });
   assert.equal(await none.status(), null);

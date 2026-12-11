@@ -221,31 +221,34 @@ mod tests {
         worker: &str,
         worker_turn: &str,
     ) {
-        provenance
-            .admit(LaunchProvenance {
-                task_id: task.to_owned(),
-                kind: WorkKind::AgentTask,
-                origin_thread: origin.to_owned(),
-                turn_id: Some(turn.to_owned()),
-                tool_call_id: call.map(str::to_owned),
-                parent_task_id: parent.map(str::to_owned),
-                operation: Some("spawn".to_owned()),
-                label: Some("worker".to_owned()),
-                worker_session_id: Some(worker.to_owned()),
-                worker_turn_id: None,
-                queued_id: None,
-                owns_worker_session: true,
-                promoted: false,
-                has_survivors: false,
-                host_pid: 0,
-                runtime_id: "test-rt".to_owned(),
-                state: WorkState::Running,
-                admitted_at_ms: 1,
-                settled_at_ms: None,
-                completion_qid: None,
-            })
-            .await
-            .expect("admit agent provenance");
+        // The record is what the test reads: its run's hold ends here.
+        drop(
+            provenance
+                .admit(LaunchProvenance {
+                    task_id: task.to_owned(),
+                    kind: WorkKind::AgentTask,
+                    origin_thread: origin.to_owned(),
+                    turn_id: Some(turn.to_owned()),
+                    tool_call_id: call.map(str::to_owned),
+                    parent_task_id: parent.map(str::to_owned),
+                    operation: Some("spawn".to_owned()),
+                    label: Some("worker".to_owned()),
+                    worker_session_id: Some(worker.to_owned()),
+                    worker_turn_id: None,
+                    queued_id: None,
+                    owns_worker_session: true,
+                    promoted: false,
+                    has_survivors: false,
+                    host_pid: 0,
+                    runtime_id: "test-rt".to_owned(),
+                    state: WorkState::Running,
+                    admitted_at_ms: 1,
+                    settled_at_ms: None,
+                    completion_qid: None,
+                })
+                .await
+                .expect("admit agent provenance"),
+        );
         provenance.bind_live_turn(worker, worker_turn, task);
     }
 

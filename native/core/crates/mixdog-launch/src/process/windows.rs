@@ -2,6 +2,8 @@
 //! `GetProcessTimes` for the identity, `GetExtendedTcpTable` for socket owners.
 
 use std::io;
+use std::net::Ipv4Addr;
+use std::net::SocketAddrV4;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::io::FromRawHandle;
 use std::os::windows::io::OwnedHandle;
@@ -10,6 +12,7 @@ use std::path::PathBuf;
 use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
 use windows_sys::Wdk::System::Threading::ProcessCommandLineInformation;
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+use windows_sys::Win32::Foundation::ERROR_BROKEN_PIPE;
 use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
 use windows_sys::Win32::Foundation::FILETIME;
@@ -18,9 +21,14 @@ use windows_sys::Win32::Foundation::NO_ERROR;
 use windows_sys::Win32::Foundation::STILL_ACTIVE;
 use windows_sys::Win32::Foundation::UNICODE_STRING;
 use windows_sys::Win32::NetworkManagement::IpHelper::GetExtendedTcpTable;
+use windows_sys::Win32::NetworkManagement::IpHelper::MIB_TCPROW_OWNER_PID;
 use windows_sys::Win32::NetworkManagement::IpHelper::MIB_TCPTABLE_OWNER_PID;
+use windows_sys::Win32::NetworkManagement::IpHelper::TCP_TABLE_CLASS;
+use windows_sys::Win32::NetworkManagement::IpHelper::TCP_TABLE_OWNER_PID_CONNECTIONS;
 use windows_sys::Win32::NetworkManagement::IpHelper::TCP_TABLE_OWNER_PID_LISTENER;
 use windows_sys::Win32::Networking::WinSock::AF_INET;
+use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::Threading::GetExitCodeProcess;
 use windows_sys::Win32::System::Threading::GetProcessTimes;
 use windows_sys::Win32::System::Threading::OpenProcess;
@@ -132,12 +140,13 @@ pub(super) fn query(pid: u32) -> io::Result<Option<ProcessInfo>> {
     })
 }
 
-pub(super) fn listens(pid: u32, port: u16) -> io::Result<bool> {
+/// The IPv4 TCP table of `class`, each socket with the pid that owns it.
+fn tcp_rows(class: TCP_TABLE_CLASS) -> io::Result<Vec<MIB_TCPROW_OWNER_PID>> {
     let mut buffer = vec![0u32; 1024];
     loop {
         let mut size = (buffer.len() * 4) as u32;
         // SAFETY: the buffer is `size` bytes, 4-byte aligned.
-        let rc = unsafe { GetExtendedTcpTable(buffer.as_mut_ptr().cast(), &mut size, 0, u32::from(AF_INET), TCP_TABLE_OWNER_PID_LISTENER, 0) };
+        let rc = unsafe { GetExtendedTcpTable(buffer.as_mut_ptr().cast(), &mut size, 0, u32::from(AF_INET), class, 0) };
         if rc == ERROR_INSUFFICIENT_BUFFER {
             buffer = vec![0u32; (size as usize).div_ceil(4)];
             continue;
@@ -151,10 +160,48 @@ pub(super) fn listens(pid: u32, port: u16) -> io::Result<bool> {
             let table = &*(buffer.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
             std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize)
         };
-        return Ok(rows
-            .iter()
-            .any(|row| row.dwOwningPid == pid && u16::from_be(row.dwLocalPort as u16) == port && row.dwLocalAddr.to_ne_bytes() == [127, 0, 0, 1]));
+        return Ok(rows.to_vec());
     }
+}
+
+fn endpoint(addr: u32, port: u32) -> SocketAddrV4 {
+    SocketAddrV4::new(Ipv4Addr::from(addr.to_ne_bytes()), u16::from_be(port as u16))
+}
+
+pub(super) fn listens(pid: u32, port: u16) -> io::Result<bool> {
+    let loopback = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    Ok(tcp_rows(TCP_TABLE_OWNER_PID_LISTENER)?.iter().any(|row| row.dwOwningPid == pid && endpoint(row.dwLocalAddr, row.dwLocalPort) == loopback))
+}
+
+/// The process that owns the TCP connection whose own end is `local` and whose other end is `remote`: on loopback, the
+/// process at the far end of a connection this process accepted. `None` when no process holds that connection.
+pub fn connection_owner(local: SocketAddrV4, remote: SocketAddrV4) -> io::Result<Option<u32>> {
+    Ok(tcp_rows(TCP_TABLE_OWNER_PID_CONNECTIONS)?
+        .iter()
+        .find(|row| row.dwOwningPid != 0 && endpoint(row.dwLocalAddr, row.dwLocalPort) == local && endpoint(row.dwRemoteAddr, row.dwRemotePort) == remote)
+        .map(|row| row.dwOwningPid))
+}
+
+/// The process that created the named pipe `pipe` (holds its server end), as the parent of a stdio pipe does. The number
+/// names that process only while [`pipe_open`] says its end is open.
+pub fn pipe_server(pipe: &impl AsRawHandle) -> io::Result<u32> {
+    let mut pid = 0u32;
+    // SAFETY: valid pipe handle and out-pointer.
+    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle() as HANDLE, &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
+}
+
+/// Whether the other end of the pipe `pipe` is still open.
+pub fn pipe_open(pipe: &impl AsRawHandle) -> io::Result<bool> {
+    let handle = pipe.as_raw_handle() as HANDLE;
+    // SAFETY: valid pipe handle; nothing is read, only the pipe's state.
+    if unsafe { PeekNamedPipe(handle, std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) } != 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) { Ok(false) } else { Err(error) }
 }
 
 #[cfg(test)]

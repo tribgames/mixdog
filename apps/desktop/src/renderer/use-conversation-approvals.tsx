@@ -11,6 +11,7 @@ import {
 } from './ApprovalCard';
 import { BrowserApprovalCard, useBrowserApprovals } from './BrowserApprovalHost';
 import { QuestionCard } from './QuestionCard';
+import { AskUserRecord, formatLocalAskUserResult } from './ask-user-record';
 import { useAgentChatSession } from './agent-chat-mode';
 import { approvalQuestions, buildAnswers, type QuestionDraft } from './question-card-logic';
 import type { ComposerIslandFlash } from './ComposerIsland';
@@ -153,11 +154,13 @@ export function useConversationApprovals(
     draftsApprovalId.current = String(pendingApproval?.id ?? '');
     questionDrafts.current = [];
   }
-  // The approval id this device's accepted answer settled, held only while
-  // that same pending instance stays in the snapshot: a render without it
-  // (gone, or another id) ends the hold, so a reissued id can be answered.
-  const answeredHere = useRef('');
-  if (answeredHere.current !== String(pendingApproval?.id ?? '')) answeredHere.current = '';
+  // The approval this device's accepted answer settled and that answer, held
+  // only while that same pending instance stays in the snapshot: a render
+  // without it (gone, or another id) ends the hold, so a reissued id can be
+  // answered. State, so the acceptance itself redraws the card as its record.
+  const [answeredHere, setAnsweredHere] = useState<{ id: string; decision: ToolApprovalDecision } | null>(null);
+  const held = answeredHere?.id === String(pendingApproval?.id ?? '') ? answeredHere : null;
+  if (answeredHere && !held) setAnsweredHere(null);
   if (pendingApproval && String(pendingApproval.id ?? '') !== answeredElsewhere?.id) {
     const resolveDecision = async (decision: ToolApprovalDecision) => {
       const host = window.mixdogDesktop;
@@ -170,7 +173,8 @@ export function useConversationApprovals(
       if (accepted === true && sameSession) decidedLocally.current.ids.add(approvalId);
       if (accepted === true) {
         releaseApprovalCardState(approvalId);
-        answeredHere.current = approvalId;
+        // An acceptance that lands after the pane moved on to another approval holds nothing: it would replace that one's hold.
+        if (draftsApprovalId.current === approvalId) setAnsweredHere({ id: approvalId, decision });
         if (sameSession && pendingApproval.kind !== 'question') {
           setLocalDecided({
             sessionId: decidedSessionId,
@@ -205,11 +209,25 @@ export function useConversationApprovals(
       return accepted;
     };
     const questions = pendingApproval.kind === 'question' ? approvalQuestions(pendingApproval.args) : null;
-    if (questions && answeredHere.current && answeredHere.current === String(pendingApproval.id ?? '')) {
+    if (questions && held) {
       // This device's answer was accepted; the snapshot has not dropped the
-      // approval yet. No card (a remount would show it enabled again), no
-      // second answer, and the picks are spent.
+      // approval yet. The call's slot already shows the record that snapshot
+      // brings (the live card would show enabled again on a remount, and no
+      // card at all would drop the slot until then), no second answer, and
+      // the picks are spent.
       questionDrafts.current = [];
+      questionCard = (
+        <AskUserRecord
+          item={{
+            kind: 'tool',
+            callId: String(pendingApproval.toolCallId ?? ''),
+            name: 'ask_user',
+            args: pendingApproval.args,
+            result: formatLocalAskUserResult(questions, held.decision),
+            status: 'done',
+          }}
+        />
+      );
     } else if (questions) {
       questionCard = (
         <QuestionCard

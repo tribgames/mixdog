@@ -650,3 +650,126 @@ fn a_hold_lapses_after_its_ttl_and_a_release_drops_the_timer() {
     fx.lifecycle.hold(true, None).unwrap();
     assert_eq!(*fx.lifecycle.hold_gate().borrow(), StartHold::Open, "running work keeps admission open");
 }
+
+/// An app process, as the OS identifies it, that ends when [`end_app`] closes its stdin.
+fn app() -> (crate::control::wait_exit::tests::ChildGuard, crate::verdict::ProcessIdentity) {
+    let child = crate::control::wait_exit::tests::held_child();
+    let identity = super::owner::identity(child.id()).unwrap().unwrap();
+    (crate::control::wait_exit::tests::ChildGuard(Some(child)), identity)
+}
+
+fn end_app(app: &mut crate::control::wait_exit::tests::ChildGuard) {
+    let mut child = app.0.take().unwrap();
+    drop(child.stdin.take());
+    child.wait().unwrap();
+}
+
+/// Each cancel ends the work it names, as a session's cancelled turn does.
+fn cancelled_work_ends(fx: &super::testing::Fixture, work: ActivityGuard) {
+    let work = Mutex::new(Some(work));
+    *fx.recorder.on_cancel.lock().unwrap() = Some(Box::new(move |_| drop(work.lock().unwrap().take())));
+}
+
+fn approval_wait() -> ActivityInfo {
+    ActivityInfo { kind: ActivityKind::ApprovalWait, ..turn() }
+}
+
+/// The owning app's process ending (a crash, a kill), as the OS reports it, ends the core with the turn waiting for an approval: no grace
+/// and no client decides it, a phone still attached included.
+#[test]
+fn the_os_reporting_the_owning_app_s_end_cancels_the_work_and_stops_the_core() {
+    let timer = super::testing::ManualTimer::new();
+    let fx = super::testing::fixture_with_grace(ClientGrace::node(), timer.clone());
+    let (mut owner, identity) = app();
+    fx.lifecycle.watch_launcher(Ok(Some(identity)));
+    fx.lifecycle.set_serving().unwrap();
+    let _phone = fx.lifecycle.connection(ClientKind::Remote);
+    cancelled_work_ends(&fx, fx.lifecycle.begin_activity(approval_wait()));
+    end_app(&mut owner);
+    fx.recorder.wait_exit();
+    let cancelled = fx.recorder.cancelled();
+    assert_eq!(cancelled.iter().flatten().map(|work| work.kind).collect::<Vec<_>>(), [ActivityKind::ApprovalWait]);
+    assert_eq!(release_reason(&fx.recorder.events()), [OWNER_ENDED_TEXT]);
+    assert_eq!(last_exit(fx.runtime_root.path())["reason"], "userStop");
+}
+
+/// A planned relaunch: the owning app hands the core off and ends; its work runs on until one next app adopts the core (a second is
+/// refused), which the core then ends with. The window is armed when the core learns of the handoff, on the lifecycle's clock.
+#[test]
+fn a_handoff_keeps_the_work_until_one_next_app_adopts_the_core() {
+    let timer = super::testing::ManualTimer::new();
+    let fx = super::testing::fixture_with_grace(ClientGrace::node(), timer.clone());
+    let (mut owner, identity) = app();
+    fx.lifecycle.watch_launcher(Ok(Some(identity)));
+    fx.lifecycle.set_serving().unwrap();
+    let _work = fx.lifecycle.begin_activity(turn());
+    let (mut next, adopter) = app();
+    assert_eq!(fx.lifecycle.hand_off(adopter), Err(CommandError::NotOwner), "only the owning process hands the core off");
+    fx.lifecycle.hand_off(identity).unwrap();
+    assert_eq!(timer.armed(), [HANDOFF_WINDOW]);
+    end_app(&mut owner);
+    assert!(fx.recorder.cancelled().is_empty(), "the work runs on");
+    fx.lifecycle.adopt(adopter).unwrap();
+    assert!(timer.armed().is_empty(), "the adoption drops the window");
+    let (_other, other) = app();
+    assert_eq!(fx.lifecycle.adopt(other), Err(CommandError::NotReleased), "a handoff is taken once");
+    end_app(&mut next);
+    fx.recorder.wait_exit();
+    assert_eq!(release_reason(&fx.recorder.events()), [OWNER_ENDED_TEXT]);
+}
+
+/// An adopter the core cannot watch (the OS denies the watch, or the process has ended) is refused, and the handoff's window still ends
+/// the core and its work.
+#[test]
+fn an_adopter_the_core_cannot_watch_is_refused_and_the_window_ends_the_core() {
+    let timer = super::testing::ManualTimer::new();
+    let fx = super::testing::fixture_with_grace(ClientGrace::node(), timer.clone());
+    let (mut owner, identity) = app();
+    fx.lifecycle.watch_launcher(Ok(Some(identity)));
+    fx.lifecycle.set_serving().unwrap();
+    cancelled_work_ends(&fx, fx.lifecycle.begin_activity(turn()));
+    fx.lifecycle.hand_off(identity).unwrap();
+    end_app(&mut owner);
+    let (_next, adopter) = app();
+    assert_eq!(crate::verdict::tests::with_exit_watch_denied(|| fx.lifecycle.adopt(adopter)), Err(CommandError::Unwatchable));
+    let (mut ended, gone) = app();
+    end_app(&mut ended);
+    assert_eq!(fx.lifecycle.adopt(gone), Err(CommandError::Unwatchable));
+    assert_eq!(timer.armed(), [HANDOFF_WINDOW], "the window still runs");
+    timer.advance(HANDOFF_WINDOW);
+    fx.recorder.wait_exit();
+    assert_eq!(fx.recorder.cancelled().len(), 1, "the window ends the work");
+    assert_eq!(release_reason(&fx.recorder.events()), [OWNER_ENDED_TEXT]);
+}
+
+/// No timer ends a core its launcher has not reached while that launcher runs; a launcher already gone ends it at once.
+#[test]
+fn a_core_ends_with_a_launcher_gone_before_its_first_attach_and_never_for_a_slow_one() {
+    let timer = super::testing::ManualTimer::new();
+    let fx = super::testing::fixture_with_grace(ClientGrace::node(), timer.clone());
+    let (_launcher, identity) = app();
+    fx.lifecycle.watch_launcher(Ok(Some(identity)));
+    fx.lifecycle.set_serving().unwrap();
+    assert!(timer.armed().is_empty());
+    timer.advance(std::time::Duration::from_secs(3600));
+    assert!(!fx.recorder.has_exited(), "its launcher runs");
+
+    let (mut gone, identity) = app();
+    end_app(&mut gone);
+    let fx = super::testing::fixture_with_grace(ClientGrace::node(), super::testing::ManualTimer::new());
+    fx.lifecycle.set_serving().unwrap();
+    fx.lifecycle.watch_launcher(Ok(Some(identity)));
+    fx.recorder.wait_exit();
+    assert_eq!(release_reason(&fx.recorder.events()), [OWNER_ENDED_TEXT]);
+}
+
+/// The process behind a loopback connection the core accepted is the one that opened it, by its OS identity.
+#[cfg(windows)]
+#[test]
+fn the_caller_of_a_loopback_connection_is_the_process_that_opened_it() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+    let caller = super::caller(accepted.peer_addr().unwrap(), accepted.local_addr().unwrap()).unwrap();
+    assert_eq!(caller, super::owner::identity(std::process::id()).unwrap());
+}

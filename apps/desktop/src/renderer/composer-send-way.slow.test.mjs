@@ -1,134 +1,113 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
-import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
+import React, { act } from 'react';
+import { appStyles } from './test-support/app-styles.mjs';
+import { composerLayouts, composerSnapshot } from './test-support/composer-layout.mjs';
+import { mountConversation } from './test-support/conversation-mount.mjs';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
-// Real CSS, the pill as SendWayPill renders it inside the composer footer.
-const ARROW =
-  '<svg class="lucide" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
-const CHEVRON =
-  '<svg class="lucide" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="m6 9 6 6 6-6"/></svg>';
+const DRAFT = 'Also add the new flag';
 
-test('the send-way pill lights only the half under the pointer, keeps the chevron half pressed while its menu is open, and takes a press past its end', async (t) => {
-  const styles = await build({
-    stdin: {
-      resolveDir: fileURLToPath(new URL('.', import.meta.url)),
-      loader: 'css',
-      contents:
-        '@import "./ui/tokens.css"; @import "./styles.css"; @import "./desktop.css"; @import "./agent-chat.css"; @import "./desktop/composer-queue.css";',
-    },
-    outfile: 'send-way.css',
-    bundle: true,
-    write: false,
-    loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' },
+for (const mobile of [false, true]) {
+  test(`the ${mobile ? '390px phone' : 'desktop'} send disc keeps its round place and size while a turn runs`, async (t) => {
+    const pane = await mountConversation(t, { rows: true, mobile });
+    const { document, show, frame, type } = pane;
+    const snapshot = async (lane) => {
+      await show({ shown: 'sess_disc', selected: 'sess_disc', lane });
+      for (let frames = 0; frames < 5; frames += 1) await frame();
+      await act(async () => {});
+      return composerSnapshot(document);
+    };
+    await show({ shown: 'sess_disc', selected: 'sess_disc' });
+    for (let frames = 0; frames < 5; frames += 1) await frame();
+    await type(DRAFT);
+    const snapshots = { idle: await snapshot({}), running: await snapshot({ busy: true, turnId: 'turn-1' }) };
+    assert.match(snapshots.running.region, /aria-keyshortcuts="Control\+Enter"/, 'the running turn offers the other way');
+    const measured = await composerLayouts(t, snapshots, { mobile, draft: DRAFT });
+    // A 28px desktop disc, a 44px phone touch target: the app's sheets laid it out.
+    assert.deepEqual(measured.idle.send.slice(2), mobile ? [44, 44] : [28, 28]);
+    const place = ({ form, field, send, actions }) => ({ form, field, send, actions });
+    assert.deepEqual(place(measured.running), place(measured.idle), 'the disc, its row and the draft do not move');
   });
-  const browser = await launchPuppeteerBrowser(puppeteer, {
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
+}
+
+test('on a touch screen the queued-message tray rides on the prompt card by its foot alone: no action is covered', async (t) => {
+  const pane = await mountConversation(t, { rows: true, mobile: true });
+  const { window, document, show, frame } = pane;
+  await show({ shown: 'sess_tray', selected: 'sess_tray', lane: { busy: true, turnId: 'turn-1' } });
+  for (let frames = 0; frames < 5; frames += 1) await frame();
+  const { region } = composerSnapshot(document);
+  // The tray as it renders under a coarse primary pointer, with two messages waiting, expanded.
+  const [{ createRoot }, { SteerContext }, { ComposerQueueTray }] = await Promise.all([
+    import('react-dom/client'),
+    import('./steer-actions.ts'),
+    import('./composer-queue-tray.tsx'),
+  ]);
+  window.matchMedia = (query) => ({
+    matches: query === '(pointer: coarse)',
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
   });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  await page.setViewport({ width: 480, height: 200 });
-  await page.setContent(`<!doctype html><html><body style="margin:0;padding:80px 40px">
-    <form class="composer">
-      <div class="composer-input-row"><div class="composer-text-field"><textarea>Also add the new flag</textarea></div></div>
-      <div class="composer-footer">
-      <span class="composer-primary-actions">
-        <span class="send-way" data-way="now">
-          <button type="submit" class="send-button" aria-label="Insert now">${ARROW}</button>
-          <button type="button" class="send-way-more" aria-haspopup="menu" aria-expanded="false" aria-label="How to send">${CHEVRON}</button>
-        </span>
-      </span>
-    </div></form></body></html>`);
-  await page.addStyleTag({ content: styles.outputFiles[0].text });
-  const plates = () =>
-    page.evaluate(() => {
-      const plate = (selector) => getComputedStyle(document.querySelector(selector), '::before').backgroundColor;
-      return { disc: plate('.send-button'), chevron: plate('.send-way-more') };
+  const held = (id) => ({
+    id,
+    kind: 'user',
+    text: `message ${id}`,
+    pending: true,
+    accepted: true,
+    submittedAt: 1,
+    queuedBehindTurn: true,
+    steer: 'held',
+    queueEntry: { id, text: `message ${id}`, priority: 'later' },
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const context = { actions: { sendNow() {}, cancel() {}, edit() {}, retry() {} }, draft: { current: null }, canSendNow: true };
+  await act(async () =>
+    root.render(
+      React.createElement(SteerContext.Provider, { value: context }, React.createElement(ComposerQueueTray, { items: [held('h1'), held('h2')] }))
+    )
+  );
+  await act(async () => host.querySelector('.composer-queue-more').click());
+  const tray = host.querySelector('.composer-queue');
+  assert.equal(tray.hasAttribute('data-touch'), true);
+  const trayMarkup = tray.outerHTML;
+  await act(async () => root.unmount());
+  const page = await freshPage(t);
+  await page.setViewport({ width: 390, height: 700 });
+  // The tray's own sheet comes with its component (composer-queue-tray.tsx).
+  const traySheet = await readFile(new URL('./desktop/composer-queue.css', import.meta.url), 'utf8');
+  await page.setContent(
+    `<!doctype html><html data-mixdog-mobile-tabs><head><style>${await appStyles()}${traySheet}</style></head>` +
+      `<body><div class="conversation" style="width:390px;height:700px;display:flex;flex-direction:column;justify-content:flex-end">${region}</div></body></html>`
+  );
+  const layout = await page.evaluate((trayMarkup) => {
+    const form = document.querySelector('form.composer');
+    form.insertAdjacentHTML('beforebegin', trayMarkup);
+    const card = form.getBoundingClientRect();
+    const queue = document.querySelector('.composer-queue').getBoundingClientRect();
+    const actions = [...document.querySelectorAll('.composer-queue button')].map((button) => {
+      const box = button.getBoundingClientRect();
+      const points = [
+        [box.left + 1, box.top + 1],
+        [box.right - 1, box.top + 1],
+        [box.left + 1, box.bottom - 1],
+        [box.right - 1, box.bottom - 1],
+      ];
+      return {
+        name: button.getAttribute('aria-label') || button.textContent,
+        height: Math.round(box.height),
+        reached: points.every(([x, y]) => button.contains(document.elementFromPoint(x, y))),
+      };
     });
-  const unlit = 'rgba(0, 0, 0, 0)';
-
-  await page.mouse.move(0, 0);
-  assert.deepEqual(await plates(), { disc: unlit, chevron: unlit }, 'at rest neither half is lit');
-  await page.hover('.send-button');
-  let lit = await plates();
-  assert.notEqual(lit.disc, unlit, 'the disc lights under the pointer');
-  assert.equal(lit.chevron, unlit, 'the chevron half stays dark');
-  await page.hover('.send-way-more');
-  lit = await plates();
-  assert.equal(lit.disc, unlit);
-  assert.notEqual(lit.chevron, unlit, 'the chevron half lights under the pointer');
-  const hovered = lit.chevron;
-
-  await page.evaluate(() => document.querySelector('.send-way-more').setAttribute('aria-expanded', 'true'));
-  await page.mouse.move(0, 0);
-  lit = await plates();
-  assert.equal(lit.disc, unlit, 'the disc is not pressed with the menu');
-  assert.notEqual(lit.chevron, unlit, 'the chevron half stays pressed while its menu is open');
-  assert.notEqual(lit.chevron, hovered, 'pressed reads deeper than hover');
-
-  const balance = await page.evaluate(() => {
-    const pill = document.querySelector('.send-way').getBoundingClientRect();
-    const arrow = document.querySelector('.send-button path').getBoundingClientRect();
-    const chevron = document.querySelector('.send-way-more path').getBoundingClientRect();
-    return { left: arrow.left - pill.left, right: pill.right - chevron.right, gap: chevron.left - arrow.right };
-  });
-  assert.ok(
-    Math.abs(balance.left - balance.right) <= 0.5,
-    `the chevron stands as far from the right end as the arrow from the left (${balance.left} / ${balance.right})`
-  );
-  assert.ok(balance.gap <= 14.5, `arrow and chevron stay close (${balance.gap}px apart)`);
-
-  const reach = await page.evaluate(() => {
-    const pill = document.querySelector('.send-way').getBoundingClientRect();
-    const card = document.querySelector('form.composer').getBoundingClientRect();
-    const y = pill.top + pill.height / 2;
-    const hit = (x, at) => document.elementFromPoint(x, at)?.closest('button')?.className ?? null;
-    return {
-      pastEnd: hit(pill.right + 6, y),
-      above: hit(pill.right - 4, pill.top - 6),
-      cardRightEdge: hit(card.right - 0.5, y),
-      pastCardRight: hit(card.right + 0.5, y),
-      cardBottomEdge: hit(pill.right - 4, card.bottom - 0.5),
-      pastCardBottom: hit(pill.right - 4, card.bottom + 0.5),
-    };
-  });
-  assert.deepEqual(
-    reach,
-    {
-      pastEnd: 'send-way-more',
-      above: 'send-way-more',
-      cardRightEdge: 'send-way-more',
-      pastCardRight: null,
-      cardBottomEdge: 'send-way-more',
-      pastCardBottom: null,
-    },
-    'the chevron takes presses just off the pill, up to the composer card’s edge and not past it'
-  );
-
-  // Phone: 44px touch targets around 36px paint.
-  await page.evaluate(() => document.documentElement.setAttribute('data-mixdog-mobile-tabs', ''));
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  const phone = await page.evaluate(() => {
-    const disc = document.querySelector('.send-way .send-button');
-    const more = document.querySelector('.send-way-more');
-    const discBox = disc.getBoundingClientRect();
-    const moreBox = more.getBoundingClientRect();
-    // The visible seam between the halves: where the disc's paint (its content box) ends.
-    const boundary = discBox.right - parseFloat(getComputedStyle(disc).paddingRight);
-    const y = discBox.top + discBox.height / 2;
-    const hit = (x) => document.elementFromPoint(x, y)?.closest('button')?.className ?? null;
-    return {
-      justLeft: hit(boundary - 1),
-      justRight: hit(boundary + 1),
-      chevronTarget: [Math.round(moreBox.left - boundary), moreBox.width, moreBox.height],
-    };
-  });
-  assert.deepEqual(
-    phone,
-    { justLeft: 'send-button', justRight: 'send-way-more', chevronTarget: [0, 44, 44] },
-    'on the phone a tap on the visible chevron half opens the menu, never sends; its target is 44px from that seam'
-  );
+    return { actions, rides: queue.bottom > card.top, cardTop: card.top, queueBottom: queue.bottom };
+  }, trayMarkup);
+  assert.ok(layout.actions.length >= 4, JSON.stringify(layout.actions));
+  for (const action of layout.actions) {
+    assert.ok(action.height >= 44, `${action.name}: a 44px target, not ${action.height}px`);
+    assert.ok(action.reached, `${action.name}: the card covers none of it`);
+  }
+  assert.ok(layout.rides, `the card covers the tray's foot (${layout.cardTop} < ${layout.queueBottom})`);
 });

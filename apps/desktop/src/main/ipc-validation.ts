@@ -399,6 +399,7 @@ const MODEL_SELECTION_KEYS = new Set([
   'contextTokens',
   'fallbacks',
   'onlyIfEmpty',
+  'account',
 ]);
 const MODEL_CATALOG_OPTION_KEYS = new Set(['force', 'refresh', 'quick', 'withCatalogState']);
 const PROVIDER_SETUP_OPTION_KEYS = new Set(['force', 'refresh', 'unlockKeychain', 'recheckKeychain']);
@@ -508,6 +509,7 @@ export const CAPABILITY_ARITY = {
   revertLocalProviderRuntime: [0, 0],
   getVoiceStatus: [0, 0],
   toggleVoice: [1, 1],
+  setVoiceVocabulary: [1, 1],
   claimSetupRequest: [2, 2],
   isSetupRequestActive: [2, 2],
   completeSetupRequest: [3, 3],
@@ -1773,6 +1775,10 @@ export function requiredModelSelection(value: unknown): DesktopModelSelection {
   ) {
     throw new TypeError('selection.contextPercent must be a 10-point percentage from 10 to 100.');
   }
+  const account = selection.account;
+  if (account !== undefined && account !== null && (typeof account !== 'string' || account.length > 256)) {
+    throw new TypeError('selection.account must be an account id or null.');
+  }
   // The Lead's fallback chain: leaf selections only (the runtime checks providers).
   const fallbacks = selection.fallbacks;
   if (fallbacks !== undefined && (!Array.isArray(fallbacks) || fallbacks.length > 16)) {
@@ -1795,6 +1801,7 @@ export function requiredModelSelection(value: unknown): DesktopModelSelection {
     ...(modelParameters === undefined ? {} : { modelParameters: { ...(modelParameters as Record<string, string>) } }),
     ...(contextPercent === undefined ? {} : { contextPercent }),
     ...(contextTokens === undefined ? {} : { contextTokens }),
+    ...(account === undefined ? {} : { account: account as string | null }),
     ...(onlyIfEmpty === true ? { onlyIfEmpty } : {}),
   };
 }

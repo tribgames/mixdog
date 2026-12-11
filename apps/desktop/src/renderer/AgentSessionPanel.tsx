@@ -12,6 +12,7 @@ import { PanePresentationContext, useShownPresentation } from './pane-presentati
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
 import type { AgentSessionPanelTarget } from './session-side-surface-policy';
 import { SurfaceActiveContext, useSurfaceActive } from './surface-activity';
+import { ReaderPlaceScope } from './transcript-list-reader-place';
 import './agent-session-panel.css';
 
 type HeldLane = NonNullable<ReturnType<typeof useSessionLane>>;
@@ -84,7 +85,10 @@ export function AgentSessionPanel({
       <SurfaceActiveContext.Provider value={shown}>
         <PanePresentationContext.Provider value={presentation}>
           <div className="agent-session-panel-body" data-preparing={presentation.preparing ? '' : undefined}>
-            {renderConversation(target.sessionId, target.title, held)}
+            {/* No tab of a pane: the panel's conversation keeps its reader's place under its own scope. */}
+            <ReaderPlaceScope session={target.sessionId} shown={shown}>
+              {renderConversation(target.sessionId, target.title, held)}
+            </ReaderPlaceScope>
             {presentation.preparing && (
               <div className="pane-surface-cover">
                 <DesktopLoadingSurface label={t('Loading conversation…')} brand delayed />

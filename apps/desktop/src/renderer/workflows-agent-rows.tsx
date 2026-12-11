@@ -8,8 +8,16 @@ import type { RecordValue } from './desktop-types';
 import { t } from './i18n';
 import { modelOffersUltrafast, preferredModelEffort } from './model-route-utils';
 import { readEffortAuto } from './route-auto-effort';
-import { ModelRouteLabel, ProviderIcon, modelDisplayName, routeDaybreakBlue } from './provider-display';
+import { formatAutoEffortLabel, useAutoEffortShown } from './auto-effort-store';
+import {
+  ModelRouteLabel,
+  ProviderIcon,
+  modelDisplayName,
+  modelRouteDisplayParts,
+  routeDaybreakBlue,
+} from './provider-display';
 import { record } from './record-utils';
+import { pinnedAccountProblemText, usePinnedAccount } from './route-account';
 import { contextMenuRowProps } from './ScmContextMenu';
 import { SidebarResourceTitle } from './sidebar-resource-row';
 import type { usePersistedListOrder } from './use-persisted-list-order';
@@ -89,7 +97,8 @@ export function AgentRowIcon({ route, fallback = 'agent' }: { route: RecordValue
   );
 }
 
-export function AgentRouteSummaryView({ summary }: { summary: AgentRouteSummary }) {
+/** The route's model line; a pinned `account` follows it and is the first part a narrow line gives up. */
+export function AgentRouteSummaryView({ summary, account }: { summary: AgentRouteSummary; account?: string }) {
   return (
     <small className="agent-route-summary route-trigger-copy">
       <ModelRouteLabel
@@ -102,8 +111,25 @@ export function AgentRouteSummaryView({ summary }: { summary: AgentRouteSummary 
         autoEffortCapable={summary.autoEffortCapable}
         effortAuto={summary.effortAuto}
       />
+      {account && <span className="agent-route-summary-account">{` · ${account}`}</span>}
     </small>
   );
+}
+
+/** The words `AgentRouteSummaryView`'s model line shows ("GPT-5.5 Blue High Fast"). */
+function useSummaryWords(summary: AgentRouteSummary): string {
+  const autoShown = useAutoEffortShown(summary.autoEffortCapable, summary.effort, summary.effortAuto);
+  const parts = autoShown
+    ? modelRouteDisplayParts(summary.model, '', summary.fast, formatAutoEffortLabel(''))
+    : modelRouteDisplayParts(summary.model, summary.effort, summary.fast, summary.effortLabel);
+  return [
+    parts.model,
+    summary.blue ? 'Blue' : '',
+    parts.effort,
+    parts.fast ? (summary.ultra ? 'Ultrafast' : parts.fast) : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 /** The agent's own route. The catalog's `route` falls back to Main, so a role
@@ -168,6 +194,16 @@ export function AgentRouteRow({
   onOpen(): void;
   onOpenMenu(point: { x: number; y: number }): void;
 }) {
+  const pin = usePinnedAccount(String(route.provider || ''), String(route.model || ''), String(route.account || ''));
+  const problem = pin?.problem ? pinnedAccountProblemText(pin.problem) : '';
+  const summary = agentRouteSummary(route, models);
+  const words = useSummaryWords(summary);
+  // The line may cut the account off, so the tooltip names the whole route and its account.
+  const tooltip = pin
+    ? [`${words} · ${pin.label}`, problem].filter(Boolean).join('\n')
+    : disabled
+      ? t('Disabled')
+      : t('Agent settings');
   return (
     <button
       type="button"
@@ -175,7 +211,7 @@ export function AgentRouteRow({
       data-agent-id={builtIn ? agent.id : undefined}
       data-enabled={disabled ? 'false' : 'true'}
       style={builtIn ? ({ order } as CSSProperties) : undefined}
-      data-tooltip={disabled ? t('Disabled') : t('Agent settings')}
+      data-tooltip={tooltip}
       disabled={busy}
       aria-label={t('Edit {{name}}', { name: agent.label })}
       onClick={onOpen}
@@ -185,8 +221,9 @@ export function AgentRouteRow({
       <AgentRowIcon route={route} />
       <span className="schedules-row-copy utilities-row-copy">
         <SidebarResourceTitle label={agent.label} tag={disabled ? { label: t('Disabled'), tone: 'muted' } : null} />
-        <AgentRouteSummaryView summary={agentRouteSummary(route, models)} />
+        <AgentRouteSummaryView summary={summary} account={pin?.label} />
       </span>
+      {problem && <i className="route-account-dot" role="img" aria-label={problem} />}
       <ChevronRight className="utilities-row-chevron" size={16} aria-hidden="true" />
     </button>
   );

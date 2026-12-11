@@ -3,16 +3,62 @@
 //! `storedPreferences` and `storedOverride` do. A value is stored as the typed form serializes,
 //! so unknown fields are dropped and missing ones take their defaults.
 
+use std::sync::Arc;
+use std::sync::OnceLock;
+
 use super::Config;
+use super::ConfigEdit;
+use super::ConfigError;
+use super::get_in;
+use super::on_lane;
+use mixdog_protocol::ConfigWriteMode;
 use mixdog_protocol::config::ConversationNotificationOverride;
 use mixdog_protocol::config::ConversationNotificationSetting;
 use mixdog_protocol::config::NotificationDevicePreferences;
 use mixdog_protocol::config::NotificationPreferences;
+use mixdog_protocol::config::NotificationScope;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+/// This PC's device id (`NOTIFICATION_PC_DEVICE_ID`).
+const PC_DEVICE: &str = "pc";
+/// The refusal [`Config::set_notification_device`] turns into `Ok(None)`.
+const NOT_PAIRED: &str = "a device paired with this PC";
+
+/// What a paired device's pairing record says of it (`pairedDeviceInfo`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairedClient {
+    pub id: String,
+    /// The Mixdog phone app (`remoteClientKind(browser) === 'app'`).
+    pub phone_app: bool,
+    /// The record's creation time; absent when it is not a positive safe integer.
+    pub paired_at: Option<i64>,
+}
+
+/// The preferences of a device with no stored record (`devicePreferencesIn`): bot chats only for a phone app paired at or
+/// after the store was first written (`migrated_at`), else the default.
+pub fn unstored_device(client: Option<&PairedClient>, migrated_at: i64) -> NotificationDevicePreferences {
+    match client {
+        Some(client) if client.phone_app && client.paired_at.is_some_and(|at| at >= migrated_at) => {
+            NotificationDevicePreferences { scope: NotificationScope::Bots, ..Default::default() }
+        }
+        _ => NotificationDevicePreferences::default(),
+    }
+}
+
+fn migrated_at_in(notifications: Option<&Value>) -> i64 {
+    notifications.and_then(|doc| doc.get("migratedAt")?.as_i64()).unwrap_or(0)
+}
+
+/// A device's preferences in the `notifications` document: its stored record field by field, else its unstored default.
+fn device_in(notifications: Option<&Value>, id: &str, client: Option<&PairedClient>) -> NotificationDevicePreferences {
+    match notifications.and_then(|doc| doc.get("devices")?.get(id)) {
+        Some(stored) => stored_device(stored),
+        None => unstored_device(client, migrated_at_in(notifications)),
+    }
+}
 
 /// `HH:MM`, hours 00-23, minutes 00-59.
 fn clock(text: &str) -> bool {
@@ -95,6 +141,69 @@ impl Config {
     /// caller that knows the pairing.
     pub fn notification_device(&self, client_id: &str) -> NotificationDevicePreferences {
         self.get("notifications").and_then(|doc| doc.get("devices")?.get(client_id).cloned()).map(|stored| stored_device(&stored)).unwrap_or_default()
+    }
+
+    /// A device's stored preferences, each field falling back to its own default; `None` when it has none stored.
+    pub fn stored_notification_device(&self, id: &str) -> Option<NotificationDevicePreferences> {
+        self.get("notifications").and_then(|doc| doc.get("devices")?.get(id).map(stored_device))
+    }
+
+    /// When the store was first written (0 without a stamp).
+    pub fn notifications_migrated_at(&self) -> i64 {
+        migrated_at_in(self.get("notifications").as_ref())
+    }
+
+    /// The preferences a device has now, as the engine applies them; reading writes nothing.
+    pub fn notification_device_for(&self, id: &str, client: Option<&PairedClient>) -> NotificationDevicePreferences {
+        device_in(self.get("notifications").as_ref(), id, client)
+    }
+
+    /// `setNotificationPreferences` for one device, its pairing checked under the writer lock: `paired` lists the paired
+    /// devices at the moment of the write, and an id that is neither this PC nor among them writes nothing (`Ok(None)`).
+    /// Answers the device's preferences before and after.
+    pub async fn set_notification_device(
+        &self,
+        id: &str,
+        patch: Value,
+        paired: impl FnOnce() -> Vec<PairedClient> + Send + 'static,
+    ) -> Result<Option<(NotificationDevicePreferences, NotificationDevicePreferences)>, ConfigError> {
+        let (shared, id) = (self.shared.clone(), id.to_owned());
+        let path = format!("notifications.devices.{id}");
+        let before = Arc::new(OnceLock::new());
+        let held = before.clone();
+        let written = on_lane(self.lanes.write, move |lane| {
+            let applying = shared.clone();
+            let view_id = id.clone();
+            shared.update_viewed(
+                lane,
+                &["notifications"],
+                false,
+                move |doc| {
+                    let client = if id == PC_DEVICE {
+                        None
+                    } else {
+                        let found = paired().into_iter().find(|client| client.id == id);
+                        if found.is_none() {
+                            return Err(ConfigError::InvalidParams { path: path.clone(), expected: NOT_PAIRED.into() });
+                        }
+                        found
+                    };
+                    let notifications = get_in(doc, &["notifications"]);
+                    let stored = notifications.and_then(|doc| doc.get("devices")?.get(&id)).is_some();
+                    let current = device_in(notifications, &id, client.as_ref());
+                    let mode = if !stored && current.scope == NotificationScope::Bots { ConfigWriteMode::MergePatchBots } else { ConfigWriteMode::MergePatch };
+                    let _ = held.set(current);
+                    applying.apply_edit(doc, &ConfigEdit { path, value: patch, mode })
+                },
+                move |doc| device_in(get_in(doc, &["notifications"]), &view_id, None),
+            )
+        })
+        .await?;
+        match written {
+            Ok((_, after)) => Ok(Some((before.get().cloned().unwrap_or_default(), after))),
+            Err(ConfigError::InvalidParams { expected, .. }) if expected == NOT_PAIRED => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// The conversation overrides still in force now: a mute whose `until` has passed is dropped

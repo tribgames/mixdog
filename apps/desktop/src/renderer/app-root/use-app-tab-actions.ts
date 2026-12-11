@@ -31,6 +31,7 @@ import type { DesktopTerminalRunRequest } from '../../shared/terminal-command';
 import { handleTerminalRunRequest, onTerminalRevealRequested, requestTerminalFocus } from '../terminal-command-request';
 import { onVisualizeEmptied, onVisualizeRevealRequested } from '../visualize-store';
 import { useStableEvent } from '../use-stable-event';
+import { useShownView, viewLabel } from '../view-change-log';
 import { desktopFeatureEnabled } from '../desktop-feature-config';
 import type { useAppSideDocks } from '../use-app-side-docks';
 import type { useSessionPaneSurfaces } from '../use-session-pane-surfaces';
@@ -161,6 +162,9 @@ export function useAppTabActions({
     requestTerminalFocus('', terminalSelection.id);
     openUtilityTab(terminalSelection, t('Terminal'), leafId);
   };
+
+  const focusedLeaf = paneWorkspace.leaves.find((leaf) => leaf.id === paneWorkspace.focusedLeafId);
+  useShownView(viewLabel(focusedLeaf ? paneActiveSelection(focusedLeaf) : null));
 
   const sessionOwners = paneWorkspace.leaves.map((leaf) => {
     const selection = paneActiveSelection(leaf);

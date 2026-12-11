@@ -1321,6 +1321,7 @@ struct PendingView {
     texts: [String; 2],
     key: String,
     lines: Arc<Vec<String>>,
+    raw: super::view::Hash,
     rows: super::view::Shown,
 }
 
@@ -1609,8 +1610,14 @@ impl ReadTool {
         let rows = super::view::shown_by_rows(body, &lines)?;
         let header = super::view::header(&read_display_path(abs.as_path(), &ctx.cwd), &super::view::tag_of_lines(&lines));
         let tagged = format!("{header}\n{body}");
-        let pending =
-            PendingView { header, texts: [tagged.clone(), rows_for_model(&tagged)], key: super::read_state::canonical_key(&fwd(abs.as_path())), lines, rows };
+        let pending = PendingView {
+            header,
+            texts: [tagged.clone(), rows_for_model(&tagged)],
+            key: super::read_state::canonical_key(&fwd(abs.as_path())),
+            lines,
+            raw: super::view::digest_bytes(&bytes),
+            rows,
+        };
         PENDING_VIEWS.with(|views| views.borrow_mut().push(pending));
         Some(tagged)
     }
@@ -1630,7 +1637,9 @@ impl ReadTool {
         };
         let mut kept = std::collections::HashSet::new();
         for view in pending {
-            if delivered(view) && views.record(&scope, &view.key, Arc::clone(&view.lines), &view.rows).is_some() {
+            if delivered(view)
+                && views.record(&scope, &view.key, Arc::clone(&view.lines), view.raw, &view.rows, super::view::Source::Read(ctx.options.response)).is_some()
+            {
                 kept.insert(view.header.as_str());
             }
         }
@@ -2592,6 +2601,8 @@ impl ReadTool {
     async fn collect_huge_window(ctx: &ToolContext, abs: &AbsPath, shown: &str, size: u64, e: &Entry, mode: Mode) -> Result<(String, WindowFacts), ToolError> {
         let mut c = Collector::new(size, e.offset, e.limit, mode.max_output(), e.base);
         let (mut pos, mut pending, mut pending_len) = (0_u64, Vec::<u8>::new(), 0_usize);
+        // A line past the cap keeps only its first bytes; its char count and its last bytes are kept as it is read.
+        let (mut pending_chars, mut tail) = (0_usize, Vec::<u8>::new());
         'file: while pos < size && !c.done() {
             let chunk = read_range(ctx, abs, shown, pos, HUGE_CHUNK).await?;
             if chunk.is_empty() {
@@ -2604,13 +2615,18 @@ impl ReadTool {
                 if !c.skipping() {
                     let room = output_max_bytes().saturating_sub(pending.len());
                     pending.extend_from_slice(&body[..body.len().min(room)]);
+                    pending_chars += char_starts(body);
+                    tail.extend_from_slice(&body[body.len().saturating_sub(CLIP_TAIL_BYTES)..]);
+                    tail.drain(..tail.len().saturating_sub(CLIP_TAIL_BYTES));
                 }
                 pending_len += body.len();
                 if ended {
                     let keep = if pending_len > output_max_bytes() { &pending[..] } else { pending.strip_suffix(b"\r").unwrap_or(&pending) };
-                    c.push(keep);
+                    c.push(keep, cut_of(pending_len, pending_chars, &tail));
                     pending.clear();
                     pending_len = 0;
+                    pending_chars = 0;
+                    tail.clear();
                     if c.done() {
                         break 'file;
                     }
@@ -2619,7 +2635,7 @@ impl ReadTool {
         }
         if pending_len > 0 && !c.done() {
             let keep = if pending_len > output_max_bytes() { &pending[..] } else { pending.strip_suffix(b"\r").unwrap_or(&pending) };
-            c.push(keep);
+            c.push(keep, cut_of(pending_len, pending_chars, &tail));
         }
         Ok(c.finish())
     }
@@ -3470,13 +3486,28 @@ fn invalid_utf8_note(invalid_bytes: usize) -> String {
 }
 
 pub(super) fn clip_line(line: &str) -> String {
-    let chars: Vec<char> = line.chars().collect();
-    if chars.len() <= MAX_RENDERED_LINE_CHARS {
+    let total = line.chars().count();
+    if total <= MAX_RENDERED_LINE_CHARS {
         return line.to_owned();
     }
-    let head: String = chars[..1_500].iter().collect();
-    let tail: String = chars[chars.len() - 300..].iter().collect();
-    format!("{head} ... [line truncated: {} chars total] ... {tail}", chars.len())
+    clip_ends(line, line, total)
+}
+
+const CLIP_HEAD_CHARS: usize = 1_500;
+const CLIP_TAIL_CHARS: usize = 300;
+/// Bytes that hold a line's last [`CLIP_TAIL_CHARS`] chars whole, wherever a char they cut began.
+const CLIP_TAIL_BYTES: usize = CLIP_TAIL_CHARS * 4 + 3;
+
+/// A line of `total` chars shown as the first chars of `head` and the last of `tail`, its start and its end.
+fn clip_ends(head: &str, tail: &str, total: usize) -> String {
+    let head: String = head.chars().take(CLIP_HEAD_CHARS).collect();
+    let tail: String = tail.chars().skip(tail.chars().count().saturating_sub(CLIP_TAIL_CHARS)).collect();
+    format!("{head} ... [line truncated: {total} chars total] ... {tail}")
+}
+
+/// The chars UTF-8 `bytes` begin, counted without decoding, so a line read in pieces is counted piece by piece.
+fn char_starts(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| (b as i8) >= -0x40).count()
 }
 
 /// `renderReadLine`: the row number, then the line clipped as the read display clips it.
@@ -3646,6 +3677,21 @@ fn smart_read_truncate(rendered: &str, total_lines: u64, file_bytes: u64) -> Opt
     Some((format!("{}\n{marker}\n{}", rows[..head].join("\n"), rows[tail_start..].join("\n")), merge_ranges(&kept)))
 }
 
+/// What a line read only up to the collector's cap had in all: its chars, and its last [`CLIP_TAIL_BYTES`] bytes.
+#[derive(Clone, Copy)]
+struct Cut<'a> {
+    chars: usize,
+    tail: &'a [u8],
+}
+
+/// The [`Cut`] of a line of `len` bytes and `chars` chars ending in `tail`, a final CR dropped; `None` within the cap.
+fn cut_of(len: usize, chars: usize, tail: &[u8]) -> Option<Cut<'_>> {
+    (len > output_max_bytes()).then(|| {
+        let kept = tail.strip_suffix(b"\r").unwrap_or(tail);
+        Cut { chars: chars - usize::from(kept.len() < tail.len()), tail: kept }
+    })
+}
+
 /// The line collector of a streamed window (`createReadLineCollector`): rows until the limit or
 /// until the body budget, with a footer that knows no total. Fed one line at a time, so a file
 /// need not be held whole.
@@ -3698,8 +3744,9 @@ impl Collector {
         !self.done() && self.line_idx < self.offset
     }
 
-    /// One line, without its newline. A line is collected up to 50 KiB; the display clips it further.
-    fn push(&mut self, raw: &[u8]) {
+    /// One line, without its newline: `raw`, or its first bytes when `cut` tells what followed them. A line is collected
+    /// up to 50 KiB; the display clips it further, counting and ending it as the whole line.
+    fn push(&mut self, raw: &[u8], cut: Option<Cut<'_>>) {
         if self.done() {
             return;
         }
@@ -3707,7 +3754,10 @@ impl Collector {
             self.line_idx += 1;
             return;
         }
-        let (mut line, invalid) = decode_utf8_counting(&raw[..raw.len().min(output_max_bytes())]);
+        let cap = output_max_bytes();
+        let cut = cut.or_else(|| (raw.len() > cap).then(|| Cut { chars: char_starts(raw), tail: &raw[raw.len() - CLIP_TAIL_BYTES.min(raw.len())..] }));
+        let bom = usize::from(self.line_idx == 0 && raw.starts_with("\u{feff}".as_bytes()));
+        let (mut line, invalid) = decode_utf8_counting(&raw[..raw.len().min(cap)]);
         self.invalid_bytes += invalid;
         if self.line_idx == 0
             && let Some(rest) = line.strip_prefix('\u{feff}')
@@ -3719,7 +3769,12 @@ impl Collector {
             self.stopped_at_limit = true;
             return;
         }
-        let row = render_read_line(self.line_idx + 1, &line);
+        let row = match cut {
+            Some(Cut { chars, tail }) if chars.saturating_sub(bom) > MAX_RENDERED_LINE_CHARS => {
+                format!("{}→{}", self.line_idx + 1, clip_ends(&line, &String::from_utf8_lossy(tail), chars.saturating_sub(bom)))
+            }
+            _ => render_read_line(self.line_idx + 1, &line),
+        };
         self.bytes += row.len() + 1;
         if self.bytes > self.body_bytes {
             self.truncated = true;
@@ -3787,7 +3842,7 @@ fn stream_window(text: &str, file_size: u64, offset: u64, limit: u64, max_output
     let mut c = Collector::new(file_size, offset, limit, max_output, base);
     c.total_lines = Some(total);
     for line in lines {
-        c.push(line.strip_suffix('\r').unwrap_or(line).as_bytes());
+        c.push(line.strip_suffix('\r').unwrap_or(line).as_bytes(), None);
         if c.done() {
             break;
         }

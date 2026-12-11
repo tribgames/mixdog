@@ -104,8 +104,8 @@ test('phone dock toggles press on the tap and hand the open to the shell as a tr
     const { createRoot } = await import('react-dom/client');
     const { PaneDockToggles } = await import('./pane-dock-toggles.tsx');
     const Icon = () => React.createElement('span');
-    const descriptors = new Map([['session-diff', { id: 'session-diff', label: 'Changes', icon: Icon }]]);
-    const groups = [['session-diff']];
+    const descriptors = new Map([['visualize', { id: 'visualize', label: 'Visualize', icon: Icon }]]);
+    const groups = [['visualize']];
     const calls = [];
     const host = document.getElementById('root');
     const root = createRoot(host);
@@ -126,9 +126,9 @@ test('phone dock toggles press on the tap and hand the open to the shell as a tr
     const toggle = () => host.querySelector('.pane-dock-toggle');
     assert.equal(toggle().getAttribute('aria-pressed'), 'false');
     await act(async () => toggle().click());
-    assert.deepEqual(calls, [['select', 'session-diff']]);
+    assert.deepEqual(calls, [['select', 'visualize']]);
     assert.equal(toggle().getAttribute('aria-pressed'), 'true', 'pressed before the shell has answered');
-    await render('session-diff');
+    await render('visualize');
     assert.equal(toggle().getAttribute('aria-pressed'), 'true', 'the shell answer keeps it pressed');
     await act(async () => toggle().click());
     assert.deepEqual(calls.at(-1), ['close']);

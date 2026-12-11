@@ -345,22 +345,27 @@ impl ChannelAdmin {
         self.d.routines.host().owner_problem(owner, true).await.ok().flatten()
     }
 
-    pub async fn list_schedules(&self) -> Done<Vec<Value>> {
+    /// The stored schedules with their owner's problem; an archived bot's routines are hidden until it is restored.
+    async fn shown_schedules(&self) -> Done<Vec<(Schedule, Option<OwnerProblem>)>> {
         let rows = self.d.schedules.list().await?;
         let mut seen = std::collections::HashMap::new();
         let mut shown = Vec::new();
-        for row in &rows {
-            let owner = if row.owner_agent_id.is_empty() { MIXY_AGENT_ID } else { row.owner_agent_id.as_str() };
-            if !seen.contains_key(owner) {
-                seen.insert(owner.to_string(), self.owner_problem_of(owner).await);
+        for row in rows {
+            let owner = if row.owner_agent_id.is_empty() { MIXY_AGENT_ID.to_owned() } else { row.owner_agent_id.clone() };
+            if !seen.contains_key(&owner) {
+                let problem = self.owner_problem_of(&owner).await;
+                seen.insert(owner.clone(), problem);
             }
-            let problem = seen[owner];
-            // An archived bot's routines are hidden until it is restored.
+            let problem = seen[&owner];
             if problem != Some(OwnerProblem::OwnerArchived) {
-                shown.push(schedule_to_display(row, problem));
+                shown.push((row, problem));
             }
         }
         Ok(shown)
+    }
+
+    pub async fn list_schedules(&self) -> Done<Vec<Value>> {
+        Ok(self.shown_schedules().await?.iter().map(|(row, problem)| schedule_to_display(row, *problem)).collect())
     }
 
     pub async fn list_webhooks(&self) -> Done<Vec<Value>> {
@@ -380,16 +385,21 @@ impl ChannelAdmin {
         Ok(shown)
     }
 
-    /// Any enabled schedule or webhook endpoint (an endpoint of the config file's `channels.endpoints` included, which
-    /// the receiver serves too): what decides whether the runtime boots.
+    /// Any schedule the worker would arm ([`crate::scheduler::rows::armed`]: a finished one-shot is not) or enabled webhook
+    /// endpoint (an endpoint of the config file's `channels.endpoints` included, which the receiver serves too): what decides
+    /// whether the runtime boots.
     pub async fn has_active_automation(&self) -> bool {
-        let (Ok(schedules), Ok(webhooks)) = (self.list_schedules().await, self.list_webhooks().await) else {
-            return false;
-        };
-        if schedules.iter().chain(webhooks.iter()).any(|row| row["enabled"] != Value::Bool(false)) {
-            return true;
+        self.active_automation().await.unwrap_or(false)
+    }
+
+    /// [`Self::has_active_automation`], with the records that could not be read said so.
+    pub async fn active_automation(&self) -> Done<bool> {
+        let armed = self.shown_schedules().await?.iter().any(|(row, _)| crate::scheduler::rows::armed(row));
+        let webhooks = self.list_webhooks().await?;
+        if armed || webhooks.iter().any(|row| row["enabled"] != Value::Bool(false)) {
+            return Ok(true);
         }
-        self.config_endpoint_registered().await
+        Ok(self.config_endpoint_registered().await)
     }
 
     /// An endpoint of `channels.endpoints` that is not switched off.

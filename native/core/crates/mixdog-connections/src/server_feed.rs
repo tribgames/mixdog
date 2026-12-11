@@ -3,7 +3,7 @@
 //! final answer. The feed only observes: a held approval is never answered here (the window's own card answers it).
 //!
 //! Sources:
-//! - sessions: `thread/list` pages, then the app feed's `thread/started`, `thread/summary/updated`, `thread/deleted`,
+//! - sessions: `thread/list` pages, then the app feed's `thread/started`, `thread/summary/updated`, `thread/deleted`, `thread/unlisted`,
 //!   `thread/archived` and `thread/unarchived`, laid over the listing (an edge outranks the listing it overlaps); listed again
 //!   after every reconnect.
 //! - session states: the client store's thread folds, one change per fold, in fold order, with the host's shell jobs and remote
@@ -383,7 +383,9 @@ impl Shared {
             _ => None,
         };
         let thread = params.get("thread").and_then(|t| serde_json::from_value::<ThreadSummary>(t.clone()).ok());
-        let id = if method == "thread/deleted" || archive_flag.is_some() {
+        // Both leave the roster; only a delete ends the session's run state (`on_notification`).
+        let removed = method == "thread/deleted" || method == "thread/unlisted";
+        let id = if removed || archive_flag.is_some() {
             params.get("threadId").and_then(Json::as_str).unwrap_or_default().to_owned()
         } else {
             thread.as_ref().map(|t| t.id.as_str().to_owned()).unwrap_or_default()
@@ -391,7 +393,7 @@ impl Shared {
         if id.is_empty() {
             return;
         }
-        let row = if method == "thread/deleted" { None } else { thread };
+        let row = if removed { None } else { thread };
         let mut guard = self.roster.lock().unwrap();
         let roster = &mut *guard;
         if roster.reading || !roster.known {
@@ -574,7 +576,7 @@ impl Shared {
         let method = notification.method.as_str();
         let params = notification.params.clone().unwrap_or(Json::Null);
         match method {
-            "thread/started" | "thread/summary/updated" | "thread/archived" | "thread/unarchived" => self.on_edge(method, &params),
+            "thread/started" | "thread/summary/updated" | "thread/archived" | "thread/unarchived" | "thread/unlisted" => self.on_edge(method, &params),
             "thread/deleted" => {
                 self.on_edge(method, &params);
                 if let Some(id) = params.get("threadId").and_then(Json::as_str) {

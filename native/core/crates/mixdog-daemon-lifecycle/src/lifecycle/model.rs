@@ -21,6 +21,14 @@ pub use mixdog_app_protocol::mgmt::StopReason;
 /// what the exit record (the crash capture's `shutdown: <text>`) shows of this exit. It must keep matching that pattern (`exit|quit|shutdown|sig...`).
 pub const FORCED_STOP_TEXT: &str = "desktop quit: forced stop";
 
+/// The text of the forced stop a core takes when the app that owns it ends without handing it over: the quit that app could not send. A
+/// process-exit reason, as [`FORCED_STOP_TEXT`] is.
+pub const OWNER_ENDED_TEXT: &str = "desktop exited: forced stop";
+
+/// How long a core its owner released waits for the next app to adopt it, from when the owner released it: the limit a deploy gives
+/// the new app to serve (apps/desktop/scripts/deploy-readiness.mjs).
+pub const HANDOFF_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// What the registrant tells the core about a unit of work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivityInfo {
@@ -76,6 +84,12 @@ pub enum CommandError {
     Stopped,
     #[error("the core is not in the boot phase this step belongs to")]
     BadPhase,
+    #[error("the calling process is not the app that owns this core")]
+    NotOwner,
+    #[error("no handoff of this core is in force")]
+    NotReleased,
+    #[error("the calling process cannot be watched")]
+    Unwatchable,
 }
 
 impl CommandError {
@@ -90,6 +104,9 @@ impl CommandError {
             CommandError::WindingDown => "windingDown",
             CommandError::Stopped => "stopped",
             CommandError::BadPhase => "badPhase",
+            CommandError::NotOwner => "notOwner",
+            CommandError::NotReleased => "notReleased",
+            CommandError::Unwatchable => "unwatchable",
         }
     }
 }
@@ -278,5 +295,12 @@ pub enum Effect {
     },
     /// The hold ended before its TTL: the pending timer is dropped.
     CancelHold,
+    /// The owner ended naming this core in a handoff: [`super::Machine::handoff_expired`] is called with `generation` after `delay`.
+    ArmHandoff {
+        generation: u64,
+        delay: std::time::Duration,
+    },
+    /// The adopting app took the core: the pending handoff timer is dropped.
+    CancelHandoff,
     BeginRelease(ReleaseCause),
 }

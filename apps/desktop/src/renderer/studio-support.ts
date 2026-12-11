@@ -48,10 +48,18 @@ interface MediaModel {
   edits?: MediaModelEdits;
 }
 
+/** A setting's accepted range, as the installed Dreamina CLI states it. */
+export interface MediaSettingRange {
+  min: number;
+  max: number;
+  default?: number;
+}
+
 /** What an image model can do to a finished picture, as the runtime judges it from the model's controls. */
 export interface MediaModelEdits {
   cutout?: Record<string, never>;
-  upscale?: { resolutions: string[] };
+  /** Dreamina's also lists its plain upscale beside the smart one (`modes`), a detail strength and upscale models. */
+  upscale?: { resolutions: string[]; modes?: string[]; detail?: MediaSettingRange; models?: string[] };
   area?: Record<string, never>;
   retouch?: Record<string, never>;
   expand?: { ratios: string[] };
@@ -65,6 +73,10 @@ export interface StudioEdit {
   assetId: string;
   /** The size an upscale reaches. */
   resolution?: string;
+  /** A Dreamina upscale's kind (`normal` keeps the size), detail strength, or the upscale model it names instead. */
+  mode?: string;
+  detail?: number;
+  upscaleModel?: string;
   /** The aspect ratio a widened frame takes. */
   ratio?: string;
   /** What changes, in words. */
@@ -124,6 +136,20 @@ export interface MediaControls {
   /** What the model can do to one video it is given, and how many seconds an extension adds. */
   videoOperations?: string[];
   extendRange?: [number, number];
+  /** A transparent picture is the model's picture cut out once made, at the price of a cutout (Dreamina). */
+  backgroundByCutout?: boolean;
+  /** Dreamina's reworks of a finished work of this kind, with what each option accepts on the installed CLI. */
+  reworks?: StudioRework[];
+}
+
+/** One Dreamina rework as its lane lists it: the model naming it and the values each of its options accepts. */
+export interface StudioRework {
+  model: string;
+  resolution?: string[];
+  fps?: string[];
+  mode?: string[];
+  detail?: MediaSettingRange;
+  upscaleModel?: string[];
 }
 
 export interface StudioVoice {

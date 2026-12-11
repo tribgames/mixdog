@@ -5,8 +5,11 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_ai::service::admin_route::resolve_route;
+use mixdog_ai::service::admin_route::route_account;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ThreadId;
+use mixdog_core_config::config::Config;
 use mixdog_tools::orch::util::PortError;
 use serde_json::Map;
 use serde_json::Value;
@@ -40,11 +43,18 @@ pub trait LiveRoute: Send + Sync {
 /// The model domain: the Lead route with its fallback chain, the effort choices and where the live Lead conversations are on their chains.
 pub struct ModelStatus {
     route: Arc<dyn LiveRoute>,
+    config: Option<Config>,
 }
 
 impl ModelStatus {
     pub fn new(route: Arc<dyn LiveRoute>) -> Self {
-        Self { route }
+        Self { route, config: None }
+    }
+
+    /// Reads the saved route's pinned account from `config`.
+    pub fn with_config(mut self, config: Config) -> Self {
+        self.config = Some(config);
+        self
     }
 }
 
@@ -69,6 +79,7 @@ impl StatusReader for ModelStatus {
 
         let mut saved = main_route(saved_src);
         mixdog_ai::effort::EffortAuto::carry_field(saved_src, &mut saved);
+        saved.insert("account".into(), saved_account(self.config.as_ref(), saved_src));
         saved.insert("fallbacks".into(), fallbacks_val);
 
         let mut out = Map::new();
@@ -88,6 +99,7 @@ pub struct SummaryStatus {
     facts: Arc<dyn WorkflowFacts>,
     features: Arc<FeatureStatus>,
     route: Arc<dyn LiveRoute>,
+    config: Option<Config>,
 }
 
 fn refused(error: CoreError) -> PortError {
@@ -107,6 +119,16 @@ fn or_null(route: &Value, key: &str) -> Value {
     route.get(key).cloned().unwrap_or(Value::Null)
 }
 
+/// The provider account the saved Main route is pinned to (`null`: automatic): the route resolved from `config` as a new
+/// session resolves it, else the account `saved` carries.
+fn saved_account(config: Option<&Config>, saved: &Value) -> Value {
+    let account = match config {
+        Some(config) => resolve_route(&config.agent(), &Map::new(), &|_, _| true).ok().and_then(|route| route_account(&Value::Object(route))),
+        None => route_account(saved),
+    };
+    account.map_or(Value::Null, Value::String)
+}
+
 /// `mainRoute(rt)`.
 pub(super) fn main_route(route: &Value) -> Map<String, Value> {
     let mut out = Map::new();
@@ -123,7 +145,13 @@ pub(super) fn main_route(route: &Value) -> Map<String, Value> {
 
 impl SummaryStatus {
     pub fn new(domains: Arc<dyn DomainCalls>, facts: Arc<dyn WorkflowFacts>, features: Arc<FeatureStatus>, route: Arc<dyn LiveRoute>) -> Self {
-        Self { domains, facts, features, route }
+        Self { domains, facts, features, route, config: None }
+    }
+
+    /// Reads the saved route's pinned account from `config`.
+    pub fn with_config(mut self, config: Config) -> Self {
+        self.config = Some(config);
+        self
     }
 }
 
@@ -138,7 +166,9 @@ impl StatusReader for SummaryStatus {
         let saved_raw = self.route.saved_route();
         let saved_src = if saved_raw.is_object() { &saved_raw } else { &live };
         let route = Value::Object(main_route(&live));
-        let saved = Value::Object(main_route(saved_src));
+        let mut saved = main_route(saved_src);
+        saved.insert("account".into(), saved_account(self.config.as_ref(), saved_src));
+        let saved = Value::Object(saved);
         let this_session = Value::Object(main_route(&live));
         let workflows = self.facts.workflows().await?;
         let workflow = workflows.as_array().and_then(|rows| rows.iter().find(|row| truthy(row.get("active")))).cloned().unwrap_or(Value::Null);

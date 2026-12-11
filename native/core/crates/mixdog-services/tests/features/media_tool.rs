@@ -21,6 +21,8 @@ struct Graph {
     started: Mutex<Vec<Value>>,
     job_started: tokio::sync::Notify,
     start_answer: Mutex<Option<Result<Value, MediaFailure>>>,
+    /// How long a start takes before it answers, on the runtime's clock.
+    start_takes: Mutex<Option<Duration>>,
     canceled: Mutex<Vec<String>>,
     cancel_answer: Mutex<Option<Value>>,
     original: Mutex<Option<PathBuf>>,
@@ -48,6 +50,10 @@ impl MediaGraph for Graph {
         self.account_provider.lock().unwrap().clone()
     }
     async fn start(&self, input: &Value) -> Result<Value, MediaFailure> {
+        let takes = *self.start_takes.lock().unwrap();
+        if let Some(takes) = takes {
+            mixdog_rt::time::sleep(takes).await;
+        }
         self.started.lock().unwrap().push(input.clone());
         self.job_started.notify_one();
         self.start_answer
@@ -136,7 +142,6 @@ struct Rig {
     graph: Arc<Graph>,
     service: MediaToolService,
     dir: tempfile::TempDir,
-    clock: Arc<AtomicI64>,
 }
 
 fn rig() -> Rig {
@@ -147,11 +152,9 @@ fn rig() -> Rig {
         remembered.insert("image".into(), json!({"lane": "openai-oauth", "model": "gpt-image-2"}));
         remembered.insert("video".into(), json!({"lane": "xai", "model": "grok-imagine-video"}));
     }
-    let clock = Arc::new(AtomicI64::new(1_000_000));
-    let now = clock.clone();
     let service = MediaToolService::new(graph.clone(), mixdog_rt::testing::tokens().durability_io, Arc::new(|session| format!("source-of-{session}")))
-        .with_timing(Arc::new(move || now.load(Ordering::SeqCst)), Duration::from_millis(1));
-    Rig { graph, service, dir: tempfile::tempdir().unwrap(), clock }
+        .with_timing(Arc::new(|| 1_000_000), Duration::from_millis(1));
+    Rig { graph, service, dir: tempfile::tempdir().unwrap() }
 }
 
 impl Rig {
@@ -400,21 +403,56 @@ async fn a_job_that_fails_is_an_error_naming_the_job() {
     );
 }
 
-#[tokio::test]
+/// The tool on a graph that answers on the runtime's clock, its own wall clock standing still.
+fn timed(r: &Rig) -> MediaToolService {
+    MediaToolService::new(r.graph.clone(), mixdog_rt::testing::tokens().durability_io, Arc::new(|_| String::new()))
+        .with_timing(Arc::new(|| 1_000_000), Duration::from_secs(1))
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_wait_deadline_returns_running_with_next_action_and_not_an_error() {
     let r = rig();
     r.job("j1", vec![json!({"id": "j1", "status": "running"})]);
-    let clock = r.clock.clone();
-    let ticking = MediaToolService::new(r.graph.clone(), mixdog_rt::testing::tokens().durability_io, Arc::new(|_| String::new()))
-        .with_timing(Arc::new(move || clock.fetch_add(60_000, Ordering::SeqCst)), Duration::from_millis(1));
-    let envelope =
-        ticking.execute(&json!({"action": "generate", "kind": "image", "prompt": "p", "path": "out/pic"}), r.dir.path(), "s", &CancellationToken::new()).await;
+    let envelope = timed(&r)
+        .execute(&json!({"action": "generate", "kind": "image", "prompt": "p", "path": "out/pic"}), r.dir.path(), "s", &CancellationToken::new())
+        .await;
     assert_ne!(envelope["isError"], json!(true), "{envelope}");
     let body: Value = serde_json::from_str(envelope["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!((body["ok"].clone(), body["status"].clone(), body["job"].clone()), (json!(true), json!("running"), json!("j1")));
     let next = body["nextAction"].as_str().unwrap();
     assert!(next.contains("job:j1") && next.contains("path:out/pic"), "{next}");
     assert!(r.graph.canceled.lock().unwrap().is_empty(), "deadline must not cancel the running job");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_generate_call_answers_with_its_job_within_its_bound_counted_from_the_call() {
+    let r = rig();
+    r.job("j1", vec![json!({"id": "j1", "status": "running"})]);
+    *r.graph.start_takes.lock().unwrap() = Some(Duration::from_secs(170));
+    let began = mixdog_rt::time::Instant::now();
+    let (tool, cancel) = (timed(&r), CancellationToken::new());
+    let request = json!({"action": "generate", "kind": "image", "prompt": "p"});
+    let call = tool.execute(&request, r.dir.path(), "s", &cancel);
+    let envelope = mixdog_rt::time::timeout(Duration::from_secs(3600), call).await.expect("the call answers although the wall clock stands still");
+    let body: Value = serde_json::from_str(envelope["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!((body["ok"].clone(), body["status"].clone(), body["job"].clone()), (json!(true), json!("running"), json!("j1")), "{body}");
+    assert!(began.elapsed() <= Duration::from_secs(181), "the start's 170s count against the 180s bound: {:?}", began.elapsed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_generate_call_whose_start_never_answers_ends_within_its_bound() {
+    let r = rig();
+    *r.graph.start_takes.lock().unwrap() = Some(Duration::from_secs(365 * 24 * 3600));
+    let began = mixdog_rt::time::Instant::now();
+    let (tool, cancel) = (timed(&r), CancellationToken::new());
+    let request = json!({"action": "generate", "kind": "image", "prompt": "p"});
+    let call = tool.execute(&request, r.dir.path(), "s", &cancel);
+    let envelope = mixdog_rt::time::timeout(Duration::from_secs(3600), call).await.expect("the call ends");
+    assert_eq!(envelope["isError"], json!(true), "{envelope}");
+    let body: Value = serde_json::from_str(envelope["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["code"], "MEDIA_TIMEOUT", "{body}");
+    assert!(began.elapsed() <= Duration::from_secs(180), "{:?}", began.elapsed());
+    assert!(r.started().is_empty(), "nothing was started");
 }
 
 #[tokio::test]

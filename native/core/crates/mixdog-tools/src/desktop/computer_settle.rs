@@ -901,6 +901,7 @@ pub(super) async fn after(
     let opened: Vec<String> = settled.transition.iter().flat_map(|transition| transition.opened.iter().map(|window| window.id.clone())).collect();
     backend.arrivals.note_settled(before.windows.as_deref(), &opened);
     if let Some(transition) = &settled.transition {
+        forget_closed(backend, transition);
         let narrowed = computer_policy::narrow_transition(&backend.config.session_id, transition.to_json());
         result.insert("window_transition".into(), trim_transition_windows(narrowed));
     }
@@ -930,12 +931,20 @@ pub(super) fn sequence_step_result(
     // The reply names these, so the session's next command does not again.
     let opened: Vec<String> = transition.opened.iter().map(|window| window.id.clone()).collect();
     backend.arrivals.note_settled(Some(before.as_slice()), &opened);
+    forget_closed(backend, &transition);
     let narrowed = computer_policy::narrow_transition(&backend.config.session_id, transition.to_json());
     result.insert("window_transition".into(), trim_transition_windows(narrowed));
     if let Some(delay) = reply.get("settle_delay_ms").filter(|delay| delay.is_number()) {
         result.insert("settle_delay_ms".into(), delay.clone());
     }
     result
+}
+
+/// A window an action closed takes its covered warning with it.
+fn forget_closed(backend: &ProcessComputerBackend, transition: &Transition) {
+    for window in &transition.closed {
+        backend.frames.forget_warning(&window.id);
+    }
 }
 
 /// The windows that arrived since the session's previous command, read before the command runs.

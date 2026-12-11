@@ -19,12 +19,13 @@ import {
   desktopDockSnapshotsEqual,
   desktopHeaderSnapshotsEqual,
   desktopStreamingTailSnapshotsEqual,
+  liveAssistantItem,
   paneConversationView,
   paneHeaderView,
   usePaneSpinner,
   type DesktopSnapshotStore,
 } from './desktop-snapshot-store';
-import { EMPTY_SNAPSHOT, type Snapshot, type TranscriptItem } from './desktop-types';
+import { EMPTY_SNAPSHOT, type Snapshot } from './desktop-types';
 import { todoPresent } from './session-goal-presentation';
 import { draftModelSelectionFromSnapshot } from './draft-pane-prefs-store';
 import { focusedDraftModelSelection } from './use-focused-draft-route';
@@ -129,10 +130,10 @@ const PaneAssistantRow = memo(function PaneAssistantRow({
     props.live && !hidden && Boolean(sessionId)
   );
   const latest = useRef(props.item);
-  const tail = lane?.streamingTail as TranscriptItem | null | undefined;
   if (!props.live || latest.current.id !== props.item.id) latest.current = props.item;
   if (props.live) {
-    const incoming = tail?.id === props.item.id ? tail : lane?.items?.find((item) => item?.id === props.item.id);
+    // The conversation's find reads the same item (ConversationFindBar.tsx).
+    const incoming = liveAssistantItem(lane, props.item.id);
     if (incoming) latest.current = incoming;
   }
   // A lane may clear its tail before the shell publishes the settled row.
@@ -268,6 +269,9 @@ export const PaneConversation = memo(function PaneConversation({
     !hidden && !heldSnapshot
   );
   const presentation = usePanePresentation();
+  // The visit this conversation took its pane in before it could be shown (below): presented as it is prepared.
+  const [coveredVisit, setCoveredVisit] = useState(-1);
+  const presentedFresh = presentation.preparing || coveredVisit === presentation.visit;
   const live = useSyncExternalStore(
     subscribeLaneLiveness,
     () => sessionId !== '' && defaultSessionLaneStore.liveSessionIds().has(sessionId)
@@ -275,7 +279,7 @@ export const PaneConversation = memo(function PaneConversation({
   // A conversation being prepared (behind the one its pane still shows, or under the side dock's cover) is presented
   // over the session's current state only: a lane kept from before the session was let go is what it showed then, and
   // is not shown as now.
-  const lane = heldSnapshot ?? (presentation.preparing && !live ? null : liveLane);
+  const lane = heldSnapshot ?? (presentedFresh && !live ? null : liveLane);
   const { readUnavailable, retryRead } = useSessionLaneRead({
     sessionId,
     visit: presentation.visit,
@@ -299,18 +303,21 @@ export const PaneConversation = memo(function PaneConversation({
     sessionId,
     defaultSessionLaneStore,
     samePreparingContextMeasurement,
-    presentation.preparing && wantsContextPrefetch && !heldSnapshot
+    presentedFresh && wantsContextPrefetch && !heldSnapshot
   );
   const contextLane = heldSnapshot
     ? lane
-    : presentation.preparing
+    : presentedFresh
       ? live
         ? preparingContextLane
         : null
       : ((sessionId ? defaultSessionLaneStore.get(sessionId) : null) ?? preparingContextLane ?? lane);
   const laneContext = contextLane && wantsContextPrefetch ? contextMetrics(contextLane) : null;
   const laneRouteKey = contextLane
-    ? contextRouteKey(contextLane.sessionProvider ?? contextLane.provider, contextLane.sessionModel ?? contextLane.model)
+    ? contextRouteKey(
+        contextLane.sessionProvider ?? contextLane.provider,
+        contextLane.sessionModel ?? contextLane.model
+      )
     : '';
   const laneCompactEpoch = useEffectiveCompactEpoch(wantsContextPrefetch ? sessionId : '');
   const laneReading = laneContext && laneContext.limit > 0 ? laneContext.used : undefined;
@@ -543,9 +550,22 @@ export const PaneConversation = memo(function PaneConversation({
     !unavailable &&
     Boolean(laneContext && laneContext.limit > 0) &&
     (isSessionRailCategoryOpen(sessionId, 'context') || laneContext?.used === null);
+  // The rows around a record the transcript opens at (a search hit) come when the host answers, not within the switch's
+  // frames.
+  const [transcriptReading, setTranscriptReading] = useState(false);
+  // A conversation that waits on a read (its lane, its markdown, a page of its history) takes its pane covered: the pane
+  // shows its composer, usable, and not the conversation it is leaving. One that waits on its own frames only is handed
+  // over once it is presentable.
+  const waitsOnRead = !presentable && (!contentReady || transcriptReading);
   useLayoutEffect(() => {
-    if (!presentation.preparing || !presentable) {
+    if (!presentation.preparing || coveredVisit === presentation.visit || !(presentable || waitsOnRead)) {
       handoverDeadlineRef.current = 0;
+      return undefined;
+    }
+    if (waitsOnRead) {
+      handoverDeadlineRef.current = 0;
+      setCoveredVisit(presentation.visit);
+      presentation.ready();
       return undefined;
     }
     const targetOptions = {
@@ -593,7 +613,9 @@ export const PaneConversation = memo(function PaneConversation({
     handoverWaitCancelRef.current = cancel;
     return cancel;
   }, [
+    coveredVisit,
     presentable,
+    waitsOnRead,
     presentation,
     sessionId,
     waitContextPrefetch,
@@ -617,6 +639,7 @@ export const PaneConversation = memo(function PaneConversation({
         warmPaintHandoff={warmDraftHandoff}
         onEntryRevealed={onEntryRevealed}
         onTranscriptHiddenChange={transcriptHidden.set}
+        onTranscriptReadingChange={setTranscriptReading}
         renderAssistantRow={renderAssistantRow}
         {...props}
         onInheritSession={onInheritSession}

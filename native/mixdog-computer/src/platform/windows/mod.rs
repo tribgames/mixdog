@@ -39,6 +39,7 @@ use crate::port::Scope;
 use crate::port::windows::WinPort;
 use crate::protocol::{Obj, Req};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::sync::Arc;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -75,6 +76,8 @@ pub struct WinDesktop {
     accessibility: Option<uia::Uia>,
     saved: saved_login::Reads,
     observer: Arc<Shared>,
+    /// What each browser frame was seen drawing its page with.
+    pages: RefCell<native::Pages>,
 }
 
 impl WinDesktop {
@@ -95,6 +98,7 @@ impl WinDesktop {
             saved: saved_login::Reads(port.clone()),
             observer,
             port,
+            pages: RefCell::default(),
         }
     }
 }
@@ -146,6 +150,14 @@ impl Desktop for WinDesktop {
 
     fn integrity(&self, handle: Wid) -> Option<Integrity> {
         Some(native::integrity(handle))
+    }
+
+    fn content_parked(&self, handle: Wid) -> Option<bool> {
+        native::chromium_content_parked(handle, &mut self.pages.borrow_mut())
+    }
+
+    fn browser_frame(&self, handle: Wid) -> Option<bool> {
+        native::is_window(handle).then(|| native::is_chromium_frame(handle))
     }
 
     fn window_surface(&self, handle: Wid) -> Result<Surface, String> {

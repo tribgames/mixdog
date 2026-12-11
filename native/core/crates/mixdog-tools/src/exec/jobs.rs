@@ -155,6 +155,25 @@ pub trait TaskNotifier: Send + Sync {
     async fn finished_at_hop(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, _hop: u32) -> bool {
         self.finished(owner, surface, task_id, status, notification).await
     }
+
+    /// [`Self::finished_tracked`] with the report's hold on the turn loops waiting on the job: a notifier that hands the report on
+    /// asynchronously carries `hold` with it until the owner's queue has the report; one that delivers before it returns (the
+    /// default) lets it go then.
+    #[allow(clippy::too_many_arguments, reason = "finished_tracked's arguments and the report's hold")]
+    async fn finished_held(
+        &self,
+        owner: &ThreadId,
+        surface: &str,
+        task_id: &str,
+        incarnation: Option<TaskIncarnation>,
+        status: &str,
+        notification: String,
+        hold: Option<mixdog_core_api::work_provenance::WorkLease>,
+    ) -> bool {
+        let delivered = self.finished_tracked(owner, surface, task_id, incarnation, status, notification).await;
+        drop(hold);
+        delivered
+    }
 }
 
 /// Decides, per call, whether an elevated launch (the exec policy's `Ask`) is approved. The
@@ -1273,6 +1292,9 @@ struct JobState {
     last_viewer_emit: Option<tokio::time::Instant>,
     /// Launch provenance carried through promotion, survivors, and completion delivery.
     provenance: Option<mixdog_core_api::work_provenance::LaunchProvenance>,
+    /// The job's execution lease: handed on to the survivors that outlive its process, else ended by its settlement
+    /// ([`Job::settle`]).
+    lease: Option<mixdog_core_api::work_provenance::WorkLease>,
     /// Set while a finished detached job is handing off to tracked survivors so viewer reads do
     /// not observe a transient non-running state during completion delivery.
     continuing_survivors: bool,
@@ -1307,6 +1329,7 @@ impl JobState {
             input_failure: None,
             last_viewer_emit: None,
             provenance: None,
+            lease: None,
             continuing_survivors: false,
             survivor_successor: None,
         }
@@ -1899,7 +1922,7 @@ async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtime: &Arc<Exe
         prov.mark_settled(&job.id, state_val, now).await;
     }
     job.notify_output_changed();
-    job.settled.send_replace(true);
+    job.settle();
 }
 
 #[cfg(test)]
@@ -4324,6 +4347,30 @@ impl Job {
         self.state().provenance = Some(provenance);
     }
 
+    /// The job runs on `lease` until it settles ([`Self::settle`]); a job already settled lets it go at once.
+    pub fn hold(&self, lease: mixdog_core_api::work_provenance::WorkLease) {
+        let late = {
+            let mut state = self.state();
+            if self.is_settled() { Some(lease) } else { state.lease.replace(lease) }
+        };
+        drop(late);
+    }
+
+    /// The job's end, whichever path it took: its waiters are told, and its execution lease, unless survivors took it, ends.
+    fn settle(&self) {
+        let (lease, at) = {
+            let mut state = self.state();
+            self.settled.send_replace(true);
+            (state.lease.take(), state.finished_ms)
+        };
+        if let Some(lease) = lease {
+            match at {
+                Some(at) => lease.end_at(at),
+                None => drop(lease),
+            }
+        }
+    }
+
     /// Hands the running job to the background. `false` when it has already finished.
     pub fn detach(&self, now_ms: u64) -> bool {
         let prov = {
@@ -4747,7 +4794,7 @@ impl Job {
 
     /// A detached job's end (`notifyToolCompletion`): the launching call's hook first, and only a
     /// declined delivery (`false`) falls back to the owner's notifier. The meta is the completion's
-    /// identity the receiver files it under.
+    /// identity the receiver files it under. The report goes with a hold of its own on the turn loops waiting on the job.
     async fn report_finished(
         &self,
         notifier: Option<&dyn TaskNotifier>,
@@ -4775,7 +4822,8 @@ impl Job {
             }
         }
         if let Some(notifier) = notifier {
-            if notifier.finished_tracked(&self.owner, "shell", &self.id, self.incarnation, status, notification).await {
+            let hold = provenance.and_then(|prov| prov.hold(&self.id));
+            if notifier.finished_held(&self.owner, "shell", &self.id, self.incarnation, status, notification, hold).await {
                 self.mark_notice_sent();
             }
         } else {
@@ -5340,7 +5388,7 @@ impl ExecRuntime {
         job.report_finished(self.config.notifier.as_deref(), prov.as_deref(), facts.status.as_str(), job.notification("(no output)")).await;
         self.arm_expiry();
         job.notify_output_changed();
-        job.settled.send_replace(true);
+        job.settle();
     }
 
     fn ensure_log_sweep(&self) {
@@ -5601,9 +5649,10 @@ impl ExecRuntime {
     }
 
     fn survivors_job(&self, job: &Job, incarnation: Option<TaskIncarnation>) -> Arc<Job> {
-        let (viewer, provenance) = {
-            let state = job.state();
-            (state.viewer.clone_finished(self.config.oem), state.provenance.clone())
+        // The survivors run on the job's lease: its holds go on with them, with no moment between.
+        let (viewer, provenance, lease) = {
+            let mut state = job.state();
+            (state.viewer.clone_finished(self.config.oem), state.provenance.clone(), state.lease.take())
         };
         let (settled, _) = watch::channel(false);
         let tracked = Arc::new(Job {
@@ -5633,6 +5682,7 @@ impl ExecRuntime {
             let mut state = tracked.state();
             state.detached = true;
             state.viewer = viewer;
+            state.lease = lease;
             if let Some(mut prov) = provenance {
                 prov.has_survivors = true;
                 prov.state = mixdog_core_api::work_provenance::WorkState::Running;
@@ -5718,7 +5768,7 @@ impl ExecRuntime {
         }
         self.arm_expiry();
         job.notify_output_changed();
-        job.settled.send_replace(true);
+        job.settle();
     }
     /// A cancel of `job` could not confirm its processes gone: the row is held
     /// (`terminationUnconfirmed`) so the surfaces list it, the user may release it and a closed
@@ -6017,14 +6067,28 @@ impl ExecRuntime {
     /// Once at start: every background job a runtime that is gone left running (its record says it runs, this runtime
     /// does not hold it, and the job's own process is gone) ends as failed, its record says so, and its owner gets the
     /// failed completion. `alive` is whether a process exists.
-    pub async fn reconcile_lost_jobs(&self, alive: &(dyn Fn(u32) -> bool + Sync)) {
+    pub async fn reconcile_lost_jobs(&self, alive: Arc<dyn Fn(u32) -> bool + Send + Sync>) {
+        // The shell jobs an earlier runtime left hold their loops until this pass has told their owners what became of them: a
+        // lost one by its report (which holds on by its own lease), one this runtime cannot watch by nothing more. One still
+        // alive holds on until its process is gone; any other ended by the time its runtime was last seen alive (one that never
+        // started too).
+        let mut adopted: HashMap<String, mixdog_core_api::work_provenance::WorkLease> = self
+            .provenance()
+            .map(|prov| prov.adopt(&|record| record.kind == mixdog_core_api::work_provenance::WorkKind::ShellJob))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|lease| (lease.task_id().to_owned(), lease))
+            .collect();
+        let mut live = Vec::new();
         let cancel = CancellationToken::new();
         let (records, mut whole) = spill::scan_records(self.config.lanes.maintenance, &cancel, &self.config.spill_dir, None).await;
         for (id, record) in records {
             let mut kept = KeptJob { id, record };
-            let held = lock(&self.jobs).contains_key(&kept.id);
-            let survived = kept.job_pid() > 0 && alive(kept.job_pid());
-            if !kept.left_running() || held || survived {
+            if !kept.left_running() || lock(&self.jobs).contains_key(&kept.id) {
+                continue;
+            }
+            if kept.job_pid() > 0 && alive(kept.job_pid()) {
+                live.extend(adopted.remove(&kept.id).map(|lease| (kept.job_pid(), lease)));
                 continue;
             }
             let end = ExitFacts::failed(Some(OUTCOME_LOST.to_owned()));
@@ -6048,7 +6112,28 @@ impl ExecRuntime {
         if !whole {
             tracing::warn!("[shell] the records of the jobs an earlier runtime left were not all read and settled; completion receipts stay");
         }
+        self.hold_while_alive(live, alive);
         self.reconciled.send_replace(Some(whole));
+    }
+
+    /// The leases of jobs an earlier runtime left running whose process is still alive end when a probe finds it gone: no
+    /// child of this runtime, its exit sends no event here, so it is probed again at the survivors' re-check cadence.
+    fn hold_while_alive(&self, mut live: Vec<(u32, mixdog_core_api::work_provenance::WorkLease)>, alive: Arc<dyn Fn(u32) -> bool + Send + Sync>) {
+        if live.is_empty() {
+            return;
+        }
+        let now_ms = self.config.now_ms.clone();
+        drop(mixdog_rt::spawn("shell-earlier-alive", TaskClass::Work, async move {
+            while !live.is_empty() {
+                mixdog_rt::time::sleep(TERMINATION_RECHECK).await;
+                let (gone, running): (Vec<_>, Vec<_>) = live.into_iter().partition(|(pid, _)| !alive(*pid));
+                let at = now_ms();
+                for (_, lease) in gone {
+                    lease.end_at(at);
+                }
+                live = running;
+            }
+        }));
     }
 
     /// The task ids of `owner`'s jobs whose completion this runtime can still deliver: the jobs it holds. Answered once

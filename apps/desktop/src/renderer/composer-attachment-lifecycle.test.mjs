@@ -51,7 +51,6 @@ const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { Composer } = await import('./Composer.tsx');
 const { forgetComposerScope, noteDraftPromotion } = await import('./composer-draft.ts');
-const { purgeRemovedSessionPreviews } = await import('./session-catalog-cache.ts');
 
 const scopeProps = (id) => ({ historyScope: id, identityScope: id, recoveryScope: id, sessionId: id });
 const baseProps = {
@@ -261,15 +260,10 @@ test('#139 a session missing from a catalog push keeps its parked draft and atta
       input().dispatchEvent(new window.Event('input', { bubbles: true }));
     });
     await mounted.render('push-b');
-    // An (empty or partial) listing evicts previews but is no proof of deletion.
-    const row = (id) => ({ id });
-    purgeRemovedSessionPreviews([row('push-a'), row('push-b')], []);
-    purgeRemovedSessionPreviews([row('push-a'), row('push-b')], [row('push-b')]);
     await mounted.render('push-a');
     assert.deepEqual(chipNames(), ['parked.png']);
     assert.equal(input().value, 'parked words');
     // Shown when it vanishes and reappears: its pane closing still parks it.
-    purgeRemovedSessionPreviews([row('push-a')], []);
     await mounted.unmount();
     await mounted.remount('push-a');
     assert.deepEqual(chipNames(), ['parked.png']);

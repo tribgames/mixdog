@@ -418,6 +418,16 @@ export function SkillsPanel({
     void run('setSkillEnabled', [row.key, on]).finally(() => setSwitching(({ [row.key]: _done, ...rest }) => rest));
   };
   const shownOn = (row: SkillSourceRow) => switching[row.key] ?? row.state !== 'off';
+  // A choice equal to the skill file's own `disable-model-invocation` clears the override.
+  const [askedUserOnly, setAskedUserOnly] = useState<Readonly<Record<string, boolean>>>({});
+  const setUserOnly = (row: SkillSourceRow, on: boolean) => {
+    setAskedUserOnly((current) => ({ ...current, [row.key]: on }));
+    const userOnly = on === (row.record.userOnlyDefault === true) ? null : on;
+    void run('saveSkill', [{ originalName: row.key, userOnly }]).finally(() =>
+      setAskedUserOnly(({ [row.key]: _done, ...rest }) => rest)
+    );
+  };
+  const shownUserOnly = (row: SkillSourceRow) => askedUserOnly[row.key] ?? row.record.userOnly === true;
   const open = detail ? all.find((row) => row.key === detail.key) : undefined;
   const openDetail = (row: SkillSourceRow) => {
     const { key, name } = row;
@@ -583,9 +593,11 @@ export function SkillsPanel({
               />
             ) : undefined
           }
+          userOnly={shownUserOnly(open)}
           onClose={() => setDetail(null)}
           onSave={(payload) => void save(payload)}
           onToggle={open.switchable ? () => toggle(open, !shownOn(open)) : undefined}
+          onUserOnly={(on) => setUserOnly(open, on)}
         />
       )}
     </Group>

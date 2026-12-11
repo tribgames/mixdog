@@ -1,4 +1,4 @@
-import { isValidElement, type ReactNode } from 'react';
+import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { askUserResultText } from '../../../../packages/protocol-client/src/session-state.ts';
 import { loginSiteLabel } from '../shared/login-site';
 import type { TranscriptItem } from './desktop-types';
@@ -56,11 +56,16 @@ export function askUserCardKey(items: readonly TranscriptItem[], callId: string)
   return waiting && askUserKey(waiting);
 }
 
+/** Whether a `questionCard` is this device's accepted answer drawn as its record, not the live card. */
+export function isSettledQuestionCard(
+  questionCard: ReactNode
+): questionCard is ReactElement<{ item?: TranscriptItem }> {
+  return isValidElement(questionCard) && questionCard.type === AskUserRecord;
+}
+
 /** The call id a `questionCard` targets: an optimistic answered record names its own call even after `toolApproval` clears. */
 export function questionCardCallId(questionCard: ReactNode, fallbackCallId: string): string {
-  if (isValidElement<{ item?: TranscriptItem }>(questionCard) && questionCard.type === AskUserRecord) {
-    return String(questionCard.props.item?.callId ?? '') || fallbackCallId;
-  }
+  if (isSettledQuestionCard(questionCard)) return String(questionCard.props.item?.callId ?? '') || fallbackCallId;
   return fallbackCallId;
 }
 

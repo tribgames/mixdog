@@ -845,10 +845,12 @@ impl SessionActor {
 
     /// What [`Inbox::ForkPlan`] answers.
     pub(super) fn fork_plan(&self, idle: bool) -> Result<ForkSource, CoreError> {
-        // The fork is a conversation of its own: the external agent's session and any pending undo stay the source's.
+        // The fork is a conversation of its own: the external agent's session, any pending undo and the open turn loop stay the
+        // source's.
         let mut header = Header::clone(&self.acked.header);
         header.shift_remove(crate::session::turn_ops::AGENT_SESSION);
         header.shift_remove(super::super::undo::PENDING_UNDO_KEY);
+        header.shift_remove(super::super::turn_loop::HEADER_KEY);
         self.history_revision(idle).map(|revision| ForkSource {
             revision,
             header,

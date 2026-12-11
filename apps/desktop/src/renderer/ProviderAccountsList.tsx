@@ -52,6 +52,10 @@ type ProviderAccount = {
   /** The limit holding the account: account-wide, or only one model family's
    *  meter ("7D Fable") while other models still run. */
   limit?: { scope: 'account' } | { scope: 'model'; families: string[] } | null;
+  /** The most of each window the account may use (10–90), or none. */
+  usageCap?: number | null;
+  /** The cap holds the account, not a limit of the provider's own. */
+  capReached?: boolean;
 };
 type UsageWindow = { label?: string; group?: string; usedPct: number | null; resetAt?: number | null };
 type AccountPolicy = 'manual' | 'limit' | 'headroom';
@@ -165,10 +169,35 @@ function resolveAccountUsage(
   return { windows: [], rows: account.reauthRequired ? 1 : Math.max(1, counts[key] || USAGE_ROWS_FALLBACK) };
 }
 
+const capText = (cap: number) => (cap < 100 ? t('Max {{percent}}%', { percent: cap }) : t('No cap'));
+
 /** One row per quota window the account carries, in the sidebar usage flyout's
- *  grammar: label | meter | percent | short reset time. */
-function AccountUsage({ usage: { windows, checkedAt, rows } }: { usage: ReturnType<typeof resolveAccountUsage> }) {
+ *  grammar: label | meter | percent | short reset time. With `onCap`, each meter
+ *  with a percentage carries the account's one usage-cap handle (10% steps; the
+ *  far right is no cap): dragging any of them moves them all. */
+function AccountUsage({
+  usage: { windows, checkedAt, rows },
+  name,
+  cap,
+  disabled = false,
+  onCap,
+}: {
+  usage: ReturnType<typeof resolveAccountUsage>;
+  name: string;
+  cap: number | null;
+  disabled?: boolean;
+  onCap?(percent: number | null): void;
+}) {
   const refreshedAt = Number(checkedAt) || 0;
+  const [draft, setDraft] = useState<number | null>(null);
+  const shownCap = draft ?? cap ?? 100;
+  const commitCap = () => {
+    if (draft === null) return;
+    setDraft(null);
+    if (draft !== (cap ?? 100)) onCap?.(draft < 100 ? draft : null);
+  };
+  // The cap's value is written once, under the last handle.
+  const lastMeasured = windows.reduce((last, window, index) => (typeof window.usedPct === 'number' ? index : last), -1);
   return (
     <div className="provider-account-usage" style={{ '--usage-rows': rows } as CSSProperties}>
       {windows.map((window, index) => {
@@ -183,16 +212,57 @@ function AccountUsage({ usage: { windows, checkedAt, rows } }: { usage: ReturnTy
         const displayed = displayUsagePercent(percent);
         const label = usageWindowLabel(window);
         const sentence = presentation.resetTextOverride === null ? usageResetText(window.resetAt) : '';
+        const capped = Boolean(onCap) && used !== null;
+        const atCap = capped && shownCap < 100 && (used ?? 0) >= shownCap;
         return (
-          // biome-ignore lint/suspicious/noArrayIndexKey: windows carry no id and a provider may repeat a label; the list is replaced whole, never reordered.
-          <span className={usageToneClass(percent).trim() || undefined} key={`${label}:${index}`}>
+          <span
+            className={usageToneClass(percent).trim() || undefined}
+            // biome-ignore lint/suspicious/noArrayIndexKey: windows carry no id and a provider may repeat a label; the list is replaced whole, never reordered.
+            key={`${label}:${index}`}
+            data-at-cap={atCap ? '' : undefined}
+          >
             <span className="provider-account-usage-label">
               <small title={label}>{label}</small>
               <em>{sentence || (presentation.resetTextOverride ?? usageResetShortText(window.resetAt))}</em>
             </span>
-            <i>
-              <i style={{ width: `${percent ?? 0}%` }} />
-            </i>
+            {capped ? (
+              <span
+                className="provider-account-cap"
+                style={{ '--cap': shownCap } as CSSProperties}
+                data-dragging={draft !== null ? '' : undefined}
+              >
+                <i>
+                  <i style={{ width: `${percent ?? 0}%` }} />
+                  {shownCap < 100 && <i className="provider-account-cap-unused" />}
+                </i>
+                <input
+                  type="range"
+                  min={10}
+                  max={100}
+                  step={10}
+                  value={shownCap}
+                  disabled={disabled}
+                  title={capText(shownCap)}
+                  aria-label={
+                    windows.length > 1
+                      ? t('{{name}} usage cap ({{window}})', { name, window: label })
+                      : t('{{name}} usage cap', { name })
+                  }
+                  aria-valuetext={capText(shownCap)}
+                  onChange={(event) => setDraft(Math.round(Number(event.currentTarget.value) / 10) * 10)}
+                  onPointerUp={commitCap}
+                  onKeyUp={commitCap}
+                  onBlur={commitCap}
+                />
+                {index === lastMeasured && shownCap < 100 && draft === null && (
+                  <span className="provider-account-cap-label">{capText(shownCap)}</span>
+                )}
+              </span>
+            ) : (
+              <i>
+                <i style={{ width: `${percent ?? 0}%` }} />
+              </i>
+            )}
             <b>{displayed === null ? '—' : `${displayed}%`}</b>
           </span>
         );
@@ -275,8 +345,20 @@ function AccountPolicyMenu({
   };
   const options: [AccountPolicy, string, string][] = [
     ['manual', t('Manual'), t('Uses only the selected account.')],
-    ['limit', t('Switch at limit'), t('Moves to the account with the most headroom when a limit is reached.')],
-    ['headroom', t('Most headroom first'), t('Each new conversation starts on the account with the most usage left.')],
+    [
+      'limit',
+      t('Switch at limit'),
+      t(
+        'Moves to the usable account with the most headroom when a limit is reached, or to the first usable one in the list if any of them has no usage reading from the past hour.',
+      ),
+    ],
+    [
+      'headroom',
+      t('Most headroom first'),
+      t(
+        'Each new conversation starts on the usable account with the most usage left, or on the first usable one in the list if any of them has no usage reading from the past hour.',
+      ),
+    ],
   ];
   const current = options.find(([value]) => value === policy) ?? options[1];
   const choose = (value: AccountPolicy) => {
@@ -952,7 +1034,13 @@ export function ProviderAccountsList({
                               {t('In use')}
                             </span>
                           )}
-                          {!account.reauthRequired && account.limit && (
+                          {!account.reauthRequired && account.capReached && (
+                            <span className="settings-status settings-status--warning">
+                              <i aria-hidden="true" />
+                              {t('Usage cap reached')}
+                            </span>
+                          )}
+                          {!account.reauthRequired && !account.capReached && account.limit && (
                             <span className="settings-status settings-status--danger">
                               <i aria-hidden="true" />
                               {account.limit.scope === 'model'
@@ -974,7 +1062,17 @@ export function ProviderAccountsList({
                         {usageNote && <small className="provider-account-meta">{usageNote}</small>}
                       </div>
                     </div>
-                    {usage && !usageNote && <AccountUsage usage={usage} />}
+                    {usage && !usageNote && (
+                      <AccountUsage
+                        usage={usage}
+                        name={account.label}
+                        cap={account.usageCap ?? null}
+                        disabled={pending}
+                        onCap={
+                          source ? undefined : (percent) => void change({ usageCap: { id: account.id, percent } })
+                        }
+                      />
+                    )}
                     <div className="settings-resource-actions">
                       {selectable && (
                         <button
@@ -995,6 +1093,11 @@ export function ProviderAccountsList({
           );
         })}
       </ol>
+      {!listOnly && pool?.accounts.some((account) => account.usageCap) && (
+        <p className="provider-accounts-cap-note">
+          {t('Usage is checked every few minutes, so it can pass the cap slightly.')}
+        </p>
+      )}
       {error && <ErrorNotice {...screenNoticeProps(error)} className="provider-accounts-error" />}
     </section>
   );

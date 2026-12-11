@@ -1,4 +1,4 @@
-import type { MouseEvent as ReactMouseEvent } from 'react';
+import { type MouseEvent as ReactMouseEvent, useSyncExternalStore } from 'react';
 import { registerElements } from './element-registry';
 import { isPhoneSurfaceMarked } from './mobile-surface';
 
@@ -48,6 +48,18 @@ const SURFACE_KEYBOARD_OWNER_SELECTOR = [
  *  tap on the field open the keyboard. */
 export function touchPrimaryPointer(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+}
+
+function subscribePrimaryPointer(listener: () => void): () => void {
+  if (typeof window.matchMedia !== 'function') return () => {};
+  const query = window.matchMedia('(pointer: coarse)');
+  query.addEventListener?.('change', listener);
+  return () => query.removeEventListener?.('change', listener);
+}
+
+/** Reactive `touchPrimaryPointer()`: follows a device whose primary pointer changes (a tablet's keyboard docked). */
+export function useTouchPrimaryPointer(): boolean {
+  return useSyncExternalStore(subscribePrimaryPointer, touchPrimaryPointer, () => false);
 }
 
 /** Keeps a composer button's press (send/stop) from taking focus off its field
@@ -112,7 +124,7 @@ export function shouldFocusComposerFromWindowKey(event: KeyboardEvent): boolean 
   // The cheap target test first: typing into the composer itself (every
   // keystroke) must not scan the whole document for modal dialogs.
   if (surfaceOwnsKeyboard(event.target)) return false;
-  // Space presses the focused button (the send-way chevron, a menu row); it is not typing.
+  // Space presses the focused button (the send disc, a menu row); it is not typing.
   if (event.key === ' ' && event.target instanceof Element && event.target.closest('button')) return false;
   return !modalDialogPresented();
 }

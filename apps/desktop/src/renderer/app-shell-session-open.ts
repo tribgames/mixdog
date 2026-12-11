@@ -6,6 +6,7 @@ import { t } from './i18n';
 import { defaultSessionLaneStore } from './session-lane-store';
 import { requestSessionRead, usesVisibleSessionActivation } from './session-read-request';
 import { confirmSessionOpen } from './session-open-intent';
+import { isDeletedSession } from './app-session-catalog';
 
 interface SessionOpenProps {
   navigationEpoch: React.MutableRefObject<number>;
@@ -36,6 +37,8 @@ export function useAppSessionOpen({
 }: SessionOpenProps) {
   /** `replaceKey`: the tab the session takes the place of (an untouched draft). */
   const openSession = async (sessionId: string, _force = false, fallbackTitle = '', replaceKey = ''): Promise<void> => {
+    // The core deleted it: a row or link still naming it opens nothing.
+    if (isDeletedSession(sessionId)) return;
     const navigationToken = ++navigationEpoch.current;
     closeSidebarForNavigation();
     // Select immediately; a cold lane fills behind the already-committed tab

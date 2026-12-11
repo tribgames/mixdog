@@ -24,6 +24,7 @@ use super::computer_capture::read_command;
 use super::computer_command::text;
 use super::computer_frames::Frame;
 use super::computer_frames::FrameStore;
+use super::computer_frames::covered_content_message;
 use super::computer_frames::project_box_in_space;
 use super::computer_frames::project_point_in_space;
 use super::computer_frames::space_mismatch_message;
@@ -284,6 +285,17 @@ pub(super) async fn zoom(
     // The crop is the session's only frame from here (`framesBySession.clear()`, `rememberFrame`).
     let zoom_id = format!("frame-{}", uuid::Uuid::new_v4().simple());
     let [x0, y0, x1, y1] = region;
+    // A crop of a window whose browser stopped drawing its page is shown with the capture's warning and issues no frame to act in.
+    if let Some(warning) = backend.frames.judge_covered(window_id, &[&result]).first().map(|window| covered_content_message(window)) {
+        parts[0] = ToolPart::Text(format!(
+            "Zoom of {} region ({x0},{y0})-({x1},{y1}) ({}x{}, {bytes} bytes, {encoding}); image_id={zoom_id} window_id={window_id}\n{warning}",
+            frame.id, size.0, size.1
+        ));
+        parts.truncate(2);
+        backend.frames.clear();
+        backend.frames.remember_covered(zoom_frame(&frame, zoom_id, physical, size, space), warning);
+        return Ok(parts);
+    }
     let recognized = if wants_ocr(&command) { recognized_text(&result, size, space) } else { String::new() };
     let description = format!(
         "Zoom of {} region ({x0},{y0})-({x1},{y1}) ({}x{}, {bytes} bytes, {encoding}); frame_id={zoom_id}; {}{recognized}",

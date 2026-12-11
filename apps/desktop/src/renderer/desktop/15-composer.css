@@ -2656,6 +2656,21 @@ html form.composer.composer[data-card] .composer-primary-actions {
   margin-block: 0;
   margin-left: auto;
 }
+/* A take's discard (DictationDiscard) sits beside the mic in the card's row,
+   out of the row's free run between the model controls and the discs. */
+html form.composer.composer[data-card] > .composer-footer > .composer-dictation-discard {
+  margin-left: auto;
+  margin-right: var(--mx-space-2);
+}
+html form.composer.composer[data-card] > .composer-footer > .composer-dictation-discard + .composer-primary-actions {
+  margin-left: 0;
+}
+/* The one-line bar has no free run: a slot beside the mic would narrow the
+   draft and rewrap it. The take's discard takes the + slot instead (same
+   size and margins), so the draft and its lines stay put. */
+form.composer:not([data-card]) > .composer-footer:has(> .composer-dictation-discard) > .composer-tool:not(.composer-dictation-discard) {
+  display: none;
+}
 /* The model pill keeps its natural width (the line's own rule above does the
    same): a percentage cap of this shrink-to-fit group cut its label short. */
 html form.composer.composer[data-card] .composer-footer .route-controls {
@@ -2734,9 +2749,9 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
 .composer-mic {
   margin-right: 8px;
 }
-/* The live signal moved into the overlay below, so the mic stays a plain
-   disc: a ring outside the border box would read as a circle larger than
-   the send disc beside it (desktop + phone).
+/* The disc alone carries the take, and its frame never changes: a ring
+   outside the border box would read as a circle larger than the send disc
+   beside it (desktop + phone).
    Hover/focus must not repaint the recording fill. */
 .composer-mic.is-recording,
 .composer-mic.is-recording:hover,
@@ -2752,10 +2767,16 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
 .composer-mic.is-transcribing {
   color: var(--mx-text-muted);
 }
+/* The last take failed: the idle glyph in the danger ink; the reason is the
+   disc's tooltip and description, and the composer notice. Hover, focus and
+   press keep the ink, so the failed disc never reads as idle. */
+.composer-mic.is-error,
+.composer-mic.is-error:is(:hover, :focus-visible, :active) {
+  color: var(--mx-danger);
+}
 /* Preparing: the mic is opening but nothing is captured yet. A dimmed,
    pulsing glyph with no fill, so it never reads as the live recording disc. */
-.composer-mic.is-preparing > svg,
-.composer-dictation-preparing {
+.composer-mic.is-preparing > svg {
   color: var(--mx-text-muted);
   animation: composer-mic-preparing 1100ms ease-in-out infinite;
 }
@@ -2770,114 +2791,6 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
 }
 .composer-mic-spinner {
   animation: var(--mx-motion-spin);
-}
-/* Recording overlay.
-   It covers the typing surface ONLY — the 44px footer band below stays live so
-   stop/send remain reachable, and the draft underneath is never disturbed. */
-.composer-dictation-overlay {
-  position: absolute;
-  z-index: 3;
-  inset: 0 0 44px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 0 16px;
-  border-radius: var(--mx-radius-sheet) var(--mx-radius-sheet) 0 0;
-  background: var(--mx-composer-surface);
-}
-.composer-dictation-meter {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  height: 24px;
-}
-/* One shared level drives every bar; the per-bar gain shapes the envelope so
-   the row reads as a voice instead of five identical blocks. */
-.composer-dictation-meter > span {
-  width: 3px;
-  height: 24px;
-  border-radius: var(--mx-radius-pill);
-  background: var(--mx-accent-bg);
-  transform: scaleY(calc(0.14 + var(--mx-dictation-level, 0) * var(--mx-dictation-gain, 1) * 0.86));
-  transition: transform var(--mx-motion-fast) linear;
-}
-.composer-dictation-elapsed {
-  color: var(--mx-text);
-  font-size: var(--mx-font-minor);
-  font-variant-numeric: tabular-nums;
-}
-.composer-dictation-cancel {
-  width: 24px;
-  height: 24px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--mx-radius-pill);
-  color: var(--mx-text-muted);
-  background: transparent;
-}
-.composer-dictation-cancel:hover,
-.composer-dictation-cancel:focus-visible {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.composer-dictation-status {
-  min-height: 36px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 5px 6px 5px 10px;
-  border: 1px solid var(--mx-border-muted);
-  border-radius: var(--mx-radius-pill);
-  background: var(--mx-composer-surface);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
-  animation: composer-dictation-status-enter var(--mx-motion-slow) var(--mx-ease-emphasized);
-}
-.composer-dictation-status[data-state="recording"] .composer-dictation-cancel {
-  margin-left: 2px;
-}
-.composer-dictation-progress {
-  width: 24px;
-  height: 18px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-}
-.composer-dictation-progress > span {
-  width: 2px;
-  height: 16px;
-  border-radius: var(--mx-radius-pill);
-  background: var(--mx-text-muted);
-  transform-origin: center;
-  animation: composer-dictation-progress 900ms cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-.composer-dictation-progress > span:nth-child(2),
-.composer-dictation-progress > span:nth-child(4) {
-  animation-delay: -720ms;
-}
-.composer-dictation-progress > span:nth-child(3) {
-  animation-delay: -540ms;
-}
-@keyframes composer-dictation-status-enter {
-  from {
-    opacity: 0;
-    transform: translateY(2px) scale(0.985);
-  }
-}
-@keyframes composer-dictation-progress {
-  0%,
-  100% {
-    opacity: 0.38;
-    transform: scaleY(0.28);
-  }
-  50% {
-    opacity: 1;
-    transform: scaleY(1);
-  }
 }
 .composer-tool,
 .send-button,
@@ -2955,23 +2868,34 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
   opacity: var(--mx-op-disabled);
   cursor: default;
 }
+/* While a take records the arrow's 16px box holds a voice wave in the arrow's
+   ink. One shared level drives every bar; the per-bar gain shapes the envelope
+   so it reads as a voice instead of five identical blocks. */
+.send-wave {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.send-wave > span {
+  width: 2px;
+  height: 14px;
+  border-radius: var(--mx-radius-pill);
+  background: currentColor;
+  transform: scaleY(calc(0.18 + var(--mx-dictation-level, 0) * var(--mx-dictation-gain, 1) * 0.82));
+  transition: transform var(--mx-motion-fast) linear;
+}
 @media (prefers-reduced-motion: reduce) {
-  .composer-dictation-status {
-    animation: none;
-  }
-  .composer-dictation-progress > span {
-    animation: none;
-    opacity: var(--mx-op-secondary);
-    transform: scaleY(0.45);
-  }
-  .composer-dictation-meter > span {
-    transition: none;
-  }
   .composer-mic-spinner {
     animation: none;
   }
-  .composer-mic.is-preparing > svg,
-  .composer-dictation-preparing {
+  /* Still: the envelope alone, whatever the level. */
+  .send-wave > span {
+    transform: scaleY(var(--mx-dictation-gain, 1));
+    transition: none;
+  }
+  .composer-mic.is-preparing > svg {
     animation: none;
     opacity: 0.55;
   }

@@ -378,7 +378,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-tag="UserMessage"] {
   padding-bottom: 36px;
 }
-/* A prompt's foot line (.message-user-foot: its steer line and actions) takes 24px of that room and leaves 12px
+/* A prompt's foot line (.message-user-foot: its actions, send time and steer line) takes 24px of that room and leaves 12px
    under it: the row keeps the same 36px under the bubble whatever the line holds, so a steer line going or
    actions showing moves nothing, and shown actions never touch the row below. */
 .transcript-virtual-row-content[data-tag="UserMessage"]:has(.message-user-foot) {
@@ -661,6 +661,37 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   margin-top: 6px;
   color: var(--mx-text-faint);
 }
+/* The footer stays one line. The status takes the room the others leave, up to its whole phrase, so it gives way
+   first, cut with an ellipsis down to its 16px mark; then the changes pill cuts its label; the time and copy keep
+   their width. */
+.response-footer > .turn-status.complete {
+  flex: 1 1 0;
+  min-width: 16px;
+  max-width: max-content;
+}
+/* The waiting dots hop out of their 3px line box: only the phrase clips. */
+.response-footer > .turn-status.complete > span:not(.turn-status-dots) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The turn's end time: the sent message's time (.message.user .message-time), the size the status beside it takes
+   too; after the status it takes the status detail's quiet middot. */
+.response-time {
+  flex: none;
+  color: var(--mx-text-time);
+  font-size: var(--mx-font-micro);
+  line-height: var(--mx-line-meta);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+.turn-status + .response-time::before {
+  content: "\00B7";
+  margin-right: 7px;
+  color: var(--mx-text-faint);
+}
 .turn-changes-footer-pill {
   height: 24px;
   max-height: 24px;
@@ -682,6 +713,11 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
+}
+.turn-changes-footer-pill > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .turn-changes-footer-pill:hover {
   background: var(--mx-hover);
@@ -789,31 +825,37 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   font-size: var(--mx-font-micro);
   opacity: 0.8;
 }
-/* The time above a message the conversation paused before (transcript-time-gap.tsx). It is part of that
-   message's row, so the row is measured, pinned and anchored with it. */
-.transcript-time-gap {
+/* The date above the first message of a local day (transcript-message-time.tsx): the bot chat's day pill
+   (agent-chat.css .mx-chat-day). It is part of that message's row, so the row is measured, pinned and anchored
+   with it. */
+.transcript-day-divider {
   display: flex;
   justify-content: center;
   padding: 4px 0 14px;
+  user-select: none;
+}
+.transcript-day-divider > time {
+  padding: 3px 12px;
+  border-radius: var(--mx-radius-pill);
   color: var(--mx-text-muted);
+  background: color-mix(in srgb, var(--mx-text) 7%, transparent);
+  font-size: var(--mx-font-micro);
+  line-height: var(--mx-line-meta);
+}
+/* A prompt's send time ends its foot line, always shown, on the bot chat's time ink (.mx-chat-time). */
+.message.user .message-time {
+  flex: none;
+  padding: 0 2px;
+  color: var(--mx-text-time);
   font-size: var(--mx-font-micro);
   line-height: var(--mx-line-meta);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   user-select: none;
 }
-/* Flex: the space between day and clock stays in the text and the gap sets the room. */
-.transcript-time-gap > time {
-  display: inline-flex;
-  gap: 4px;
-}
-.transcript-time-gap b {
-  color: var(--mx-text);
-  font-weight: 600;
-  opacity: 0.8;
-}
 /* The one 24px line under a user bubble: the actions (hidden at rest, revealed by the
-   .message hover/focus rule), then the steer line, which ends on the bubble's right edge. Taller touch targets
-   centre on it and hang past it, so it stays 24px. */
+   .message hover/focus rule), the send time, then the steer line, which ends on the bubble's right edge. Taller
+   touch targets centre on it and hang past it, so it stays 24px. */
 .message.user .message-user-foot {
   height: 24px;
   max-width: 100%;
@@ -951,6 +993,10 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row:has(.message-user-foot .me
 html[data-mixdog-mobile-tabs] .message.user .message-steer {
   font-size: 13px;
 }
+/* Phone: the 28px actions rest shown, so the line packs them closer to the time. */
+html[data-mixdog-mobile-tabs] .message.user .message-user-foot {
+  gap: 2px;
+}
 .message-steer[data-touch] .message-steer-action {
   min-height: 44px;
   padding: 0 6px;
@@ -1038,4 +1084,147 @@ html[data-mixdog-mobile-tabs] .message.user .message-steer {
      protruding. */
   font-size: var(--mx-font-code);
   line-height: var(--mx-line-ui);
+}
+
+/* Find in conversation: the terminal find bar (26-editor.css .terminal-find*) at the pane's top right, a quiet scope
+   line under it on the same sheet. Matches are marked on the warning hue so they never read as links or selection. */
+.conversation-find-anchor {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  max-width: calc(100% - 20px);
+}
+.conversation-find-anchor > .terminal-find {
+  position: static;
+}
+.conversation-find-anchor:has(.conversation-find-scope) > .terminal-find {
+  border-radius: 10px 10px 0 0;
+  box-shadow: none;
+}
+.conversation-find-input {
+  width: 180px;
+  min-width: 0;
+  font-family: var(--mx-font-prose);
+}
+.conversation-find-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: -1px;
+  padding: 6px 10px 7px;
+  border: 1px solid var(--mx-border);
+  border-top-color: var(--mx-border-muted);
+  border-radius: 0 0 10px 10px;
+  background: var(--mx-bg-base);
+  box-shadow: var(--mx-popup-shadow);
+  color: var(--mx-text-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+.conversation-find-scope button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--mx-accent);
+  font: inherit;
+  cursor: pointer;
+}
+.conversation-find-scope button:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.conversation-find-scope button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+@container conversation-pane (max-width: 520px) {
+  .conversation-find-anchor {
+    left: 8px;
+    right: 8px;
+    max-width: none;
+  }
+  .conversation-find-input {
+    flex: 1;
+    width: auto;
+  }
+}
+/* The phone: a full-width strip under the session header, on the touch tiers. */
+.conversation-find-anchor[data-docked] {
+  top: 0;
+  left: 0;
+  right: 0;
+  max-width: none;
+}
+.conversation-find-anchor[data-docked] > .terminal-find {
+  height: auto;
+  padding: 4px 4px 4px 12px;
+  border-width: 1px 0;
+  border-color: var(--mx-border-muted);
+  border-radius: 0;
+  box-shadow: none;
+}
+.conversation-find-anchor[data-docked] .conversation-find-input {
+  flex: 1;
+  width: auto;
+  height: 36px;
+  font-size: 16px;
+  border-radius: var(--mx-radius-lg);
+}
+.conversation-find-anchor[data-docked] .conversation-find-count {
+  min-width: 0;
+}
+.conversation-find-anchor[data-docked] .terminal-find-button {
+  width: var(--mx-touch-row-main);
+  height: var(--mx-touch-main);
+}
+.conversation-find-anchor[data-docked] .terminal-find-button svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.75px;
+}
+.conversation-find-anchor[data-docked] .conversation-find-scope {
+  margin-top: 0;
+  padding: 4px 12px 6px;
+  border-width: 0 0 1px;
+  border-radius: 0;
+  box-shadow: none;
+}
+::highlight(conversation-find) {
+  background-color: color-mix(in srgb, var(--mx-warning, #ffb52e) 24%, transparent);
+}
+::highlight(conversation-find-current) {
+  background-color: var(--mx-warning, #ffb52e);
+  color: #1d1400;
+}
+/* A folded part holds a match: the row says so and stays folded. */
+.conversation-find-fold-hint {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  margin-inline-start: 6px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  background: color-mix(in srgb, var(--mx-warning) 24%, transparent);
+  color: var(--mx-warning);
+  font: 400 12px / 16px var(--mx-font-prose);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+button.conversation-find-fold-hint {
+  cursor: pointer;
+}
+html[data-mixdog-mobile-tabs] button.conversation-find-fold-hint {
+  min-height: 24px;
+}
+.transcript-virtual-row[data-find-current="fold"] .conversation-find-fold-hint {
+  background: var(--mx-warning);
+  color: #1d1400;
+  font-weight: 600;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mx-warning) 35%, transparent);
 }

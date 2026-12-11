@@ -243,7 +243,10 @@ crate::notification_definitions! {
     AppSnapshot => "app/snapshot" (AppSnapshotParams) @app,
     ThreadStarted => "thread/started" (ThreadStartedParams) @app,
     ThreadSummaryUpdated => "thread/summary/updated" (ThreadSummaryUpdatedParams) @app,
+    /// The session was deleted: a client closes its view and drops what it keeps for it.
     ThreadDeleted => "thread/deleted" (ThreadIdParams) @app,
+    /// The session still exists but no longer passes the listing: a client drops its roster row and keeps any open view.
+    ThreadUnlisted => "thread/unlisted" (ThreadIdParams) @app,
     ThreadArchived => "thread/archived" (ThreadIdParams) @app,
     ThreadUnarchived => "thread/unarchived" (ThreadIdParams) @app,
     Warning => "warning" (WarningParams) @app,

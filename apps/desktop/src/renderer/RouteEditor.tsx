@@ -98,6 +98,8 @@ interface RouteEditorProps {
   onOpenSheet?: () => void;
   /** A conversation's workflow and delegation mode: rows below a separator. */
   sessionChoices?: RouteSessionChoice[];
+  /** The account the route sends through, for a provider with two or more: a row after the model's settings. */
+  accountChoice?: RouteSessionChoice;
   /** The trigger is the session panel's row of this name (RouteTrigger). */
   triggerRowLabel?: string;
 }
@@ -225,6 +227,7 @@ export function RouteEditor({
   align = 'start',
   dropdown = false,
   sessionChoices = [],
+  accountChoice,
   triggerRowLabel,
 }: RouteEditorProps) {
   const surfaceActive = useSurfaceActive();
@@ -255,6 +258,7 @@ export function RouteEditor({
   });
   const sheetHeight =
     routeRowsHeight +
+    (accountChoice ? ROUTE_SHEET_ROW_HEIGHT : 0) +
     (sessionChoices.length ? sessionChoices.length * ROUTE_SHEET_ROW_HEIGHT + ROUTE_SEPARATOR_HEIGHT : 0);
   const sheetState = useRouteSheet({
     dropdown,
@@ -311,7 +315,7 @@ export function RouteEditor({
     closePane,
     sheet,
     optionFlyout,
-    sessionChoices,
+    sessionChoices: accountChoice ? [accountChoice, ...sessionChoices] : sessionChoices,
     parameterRows,
     modelParameters,
     tuningDisabled,
@@ -437,6 +441,7 @@ export function RouteEditor({
                 daybreakRow={daybreakRow}
                 daybreakOn={daybreakOn}
                 tuningDisabled={tuningDisabled}
+                accountChoice={accountChoice}
                 sessionChoices={sessionChoices}
                 plainItem={submenu.item()}
                 onChangeModelParameter={onChangeModelParameter}

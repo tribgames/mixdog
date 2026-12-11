@@ -85,6 +85,10 @@ export type TranscriptItem = RecordValue & {
   tone?: string;
   verb?: string;
   elapsedMs?: number;
+  /** `turndone` rows: when the first turn of this turn's loop started (absent on ends stored before loops were recorded). */
+  loopStartedAt?: number;
+  /** `turndone` rows: background work remained when the turn ended, so its loop goes on. */
+  backgroundRemaining?: boolean;
   startedAt?: number;
   completedAt?: number;
   liveOutput?: string;
@@ -246,6 +250,8 @@ export type Snapshot = RecordValue & {
   sessionId?: string;
   provider?: string;
   model?: string;
+  /** The account the selected route's primary model is pinned to; absent when unpinned. */
+  accountPin?: string | null;
   sessionProvider?: string | null;
   sessionModel?: string | null;
   effort?: string;

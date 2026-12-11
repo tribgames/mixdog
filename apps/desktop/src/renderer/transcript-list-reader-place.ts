@@ -1,7 +1,19 @@
 // Where the reader of a session is in a pane, kept apart from the rows that show it: the list that shows the session
 // tells it as the reader moves and when it leaves, and the same list coming back on screen puts the reader back there
 // before it is presented. A session entered anew follows its end and lets go of the place (`useSessionEntry`).
-import { type MutableRefObject, useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import {
+  createContext,
+  createElement,
+  type MutableRefObject,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
 import { historyPositionOf } from '../../../../packages/protocol-client/src/rows.ts';
 import { usePaneKey } from './pane-key-context';
 import { useSurfaceActive } from './surface-activity';
@@ -51,12 +63,17 @@ const readVersion = (): number => version;
  *  save must belong to. */
 let tabsNow: ReadonlyMap<string, ReadonlySet<string>> | null = null;
 
+/** The reader places of conversations outside the panes' tabs (a dock's sub-agent panel), by their scope's key: the
+ *  session each shows while it is mounted. */
+const scopes = new Map<string, string>();
+const scopeHolds = (pane: string, session: string): boolean => scopes.get(pane) === session;
+
 const kept = (pane: string, session: string): Kept | undefined => places.get(pane)?.get(session);
 function keep(pane: string, session: string, entry: Kept | null): void {
-  // A surface outside the panes has no tab to come back to.
+  // A surface outside the panes and any reader scope has no place to come back to.
   if (!pane || !session) return;
   // A save for a place its pane let go (the tab was closed) arrives late: it is dropped.
-  if (entry && tabsNow && !tabsNow.get(pane)?.has(session)) return;
+  if (entry && tabsNow && !tabsNow.get(pane)?.has(session) && !scopeHolds(pane, session)) return;
   let ofPane = places.get(pane);
   if (!entry) {
     ofPane?.delete(session);
@@ -100,9 +117,53 @@ export function keepReaderPlaces(tabs: ReadonlyMap<string, ReadonlySet<string>>)
   tabsNow = tabs;
   for (const [pane, ofPane] of places) {
     const sessions = tabs.get(pane);
-    for (const session of [...ofPane.keys()]) if (!sessions?.has(session)) ofPane.delete(session);
+    for (const session of [...ofPane.keys()]) {
+      if (!sessions?.has(session) && !scopeHolds(pane, session)) ofPane.delete(session);
+    }
     if (ofPane.size === 0) places.delete(pane);
   }
+}
+
+/** A conversation outside the panes' tabs reads its places under its scope's key instead of its pane's. */
+const ReaderPlaceScopeContext = createContext('');
+
+/** The key a conversation's reader places are kept under: its reader scope's, else its pane's. */
+export function useReaderPane(): string {
+  const scope = useContext(ReaderPlaceScopeContext);
+  const pane = usePaneKey();
+  return scope || pane;
+}
+
+/** Lets go of the place a reader scope holds (its find closed, its panel hidden); a pane's places are kept. */
+export function releaseReaderScope(pane: string): void {
+  if (scopes.has(pane) && places.delete(pane)) changed();
+}
+
+/** Gives the conversation of `session` below it a place to be opened at (a dock's sub-agent panel, which is no tab of
+ *  any pane), so its find opens matches as a pane's does. The scope keeps no place of its reader's own: covered and
+ *  shown again, its mounted list stands where the reader left it, as it always has. */
+export function ReaderPlaceScope({
+  session,
+  shown,
+  children,
+}: {
+  session: string;
+  shown: boolean;
+  children: ReactNode;
+}): ReactNode {
+  const scope = `reader-scope:${useId()}`;
+  useLayoutEffect(() => {
+    scopes.set(scope, session);
+    return () => {
+      scopes.delete(scope);
+      if (places.delete(scope)) changed();
+    };
+  }, [scope, session]);
+  // After the list below let go of its view (its layout effects run first).
+  useLayoutEffect(() => {
+    if (!shown) releaseReaderScope(scope);
+  }, [scope, shown]);
+  return createElement(ReaderPlaceScopeContext.Provider, { value: scope }, children);
 }
 
 export function readerPlaceCount(): number {
@@ -121,7 +182,7 @@ export function sessionHasTab(session: string): boolean | null {
 /** The conversation of a pane comes to show `session`: it enters it at its end, so the place a list of the session left
  *  in the pane is let go in the render that enters it, before anything below reads it. */
 export function useSessionEntry(session: string): void {
-  const pane = usePaneKey();
+  const pane = useReaderPane();
   const entered = useRef<string | null>(null);
   if (entered.current === session) return;
   entered.current = session;
@@ -231,7 +292,7 @@ export function useFlowReaderPlace({
   deviation: { amount(): number };
   syncDockInset: () => boolean;
 }): { pendingIndex: number; pendingPlace: ReaderPlace | null; landPendingPlace: () => boolean } {
-  const pane = usePaneKey();
+  const pane = useReaderPane();
   const active = useSurfaceActive();
   useReaderPlaceVersion();
   const pendingPlace = active ? pendingReaderPlace(pane, sessionKey) : null;
@@ -303,7 +364,8 @@ export function useFlowReaderPlace({
       };
     };
     const tell = (pending: boolean): void => {
-      if (kept(pane, sessionKey)?.pending) return;
+      // A reader scope's list keeps no place of its own: only a place opened in it (a find's match) is held.
+      if (scopes.has(pane) || kept(pane, sessionKey)?.pending) return;
       const place = capture();
       if (place === undefined) return;
       keep(pane, sessionKey, place ? { place, pending } : null);

@@ -3,7 +3,7 @@
 // arrives (initial/manual refresh, push on the app feed).
 import { startTransition, useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 
-import type { DesktopSessionSummary } from '../shared/contract';
+import type { DesktopSessionRecord, DesktopSessionSummary } from '../shared/contract';
 import {
   IncompleteCatalogError,
   isPartialCatalog,
@@ -15,11 +15,73 @@ import { publishAgentRooms, seedAgentRooms } from './agent-room-store';
 import { publishAgentModeSessions, seedAgentModeSessions } from './agent-chat-mode';
 import { publishCatalogApprovalSessions } from './session-catalog-approvals';
 import { publishSessionGlances, seedSessionGlances } from './session-glance-store';
-import {
-  purgeRemovedSessionPreviews,
-  readCachedSessionCatalog,
-  scheduleCachedSessionCatalogWrite,
-} from './session-catalog-cache';
+import { readCachedSessionCatalog, scheduleCachedSessionCatalogWrite } from './session-catalog-cache';
+
+/** Sessions the core announced deleted (`thread/deleted`) and no catalog since has listed again: not openable. */
+const deletedSessions = new Set<string>();
+
+/** Whether the core deleted the session and no catalog since has listed it again (a new thread of the same id). */
+export function isDeletedSession(sessionId: string): boolean {
+  return deletedSessions.has(sessionId);
+}
+
+/** What is held of sessions an open view shows and no list carries (`thread/unlisted`; a restored tab no list names): the
+ *  row a whole catalog left out, or the core's own record of the session. The per-session stores keep its room, mode,
+ *  deleted-bot mark, title and compaction count from it, until the core deletes the session, a catalog lists it again,
+ *  or its last view closes. A session no view shows holds nothing. Approval marks are not held: they are live state no row
+ *  edge would clear, and a view shown in a pane reads its own lane's. */
+const unlistedSessions = new Map<string, DesktopSessionRecord>();
+/** The sessions some pane shows a tab of (`setOpenSessionViews`). */
+let openSessionViews: ReadonlySet<string> = new Set();
+/** The rows the catalog last published: what `publishSessionStores` lays the held ones beside outside a catalog commit. */
+let listedSessions: readonly DesktopSessionSummary[] = [];
+
+function publishSessionStores(rows: readonly DesktopSessionSummary[]): void {
+  listedSessions = rows;
+  const listed = new Set(rows.map((row) => row.id));
+  const kept = [...rows, ...[...unlistedSessions.values()].filter((row) => !listed.has(row.id))];
+  publishAgentRooms(kept);
+  publishAgentModeSessions(kept);
+  publishSessionGlances(kept);
+}
+
+/** The sessions every pane's tabs show now: what is held for a session goes with its last view. */
+export function setOpenSessionViews(sessionIds: Iterable<string>): void {
+  openSessionViews = new Set(sessionIds);
+  let released = false;
+  for (const id of [...unlistedSessions.keys()]) {
+    if (!openSessionViews.has(id)) released = unlistedSessions.delete(id) || released;
+  }
+  if (released) publishSessionStores(listedSessions);
+}
+
+/** Restored views whose record read is out, each with whether a catalog has supplied the session since the read began:
+ *  the record that read answers is then older than what the catalog gave, and is not taken. */
+const recordReads = new Map<string, boolean>();
+/** Sessions a host catalog has listed in this run: a row of any other session is the startup cache's, older than the
+ *  core's record of it. */
+const hostListedSessions = new Set<string>();
+
+/** A read of the core's record of `sessionId` begins (`takeSessionRecord` ends it); a read again after a failed one keeps
+ *  what the catalog supplied meanwhile. */
+export function beginSessionRecordRead(sessionId: string): void {
+  if (!recordReads.has(sessionId)) recordReads.set(sessionId, false);
+}
+
+/** The core's record of a session an open view shows and no list carries (a restored tab), or null when the core said the
+ *  session does not exist: held as a row a list left out is, for as long as that view stays open. What a host catalog
+ *  supplied for the session is never replaced by it: a session listed, or supplied while the read was out, keeps that.
+ *  A held row the startup cache gave is older than the record, and takes what the record carries. */
+export function takeSessionRecord(sessionId: string, record: DesktopSessionRecord | null): void {
+  const supplied = recordReads.get(sessionId) === true;
+  recordReads.delete(sessionId);
+  if (!record || supplied || !openSessionViews.has(sessionId) || deletedSessions.has(sessionId)) return;
+  if (listedSessions.some((row) => row.id === sessionId)) return;
+  const held = unlistedSessions.get(sessionId);
+  if (held && hostListedSessions.has(sessionId)) return;
+  unlistedSessions.set(sessionId, held ? { ...held, ...record } : record);
+  publishSessionStores(listedSessions);
+}
 
 interface SessionCatalog {
   sessions: DesktopSessionSummary[];
@@ -36,14 +98,15 @@ interface SessionCatalog {
   pendingDeletes: React.MutableRefObject<Set<string>>;
   /** Drop in-flight list responses so a local optimistic change is not undone. */
   invalidateInFlight: () => void;
-  /** Sessions a non-empty host catalog (listing or push) no longer contains
-   *  although the previous catalog did: deleted elsewhere. */
+  /** Sessions the core announced deleted (`thread/deleted`), each on its first event; a session this window deletes
+   *  itself is not told. A row a listing or push leaves out is never reported: only the deletion event closes a view. */
   subscribeRemoved: (listener: (sessionIds: string[]) => void) => () => void;
 }
 
 export function useSessionCatalog(
   reconcileUnreadSessions: (rows: DesktopSessionSummary[]) => void,
-  promoteUnreadSessions?: () => void
+  promoteUnreadSessions?: () => void,
+  forgetUnreadSession?: (sessionId: string) => void
 ): SessionCatalog {
   // Paint the durable presentation cache on the first render. It never makes
   // a session addressable: pane/session reads still validate the exact record,
@@ -55,6 +118,7 @@ export function useSessionCatalog(
     seedAgentRooms(cached);
     seedAgentModeSessions(cached);
     seedSessionGlances(cached);
+    listedSessions = cached;
     return cached;
   });
   const sessionsRef = useRef<DesktopSessionSummary[]>(sessions);
@@ -104,7 +168,7 @@ export function useSessionCatalog(
     const merged = mergeSessionCatalogRows(current, proposed);
     if (merged === current) return;
     sessionsRef.current = merged;
-    publishSessionGlances(merged);
+    publishSessionStores(merged);
     setSessionsState(merged);
   }, []);
 
@@ -126,18 +190,43 @@ export function useSessionCatalog(
   const commitProjectedRows = useCallback(
     (rows: DesktopSessionSummary[], lowPriority: boolean, partial = false): DesktopSessionSummary[] => {
       const current = sessionsRef.current;
+      // A whole catalog that lists a deleted id again lists a thread made since; a first page may predate the deletion.
+      if (!partial) for (const row of rows) deletedSessions.delete(row.id);
       // A first page only adds and updates: what it does not list is not known to be gone.
       const merged = partial
-        ? mergeSessionCatalogRows(current, withPartialCatalogRows(current, rows))
+        ? mergeSessionCatalogRows(
+            current,
+            withPartialCatalogRows(
+              current,
+              rows.filter((row) => !deletedSessions.has(row.id))
+            )
+          )
         : lowPriority
           ? mergeSessionCatalogPushRows(current, rows)
           : mergeSessionCatalogRows(current, rows);
+      for (const row of merged) unlistedSessions.delete(row.id);
+      for (const row of rows) {
+        hostListedSessions.add(row.id);
+        if (recordReads.has(row.id)) recordReads.set(row.id, true);
+      }
+      // A first page keeps every row it does not list; a whole catalog leaving out a session a view shows is no deletion.
+      if (!partial && merged !== current) {
+        const listed = new Set(merged.map((row) => row.id));
+        for (const row of current) {
+          if (
+            openSessionViews.has(row.id) &&
+            !listed.has(row.id) &&
+            !pendingDeletes.current.has(row.id) &&
+            !deletedSessions.has(row.id)
+          ) {
+            unlistedSessions.set(row.id, row);
+          }
+        }
+      }
       // The shared stores take every accepted host catalog, unchanged rows
       // too: a remounted owner seeded nothing into stores its mounted readers
       // held, so the host's answer is what brings them to it.
-      publishAgentRooms(merged);
-      publishAgentModeSessions(merged);
-      publishSessionGlances(merged);
+      publishSessionStores(merged);
       if (merged === current) return current;
       sessionsRef.current = merged;
       const approvalsChanged = publishCatalogApprovalSessions(merged);
@@ -153,16 +242,6 @@ export function useSessionCatalog(
       // categories across two commits.
       if (lowPriority && !approvalsChanged) startTransition(publish);
       else publish();
-      // Only a host catalog reaches here (never the cache seed or an
-      // optimistic local edit), and an empty one is not evidence that every
-      // session was deleted: it never reports removals.
-      if (!partial && rows.length > 0 && removalListeners.current.size > 0) {
-        const present = new Set(rows.map((session) => session.id));
-        const removed = current
-          .filter((session) => !present.has(session.id) && !pendingDeletes.current.has(session.id))
-          .map((session) => session.id);
-        if (removed.length > 0) for (const listener of [...removalListeners.current]) listener(removed);
-      }
       return merged;
     },
     [reconcileUnreadSessions]
@@ -234,13 +313,26 @@ export function useSessionCatalog(
     if (typeof host?.subscribeSessions !== 'function') return;
     return host.subscribeSessions((next) => {
       refreshVersion.current += 1; // in-flight polls must not overwrite
-      const rows = projectSessionRows(next);
-      // The push is an exact store scan: a session it dropped was deleted
-      // (here, in another window, from the phone, or by a sweep).
-      purgeRemovedSessionPreviews(sessionsRef.current, rows, new Set(pendingCreates.current.keys()));
-      commitProjectedRows(rows, true);
+      commitProjectedRows(projectSessionRows(next), true);
     });
   }, [commitProjectedRows, projectSessionRows]);
+
+  useEffect(() => {
+    const host = window.mixdogDesktop;
+    if (typeof host?.subscribeSessionDeleted !== 'function') return;
+    return host.subscribeSessionDeleted((sessionId) => {
+      deletedSessions.add(sessionId);
+      // A listing still in flight was read before the deletion.
+      refreshVersion.current += 1;
+      unlistedSessions.delete(sessionId);
+      setSessions((current) => current.filter((session) => session.id !== sessionId));
+      // A row only the stores still held (it was unlisted first) leaves them too.
+      publishSessionStores(sessionsRef.current);
+      forgetUnreadSession?.(sessionId);
+      if (pendingDeletes.current.has(sessionId)) return;
+      for (const listener of [...removalListeners.current]) listener([sessionId]);
+    });
+  }, [forgetUnreadSession, setSessions]);
 
   return {
     sessions,

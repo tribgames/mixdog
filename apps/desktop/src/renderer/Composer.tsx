@@ -85,7 +85,6 @@ import { useAgentRoute } from './acp-agent-status';
 import { modelOffersUltrafast } from './model-route-utils';
 import {
   AttachmentChips,
-  DictationOverlay,
   MentionPalette,
   MessageSelectorPalette,
   SkillMentionPalette,
@@ -924,10 +923,11 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     scope: string;
     slash: string;
     source: DesktopRendererComposerActionDiagnostic['source'];
+    way: SendWay;
   } | null>(null);
   const deferUntilLoaded = useCallback(
-    (slash: string, source: DesktopRendererComposerActionDiagnostic['source']) => {
-      loadWait.current = { errors: attachmentErrorCount.current, scope: activeIdentityScope.current, slash, source };
+    (slash: string, source: DesktopRendererComposerActionDiagnostic['source'], way: SendWay) => {
+      loadWait.current = { errors: attachmentErrorCount.current, scope: activeIdentityScope.current, slash, source, way };
     },
     [attachmentErrorCount]
   );
@@ -1011,11 +1011,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   }, [held, laneUnavailable, identityScope]);
   const sendNowRef = useRef(sendNow);
   sendNowRef.current = sendNow;
-  // How a send goes while the turn runs: the way picked for that turn (the steering context's), else into the turn.
   const steer = useContext(SteerContext);
-  const way: SendWay = turnBusy ? (steer?.way ?? 'now') : 'now';
-  const wayRef = useRef(way);
-  wayRef.current = way;
   // The send waiting for the landing is for the draft as it was: an edit or clear drops it.
   const waitingSend = useRef<{ draft: string; attachments: ComposerAttachment[] } | null>(null);
   const send = useCallback(
@@ -1023,7 +1019,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       slash = '',
       source: Parameters<typeof sendNow>[1] = 'form-submit',
       submitted?: SubmittedDraft,
-      sendWay: SendWay = wayRef.current
+      sendWay: SendWay = 'now'
     ) => {
       if (sendBlockedRef.current) {
         submitted?.settle(false);
@@ -1038,7 +1034,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       waitingSend.current = null;
       // The link dropped while the lane landed: the words stay in the editor.
       if (sendBlockedRef.current) return;
-      return sendNowRef.current(slash, source);
+      return sendNowRef.current(slash, source, undefined, sendWay);
     },
     [sendNow, afterLanding, attachmentsRef]
   );
@@ -1100,7 +1096,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     },
     runtime: {
       turnBusy,
-      way,
       wayOffered,
       draftMode,
       pendingSubmissionId,
@@ -1212,7 +1207,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     }
     if (pendingLoadCount > 0) return;
     loadWait.current = null;
-    void send(wait.slash, wait.source);
+    void send(wait.slash, wait.source, undefined, wait.way);
   }, [pendingLoadCount, surfaceActive, identityScope, send, attachmentErrorCount]);
   const phone = useMobileRemoteSurface() && !roomMembers;
   const layoutKey = `${surfaceActive ? 1 : 0}:${bare ? 1 : 0}:${usageReadout ? 1 : 0}:${contextBar ? 1 : 0}:${identityScope}`;
@@ -1223,7 +1218,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     surfaceActive
   );
   const card = !roomMembers && (phone || oneLineOverflows);
-  const dockChromeKey = `${attachments.length}:${heldItems?.length ?? 0}:${btw.card ? 1 : 0}:${card ? 1 : 0}:${dictation.dictationState !== 'idle' ? 1 : 0}:${feedbackPending ? 1 : 0}`;
+  const dockChromeKey = `${attachments.length}:${heldItems?.length ?? 0}:${btw.card ? 1 : 0}:${card ? 1 : 0}:${feedbackPending ? 1 : 0}`;
   const lastDockChromeKey = useRef(dockChromeKey);
   // In-flow composer trays (attachments, queued prompts, cards) change dock height inside React's commit;
   // re-measure the transcript dock inset before paint rather than waiting for ResizeObserver on the next frame.
@@ -1359,14 +1354,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             returnFocus={() => textarea.current?.focus()}
           />
         )}
-        {dictation.dictationState !== 'idle' && (
-          <DictationOverlay
-            state={dictation.dictationState}
-            levelRef={dictation.dictationLevelRef}
-            elapsedMs={dictation.recordingElapsedMs}
-            onCancel={() => dictation.cancelDictation()}
-          />
-        )}
         <div className="composer-input-row">
           {askTargets.length > 0 && <RoomAskChip members={askTargets} />}
           {tags.members.map((member) => (
@@ -1450,8 +1437,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
           stopOnly={stopOnly}
           voiceSend={voiceSend}
           sendable={sendable && !sendBlocked}
-          sendWay={wayOffered ? way : null}
-          onChooseWay={steer?.chooseWay}
+          laterOffered={wayOffered}
+          onSendLater={() => void send('', 'form-submit', undefined, 'later')}
           onStop={() => void stop()}
           sessionId={sessionId}
           onOpenSettings={onOpenSettings}

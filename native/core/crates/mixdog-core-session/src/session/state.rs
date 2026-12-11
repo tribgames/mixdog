@@ -870,6 +870,7 @@ impl SessionState {
                     setup_changed: held.setup_changed,
                     command_busy: held.command_busy,
                     command_status: held.command_status,
+                    turn_loop: held.turn_loop,
                     ..Default::default()
                 });
             }
@@ -951,9 +952,12 @@ impl SessionState {
                 // A running command's status is the session's own too (`Command`).
                 value.command_busy = held.command_busy;
                 value.command_status = held.command_status;
+                // So is its turn loop (`TurnLoop`).
+                value.turn_loop = held.turn_loop;
                 s.runtime = Some(value);
             }
             Section::SetupChanged(change) => s.runtime.get_or_insert_with(ThreadRuntime::default).setup_changed = Some(change),
+            Section::TurnLoop(open) => s.runtime.get_or_insert_with(ThreadRuntime::default).turn_loop = open,
             Section::ActiveTools(active) => {
                 let runtime = s.runtime.get_or_insert_with(ThreadRuntime::default);
                 let (summary, tools) = active.unzip();

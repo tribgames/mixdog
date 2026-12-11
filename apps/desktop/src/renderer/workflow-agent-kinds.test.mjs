@@ -132,7 +132,7 @@ test('the Lead agent row sits above the built-in agents and edits the Main route
   assert.equal('fallbacks' in routes[0], false, 'unedited stored Lead fallbacks are kept, not re-sent');
 });
 
-test('the Lead row and editor follow the stored Lead preset live (a New task pick), not the empty snapshot', async (t) => {
+test('the Lead row and editor follow the stored Lead preset live (a setup change), not the empty snapshot', async (t) => {
   const { SETUP_CHANGED_EVENT } = await import('./setup-change-refresh.ts');
   let preset = null;
   const api = {

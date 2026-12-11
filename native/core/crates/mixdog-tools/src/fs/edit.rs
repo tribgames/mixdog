@@ -24,6 +24,7 @@ use mixdog_protocol::JsonValue;
 
 use super::common::*;
 use super::edit_lines::LineEdits;
+use super::edit_lines::NoView;
 use super::edit_lines::Planned;
 use super::edit_lines::apply;
 use super::edit_lines::echo_note;
@@ -42,16 +43,21 @@ use super::patch_review::note_edit;
 use super::patch_review::with_card_diff;
 use super::read_state::FileVersion;
 use super::read_state::ReadState;
+use super::view::Found;
+use super::view::Hash;
 use super::view::MAX_VIEW_FILE_BYTES;
 use super::view::Shown;
+use super::view::Source;
 use super::view::ViewStore;
 use super::view::all_shown;
 use super::view::both;
 use super::view::compose;
+use super::view::digest_bytes;
 use super::view::ends_map;
 use super::view::header;
 use super::view::rows_around;
 use super::view::rows_written;
+use super::view::tag_below;
 use super::view::text_lines;
 use crate::orch::util::spec_from_def;
 
@@ -89,26 +95,41 @@ impl EditTool {
         self.state.as_deref().map(ReadState::views).filter(|views| views.enabled())
     }
 
-    /// Notes the text an edit wrote as the session's newest view of the file and names it under the result's first
-    /// line. `before` is the text the edit replaced (`None` for a new file); `wrote_all` is an edit whose caller wrote the
-    /// whole text, so every line counts as shown; otherwise only what the file's newest view showed and the edit kept.
-    fn tag_written(&self, ctx: &ToolContext, abs: &AbsPath, shown: &str, before: Option<&str>, after: &str, wrote_all: bool, output: &mut ToolOutput) {
-        let Some(views) = self.views() else { return };
-        if after.len() as u64 > MAX_VIEW_FILE_BYTES {
-            return;
-        }
+    /// [`digest_bytes`] of the bytes an edit writes, when a view of them is kept: line edits are on and the file is no larger
+    /// than a read keeps a view of.
+    fn written_digest(&self, written: &[u8]) -> Option<Hash> {
+        (self.views().is_some() && written.len() as u64 <= MAX_VIEW_FILE_BYTES).then(|| digest_bytes(written))
+    }
+
+    /// Notes the text an edit wrote as a view of the file and names it under the result's first line. `before` is the text
+    /// the edit replaced (`None` for a new file); `raw` is [`Self::written_digest`] of the bytes written; `wrote_all` is an
+    /// edit whose caller wrote the whole text, so every line counts as shown; otherwise only what the file's newest read
+    /// view showed of that text and the edit kept.
+    #[allow(clippy::too_many_arguments)]
+    fn tag_written(
+        &self,
+        ctx: &ToolContext,
+        abs: &AbsPath,
+        shown: &str,
+        before: Option<&str>,
+        after: &str,
+        raw: Option<Hash>,
+        wrote_all: bool,
+        output: &mut ToolOutput,
+    ) {
+        let (Some(views), Some(raw)) = (self.views(), raw) else { return };
         let (scope, key) = (ctx.thread_id.to_string(), view_key(abs));
         let lines = std::sync::Arc::new(text_lines(after));
         let rows = if wrote_all {
             all_shown(&lines)
         } else {
             let old = before.map(text_lines).unwrap_or_default();
-            match views.latest(&scope, &key).filter(|view| *view.lines == old) {
+            match views.latest_read(&scope, &key).filter(|view| *view.lines == old) {
                 Some(view) => view.carried(&ends_map(&old, &lines)),
                 None => Shown::default(),
             }
         };
-        let Some(tag) = views.record(&scope, &key, lines, &rows) else { return };
+        let Some(tag) = views.record(&scope, &key, lines, raw, &rows, Source::Result) else { return };
         if let Some(ToolPart::Text(text)) = output.parts.first_mut() {
             text.push('\n');
             text.push_str(&header(shown, &tag));
@@ -130,18 +151,36 @@ impl EditTool {
         let (bytes, content, codec) = read_text(ctx, &abs, &full).await?;
         let (scope, key) = (ctx.thread_id.to_string(), view_key(&abs));
         let cur = std::sync::Arc::new(text_lines(&content));
-        let view = edits.tag.as_deref().and_then(|tag| views.find(&scope, &key, tag));
-        let ops = match &view {
-            Some(view) => ungutter(view, edits.ops)?,
-            None => edits.ops,
+        let raw = digest_bytes(&bytes);
+        // Without a tag the numbers can only be those of a read the model received, and only while the file is the bytes it
+        // showed: an edit's result or refusal may have reached it only in part, or not yet, and a refusal changes nothing.
+        // The model has received a read only once a later response is made, so a read of this response serves no such edit.
+        let read = if edits.view.is_none() { views.newest_read(&scope, &key, &cur, raw) } else { None };
+        let view = match (&edits.view, &read, ctx.options.response) {
+            (None, Some(Ok(read)), Some(now)) => Ok(read.delivered_before(now)),
+            (None, Some(Ok(read)), None) => Err(NoView::Unnumbered(read.tag.as_str())),
+            (None, Some(Err(tag)), _) => Err(NoView::Missing(Some(tag.as_str()))),
+            (None, None, _) if views.latest(&scope, &key).is_some() => Err(NoView::NotRead),
+            (None, None, _) => Err(NoView::Missing(None)),
+            (Some(Err(given)), ..) => Err(NoView::NotATag(given)),
+            (Some(Ok(tag)), ..) => match views.lookup(&scope, &key, tag, &cur, raw) {
+                Found::Held(view) => Ok(view),
+                Found::Changed => Err(NoView::Changed(tag)),
+                Found::Unknown => Err(NoView::Unknown(tag)),
+            },
         };
-        let mapped = match plan(view.as_ref(), edits.tag.as_deref(), &shown, &cur, &ops) {
+        let ops = match &view {
+            Ok(view) => ungutter(view, edits.ops)?,
+            Err(_) => edits.ops,
+        };
+        let mapped = match plan(view.as_ref().map_err(|why| *why), edits.view.is_some(), &shown, &cur, &ops) {
             Planned::Apply(mapped) => mapped,
             Planned::Refuse { reasons, spans, whole, known } => {
-                let (rows, seen) = rows_around(&cur, &spans, &whole);
-                let tag_now = views.record(&scope, &key, std::sync::Arc::clone(&cur), &seen);
+                let (rows, seen) = rows_around(&cur, &spans, &whole, super::common::output_max_bytes());
+                let kept = bytes.len() as u64 <= MAX_VIEW_FILE_BYTES;
+                let tag_now = if kept { views.record(&scope, &key, std::sync::Arc::clone(&cur), raw, &seen, Source::Result) } else { None };
                 let text = refusal(&reasons, &shown, tag_now.as_deref(), &rows, known);
-                let expected = edits.tag.unwrap_or_default();
+                let expected = edits.view.as_ref().and_then(|view| view.as_ref().ok()).cloned().unwrap_or_default();
                 return Err(fail(ToolErrorCode::Stale { expected, actual: tag_now.unwrap_or_default() }, text));
             }
         };
@@ -150,10 +189,11 @@ impl EditTool {
             return Err(fail(ToolErrorCode::Conflict { matches: 0 }, format!("Error: the edits leave {full} unchanged")));
         }
         let after = encode_text(&applied.text, codec);
+        let written = self.written_digest(&after);
         let next = text_lines(&applied.text);
-        let (rows, written) = rows_written(&next, &applied.changed);
+        let (rows, written_rows) = rows_written(&next, &applied.changed);
         let echo = echo_note(&next, &applied.changed);
-        let carried = view.map(|view| {
+        let carried = view.ok().map(|view| {
             let to_cur = if *view.lines == *cur { (0..cur.len()).map(Some).collect() } else { ends_map(&view.lines, &cur) };
             view.carried(&compose(&to_cur, &applied.map))
         });
@@ -164,16 +204,16 @@ impl EditTool {
         let observed = Observed { stat, bytes, pre: self.state.as_ref().and(pre) };
         let mut out = commit_replacement(ctx, self.state.as_deref(), &abs, &full, observed, after, output).await?;
         drop(locked);
-        let tag = views.record(&scope, &key, std::sync::Arc::new(next), &both(carried.unwrap_or_default(), written));
+        let tag = written.and_then(|written| {
+            views.record(&scope, &key, std::sync::Arc::new(next), written, &both(carried.unwrap_or_default(), written_rows), Source::Result)
+        });
         if let Some(ToolPart::Text(text)) = out.parts.first_mut() {
-            match tag {
-                Some(tag) => text.push_str(&format!("\n{}\n{rows}", header(&shown, &tag))),
-                None => text.push_str(&format!("\n{rows}")),
-            }
-            if let Some(echo) = echo {
-                text.push('\n');
-                text.push_str(&echo);
-            }
+            let above = format!("{text}\n{rows}");
+            *text = match (tag, echo) {
+                (Some(tag), echo) => tag_below(&above, &header(&shown, &tag), echo.as_deref().unwrap_or_default()),
+                (None, Some(echo)) => format!("{above}\n{echo}"),
+                (None, None) => above,
+            };
         }
         Ok(finish_edit_syntax(ctx, abs, shown, Some(before), applied.text, out).await)
     }
@@ -350,12 +390,13 @@ impl EditTool {
         let (bytes, content, codec) = read_text(ctx, &abs, full).await?;
         let next = super::edit_plan::whole_file_eol(&content, new);
         let after = encode_text(&next, codec);
+        let written = self.written_digest(&after);
         let before = std::sync::Arc::new(content);
         let mut output = text_output(format!("Updated {shown} (whole file)"));
         output.edit_before = Some(std::sync::Arc::clone(&before));
         let mut out = commit_replacement(ctx, self.state.as_deref(), &abs, full, Observed { stat, bytes, pre }, after, output).await?;
         drop(locked);
-        self.tag_written(ctx, &abs, &shown, Some(before.as_str()), &next, true, &mut out);
+        self.tag_written(ctx, &abs, &shown, Some(before.as_str()), &next, written, true, &mut out);
         Ok(finish_edit_syntax(ctx, abs, shown, Some(before), next, out).await)
     }
 }
@@ -395,7 +436,7 @@ impl Tool for EditTool {
             Err(e) if e.kind == FsErrorKind::NotFound && old.is_empty() => {
                 let mut out = create(ctx, self.state.as_deref(), &abs, &shown, &full, new).await?;
                 drop(locked);
-                self.tag_written(ctx, &abs, &shown, None, new, true, &mut out);
+                self.tag_written(ctx, &abs, &shown, None, new, self.written_digest(new.as_bytes()), true, &mut out);
                 return Ok(finish_edit_syntax(ctx, abs, shown, None, new.to_owned(), out).await);
             }
             Err(e) if e.kind == FsErrorKind::NotFound => return Err(missing_file(&full)),
@@ -416,12 +457,13 @@ impl Tool for EditTool {
                 return Err(fail(ToolErrorCode::Conflict { matches: 0 }, format!("Error: cannot create {full}: file exists (already empty)")));
             }
             let after = encode_text(new, codec);
+            let written = self.written_digest(&after);
             let observed = Observed { stat, bytes, pre };
             let mut out =
                 commit_replacement(ctx, self.state.as_deref(), &abs, &full, observed, after, text_output(format!("Updated {shown} (filled empty file)")))
                     .await?;
             drop(locked);
-            self.tag_written(ctx, &abs, &shown, Some(content.as_str()), new, true, &mut out);
+            self.tag_written(ctx, &abs, &shown, Some(content.as_str()), new, written, true, &mut out);
             return Ok(finish_edit_syntax(ctx, abs, shown, Some(std::sync::Arc::new(content)), new.to_owned(), out).await);
         }
         if old == new {
@@ -431,6 +473,7 @@ impl Tool for EditTool {
         let (next, applied, typographic) =
             replace(&content, preserves_trailing_blanks(&abs), old, new, replace_all, utf8, ctx.options.edit_occurrence, Some(&shown), self.views().is_some())?;
         let after = encode_text(&next, codec);
+        let written = self.written_digest(&after);
         let observed = Observed { stat, bytes, pre };
         let note = if typographic { " (matched after typographic normalization)" } else { "" };
         let text = format!("Updated {shown} ({applied} replacement{}){note}", if applied == 1 { "" } else { "s" });
@@ -439,7 +482,7 @@ impl Tool for EditTool {
         output.edit_before = Some(std::sync::Arc::clone(&before_arc));
         let mut out = commit_replacement(ctx, self.state.as_deref(), &abs, &full, observed, after, output).await?;
         drop(locked);
-        self.tag_written(ctx, &abs, &shown, Some(before_arc.as_str()), &next, false, &mut out);
+        self.tag_written(ctx, &abs, &shown, Some(before_arc.as_str()), &next, written, false, &mut out);
         Ok(finish_edit_syntax(ctx, abs, shown, Some(before_arc), next, out).await)
     }
 }

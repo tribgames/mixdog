@@ -19,7 +19,7 @@ import { MarkdownOpenFileContext, MarkdownSessionContext, MarkdownTranscriptItem
 import type { TranscriptItem } from './desktop-types';
 import { isOtherDevice } from '../shared/session-devices';
 import { t } from './i18n';
-import { TranscriptTimeGap } from './transcript-time-gap';
+import { MessageTime, TranscriptDayDivider } from './transcript-message-time';
 import { useRoomContacts } from './agent-room-parts';
 import { stripAgentMessageEnvelope } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
 import { NoticeDetailDisclosure } from './ErrorNotice';
@@ -45,6 +45,7 @@ import {
 import { CopyControl } from './transcript-primitives';
 import { REVEAL_JOIN_CHARS, useTranscriptTextReveal } from './use-transcript-text-reveal';
 import { type BackgroundWorkCounts, CompletionStatus, ModelSwitchDivider } from './transcript-status';
+import { useTurnLoopEnd } from './turn-loop';
 import { ToolCard } from './transcript-tool-ui';
 import { SteerStatus } from './transcript-steer-status';
 import { AppliedSkills, SkillMentionText, appliedSkillsOf } from './composer-skill-mentions';
@@ -64,6 +65,7 @@ import { asRecord } from './text-format';
 import { draftWithReplyQuotes, splitLeadingQuotes } from './reply-quotes';
 import { isUndoTarget, useMessageUndo } from './message-undo';
 import { workerOpenOf } from './visualize-card-model';
+import { FoldedFindHint } from './conversation-find-hint';
 
 export { routineNoticeText };
 export { loadAttachmentThumbnail, ReturnedAttachments } from './transcript-attachments';
@@ -85,10 +87,10 @@ import {
 // holding the first transcript behind React's fallback reveal throttle.
 export { MarkdownBody };
 
-const SENT_PASTE_PREVIEW_LINES = 20;
+export const SENT_PASTE_PREVIEW_LINES = 20;
 
 /** A sent paste inline; past 20 lines only the first 20 are rendered until expanded. */
-function SentPasteBlock({ text }: { text?: string }) {
+export function SentPasteBlock({ text }: { text?: string }) {
   const id = useId();
   const [expanded, setExpanded] = useState(false);
   const keepReadingPoint = useKeepReadingPoint();
@@ -96,6 +98,7 @@ function SentPasteBlock({ text }: { text?: string }) {
   const lines = full.split('\n');
   const long = lines.length > SENT_PASTE_PREVIEW_LINES;
   const collapsed = long && !expanded;
+  const toggle = (control: Element) => keepReadingPoint(control, () => setExpanded((value) => !value));
   return (
     <>
       <p id={id} className={collapsed ? 'message-pasted-text message-pasted-text-collapsed' : 'message-pasted-text'}>
@@ -107,12 +110,17 @@ function SentPasteBlock({ text }: { text?: string }) {
           className="message-pasted-toggle"
           aria-expanded={expanded}
           aria-controls={id}
-          onClick={(event) => keepReadingPoint(event.currentTarget, () => setExpanded((value) => !value))}
+          onClick={(event) => toggle(event.currentTarget)}
         >
           {t(expanded ? 'Show less' : 'Show more')}
           <ChevronDown size={12} aria-hidden="true" />
         </button>
       )}
+      <FoldedFindHint
+        folded={collapsed}
+        text={() => lines.slice(SENT_PASTE_PREVIEW_LINES).join('\n')}
+        onOpen={(control) => toggle(control)}
+      />
     </>
   );
 }
@@ -194,7 +202,7 @@ function extractWebhookPayload(text: string): { text: string; payload: string } 
   return { text: stripped, payload: (match[1] || '').trim() };
 }
 
-function userTranscriptDisplayText(item: TranscriptItem): string {
+export function userTranscriptDisplayText(item: TranscriptItem): string {
   // A bot's message shows what it said, not the envelope it travelled in.
   const said = item.fromAgent ? stripAgentMessageEnvelope(item.text) : String(item.text || '');
   return stripInjectedDisplayText(stripSessionEnvelope(said))
@@ -293,6 +301,9 @@ export function isRowVisuallyStreaming(key: string): boolean {
   return Boolean(key && (streamingRowCounts.get(key) ?? 0) > 0);
 }
 
+const stampedAt = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+
 /** Whether a settled reply carries a response footer (status line + copy). */
 export function showsResponseFooter(item: TranscriptItem, completion?: TranscriptItem): boolean {
   return item.kind === 'assistant' && !item.streaming && Boolean(completion) && isVisibleTranscriptItem(item);
@@ -310,9 +321,12 @@ export function TranscriptResponseFooter({
   revealKey = '',
   trailingAction,
   copyText,
+  showTime = true,
 }: {
   item: TranscriptItem;
   completion: TranscriptItem;
+  /** Shows when the turn ended (a chat times its bubbles itself). */
+  showTime?: boolean;
   /** What Copy response writes: the whole turn's replies (default: this item's text). */
   copyText?: string;
   animateComplete?: boolean;
@@ -335,8 +349,13 @@ export function TranscriptResponseFooter({
     [trailing, revealKey]
   );
   const rowStreaming = useSyncExternalStore(subscribe, getStreaming, () => false);
+  const loop = useTurnLoopEnd(completion);
   if (rowStreaming) return null;
   const text = copyText ?? String(item.text || '');
+  // A loop still waiting has not ended.
+  const loopWaiting = Boolean(loop && backgroundWork && backgroundWork.shell + backgroundWork.agent > 0);
+  // When the turn ended, else when the reply was written.
+  const endedAt = showTime && !loopWaiting ? stampedAt(completion.at) || stampedAt(item.at) : 0;
   return (
     // biome-ignore lint/a11y/useSemanticElements: the footer names a group of response details; a <fieldset> would restyle it.
     <footer
@@ -351,6 +370,7 @@ export function TranscriptResponseFooter({
         backgroundWork={backgroundWork}
       />
       {trailingAction}
+      {endedAt ? <MessageTime at={endedAt} className="response-time" /> : null}
       {text && <CopyControl value={text} label="Copy response" className="message-actions response-copy" />}
     </footer>
   );
@@ -566,10 +586,14 @@ export const TranscriptRow = memo(
     paced = false,
     footerAfterCards = false,
     responseCopyText,
-    timeGapAt,
+    dayDividerAt,
+    showTime = false,
   }: {
-    /** The conversation paused before this message: the time shown above it (transcriptTimeGapAt). */
-    timeGapAt?: number;
+    /** The message opens a local day: its date shown above it (transcriptDayDividerAt). */
+    dayDividerAt?: number;
+    /** A prompt shows when it was sent in its foot line, a reply when its turn ended in its footer (the coding
+     *  transcript; a chat times its bubbles itself). */
+    showTime?: boolean;
     /** What the response footer copies: the turn's replies (TranscriptResponseFooter `copyText`). */
     responseCopyText?: string;
     /** The turn's cards follow this row: its response footer is rendered by the
@@ -621,11 +645,14 @@ export const TranscriptRow = memo(
     }
     if (!isVisibleTranscriptItem(item)) return null;
     const gitRequest = user ? parseIslandGitRequestText(text) : null;
+    // A message still waiting to be sent, or not sent, is not in the conversation yet: it has no time.
+    const sentAt = user && showTime && !item.steer ? stampedAt(item.at) : 0;
+    const sentTime = sentAt ? <MessageTime at={sentAt} className="message-time" /> : null;
     if (gitRequest) {
       const RequestIcon = gitRequestIcon(gitRequest.action);
       return (
         <>
-          {timeGapAt ? <TranscriptTimeGap at={timeGapAt} /> : null}
+          {dayDividerAt ? <TranscriptDayDivider at={dayDividerAt} /> : null}
           <article className={`message user ${item.pending ? 'pending' : ''}`}>
             <div className="message-body island-git-request">
               <RequestIcon size={15} aria-hidden="true" />
@@ -634,6 +661,7 @@ export const TranscriptRow = memo(
             </div>
             <div className="message-user-foot">
               <UserMessageActions copyText={gitRequest.label} />
+              {sentTime}
             </div>
           </article>
         </>
@@ -650,7 +678,7 @@ export const TranscriptRow = memo(
     const originalMissingNote = user ? originalImagesMissingText(item.originalImagesMissing) : null;
     return (
       <>
-        {timeGapAt ? <TranscriptTimeGap at={timeGapAt} /> : null}
+        {dayDividerAt ? <TranscriptDayDivider at={dayDividerAt} /> : null}
         <article
           ref={rowRef}
           className={`message ${user ? 'user' : 'assistant'} ${sourceLabel || (user && item.fromAgent) ? 'sourced-message' : ''} ${streaming || live ? 'streaming' : 'settled'} ${item.pending ? 'pending' : ''} ${user && attachedUser ? 'attached-user' : ''}`}
@@ -733,6 +761,7 @@ export const TranscriptRow = memo(
           {user && (
             <div className="message-user-foot">
               <UserMessageActions item={item} copyText={userCopyText(sent, tweaksFold.lines, pastedTexts)} />
+              {sentTime}
               <SteerStatus item={item} />
             </div>
           )}
@@ -744,6 +773,7 @@ export const TranscriptRow = memo(
               completionActivityKey={completionActivityKey}
               backgroundWork={backgroundWork}
               copyText={responseCopyText}
+              showTime={showTime}
             />
           )}
         </article>
@@ -765,7 +795,8 @@ export const TranscriptRow = memo(
     previous.attachedUser === next.attachedUser &&
     previous.footerAfterCards === next.footerAfterCards &&
     previous.responseCopyText === next.responseCopyText &&
-    previous.timeGapAt === next.timeGapAt &&
+    previous.dayDividerAt === next.dayDividerAt &&
+    previous.showTime === next.showTime &&
     previous.revealKey === next.revealKey &&
     previous.paced === next.paced &&
     previous.disclosureScope === next.disclosureScope

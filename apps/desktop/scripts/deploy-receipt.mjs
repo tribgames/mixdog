@@ -3,7 +3,8 @@ import { basename, dirname, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const RECEIPT_SCHEMA_VERSION = 1;
-const TERMINAL_STATUSES = new Set(['completed', 'failed']);
+// `staged`: installed with -NoLaunch, not proven serving (the previous generation is kept until a launch proves it).
+const TERMINAL_STATUSES = new Set(['completed', 'failed', 'staged']);
 
 export function historyPathForReceipt(receiptPath) {
   const resolved = resolve(receiptPath);
@@ -110,6 +111,8 @@ export function mergeDeployReceipt(previous, update, now = new Date()) {
   const receipt = {
     schemaVersion: RECEIPT_SCHEMA_VERSION,
     mode: String(update.mode || base?.mode || 'deploy-local'),
+    // The deploy this receipt belongs to: a deploy waits only for its own terminal status.
+    deployId: String(update.deployId || base?.deployId || ''),
     status,
     detail,
     pid: update.pid !== undefined && update.pid !== null ? Number(update.pid) : (base?.pid ?? null),

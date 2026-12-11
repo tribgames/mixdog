@@ -48,6 +48,10 @@ enum Command {
         /// The desktop launcher supplies a private stdin/stdout pair.
         #[arg(long, hide = true)]
         desktop_confirmation_pipe: bool,
+        /// The launcher owns the core and holds the other end of its stdin pipe: the core ends with that process (the desktop on
+        /// Windows, which starts it outside its job).
+        #[arg(long, hide = true)]
+        owner_stdin: bool,
     },
     /// Manage the running core over its control listener.
     Ctl(CtlArgs),
@@ -152,13 +156,13 @@ fn main() -> ExitCode {
     mixdog_rt::set_app_version(mixdog_cli::VERSION);
     let cli = Cli::parse();
     match cli.command {
-        Command::Serve { desktop_confirmation_pipe } => {
+        Command::Serve { desktop_confirmation_pipe, owner_stdin } => {
             #[cfg(all(feature = "alloc-profile", windows))]
             alloc_profile::enable_from_env();
             if let Err(code) = tie_children() {
                 return code;
             }
-            serve(desktop_confirmation_pipe)
+            serve(desktop_confirmation_pipe, owner_stdin)
         }
         Command::Ctl(args) => ctl(args),
         Command::Migrate(args) => {
@@ -398,7 +402,7 @@ fn leave_console() {
 #[cfg(not(windows))]
 fn leave_console() {}
 
-fn serve(desktop_confirmation_pipe: bool) -> ExitCode {
+fn serve(desktop_confirmation_pipe: bool, owner_stdin: bool) -> ExitCode {
     adopt_desktop_app_identity();
     leave_console();
     {
@@ -416,7 +420,7 @@ fn serve(desktop_confirmation_pipe: bool) -> ExitCode {
         if let Some(ended) = boot_fault::run() {
             return ended;
         }
-        mixdog_app_server_daemon::run(desktop_confirmation_pipe).map_err(|error| error.to_string())
+        mixdog_app_server_daemon::run(desktop_confirmation_pipe, owner_stdin).map_err(|error| error.to_string())
     };
     ExitCode::from(mixdog_app_server_daemon::crash_record::serve_recorded(start) as u8)
 }

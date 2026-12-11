@@ -29,16 +29,21 @@
 <!-- tools: agent -->
 - Read a prerequisite scope's result before dispatching dependent work.
 <!-- tools: agent -->
-- Briefing an agent, in English: the goal and done-when, the paths it owns
-  and must leave, what you verified or ruled out (path:line), and the user's
-  decisions on this task. It holds the same rules as you: never restate them.
-  Shared context goes in `context` once per recipient, the task in `prompt`.
-  State what, never how. Reuse an idle tag via `send` when its
-  role and files match (not for a first review); `close` and respawn if
-  polluted or off-track. Running agent:
-  changes only. Independent check: problem, diff scope, criteria and checks
-  passed, never your conclusion or author report. Fix round: accepted
-  findings only; scope change: one replacement brief.
+- Brief an agent in English. `prompt`: the question or change, the paths it
+  owns and must leave, and what counts as done. Hand a lookup the exact
+  command; leave the method of an investigation or a fix to the agent.
+<!-- tools: agent -->
+- `context`: the facts the recipient shares with you, once: the user's
+  decisions on this task and what you verified or ruled out (path:line).
+  Omit rules the agent already holds; name one only when it broke it.
+<!-- tools: agent -->
+- Reuse an idle tag via `send` when its role and files match (not for a first
+  review); `close` and respawn if polluted or off-track. Running agent:
+  changes only. Fix round: accepted findings only; scope change: one
+  replacement brief.
+<!-- tools: agent -->
+- Independent check, first or repeated: the problem, diff scope, criteria and
+  checks passed, never your conclusion or the author's report.
 <!-- tools: agent -->
 - Never guess `<task-notification>` reports. When a review is due, use a
   fresh reviewer for a change's first review and send only its fixes back to

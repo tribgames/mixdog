@@ -229,10 +229,13 @@ export function RouteSheetRows({
   daybreakRow,
   daybreakOn,
   tuningDisabled,
+  accountChoice,
   sessionChoices,
   plainItem,
   onChangeModelParameter,
 }: {
+  /** The route's account pin, a row among the model's own settings. */
+  accountChoice?: RouteSessionChoice;
   row(id: RouteSheetPane, label: string, value: ReactNode, disabled?: boolean): ReactNode;
   /** A row without a pane among the pane rows (useSubmenu `item`). */
   plainItem: SubmenuItemProps;
@@ -275,6 +278,16 @@ export function RouteSheetRows({
           onChange={(enabled) => onChangeModelParameter?.(DAYBREAK_PARAMETER_ID, enabled ? 'on' : 'off')}
         />
       )}
+      {accountChoice &&
+        row(
+          `session:${accountChoice.id}`,
+          accountChoice.label,
+          <span className="route-sheet-account">
+            {accountChoice.problem && <i className="route-account-dot" role="img" aria-label={accountChoice.problem} />}
+            {accountChoice.valueLabel}
+          </span>,
+          accountChoice.disabled
+        )}
       {sessionChoices.length > 0 && <hr className="route-sheet-separator" />}
       {sessionChoices.map((choice) =>
         row(

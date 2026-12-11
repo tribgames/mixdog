@@ -156,10 +156,11 @@ pub fn boot_executors() -> Result<(Arc<Executors>, LaneTokens), ServeError> {
     Ok(mixdog_rt::exec::boot(RtConfig::detect())?)
 }
 
-pub fn run(desktop_confirmation_pipe: bool) -> Result<(), ServeError> {
+/// `owner`: the core ends with its launcher, which holds the other end of its stdin pipe (`serve --owner-stdin`).
+pub fn run(desktop_confirmation_pipe: bool, owner: bool) -> Result<(), ServeError> {
     adopt_login_shell_environment(std::io::IsTerminal::is_terminal(&std::io::stdin()));
     let (executors, tokens) = boot_executors()?;
-    startup_end(executors.handle(TaskClass::Work).block_on(serve(&executors, tokens, desktop_confirmation_pipe)))
+    startup_end(executors.handle(TaskClass::Work).block_on(serve(&executors, tokens, desktop_confirmation_pipe, owner)))
 }
 
 /// How the process records a start that ended before the core served: a lost claim yields (exit 0, recorded as the claim lost); a stop
@@ -217,7 +218,7 @@ fn adopt_login_shell_environment(started_from_terminal: bool) {
 /// Composes the core and serves until the process is told to stop.
 ///
 /// The core is the real composition (see [`compose`]); the transport and the server attach here.
-async fn serve(executors: &Arc<Executors>, tokens: LaneTokens, desktop_confirmation_pipe: bool) -> Result<(), ServeError> {
+async fn serve(executors: &Arc<Executors>, tokens: LaneTokens, desktop_confirmation_pipe: bool, owner: bool) -> Result<(), ServeError> {
     let booted_at = daemon_log::boot_clock();
     // Every install ships the manifest: a missing or broken one is a startup error.
     let js_runtime = js_runtime::resolve_current_on(tokens.interactive_io).await?;
@@ -242,6 +243,7 @@ async fn serve(executors: &Arc<Executors>, tokens: LaneTokens, desktop_confirmat
             runtime_root: runtime_root.clone(),
             exiter: std::sync::Arc::new(lifecycle::ProcessExiter),
             update_text: control::UPDATE_TEXT.to_owned(),
+            owner,
         },
     )
     .await?;

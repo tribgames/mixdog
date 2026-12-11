@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
+import { pageAtRest } from './test-support/page-at-rest.mjs';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 const rowShell = (inner) => `
   <div class="sidebar-drawer-frame" data-state="open" data-motion="instant">
@@ -112,9 +113,10 @@ const MEASURE = () => {
   return out;
 };
 
+let stylesBuild;
 async function openDrawerPages(t) {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url));
-  const styles = await build({
+  stylesBuild ??= build({
     stdin: {
       resolveDir,
       loader: 'css',
@@ -132,12 +134,8 @@ async function openDrawerPages(t) {
       '.png': 'dataurl',
     },
   });
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const styles = await stylesBuild;
+  const page = await freshPage(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewport({ width: 412, height: 915, isMobile: true, hasTouch: true });
@@ -147,7 +145,7 @@ async function openDrawerPages(t) {
       `<!doctype html><html data-mixdog-mobile-tabs style="--mx-scrollbar-gutter: ${gutter}px"><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>${PAGES[name]}</body></html>`
     );
     await page.addStyleTag({ content: styles.outputFiles[0].text });
-    await page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
+    await page.evaluate(pageAtRest);
     return page.evaluate(MEASURE);
   };
   t.after(() => assert.deepEqual(errors, []));

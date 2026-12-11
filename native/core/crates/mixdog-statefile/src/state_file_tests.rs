@@ -38,6 +38,18 @@ fn bytes(files: &BTreeMap<String, Vec<u8>>, name: &str) -> String {
     String::from_utf8_lossy(&files[name]).into_owned()
 }
 
+/// The damage of a text that does not parse names where it stopped and quotes nothing of it, where V8's message quotes the
+/// text around the place (a key's value included).
+#[test]
+fn json_damage_names_the_place_and_quotes_nothing() {
+    let text = "\u{feff}{\n  \"token\": sk-live-secret\n}";
+    assert!(json_text_problem(text.as_bytes()).unwrap().contains("sk-live"), "V8's message quotes the text");
+    let damage = json_text_damage(text.as_bytes()).unwrap();
+    assert_eq!((damage.line, damage.column), (2, 12));
+    assert!(!damage.to_string().contains("sk-live"), "{damage}");
+    assert_eq!(json_text_damage(b"{\"a\":1}"), None);
+}
+
 fn read_with(dir: &tempfile::TempDir, validate: Option<fn(&Value) -> Result<(), Invalid>>, opts: Opts) -> Option<Value> {
     let file = dir.path().join("f.json");
     crate::tests::on_lane(move |lane| {

@@ -31,7 +31,14 @@ import { backgroundWorkCounts, completionActivityKey, hadLiveActivity, LiveActiv
 import { dropTranscriptScrollDeviation } from './transcript-follow-rules';
 import { ToolActivityGroup } from './transcript-tool-ui';
 import { HeightSeat } from './transcript-height-motion';
-import { AskUserRecord, askUserCardKey, questionCardCallId, splitAskUser, toolCallsOf } from './ask-user-record';
+import {
+  AskUserRecord,
+  askUserCardKey,
+  isSettledQuestionCard,
+  questionCardCallId,
+  splitAskUser,
+  toolCallsOf,
+} from './ask-user-record';
 import { PreviewedTurnChangesCard, type TurnPreviewContext } from './transcript-visualize-card';
 import { ToolTurnProvider, TurnChangesFooterPill } from './TurnChangesCard';
 import { turnRecordOf, type TurnChangesRef } from './turn-changes-model';
@@ -382,7 +389,7 @@ function focusComposerForTyping(event: ReactKeyboardEvent<HTMLElement>, target: 
   if (event.key.length !== 1 && event.key !== 'Process') return;
   if (!target || typeof target.closest !== 'function') return;
   if (target.closest(EDITABLE_SELECTOR)) return;
-  // Space presses the focused button (the send-way chevron, a menu row); it is not typing.
+  // Space presses the focused button (the send disc, a menu row); it is not typing.
   if (event.key === ' ' && target.closest('button')) return;
   // Structural hook, not the accessible name: the aria-label is
   // localized, so matching its English copy never found the
@@ -587,7 +594,7 @@ function seatsTurnEnd(turnChanges: TurnChangesRef | undefined, turnCards: TurnCa
 function turnEndCards(turnChanges: TurnChangesRef | undefined, turnCards: TurnCardsSeat | undefined): ReactNode {
   const cardsRevealed = turnCards?.revealed !== false;
   return (
-    <HeightSeat motionKey={cardsRevealed}>
+    <HeightSeat motionKey={cardsRevealed} turnEnd>
       {cardsRevealed ? seatTurnCards(turnCards) : null}
       {turnChanges && cardsRevealed ? (
         <PreviewedTurnChangesCard
@@ -606,9 +613,10 @@ function toolActivityPartKey(part: ToolActivityPart, cardKey: string | undefined
     const first = part.tools[0];
     base = `tools:${String(first?.id ?? first?.callId ?? first?.name ?? 'group')}`;
   } else if (part.asked) {
-    base = String(part.asked.id ?? part.asked.callId ?? 'asked');
+    // Keyed by its call as the card's slot is, so the record drawn there from an accepted answer stays mounted.
+    base = `ask:${String(part.asked.callId ?? part.asked.id ?? 'asked')}`;
   } else {
-    base = `waiting:${cardKey ?? 'live'}`;
+    base = `ask:${cardKey ?? 'live'}`;
   }
   const count = seen.get(base) ?? 0;
   seen.set(base, count + 1);
@@ -649,8 +657,10 @@ function toolActivityRowNode(
     typeof snapshot.progressHint?.outputTail === 'string' && snapshot.progressHint.outputTail
       ? snapshot.progressHint.outputTail
       : undefined;
-  // The row's questions as it shows them: a card coming, leaving or turning into its record eases the row.
-  const shape = parts.map((part) => (part.tools ? 't' : part.asked ? 'a' : 'w')).join('');
+  // The row's questions as it shows them: a card coming, leaving or turning into its record (drawn from an accepted
+  // answer or brought by the state) eases the row.
+  const settled = isSettledQuestionCard(questionCard);
+  const shape = parts.map((part) => (part.tools ? 't' : part.asked || settled ? 'a' : 'w')).join('');
   if (parts.length === 1 && parts[0]?.tools) {
     return quietTools ? null : (
       <ToolTurnProvider {...record} visualized={turnCards?.visualized}>
@@ -685,7 +695,13 @@ function toolActivityRowNode(
               />
             );
           }
-          if (part.asked) return <AskUserRecord key={key} item={part.asked} />;
+          if (part.asked) {
+            return (
+              <Fragment key={key}>
+                <AskUserRecord item={part.asked} />
+              </Fragment>
+            );
+          }
           return <Fragment key={key}>{questionCard}</Fragment>;
         })}
       </HeightSeat>
@@ -702,7 +718,7 @@ function assistantRowNode(
     snapshot,
     quietTools,
     turnCards,
-    timeGapAt,
+    dayDividerAt,
   }: {
     disclosureScope: string;
     renderAssistantRow?: (props: TranscriptAssistantRowProps) => ReactNode;
@@ -710,7 +726,7 @@ function assistantRowNode(
     snapshot: Snapshot;
     quietTools: boolean;
     turnCards?: TurnCardsSeat;
-    timeGapAt?: number;
+    dayDividerAt?: number;
   }
 ): ReactNode {
   const completionRow = row.completion ?? (row.item?.kind === 'turndone' ? row.item : undefined);
@@ -733,7 +749,9 @@ function assistantRowNode(
     completionActivityKey: completionActivityKey(sessionId, turnIdentity),
     disclosureScope,
     ...(row.copyText !== undefined ? { responseCopyText: row.copyText } : {}),
-    ...(timeGapAt ? { timeGapAt } : {}),
+    ...(dayDividerAt ? { dayDividerAt } : {}),
+    // A chat times its own bubbles.
+    showTime: !quietTools,
   };
   // Coding mode: a turn's status line is the last thing of the turn, so with
   // cards the footer follows them instead of sitting inside the message, and
@@ -797,10 +815,10 @@ export function transcriptRowNode(
     questionCard,
     quietTools = false,
     turnCards,
-    timeGapAt,
+    dayDividerAt,
   }: {
-    /** The time shown above the row's message (transcriptTimeGapAt). */
-    timeGapAt?: number;
+    /** The date shown above the row's message (transcriptDayDividerAt). */
+    dayDividerAt?: number;
     /** Coding mode: the turn's visualize cards, seated above its changed-files card. */
     turnCards?: TurnCardsSeat;
     /** Agent mode: no tool rows; only a question that needs the user shows. */
@@ -856,7 +874,8 @@ export function transcriptRowNode(
         item={row.item}
         disclosureScope={disclosureScope}
         attachedUser={row.attachedUser}
-        timeGapAt={timeGapAt}
+        dayDividerAt={dayDividerAt}
+        showTime={!quietTools}
       />
     );
   }
@@ -879,7 +898,7 @@ export function transcriptRowNode(
     snapshot,
     quietTools,
     turnCards,
-    timeGapAt,
+    dayDividerAt,
   });
 }
 

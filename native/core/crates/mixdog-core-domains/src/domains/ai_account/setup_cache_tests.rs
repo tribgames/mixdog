@@ -145,6 +145,39 @@ async fn a_cold_read_answers_the_no_secrets_snapshot_flagged_and_publishes_the_r
     assert_eq!(builder.builds.load(Ordering::SeqCst), 2);
 }
 
+/// The doctor's read of the setup builds nothing and schedules no warm-up: cold it answers nothing, then the snapshot it
+/// finds. Before, the doctor's cold read built the snapshot and started the warm-up behind it.
+#[tokio::test]
+async fn a_peek_builds_nothing_and_starts_no_warmup() {
+    use super::collaborators::ProviderSetup;
+    let (setup, builder, _, host) = world(false);
+    assert_eq!(setup.peek(), None);
+    settle().await;
+    assert_eq!((builder.builds.load(Ordering::SeqCst), host.scheduled.load(Ordering::SeqCst)), (0, 0));
+    setup.cached(false, true).await.unwrap();
+    let quick = setup.peek().expect("the snapshot");
+    assert_eq!(quick["pendingSecrets"], json!(true));
+    setup.cached(false, false).await.unwrap();
+    let full = setup.peek().expect("the complete setup");
+    assert_eq!((full["keychain"].clone(), full.get("pendingSecrets")), (json!("live"), None));
+}
+
+/// In the model-proxy client mode a lookup that succeeded is what a peek answers, and it is still never served in place of
+/// asking the proxy again. Before, the lookup filled nothing a peek read, and the doctor said the setup was not loaded.
+#[tokio::test]
+async fn a_proxy_lookup_is_what_a_peek_answers() {
+    use super::collaborators::ProviderSetup;
+    let (setup, builder, _, host) = world(true);
+    host.proxy.store(true, Ordering::SeqCst);
+    assert_eq!(setup.peek(), None, "nothing is looked up for a peek");
+    setup.get_setup(false, false, false, false).await.unwrap();
+    assert_eq!(setup.peek(), Some(json!({ "managedByClient": true })));
+    setup.get_setup(false, false, false, false).await.unwrap();
+    assert_eq!(builder.builds.load(Ordering::SeqCst), 2, "each read still asks the proxy");
+    setup.invalidate();
+    assert_eq!(setup.peek(), None);
+}
+
 #[tokio::test]
 async fn the_warmup_is_not_scheduled_twice_nor_while_closing() {
     let (setup, _, _, host) = world(false);

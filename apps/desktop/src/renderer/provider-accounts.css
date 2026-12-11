@@ -445,6 +445,92 @@
   line-height: var(--mx-line-meta);
   font-variant-numeric: tabular-nums;
 }
+/* Usage cap handle over the meter: the route editor's context slider (ink
+   thumb, 10% stops); the share past the cap is hatched, the window at the cap
+   turns warning. */
+.provider-account-usage .provider-account-cap {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 14px;
+  margin-inline: 6px;
+}
+.provider-account-cap > i {
+  flex: 1;
+}
+.provider-account-usage .provider-account-cap > i > i.provider-account-cap-unused {
+  inset: 0 0 0 auto;
+  width: calc((100 - var(--cap)) * 1%);
+  border-radius: 0;
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--mx-text) 26%, transparent) 0 2px,
+    transparent 2px 5px
+  );
+}
+.provider-account-usage > span[data-at-cap] b {
+  color: var(--mx-warning);
+}
+.provider-account-usage > span[data-at-cap] i > i:not(.provider-account-cap-unused) {
+  background: var(--mx-warning);
+}
+.provider-account-cap input {
+  position: absolute;
+  inset: 0 -6px;
+  width: calc(100% + 12px);
+  height: 14px;
+  margin: 0;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.provider-account-cap input::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--mx-text);
+  box-shadow:
+    0 0 0 2px var(--mx-bg-layer-1),
+    0 1px 2px rgb(0 0 0 / 40%);
+}
+.provider-account-cap input:hover::-webkit-slider-thumb,
+.provider-account-cap[data-dragging] input::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+}
+.provider-account-cap input:focus-visible {
+  outline: 2px solid var(--mx-text-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.provider-account-cap input:disabled {
+  cursor: default;
+  opacity: var(--mx-op-disabled);
+}
+.provider-account-cap-label {
+  position: absolute;
+  top: 14px;
+  left: calc(var(--cap) * 1%);
+  translate: -50% 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+  line-height: 16px;
+  white-space: nowrap;
+}
+.provider-account-usage > span:has(.provider-account-cap-label) {
+  padding-bottom: 14px;
+}
+.provider-accounts-cap-note {
+  margin: 0;
+  padding: 10px 0 14px;
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
 .provider-accounts-list > li.is-dim .provider-account-identity,
 .provider-accounts-list > li.is-dim .provider-account-usage {
   opacity: 0.55;

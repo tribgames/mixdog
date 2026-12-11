@@ -84,7 +84,7 @@ const panel = (sessionId) => ({
   active: 'v1',
 });
 
-async function mountPane(t) {
+async function mountPane(t, options) {
   resetVisualizeCardMemory();
   resetVisualizePanelMemory();
   resyncVisualizeStates([]);
@@ -96,7 +96,7 @@ async function mountPane(t) {
       resetVisualizePanelMemory();
     })
   );
-  return mountTranscriptPane(t);
+  return mountTranscriptPane(t, options);
 }
 
 /** The session's visualize state, let go while it was off screen: the host is asked for it again when it is read. */
@@ -449,7 +449,7 @@ test('the band gives way to the turn’s end line, and its reply row eases open 
   assert.equal(motion.queued(), 0, 'nothing is left moving');
 });
 
-test('a reply arriving with its turn’s end grows open to the turn’s cards; the same row opened from history is drawn whole', async (t) => {
+test('a reply arriving with its turn’s end in a followed list is drawn open to the turn’s cards at once, as is the same row opened from history', async (t) => {
   const view = await mountTranscriptPane(t, { list: true });
   resetVisualizeCardMemory();
   resetVisualizePanelMemory();
@@ -473,11 +473,10 @@ test('a reply arriving with its turn’s end grows open to the turn’s cards; t
   view.renderSync({ items: [...running, reply, end], busy: false });
   await view.settleReads();
   assert.deepEqual(seen(view), { band: false, footer: true, changes: '1', tiles: 1, tileStates: ['open'] });
-  assert.equal(cards(), 0, 'the cards start from nothing under the reply');
+  // The reader follows the end: the reply moves once, not with a motion of the cards under it.
+  assert.equal(cards(), 140, 'the cards are drawn whole under the reply');
   await act(async () => motion.frame(90));
-  near(cards(), easedAt(0, 140, 90), 'halfway the row is where the curve puts it');
-  await act(async () => motion.frame(90));
-  assert.equal(cards(), 140, 'it ends open to both cards');
+  assert.equal(cards(), 140, 'and nothing moves them');
 
   // The conversation opened again: the same row comes from history, whole.
   await act(async () => view.root.render(null));
@@ -487,7 +486,7 @@ test('a reply arriving with its turn’s end grows open to the turn’s cards; t
   assert.equal(cards(), 140, 'and nothing moves it');
 });
 
-test('a chat’s preview card coming under its reply at the turn’s end eases in', async (t) => {
+test('a chat’s preview card coming under its reply at the turn’s end in a followed chat is drawn whole at once', async (t) => {
   const view = await mountTranscriptPane(t, { list: true, agentMode: true });
   resetVisualizeCardMemory();
   resetVisualizePanelMemory();
@@ -511,11 +510,39 @@ test('a chat’s preview card coming under its reply at the turn’s end eases i
   const card = view.document.querySelector('.transcript-visualize-turn');
   assert.ok(card, 'the card is drawn at once');
   const seat = () => motion.heightOf(card.closest('[data-height-seat]'));
-  assert.equal(seat(), 0, 'from nothing');
+  // The reader follows the end: the reply moves once, not with the card growing under it.
+  assert.equal(seat(), 100, 'at the card’s height');
   await act(async () => motion.frame(90));
-  near(seat(), easedAt(0, 100, 90), 'halfway it is where the curve puts it');
+  assert.equal(seat(), 100, 'and nothing moves it');
+});
+
+test('at the followed end, the changes card’s file list the reader opens and shuts with its toggle eases as it does anywhere', async (t) => {
+  const view = await mountPane(t, { list: true });
+  // A listed file is 40px; the card is its rows stacked.
+  const motion = installHeightMotion(view.dom.window, (element) =>
+    element.classList.contains('turn-changes-file') ? 40 : undefined
+  );
+  t.after(() => motion.restore());
+  const paths = ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts'];
+  view.files = paths.map(file);
+  const running = [prompt, ...paths.map((path, at) => edit(`e${at}`, path, 1_100 + at * 100))];
+  await view.render({ items: running, busy: true, activityAt: 1_000 });
+  view.renderSync({ items: [...running, reply, end], busy: false });
+  await view.settleReads();
+  const rows = () => motion.heightOf(view.document.querySelector('.turn-changes-files [data-height-seat]'));
+  const toggle = () => view.document.querySelector('.turn-changes-more');
+  assert.equal(rows(), 120, 'three files listed, drawn at once with the turn’s end');
+  act(() => toggle().click());
+  assert.equal(rows(), 120, 'opening starts from the height shown');
   await act(async () => motion.frame(90));
-  assert.equal(seat(), 100, 'it lands at the card’s height');
+  near(rows(), easedAt(120, 200, 90), 'halfway open');
+  await act(async () => motion.frame(90));
+  assert.equal(rows(), 200, 'open to all five');
+  act(() => toggle().click());
+  await act(async () => motion.frame(90));
+  near(rows(), easedAt(200, 120, 90), 'halfway shut');
+  await act(async () => motion.frame(90));
+  assert.equal(rows(), 120, 'shut to three');
 });
 
 test("a sub-agent's turn ends while its owner's turn holds the owner's panel: its end is drawn whole at once", async (t) => {

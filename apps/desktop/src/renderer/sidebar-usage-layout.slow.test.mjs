@@ -17,7 +17,7 @@ async function openUsagePopup(t, rows) {
         import { createRoot } from "react-dom/client";
         import { SidebarUsage } from "./SidebarUsage";
         import { publishUsageDashboard } from "./usage-dashboard-store";
-        import { DESKTOP_SIDEBAR_DEFAULT_WIDTH } from "../shared/window-layout";
+        import { DESKTOP_SIDEBAR_MIN_WIDTH } from "../shared/window-layout";
 
         const hour = 3600000;
         const quota = (label, usedPct, hours) => ({
@@ -33,7 +33,7 @@ async function openUsagePopup(t, rows) {
         publishUsageDashboard(dashboard);
         createRoot(document.getElementById("root")).render(
           <div className="rail-usage-popup" data-state="open" style={{
-            width: DESKTOP_SIDEBAR_DEFAULT_WIDTH + 88,
+            width: DESKTOP_SIDEBAR_MIN_WIDTH + 88,
             maxWidth: "calc(100vw - 116px)",
           }}>
             <SidebarUsage api={api} />

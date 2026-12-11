@@ -75,23 +75,31 @@ impl Host {
             }
             Err(error) => return Err(error),
         };
-        if req.bool_false("include_elements") {
-            return Ok(predicate_reply(info, None));
+        let no_page = self.desktop.browser_frame(info.handle) == Some(false);
+        let mut reply = if req.bool_false("include_elements") {
+            predicate_reply(info, None)
+        } else {
+            // Refused before the maximum is read, as Get-WindowPredicates does.
+            self.assert_accessible_integrity(info.handle)?;
+            let max = req.int("max_elements").unwrap_or(400);
+            if !(1..=1000).contains(&max) {
+                return Err("max_elements must be 1..1000".into());
+            }
+            let read = self.accessibility()?.predicate_read(&info, max as usize)?;
+            predicate_reply(info, Some(read))
+        };
+        if no_page {
+            reply.insert("browser_frame".into(), json!(false));
         }
-        // Refused before the maximum is read, as Get-WindowPredicates does.
-        self.assert_accessible_integrity(info.handle)?;
-        let max = req.int("max_elements").unwrap_or(400);
-        if !(1..=1000).contains(&max) {
-            return Err("max_elements must be 1..1000".into());
-        }
-        let read = self.accessibility()?.predicate_read(&info, max as usize)?;
-        Ok(predicate_reply(info, Some(read)))
+        Ok(reply)
     }
 
     pub(in crate::host) fn accessibility_probe(&self, req: &Req) -> Res<Obj> {
         let info = self.resolve_window(req)?;
         let source = self.accessibility()?.probe(&info)?;
-        Ok(probe_reply(source, self.desktop.element_source()))
+        let mut reply = probe_reply(source, self.desktop.element_source());
+        self.note_content_parked(info.handle, &mut reply);
+        Ok(reply)
     }
 }
 

@@ -52,6 +52,11 @@ pub trait AgentDirectory: Send + Sync {
 #[async_trait]
 pub trait AutomationAdmin: Send + Sync {
     async fn get_channel_setup(&self) -> Result<Value, String>;
+    /// Whether anything enabled would boot the schedule worker, as its own start decides it
+    /// ([`ChannelAdmin::active_automation`]); a seam that cannot tell answers an error.
+    async fn active_automation(&self) -> Result<bool, String> {
+        Err("the automation records are not read here".to_owned())
+    }
     async fn save_schedule(&self, entry: &Value) -> Result<Value, String>;
     async fn save_webhook(&self, entry: &Value) -> Result<Value, String>;
     async fn delete_schedule(&self, name: &str) -> Result<Value, String>;
@@ -67,6 +72,9 @@ pub trait AutomationAdmin: Send + Sync {
 impl AutomationAdmin for ChannelAdmin {
     async fn get_channel_setup(&self) -> Result<Value, String> {
         ChannelAdmin::get_channel_setup(self).await.map_err(|e| e.to_string())
+    }
+    async fn active_automation(&self) -> Result<bool, String> {
+        ChannelAdmin::active_automation(self).await.map_err(|e| e.to_string())
     }
     async fn save_schedule(&self, entry: &Value) -> Result<Value, String> {
         ChannelAdmin::save_schedule(self, entry).await.map_err(|e| e.to_string())

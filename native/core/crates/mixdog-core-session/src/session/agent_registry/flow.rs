@@ -190,7 +190,12 @@ impl SessionCompletions {
     fn deliver(&self, target: String, text: &str, meta: Value, card: bool, queue: Option<String>) {
         let directory = self.directory.clone();
         let content = text.to_owned();
+        // The report holds the loops waiting on its execution until the queue has it: taken here, while the execution's own
+        // hold still lives, and let go of once the queue took its own.
+        let task = clean(meta.get("execution_id"));
+        let hold = queue.as_ref().filter(|_| !task.is_empty()).and_then(|_| directory.provenance()?.hold(&task));
         drop(mixdog_rt::spawn("session-completion", mixdog_rt::TaskClass::Work, async move {
+            let _hold = hold;
             let thread = ThreadId::from(target.as_str());
             if card {
                 directory.show_completion(&thread, content, meta.clone()).await;

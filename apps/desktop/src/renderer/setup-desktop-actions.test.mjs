@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { executeSetupDesktopAction } from './setup-desktop-actions.ts';
-import { DESKTOP_SETUP_SETTING_ACTIONS } from '../shared/setup-settings-coverage.ts';
+import { DESKTOP_SETUP_SETTING_ACTIONS, SETUP_PREFERENCE_ACTIONS } from '../shared/setup-settings-coverage.ts';
 import { desktopSettingsFromConfig } from '../main/settings-store.ts';
 import { DESKTOP_READ_CAPABILITIES } from '../shared/contract.ts';
 import { DESKTOP_PET_SCALES } from '../shared/desktop-pet.ts';
@@ -64,6 +65,33 @@ test('every persisted Desktop setting is classified', () => {
     Object.keys(desktopSettingsFromConfig({})).sort()
   );
   assert.ok(DESKTOP_READ_CAPABILITIES.includes('isSetupRequestActive'));
+});
+
+test('every action the coverage tables name is a setup action', () => {
+  const fields = JSON.parse(
+    readFileSync(
+      new URL('../../../../native/core/crates/mixdog-tools/src/orch/defs/setup_fields.json', import.meta.url),
+      'utf8'
+    )
+  );
+  for (const action of [...Object.values(DESKTOP_SETUP_SETTING_ACTIONS), ...Object.values(SETUP_PREFERENCE_ACTIONS)]) {
+    assert.ok(Object.hasOwn(fields, action), `${action} is not a setup action`);
+  }
+});
+
+test('autoCleanupFinished: set_desktop_settings writes only it and answers the previous and saved values', async () => {
+  const { run, writes } = fixture();
+  const result = await run({ action: 'set_desktop_settings', desktop: { autoCleanupFinished: false } });
+  assert.deepEqual(writes, [['autoCleanupFinished', false]]);
+  assert.deepEqual(result.previous, { autoCleanupFinished: true });
+  assert.equal(result.settings.autoCleanupFinished, false);
+  assert.equal(result.scope, 'desktop-host');
+  assert.equal((await run({ action: 'status', domain: 'desktop' })).settings.autoCleanupFinished, false);
+  await assert.rejects(
+    run({ action: 'set_desktop_settings', desktop: { autoCleanupFinished: 'off' } }),
+    /Unsupported Desktop setting/
+  );
+  assert.equal(writes.length, 1);
 });
 
 test('activity rail pins: setup replaces the ordered list and refuses an unknown pin id', async () => {
@@ -648,4 +676,103 @@ test('appearance imported color theme is listed, selectable, and unknown ids are
   assert.equal((await prefs.read()).colorTheme, imported.id);
   await assert.rejects(prefs.write({ colorTheme: 'theme-missing' }), /Unknown color theme/);
   assert.equal((await prefs.read()).colorTheme, imported.id);
+});
+
+test('appearance next message suggestion, start screen, session tabs and terminal scrollback: previous and saved values, timing, read back, open views told', async (t) => {
+  const prefs = await appearancePreferences(t);
+  const start = await prefs.read();
+  assert.deepEqual(
+    [start.nextMessageSuggestion, start.startScreen, start.sessionTabs, start.terminalScrollback],
+    [false, 'new-projectless', 'multiple', 10_000]
+  );
+  const { subscribeTerminalScrollback } = await import('./terminal-scrollback-preference.ts');
+  const { subscribeStartupView } = await import('./startup-view-preference.ts');
+  const told = [];
+  const stops = [
+    subscribeTerminalScrollback(() => told.push('terminalScrollback')),
+    subscribeStartupView(() => told.push('startScreen')),
+  ];
+  t.after(() => {
+    for (const stop of stops) stop();
+  });
+  const unrelated = start.chatTextSize;
+  const result = await prefs.write({
+    nextMessageSuggestion: true,
+    startScreen: 'last',
+    sessionTabs: 'single',
+    terminalScrollback: 50_000,
+  });
+  assert.equal(result.saved, true);
+  assert.deepEqual(result.previous, {
+    nextMessageSuggestion: false,
+    startScreen: 'new-projectless',
+    sessionTabs: 'multiple',
+    terminalScrollback: 10_000,
+  });
+  assert.deepEqual(
+    [result.nextMessageSuggestion, result.startScreen, result.sessionTabs, result.terminalScrollback],
+    [true, 'last', 'single', 50_000]
+  );
+  assert.match(result.appliesTo, /start screen: the next app launch/);
+  assert.match(result.appliesTo, /terminal scrollback: open terminals in every window at once/);
+  assert.match(result.appliesTo, /session tabs: open panes at once/);
+  assert.match(result.appliesTo, /next message suggestion: on asks after the next finished reply/);
+  assert.deepEqual(
+    told.sort(),
+    ['startScreen', 'terminalScrollback'],
+    'the open terminals and the Start screen row follow'
+  );
+  const status = await prefs.read();
+  assert.deepEqual(
+    [
+      status.nextMessageSuggestion,
+      status.startScreen,
+      status.sessionTabs,
+      status.terminalScrollback,
+      status.chatTextSize,
+    ],
+    [true, 'last', 'single', 50_000, unrelated]
+  );
+  for (const [bad, message] of [
+    [{ nextMessageSuggestion: 'on' }, /nextMessageSuggestion must be true or false/],
+    [{ startScreen: 'home' }, /startScreen must be last .* or new-projectless/],
+    [{ sessionTabs: 'tabs' }, /sessionTabs must be multiple or single/],
+    [{ terminalScrollback: 2000 }, /terminalScrollback must be one of 1000, 5000, 10000, 50000, 100000 lines/],
+    [{ terminalScrollback: '5000' }, /terminalScrollback must be one of/],
+  ]) {
+    await assert.rejects(prefs.write({ sessionTabs: 'multiple', ...bad }), message);
+  }
+  const after = await prefs.read();
+  assert.deepEqual(
+    [after.sessionTabs, after.terminalScrollback],
+    ['single', 50_000],
+    'a refused request changes nothing'
+  );
+});
+
+test('appearance skinTransparency reports what both sliders held before it set them', async (t) => {
+  const prefs = await appearancePreferences(t);
+  await prefs.write({ skinOuterTransparency: 20, skinMainTransparency: 60 });
+  const result = await prefs.write({ skinTransparency: 40 });
+  assert.deepEqual(result.previous, { skinTransparency: { skinOuterTransparency: 20, skinMainTransparency: 60 } });
+  assert.deepEqual([result.skinOuterTransparency, result.skinMainTransparency], [40, 40]);
+});
+
+test('a scrollback or start screen change made in another window reaches this window', async (t) => {
+  await appearancePreferences(t);
+  const { subscribeTerminalScrollback } = await import('./terminal-scrollback-preference.ts');
+  const { subscribeStartupView } = await import('./startup-view-preference.ts');
+  const told = [];
+  const stops = [
+    subscribeTerminalScrollback(() => told.push('terminalScrollback')),
+    subscribeStartupView(() => told.push('startScreen')),
+  ];
+  t.after(() => {
+    for (const stop of stops) stop();
+  });
+  const stored = (key) => window.dispatchEvent(Object.assign(new window.Event('storage'), { key }));
+  stored('mixdog.desktop.terminal-scrollback.v1');
+  stored('mixdog.desktop.startup-view.v1');
+  stored('mixdog.desktop.unrelated');
+  assert.deepEqual(told, ['terminalScrollback', 'startScreen']);
 });

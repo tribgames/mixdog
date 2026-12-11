@@ -30,6 +30,7 @@ import React, {
   type ReactNode,
 } from 'react';
 import type { TranscriptItem } from './desktop-types';
+import { FoldedFindHint, toolItemsFindText } from './conversation-find-hint';
 import { BrowserPeekLine, SavedSignInLines, browserOpenedPage } from './browser-peek-line';
 import {
   onTerminalCommandAvailabilityChanged,
@@ -451,6 +452,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
           </span>
         )}
         {pending && <ToolWorkingStatus startedAt={pendingStartedAt} />}
+        <FoldedFindHint folded={!open} text={() => toolItemsFindText(items)} />
         <span className="tool-chevron" aria-hidden="true">
           <ChevronRight size={16} />
         </span>
@@ -1480,6 +1482,7 @@ export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem;
             {t('Running')}
           </span>
         )}
+        <FoldedFindHint folded={!open} text={() => toolItemsFindText([item])} />
         {hasDetails && (
           <span className="tool-chevron" aria-hidden="true">
             <ChevronRight size={16} />

@@ -1,3 +1,4 @@
+// @test-exclusive: the rest must show within 50 ms of completion.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';

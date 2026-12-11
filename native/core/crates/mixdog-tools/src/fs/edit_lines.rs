@@ -18,7 +18,7 @@ use super::view::is_view_header;
 use super::view::locate;
 
 /// What `edit`'s description adds while the line-edit setting is on.
-const EDIT_NOTE: &str = " By lines: view=TAG from a [path#TAG] line of read/edit output; edits=[{lines:[first,last]|before:n|after:n, text}], line numbers of that view, inclusive; text is the whole new content of those lines (\"\" deletes).";
+const EDIT_NOTE: &str = " By lines: edits=[{lines:[first,last]|before:n|after:n, text}], line numbers of a read/edit view, inclusive; view=TAG from its [path#TAG] line keeps them valid after the file changes; text is the whole new content of those lines (\"\" deletes).";
 /// What `read`'s description adds while the line-edit setting is on.
 const READ_NOTE: &str = " `[path#TAG]` names the view edit takes line numbers from.";
 
@@ -26,7 +26,10 @@ const READ_NOTE: &str = " `[path#TAG]` names the view edit takes line numbers fr
 pub(super) fn edit_line_spec(base: &ToolSpec) -> ToolSpec {
     let mut spec = ToolSpec { description: format!("{}{EDIT_NOTE}", base.description), ..base.clone() };
     if let Some(properties) = spec.input_schema.get_mut("properties").and_then(JsonValue::as_object_mut) {
-        properties.insert("view".to_owned(), serde_json::json!({ "type": "string" }));
+        properties.insert(
+            "view".to_owned(),
+            serde_json::json!({ "type": "string", "description": "The TAG of the [path#TAG] line the line numbers come from (an edit's or refusal's stands below its rows); with it an edit still lands on those lines after the file changed. Without it the numbers are those of the file's newest read, and the edit is refused if the file changed or was edited since." }),
+        );
         properties.insert(
             "edits".to_owned(),
             serde_json::json!({
@@ -91,9 +94,9 @@ pub(super) struct LineOp {
     pub text: Vec<String>,
 }
 
-/// A call's `view` (`None` when it names none) and its `edits`.
+/// A call's `view` (`None` when it names none; `Err` holds one that is not a tag) and its `edits`.
 pub(super) struct LineEdits {
-    pub tag: Option<String>,
+    pub view: Option<Result<String, String>>,
     pub ops: Vec<LineOp>,
 }
 
@@ -128,7 +131,13 @@ pub(super) fn line_edits(args: &JsonValue) -> Result<Option<LineEdits>, ToolErro
     let Some(items) = args.get("edits").and_then(JsonValue::as_array).filter(|items| !items.is_empty()) else {
         return Err(shape("by lines needs edits: [{lines:[a,b]|before:n|after:n, text}]".to_owned()));
     };
-    let tag = args.get("view").and_then(JsonValue::as_str).and_then(super::view::parse_tag);
+    let view = match args.get("view") {
+        None | Some(JsonValue::Null) => None,
+        Some(given) => {
+            let raw = given.as_str().map_or_else(|| given.to_string(), str::to_owned);
+            Some(super::view::parse_tag(&raw).ok_or(raw))
+        }
+    };
     let mut ops = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         let wrong = || shape(format!("edits[{i}] needs one of lines:[a,b], before:n or after:n, and text"));
@@ -171,7 +180,7 @@ pub(super) fn line_edits(args: &JsonValue) -> Result<Option<LineEdits>, ToolErro
     if let Some(message) = overlap(ops.iter().map(|op| op.kind).collect::<Vec<_>>().as_slice(), |k| k.describe()) {
         return Err(shape(message));
     }
-    Ok(Some(LineEdits { tag, ops }))
+    Ok(Some(LineEdits { view, ops }))
 }
 
 /// Two entries that write the same lines, or an insert inside a replaced range, in the coordinates `kinds` share.
@@ -210,22 +219,67 @@ pub(super) enum Planned {
     Refuse { reasons: Vec<String>, spans: Vec<(u64, u64)>, whole: Vec<(u64, u64)>, known: bool },
 }
 
-/// Places `ops`, numbered in `view` (`None`: the call's `view` names none this session holds), in `cur`.
-pub(super) fn plan(view: Option<&View>, tag: Option<&str>, path: &str, cur: &[String], ops: &[LineOp]) -> Planned {
+/// Why a call has no view to take its line numbers from.
+#[derive(Clone, Copy)]
+pub(super) enum NoView<'a> {
+    /// The call names none, and the file's newest read view is not of the file's bytes now; its tag, if there is one.
+    Missing(Option<&'a str>),
+    /// The call names none, and the session holds no read view of the file, only views of edits' results or refusals.
+    NotRead,
+    /// The call names none, and its caller does not number its responses, so no read is known to have reached the model
+    /// before it; the tag of the file's newest read view.
+    Unnumbered(&'a str),
+    /// Its `view` is not a tag.
+    NotATag(&'a str),
+    /// The session holds no view under the tag.
+    Unknown(&'a str),
+    /// The view was evicted for later ones and the file has changed since it showed that text.
+    Changed(&'a str),
+}
+
+/// Places `ops`, numbered in `view`, in `cur`. `by_name`: the call named the view; otherwise it is the file's newest read
+/// view, of the file's bytes now, holding only the rows earlier responses delivered, and only those may be named.
+pub(super) fn plan(view: Result<&View, NoView<'_>>, by_name: bool, path: &str, cur: &[String], ops: &[LineOp]) -> Planned {
     let last = cur.len() as u64;
     let clamp = |a: u64, b: u64| (a.min(last.max(1)), b.min(last).max(a.min(last.max(1)).saturating_sub(1)));
-    let Some(view) = view else {
-        let named = tag.map_or_else(|| "no view".to_owned(), |tag| format!("#{tag}"));
-        let reasons = vec![format!("{named} is not a view of {path} this session holds (views do not outlive the session or a restart)")];
-        let spans: Vec<(u64, u64)> = ops
-            .iter()
-            .map(|op| match op.kind {
-                Kind::Replace { start, end } => clamp(start, end),
-                Kind::Insert { anchor, .. } => clamp(anchor.max(1), anchor.max(1)),
-            })
-            .collect();
-        let whole = whole_within(cur, &spans, output_max_bytes());
-        return Planned::Refuse { reasons, spans, whole, known: false };
+    let view = match view {
+        Ok(view) => view,
+        Err(why) => {
+            let reason = match why {
+                NoView::Missing(Some(latest)) => format!(
+                    "without view the line numbers are those of {path}'s newest read view, #{latest}, and the file has changed since it showed that text: name the view they come from (view keeps them valid after a change), or take them from the rows below"
+                ),
+                NoView::Missing(None) => {
+                    format!(
+                        "no read or edit of this session showed {path}, so its line numbers name no row shown (a row a search showed must be read first); check the rows below"
+                    )
+                }
+                NoView::NotRead => format!(
+                    "without view the line numbers are taken only from a read, and no read of {path} is held, only results of edits, which may have reached you only in part: name the view the numbers come from, or take them from the rows below"
+                ),
+                NoView::Unnumbered(read) => format!(
+                    "without view the line numbers are taken only from a read an earlier response delivered, and this caller does not number its responses: name the view they come from ({path}'s newest read view is #{read}), or take them from the rows below"
+                ),
+                NoView::NotATag(raw) => format!("view {raw:?} is not a tag: give the eight hex digits of a [path#TAG] line"),
+                NoView::Unknown(tag) => format!(
+                    "#{tag} is not a view of {path} this session holds (no result of this session showed it, or it was forgotten: views do not outlive the session or a restart)"
+                ),
+                NoView::Changed(tag) => {
+                    format!(
+                        "#{tag} was evicted for later views of {path}, and the file has changed since it showed that text; its line numbers cannot be placed"
+                    )
+                }
+            };
+            let spans: Vec<(u64, u64)> = ops
+                .iter()
+                .map(|op| match op.kind {
+                    Kind::Replace { start, end } => clamp(start, end),
+                    Kind::Insert { anchor, .. } => clamp(anchor.max(1), anchor.max(1)),
+                })
+                .collect();
+            let whole = whole_within(cur, &spans, output_max_bytes());
+            return Planned::Refuse { reasons: vec![reason], spans, whole, known: false };
+        }
     };
     let tag = &view.tag;
     let len = view.lines.len() as u64;
@@ -286,13 +340,16 @@ pub(super) fn plan(view: Option<&View>, tag: Option<&str>, path: &str, cur: &[St
         if a <= b {
             named.extend(heres.iter().copied());
         }
+        let unshown = |what: String, one: bool| {
+            let (was, at) = if one { ("was", "that number") } else { ("were", "those numbers") };
+            let newest = if by_name { String::new() } else { format!(", {path}'s newest read view as earlier responses delivered it,") };
+            format!(
+                "{what} of #{tag}{newest} {was} not shown at {at} by a read or edit (a row a search showed must be read first; for a line an edit moved since, name the view its number comes from); check the rows below"
+            )
+        };
         match op.kind {
-            Kind::Replace { start, end } if !view.shows(start, end) => {
-                reasons.push(format!("{describe} of #{tag} {} not shown; check the rows below", if start == end { "was" } else { "were" }));
-            }
-            Kind::Insert { anchor, .. } if anchor >= 1 && !view.shows(anchor, anchor) => {
-                reasons.push(format!("line {anchor} of #{tag} was not shown; check the rows below"));
-            }
+            Kind::Replace { start, end } if !view.shows(start, end) => reasons.push(unshown(describe.clone(), start == end)),
+            Kind::Insert { anchor, .. } if anchor >= 1 && !view.shows(anchor, anchor) => reasons.push(unshown(format!("line {anchor}"), true)),
             // The anchor's text is what places the insert, so a truncated anchor is refused as a truncated range is.
             Kind::Replace { .. } | Kind::Insert { .. } if a <= b => {
                 if let Some(n) = view.clipped_in(a, b) {
@@ -499,8 +556,8 @@ pub(super) fn apply(content: &str, mapped: &[Mapped]) -> Applied {
     Applied { text: pieces.concat(), map, changed }
 }
 
-/// The model text of a refused call: why, and the current rows under the file's current view (`tag_now`; `None` when the
-/// file is too large to keep one).
+/// The model text of a refused call: why, and the current rows above the view line of the file's current view
+/// (`tag_now`; `None` when the file is too large to keep one), which only this refusal prints.
 pub(super) fn refusal(reasons: &[String], shown: &str, tag_now: Option<&str>, rows: &str, known: bool) -> String {
     let why = reasons.iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n");
     let Some(tag_now) = tag_now else {
@@ -509,9 +566,9 @@ pub(super) fn refusal(reasons: &[String], shown: &str, tag_now: Option<&str>, ro
         );
     };
     let next = if known {
-        format!("{shown} is now #{tag_now}: resend with line numbers from these rows.")
+        format!("{shown} is now the view on the line above: resend under it with line numbers from these rows.")
     } else {
-        format!("{shown} is now #{tag_now}: if these are the rows you meant, resend under #{tag_now}; otherwise read the file again.")
+        format!("{shown} is now the view on the line above: if these are the rows you meant, resend under it; otherwise read the file again.")
     };
-    format!("Error: edit by lines rejected; nothing was applied.\n{why}\n{next}\n{}\n{rows}", super::view::header(shown, tag_now))
+    super::view::tag_below(&format!("Error: edit by lines rejected; nothing was applied.\n{why}\n{rows}"), &super::view::header(shown, tag_now), &next)
 }

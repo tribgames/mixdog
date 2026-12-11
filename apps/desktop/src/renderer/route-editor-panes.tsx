@@ -101,7 +101,10 @@ export interface RouteSessionChoice {
   /** The selected option's value, and the name the row shows for it. */
   value: string;
   valueLabel: string;
-  options: Array<{ value: string; label: string; description?: string }>;
+  /** `warning`: the description says why the option cannot serve now. */
+  options: Array<{ value: string; label: string; description?: string; warning?: boolean }>;
+  /** Why the selected option cannot serve now: a mark beside its name on the row. */
+  problem?: string;
   /** Chosen during a turn: shown now, applied from the next response. */
   pending?: boolean;
   disabled?: boolean;
@@ -136,7 +139,9 @@ export function routeSessionChoicePane({
       >
         <span className="route-sheet-option-copy">
           <span>{option.label}</span>
-          {option.description && <small>{option.description}</small>}
+          {option.description && (
+            <small className={option.warning ? 'route-sheet-option-warning' : undefined}>{option.description}</small>
+          )}
         </span>
         {selected && <RouteSelectionCheck />}
       </button>

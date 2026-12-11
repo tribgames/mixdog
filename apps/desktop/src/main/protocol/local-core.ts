@@ -224,6 +224,9 @@ export interface CoreProcess {
   once(event: 'exit', listener: () => void): unknown;
   off?(event: 'exit', listener: () => void): unknown;
   removeListener?(event: 'exit', listener: () => void): unknown;
+  /** Whether `pid` is still proven to be this core. A child this app spawned is (its handle keeps the pid from reuse);
+   *  an adopted core only while the OS wait on its pid and start time runs (core-handoff.ts `adoptedCore`). */
+  identityProven?(): boolean;
 }
 
 /** One fixed action on this child only. It has no endpoint reachable from discovery, the renderer or tools. */
@@ -266,8 +269,7 @@ export function desktopConfirmationWriter({ stdin, stdout }: ChildProcess): (() 
 /** Resolves when the core this app started has ended, or after `timeoutMs`: `true` when it ended (or there is none to
  *  wait for), `false` when the time ran out. A quitting app waits here after it has left the core: the stop it
  *  asked for (`requestCoreStop`) is what ends its PostgreSQL in order and closes a running turn's
- *  record. The app's own exit ends the core at once (it is the app's child), so an app that did not wait would cut the
- *  stop short every time. */
+ *  record; a core still running when the wait gives up is ended with its process tree (`forceEndCore`). */
 export function coreExit(child: CoreProcess | null, timeoutMs: number): Promise<boolean> {
   if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
   return new Promise((resolve) => {
@@ -312,6 +314,8 @@ export function forceEndCore(
   const existing = inFlightForceEnds.get(child);
   if (existing) return existing;
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return Promise.resolve(false);
+  // A kill by pid is sent only to a process proven to be the core: never to whatever now has its pid.
+  if (child.identityProven && !child.identityProven()) return Promise.resolve(false);
   if (!noteChildForcedTermination(child, { by, reason })) {
     recordForcedTermination(child.pid, { by, reason, ...(captureDir ? { dir: captureDir } : {}) });
   }
@@ -427,8 +431,8 @@ export interface CoreStopRequest {
 /** Asks the core this app started to stop (`mixdogd ctl stop --force --reason userStop`) and resolves once the request
  *  was answered, or after `timeoutMs`. A quit's stop is forced, as 1.4.5's was: the core cancels its running turns, agent
  *  tasks and service calls, runs its exit hooks and leaves. A stop that waits for idle never ends a busy core: the app has
- *  detached from it before it asks, so no drain notice reaches a client to confirm an abort, and the app's exit ends the
- *  core with its process tree and no exit hook. The stop is sent only while the discovery file names that very process, so
+ *  detached from it before it asks, so no drain notice reaches a client to confirm an abort, and a core still running at
+ *  the quit's limit is ended with its process tree and no exit hook. The stop is sent only while the discovery file names that very process, so
  *  a quit never stops a core another launcher owns. */
 export async function requestCoreStop({
   child,
@@ -609,6 +613,7 @@ export function resolveLocalCore({
   environmentReady,
   ensure = ensureCore,
   onLaunched,
+  onAttached,
   desktopConfirmationPipe = false,
   reports,
   spawnImpl = spawn,
@@ -633,6 +638,9 @@ export function resolveLocalCore({
   ensure?: typeof ensureCore;
   /** Told the core process this app started, each time it starts one (`coreExit` waits on it at quit). */
   onLaunched?: (child: ChildProcess) => void;
+  /** Told the pid of a serving core this app did not start, each time an attempt attaches to one, before the attempt
+   *  returns (core-handoff.ts: the core the app before it released). */
+  onAttached?: (pid: number) => Promise<void> | void;
   desktopConfirmationPipe?: boolean;
   /** What this call reports while it waits for the core, as one launch attempt: the rebuild's progress, and how it ended. */
   reports?: { attempt(): LaunchAttempt; confirmed(): BootFailure | null; retries?(): number };
@@ -714,10 +722,15 @@ export function resolveLocalCore({
     // the attempt waits out the delay and reads the file again.
     if (relaunchPause()) throw new RelaunchDeferred();
     let started = null as ChildProcess | null;
-    // The app owns its core: an ordinary child, so the core ends when the app does and Windows lists it under the app.
+    // The app owns its core: its quit stops it (`requestCoreStop`). On Windows an ordinary child joins the job object
+    // Node's spawn puts its children in, which ends them with the app process at once, so a planned relaunch could never
+    // leave it running for the next app (core-handoff.ts): there it is started outside that job and ends with this
+    // process by its own watch of it (`--owner-stdin`), unless this app handed it off.
+    const endsWithThisApp = process.platform === 'win32';
     const capture = launchCore({
       bin: typeof bin === 'function' ? bin() : bin,
-      detached: false,
+      detached: endsWithThisApp,
+      ownerStdin: endsWithThisApp,
       desktopConfirmationPipe,
       // The root this app selected and watches (it may be the live legacy tmp/mixdog): the core would otherwise default to tmp/mixdog-<uid>.
       env: { ...(env ? env() : process.env), MIXDOG_RUNTIME_ROOT: runtimeRoot },
@@ -762,6 +775,7 @@ export function resolveLocalCore({
     }
     // Service is credited to the core this app started only when it is the process that serves.
     if (live && running(live.child) && served.pid === live.child.pid) live.servedAt ??= now();
+    else if (typeof served.pid === 'number') await onAttached?.(served.pid);
     attempt?.succeeded();
     return readLocalDiscovery(runtimeRoot);
   };

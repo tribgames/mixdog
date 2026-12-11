@@ -9,7 +9,7 @@ let signature = '';
 const listeners = new Set<() => void>();
 
 /** Take the rooms of a fresh catalog; listeners hear only real changes. */
-export function publishAgentRooms(sessions: readonly DesktopSessionSummary[]): void {
+export function publishAgentRooms(sessions: readonly Pick<DesktopSessionSummary, 'id' | 'agentRoom'>[]): void {
   const next = new Map<string, DesktopAgentRoomSummary>();
   for (const session of sessions) if (session.agentRoom) next.set(session.id, session.agentRoom);
   const nextSignature = JSON.stringify([...next]);

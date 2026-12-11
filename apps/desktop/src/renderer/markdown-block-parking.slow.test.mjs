@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 const SECTIONS = 40;
 const ARRIVING_SECTIONS = 12;
@@ -296,12 +297,7 @@ function replyAssets() {
 /** A page with the two panes and the reply harness loaded. */
 async function openReplies(t) {
   const [bundle, styles] = await replyAssets();
-  const browser = await launchPuppeteerBrowser(puppeteer, {
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await freshPage(t, { launch: (options) => launchPuppeteerBrowser(puppeteer, options) });
   await page.setViewport({ width: 1300, height: 700 });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));

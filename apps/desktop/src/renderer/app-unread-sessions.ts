@@ -223,15 +223,6 @@ export function useUnreadSessions({
       const viewing = (id: string) => engaged && readAlong(id, upperOf, onScreen);
       let dirty = false;
       let epochsDirty = false;
-      for (const id of [...seen.keys()]) {
-        if (liveIds.has(id)) continue;
-        seen.delete(id);
-        if (seenStore.epochs.delete(id)) epochsDirty = true;
-        dirty = true;
-      }
-      for (const id of [...sharedReadRevisions.current.keys()]) {
-        if (!liveIds.has(id)) sharedReadRevisions.current.delete(id);
-      }
       const unread = new Set<string>();
       const remotelyReadIds = new Set<string>();
       for (const row of rows) {
@@ -280,9 +271,9 @@ export function useUnreadSessions({
       }
       if (dirty) seenStore.persist(seen, epochsDirty);
       // Preserve completion-only dots across later catalog pushes until the row
-      // is viewed on either surface. A shared revision advance consumes them.
+      // is viewed on either surface. A shared revision advance consumes them, a catalog leaving the row out does not.
       for (const id of unreadSessionIdsRef.current) {
-        if (liveIds.has(id) && !remotelyReadIds.has(id) && !viewing(id)) unread.add(id);
+        if (!remotelyReadIds.has(id) && !viewing(id)) unread.add(id);
       }
       const rowById = completedIds.size ? new Map(rows.map((row) => [row.id, row])) : null;
       for (const id of completedIds) {
@@ -292,6 +283,21 @@ export function useUnreadSessions({
       commitUnread(unread);
     },
     [commitUnread, seenStore, publishRead, screenSessionIdsRef, viewedSessionRef]
+  );
+
+  /** The core deleted the session (`thread/deleted`): its read marks go. A row a catalog leaves out keeps them. */
+  const forgetUnreadSession = useCallback(
+    (sessionId: string) => {
+      sharedReadRevisions.current.delete(sessionId);
+      const seen = seenStore.load();
+      const epochsChanged = seenStore.epochs.delete(sessionId);
+      if (seen.delete(sessionId) || epochsChanged) seenStore.persist(seen, epochsChanged);
+      if (!unreadSessionIdsRef.current.has(sessionId)) return;
+      const next = new Set(unreadSessionIdsRef.current);
+      next.delete(sessionId);
+      commitUnread(next);
+    },
+    [commitUnread, seenStore]
   );
 
   const consumeUnread = useCallback(
@@ -330,5 +336,5 @@ export function useUnreadSessions({
     [commitUnread, seenStore, publishRead]
   );
 
-  return { unreadSessionIds, reconcileUnreadSessions, promoteUnreadSessions, consumeUnread };
+  return { unreadSessionIds, reconcileUnreadSessions, promoteUnreadSessions, consumeUnread, forgetUnreadSession };
 }

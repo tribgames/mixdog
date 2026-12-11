@@ -349,6 +349,7 @@ async fn harness_with_keys(
             accounts: None,
             vertex_metadata_probe: Some(Arc::new(|| Box::pin(async { None }))),
             metadata_project: Arc::new(OnceCell::new()),
+            peek: None,
         },
         session,
         registry,
@@ -952,6 +953,7 @@ async fn apply_hop_cancelled_mid_flight_rolls_back_session_header() {
             accounts: None,
             vertex_metadata_probe: Some(Arc::new(|| Box::pin(async { None }))),
             metadata_project: Arc::new(OnceCell::new()),
+            peek: None,
         };
 
         let cancelled = tokio::select! {

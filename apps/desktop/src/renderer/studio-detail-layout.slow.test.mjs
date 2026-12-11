@@ -74,7 +74,7 @@ const HARNESS = `
               makeVideo={{ enabled: true, reason: "" }}
               referenceAction={{ enabled: true, reason: "" }}
               copied={false}
-              edits={remote ? null : { creditLimit: 100 }}
+              edits={remote ? null : { creditLimit: 100, reworks: [] }}
               imageEdits={remote ? null : { engines, engine, creditLimit: 100 }}
               filmThumb={() => still}
               localTransport={!remote}

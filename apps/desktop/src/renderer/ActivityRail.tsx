@@ -9,7 +9,7 @@ import {
   type RailUpdateSettingsTarget,
   useRailUpdate,
 } from './RailUpdateSlot';
-import { DESKTOP_SIDEBAR_DEFAULT_WIDTH } from '../shared/window-layout';
+import { DESKTOP_SIDEBAR_MIN_WIDTH } from '../shared/window-layout';
 import { desktopFeatureEnabled } from './desktop-feature-config';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
@@ -459,7 +459,7 @@ export const ActivityRail = memo(function ActivityRail({
           style={
             {
               '--rail-usage-popup-bottom': `${usageAnchorBottom}px`,
-              width: DESKTOP_SIDEBAR_DEFAULT_WIDTH + 88,
+              width: DESKTOP_SIDEBAR_MIN_WIDTH + 88,
               maxWidth: 'calc(100vw - 116px)',
             } as React.CSSProperties
           }

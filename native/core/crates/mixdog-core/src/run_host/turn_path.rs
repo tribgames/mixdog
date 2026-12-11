@@ -151,6 +151,9 @@ pub struct TurnPath {
     /// The env every tool gate of the runtime reads (the turn's own, a sub-agent's, the `call_tool` bridge's): bind the live
     /// settings gates here once the workflow surface exists (`bind_feature_gates`), or no setting refuses a call mid-turn.
     pub gate_env: Arc<HostGateEnv>,
+    /// The route hop the directory's turns move their session with: what reads a session's next turn without a run asks it
+    /// ([`HopFactory::peek_host`]).
+    pub hops: Option<Arc<HopFactory>>,
 }
 
 impl TurnPath {
@@ -252,7 +255,11 @@ impl TurnPath {
             search_usage,
             outside,
         };
-        let directory = build_directory(host, deps, move |directory, facts| DirectoryParts { hops: Arc::new(hops(directory, facts)), compactors });
-        Ok(Self { directory, reaction_targets, reuses, unattended, contacts, exclusions, turn_settings, liveness, gate_env: live_gate_env })
+        let mut built = None;
+        let directory = build_directory(host, deps, |directory, facts| {
+            let hops = built.insert(Arc::new(hops(directory, facts))).clone();
+            DirectoryParts { hops, compactors }
+        });
+        Ok(Self { directory, reaction_targets, reuses, unattended, contacts, exclusions, turn_settings, liveness, gate_env: live_gate_env, hops: built })
     }
 }

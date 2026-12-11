@@ -59,7 +59,7 @@ function takeParkedNotice(home: string): DictationNotice | undefined {
   return parked;
 }
 
-// The recording overlay paints its bars from a ref, never from React state: a
+// The send disc's wave reads the level from a ref, never from React state: a
 // per-frame level in state would re-render the whole composer (model pickers
 // included) for as long as the user keeps speaking.
 function easeLevel(level: { current: number }, rms: number): void {
@@ -285,21 +285,6 @@ function useVoiceStatus(
   }, [availableRef, generation, onLost, setStatus]);
 }
 
-/** Milliseconds since `since` while a take is recording, refreshed twice a second. */
-function useRecordingElapsed(state: DictationState, since: number): number {
-  const [elapsedMs, setElapsedMs] = useState(0);
-  useEffect(() => {
-    if (state !== 'recording' || !since) {
-      setElapsedMs(0);
-      return;
-    }
-    setElapsedMs(Date.now() - since);
-    const timer = window.setInterval(() => setElapsedMs(Date.now() - since), 500);
-    return () => window.clearInterval(timer);
-  }, [state, since]);
-  return elapsedMs;
-}
-
 export function useComposerDictation({
   identityScope,
   sessionId,
@@ -328,8 +313,8 @@ export function useComposerDictation({
   showNotice(message: string, tone?: 'info' | 'error'): void;
   requestVoiceInstall(): void;
   /** A take ended by `stopDictationAndSend` produced `text`: the composer sends it, joined to its draft, and calls
-   *  `settle` in the run that sends it (`true`) or once it cannot go out (`false`: the words then join the draft). The
-   *  overlay stays up until then; cancelling it meanwhile (`cancelled()`) stops the send. Without this, the words join
+   *  `settle` in the run that sends it (`true`) or once it cannot go out (`false`: the words then join the draft). The take
+   *  stays in `transcribing` until then; cancelling it meanwhile (`cancelled()`) stops the send. Without this, the words join
    *  the draft. */
   onTranscriptSubmit?(text: string, take: { settle(sent: boolean): void; cancelled(): boolean }): void;
 }) {
@@ -338,16 +323,14 @@ export function useComposerDictation({
   const surfaceActive = useSurfaceActive();
   const surfaceActiveRef = useRef(surfaceActive);
   surfaceActiveRef.current = surfaceActive;
-  // Elapsed time backs the composer's recording overlay: the disc alone
-  // never told the user how long the mic had been live.
-  const [recordingSince, setRecordingSince] = useState(0);
-  // Smoothed 0..1 input level, read by the overlay's own animation frame.
+  // Why the last take failed, carried by the mic disc until the next take starts.
+  const [dictationError, setDictationError] = useState('');
+  // Smoothed 0..1 input level, read by the send disc's wave on its own animation frame.
   const dictationLevelRef = useRef(0);
   // The take whose microphone is still being opened; cancelling it releases
   // the stream the moment getUserMedia hands it over.
   const dictationAttempt = useRef<{ cancelled: boolean } | null>(null);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>();
-  const recordingElapsedMs = useRecordingElapsed(dictationState, recordingSince);
   const dictationAvailable = voiceStatus?.installed === true && voiceStatus.enabled === true;
   const voiceAvailableRef = useRef(false);
   const voiceGeneration = useRef(0);
@@ -362,6 +345,7 @@ export function useComposerDictation({
   const deliverNotice = useCallback((home: string, message: string, tone: 'info' | 'error') => {
     if (mounted.current && home === conversation.current) {
       parkedDictationNotices.delete(home);
+      if (tone === 'error') setDictationError(message);
       showNoticeRef.current(message, tone);
     } else {
       parkedDictationNotices.set(home, { message, tone });
@@ -425,6 +409,7 @@ export function useComposerDictation({
       return;
     }
     if (dictationAttempt.current) return;
+    setDictationError('');
     const attempt = { cancelled: false };
     dictationAttempt.current = attempt;
     let opened: MediaStream | null = null;
@@ -496,7 +481,6 @@ export function useComposerDictation({
         void whenTrackLive(session.stream).then(() => {
           if (session.cancelled || recorder.state === 'inactive' || dictationSession.current !== session) return;
           session.live = true;
-          setRecordingSince(Date.now());
           setDictationState('recording');
           warmTranscription();
         });
@@ -507,7 +491,7 @@ export function useComposerDictation({
           stopLevelMeter(session.meter, dictationLevelRef);
           session.meter = null;
           // A take the composer moved away from (`moveTo`) is no longer its own: it transcribes out of sight, and the
-          // composer's state and overlay stay the shown conversation's.
+          // composer's state stays the shown conversation's.
           const own = dictationSession.current === session;
           if (own) dictationSession.current = null;
           for (const track of session.stream?.getTracks() ?? []) track.stop();
@@ -626,7 +610,9 @@ export function useComposerDictation({
       for (const track of opened?.getTracks() ?? []) track.stop();
       // A cancelled attempt already went idle; a newer take may own the state.
       if (attempt.cancelled) return;
-      showNotice(microphoneFailureText(reason), 'error');
+      const message = microphoneFailureText(reason);
+      setDictationError(message);
+      showNotice(message, 'error');
       setDictationState('idle');
     } finally {
       if (dictationAttempt.current === attempt) dictationAttempt.current = null;
@@ -651,7 +637,7 @@ export function useComposerDictation({
   }, []);
 
   // Discarding is its own path: `toggleDictation` always transcribes what it
-  // stopped, so a take started by mistake had no way back (overlay ×, Esc).
+  // stopped, so a take started by mistake had no way back (Esc).
   const cancelDictation = useCallback(() => {
     if (cancelPendingAttempt()) return;
     const running = transcription.current;
@@ -669,7 +655,7 @@ export function useComposerDictation({
   }, [cancelPendingAttempt]);
 
   /** Ends the take in the conversation it was started in: the mic is released and its words wait in that draft, never
-   *  sent, while the composer gets an idle mic and no overlay at once. */
+   *  sent, while the composer gets an idle mic at once. */
   const detachTake = useCallback(() => {
     cancelPendingAttempt();
     const active = dictationSession.current;
@@ -692,6 +678,7 @@ export function useComposerDictation({
         return;
       }
       detachTake();
+      setDictationError('');
       const parked = takeParkedNotice(next);
       if (parked) showNoticeRef.current(parked.message, parked.tone);
     },
@@ -712,6 +699,8 @@ export function useComposerDictation({
       if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
         return;
       }
+      // A focused control's Enter is its own (the take's discard, Stop and send).
+      if ((event.target as Element | null)?.closest?.('button, a[href], [role="button"]')) return;
       if (dictationState === 'transcribing') return;
       event.preventDefault();
       event.stopPropagation();
@@ -746,7 +735,7 @@ export function useComposerDictation({
     stopDictationAndSend,
     cancelDictation,
     moveTo,
-    recordingElapsedMs,
+    dictationError,
     dictationLevelRef,
   };
 }

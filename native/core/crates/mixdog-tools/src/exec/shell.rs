@@ -731,7 +731,10 @@ async fn completed(
             if let Some(prov) = runtime.provenance()
                 && let Some(survivor_prov) = tracked.provenance()
             {
-                fenced = matches!(prov.admit(survivor_prov).await, Err(mixdog_core_api::work_provenance::AdmitError::Fenced { .. }));
+                match prov.admit(survivor_prov).await {
+                    Ok(lease) => tracked.hold(lease),
+                    Err(error) => fenced = matches!(error, mixdog_core_api::work_provenance::AdmitError::Fenced { .. }),
+                }
             }
             runtime.watch_survivors(&tracked);
             if fenced {
@@ -1650,13 +1653,15 @@ impl ShellTool {
                             admitted_at_ms: runtime.now_ms(),
                         },
                     );
-                    if let Err(error) = prov.admit(rec.clone()).await {
-                        if let Some(path) = hoist_path {
-                            runtime.remove_unused(path).await;
+                    match prov.admit(rec.clone()).await {
+                        Ok(lease) => Some((rec, lease)),
+                        Err(error) => {
+                            if let Some(path) = hoist_path {
+                                runtime.remove_unused(path).await;
+                            }
+                            return Err(admit_error_outcome(error));
                         }
-                        return Err(admit_error_outcome(error));
                     }
-                    Some(rec)
                 } else {
                     None
                 };
@@ -1669,8 +1674,9 @@ impl ShellTool {
                     ctx.review.clone(),
                     ctx.options.notify.clone(),
                 );
-                if let Some(queued_prov) = queued_prov {
+                if let Some((queued_prov, lease)) = queued_prov {
                     job.set_provenance(queued_prov);
+                    job.hold(lease);
                 }
                 drop(mixdog_rt::spawn(
                     "shell-queued",
@@ -1765,13 +1771,15 @@ impl ShellTool {
                         admitted_at_ms: runtime.now_ms(),
                     },
                 );
-                if let Err(error) = prov.admit(rec.clone()).await {
-                    for path in hoist_path.iter().chain(tee_path.iter()) {
-                        runtime.remove_unused(path.clone()).await;
+                match prov.admit(rec.clone()).await {
+                    Ok(lease) => Some((rec, lease)),
+                    Err(error) => {
+                        for path in hoist_path.iter().chain(tee_path.iter()) {
+                            runtime.remove_unused(path.clone()).await;
+                        }
+                        return Err(admit_error_outcome(error));
                     }
-                    return Err(admit_error_outcome(error));
                 }
-                Some(rec)
             } else {
                 let parent_task_id = ctx
                     .options
@@ -1807,8 +1815,9 @@ impl ShellTool {
             .await;
         let job = match started {
             Ok(job) => {
-                if let Some(shell_prov) = pre_admitted_prov {
+                if let Some((shell_prov, lease)) = pre_admitted_prov {
                     job.set_provenance(shell_prov);
+                    job.hold(lease);
                 } else if let Some(prov) = prov_store.as_deref() {
                     job.set_provenance(build_shell_provenance(
                         Some(prov),
@@ -1959,10 +1968,13 @@ impl ShellTool {
             });
             promoted_prov.promoted = true;
             promoted_prov.state = mixdog_core_api::work_provenance::WorkState::Running;
-            if prov.admit_or_promote_shell(promoted_prov).await.is_err() {
-                cancel_foreground(runtime, ctx, &job).await;
-                drop(lease);
-                return completed(runtime, ctx, &job, &command, &analysis_command, tee_path.as_deref(), &rewrite_note, time_limit).await;
+            match prov.admit_or_promote_shell(promoted_prov).await {
+                Ok(work_lease) => job.hold(work_lease),
+                Err(_) => {
+                    cancel_foreground(runtime, ctx, &job).await;
+                    drop(lease);
+                    return completed(runtime, ctx, &job, &command, &analysis_command, tee_path.as_deref(), &rewrite_note, time_limit).await;
+                }
             }
         }
         if job.detach(promoted) {

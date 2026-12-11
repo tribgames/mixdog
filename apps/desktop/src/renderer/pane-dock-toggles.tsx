@@ -1,4 +1,6 @@
-import { startTransition, useEffect, useState, useSyncExternalStore } from 'react';
+import { startTransition, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { ReactNode } from 'react';
+import { ScmContextMenu, type ScmContextMenuItem } from './ScmContextMenu';
 import { getTerminalActivityStates, subscribeTerminalActivity } from './terminal-activity-store';
 import {
   acknowledgeTerminalRuns,
@@ -7,7 +9,9 @@ import {
   terminalRunStateLabel,
   terminalRunsVersion,
 } from './terminal-run-status';
-import { FolderTree, PanelRightClose, PanelRightOpen } from 'lucide-react';
+import { FolderTree, MoreHorizontal, PanelRightClose, PanelRightOpen, Search } from 'lucide-react';
+import { usePaneConversationFind } from './conversation-find-store';
+import { useTouchPrimaryPointer } from './surface-input-focus';
 import { t } from './i18n';
 import { useDockVisibilityMenu } from './dock-icon-visibility';
 import { isMobileRemoteSurface, useMobileRemoteSurface } from './mobile-surface';
@@ -112,7 +116,62 @@ export function PaneDockToggles({
   const noRoom = panelShown && !dockCovers && railCovered;
   const phone = useMobileRemoteSurface();
   const panelToggle = sessionPanel && !phone;
-  if (toggles.length === 0 && !files && !panelToggle) return null;
+  // A touch-first device (a phone, a tablet in either layout) has no Ctrl+F: the strip opens the find bar of the
+  // conversation the pane shows.
+  const touch = useTouchPrimaryPointer();
+  const find = usePaneConversationFind(phone || touch ? leafId : '');
+  if (toggles.length === 0 && !files && !panelToggle && !find.available) return null;
+  const shown = toggles
+    .filter(({ root }) => isVisible(root))
+    .map(({ root, descriptor }) => {
+      const active =
+        activeRoot !== null && (groups.find((group) => group[0] === root)?.includes(activeRoot) ?? false);
+      const unavailable = !sessionBound && SESSION_BOUND_VIEWS.includes(root);
+      const toggle = () => {
+        if (unavailable) return;
+        if (active) press(root, false, onClose);
+        else press(root, true, () => onSelect(root));
+      };
+      return { root, descriptor, active, unavailable, label: descriptor.tooltip || descriptor.label, toggle };
+    });
+  // The phone header keeps Visualize beside the find opener; every other toggle it would show goes under ⋯.
+  const inStrip = phone ? shown.filter(({ root }) => root === 'visualize') : shown;
+  const overflow = phone ? shown.filter(({ root }) => root !== 'visualize') : [];
+  const terminalDot = (open: boolean) => (sessionId ? <TerminalDockDot sessionId={sessionId} open={open} /> : null);
+  const overflowItems: ScmContextMenuItem[] = overflow.map(
+    ({ root, descriptor, active, unavailable, label, toggle }) => {
+      const Icon = descriptor.icon;
+      const pressed = pressedOf(root, active);
+      return {
+        id: root,
+        label,
+        icon: <Icon size={16} aria-hidden="true" />,
+        checked: pressed,
+        checkRole: 'menuitemcheckbox',
+        active: pressed,
+        disabled: unavailable,
+        onPrefetch: descriptor.onPrefetch,
+        onSelect: toggle,
+        trailing: root === 'terminal' ? terminalDot(active) : undefined,
+      };
+    }
+  );
+  if (phone && files && isVisible('files')) {
+    const pressed = pressedOf('files', files.active);
+    overflowItems.unshift({
+      id: 'files',
+      label: filesLabel,
+      icon: <FolderTree size={16} aria-hidden="true" />,
+      checked: pressed,
+      checkRole: 'menuitemcheckbox',
+      active: pressed,
+      onSelect: () => {
+        if (files.active) press('files', false, onClose);
+        else press('files', true, files.onOpen);
+      },
+    });
+  }
+  const overflowTerminal = overflow.find(({ root }) => root === 'terminal');
   return (
     // biome-ignore lint/a11y/useSemanticElements: a <fieldset> brings its own border, padding and min-width into the toggle strip.
     <div
@@ -122,7 +181,20 @@ export function PaneDockToggles({
       {...menuProps}
       style={{ minWidth: 28, minHeight: 28 }}
     >
-      {files && isVisible('files') && (
+      {find.available && (
+        <button
+          type="button"
+          className="pane-dock-toggle"
+          data-view="conversation-find"
+          aria-pressed={find.open}
+          aria-label={t('Find in conversation')}
+          data-tooltip={t('Find in conversation')}
+          onClick={find.toggle}
+        >
+          <Search size={15} aria-hidden="true" />
+        </button>
+      )}
+      {files && isVisible('files') && !phone && (
         <button
           type="button"
           className="pane-dock-toggle"
@@ -139,41 +211,38 @@ export function PaneDockToggles({
           <FolderTree size={15} aria-hidden="true" />
         </button>
       )}
-      {toggles
-        .filter(({ root }) => isVisible(root))
-        .map(({ root, descriptor }) => {
-          const Icon = descriptor.icon;
-          const active =
-            activeRoot !== null && (groups.find((group) => group[0] === root)?.includes(activeRoot) ?? false);
-          const unavailable = !sessionBound && SESSION_BOUND_VIEWS.includes(root);
-          const label = descriptor.tooltip || descriptor.label;
-          return (
-            <button
-              key={root}
-              type="button"
-              className="pane-dock-toggle"
-              data-view={root}
-              aria-pressed={pressedOf(root, active)}
-              aria-disabled={unavailable || undefined}
-              aria-label={label}
-              data-tooltip={active ? t('Close {{label}}', { label }) : t('Open {{label}}', { label })}
-              onPointerEnter={descriptor.onPrefetch}
-              onFocus={descriptor.onPrefetch}
-              onPointerDown={(event) => {
-                if (event.button === 0) descriptor.onPrefetch?.();
-              }}
-              onClick={() => {
-                if (unavailable) return;
-                if (active) press(root, false, onClose);
-                else press(root, true, () => onSelect(root));
-              }}
-            >
-              {/* Claude Desktop tier: a 16px mark in a 28px slot, slots set 6px apart. */}
-              <Icon size={15} aria-hidden="true" />
-              {root === 'terminal' && sessionId && <TerminalDockDot sessionId={sessionId} open={active} />}
-            </button>
-          );
-        })}
+      {inStrip.map(({ root, descriptor, active, unavailable, label, toggle }) => {
+        const Icon = descriptor.icon;
+        return (
+          <button
+            key={root}
+            type="button"
+            className="pane-dock-toggle"
+            data-view={root}
+            aria-pressed={pressedOf(root, active)}
+            aria-disabled={unavailable || undefined}
+            aria-label={label}
+            data-tooltip={active ? t('Close {{label}}', { label }) : t('Open {{label}}', { label })}
+            onPointerEnter={descriptor.onPrefetch}
+            onFocus={descriptor.onPrefetch}
+            onPointerDown={(event) => {
+              if (event.button === 0) descriptor.onPrefetch?.();
+            }}
+            onClick={toggle}
+          >
+            {/* Claude Desktop tier: a 16px mark in a 28px slot, slots set 6px apart. */}
+            <Icon size={15} aria-hidden="true" />
+            {root === 'terminal' && terminalDot(active)}
+          </button>
+        );
+      })}
+      {overflowItems.length > 0 && (
+        <PanelOverflowMenu
+          items={overflowItems}
+          pressed={overflowItems.some((item) => item.checked)}
+          dot={overflowTerminal && terminalDot(overflowTerminal.active)}
+        />
+      )}
       {panelToggle && (
         <SessionPanelToggle
           shown={panelShown && !dockCovers && !noRoom}
@@ -206,6 +275,43 @@ function TerminalDockDot({ sessionId, open }: { sessionId: string; open: boolean
   const state = open ? null : terminalDockDotState(sessionId, activity);
   if (!state) return null;
   return <i className={`pane-dock-dot is-${state}`} role="status" aria-label={terminalRunStateLabel(state)} />;
+}
+
+/** The phone header's ⋯: the strip's other panels as one menu. It reads pressed
+ *  while one of them is open and carries the terminal's run dot. */
+function PanelOverflowMenu({ items, pressed, dot }: { items: ScmContextMenuItem[]; pressed: boolean; dot: ReactNode }) {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [point, setPoint] = useState<{ x: number; y: number; flipY: number } | null>(null);
+  const close = useCallback(() => setPoint(null), []);
+  const label = t('More');
+  return (
+    <>
+      <button
+        ref={anchor}
+        type="button"
+        className="pane-dock-toggle"
+        data-view="more"
+        aria-pressed={pressed}
+        aria-haspopup="menu"
+        aria-expanded={point !== null}
+        aria-label={label}
+        data-tooltip={label}
+        onClick={(event) => {
+          if (point) return close();
+          const rect = event.currentTarget.getBoundingClientRect();
+          setPoint({ x: rect.right, y: rect.bottom, flipY: rect.top });
+        }}
+      >
+        <MoreHorizontal size={15} aria-hidden="true" />
+        {dot}
+      </button>
+      <ScmContextMenu
+        anchorRef={anchor}
+        onClose={close}
+        state={point && { ...point, alignEnd: true, label: t('Utility panel'), items }}
+      />
+    </>
+  );
 }
 
 /** The session panel's toggle, its one switch: it shows the panel or hides it

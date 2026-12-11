@@ -371,6 +371,21 @@ pub enum PreflightDecision {
     Failed(PreflightFailure),
 }
 
+/// Where the session's next turn would go ([`RouteHop::outlook`]): the outcomes of [`PreflightDecision`], decided the same way
+/// and written nowhere.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TurnOutlook {
+    /// The turn stays on the session's route.
+    Stay,
+    /// The turn moves to `route` before its request: one above the session's in its configured order (`back`, toward the
+    /// primary it fell back from) or one below it.
+    Switch { route: Value, back: bool },
+    /// No route can take the turn: it is refused.
+    Refuse,
+    /// The decision needed what the read does not look at ([`HopHost::looked_away`]).
+    Unknown,
+}
+
 /// Who runs a turn on a route.
 pub enum Runner {
     /// The provider a run of the loop sends on.
@@ -484,6 +499,12 @@ pub trait HopHost: Send + Sync {
     fn wiring(&self, updated: &Value, provider: &Arc<dyn ProviderAdapter>) -> (Option<EffortWiring>, Option<TextOnlyInput>);
     /// Shows the route the session is on now on the gateway statusline; a host with no statusline shows nothing.
     fn write_statusline(&self) {}
+    /// Whether a read over this host needed what the host does not look at (a provider not started yet, an agent's
+    /// readiness, a credential file it does not read), so what the read decided may not be what a turn would. A host that
+    /// starts and checks what a turn needs never says so.
+    fn looked_away(&self) -> bool {
+        false
+    }
 }
 
 /// The session fields a hop writes alongside the route (all four in one update).
@@ -637,6 +658,40 @@ enum PreflightSelectOutcome {
 
 enum ReconsiderOutcome {
     Landed(PreflightLanding),
+    None,
+    Cancelled,
+}
+
+/// The route the pre-flight selection lands on, chosen and not yet written: `order[index]`.
+struct Landing {
+    session: Value,
+    chain: Vec<Value>,
+    order: Vec<Value>,
+    index: usize,
+    runner: Runner,
+}
+
+enum PreflightPick {
+    Land(Landing),
+    None(Vec<mixdog_protocol::SkippedFallback>),
+    Cancelled,
+}
+
+/// The route a reconsideration moves to, chosen and not yet written: `order[index]`, from `order[current]`; `diverted_on`
+/// when the session's own route is known exhausted.
+struct Reconsidered {
+    session: Value,
+    chain: Vec<Value>,
+    order: Vec<Value>,
+    current: usize,
+    index: usize,
+    runner: Runner,
+    diverted_on: bool,
+    failures: Vec<Value>,
+}
+
+enum ReconsiderPick {
+    Target(Reconsidered),
     None,
     Cancelled,
 }
@@ -1406,22 +1461,23 @@ impl RouteHop {
         Ok(outcome)
     }
 
-    /// The pre-flight selection and its write onto the route selected, without the retry budget's count of the routes left.
-    async fn preflight_land(&self, reason: PreflightReason, cause: Option<&str>, allow_outside: bool) -> Result<PreflightSelectOutcome, String> {
-        let Some(session) = self.host.session().filter(has_agent) else { return Ok(PreflightSelectOutcome::None(Vec::new())) };
+    /// The pre-flight selection, chosen and not written: the first route of the session's configured order other than its
+    /// own that is ready and not known exhausted, or the routes passed over and why.
+    async fn preflight_pick(&self, allow_outside: bool) -> Result<PreflightPick, String> {
+        let Some(session) = self.host.session().filter(has_agent) else { return Ok(PreflightPick::None(Vec::new())) };
         let config = self.host.config();
         let Ok(live) = self.run_cancellable(live_route_fallbacks(&session, &config, self.host.bots())).await else {
-            return Ok(PreflightSelectOutcome::Cancelled);
+            return Ok(PreflightPick::Cancelled);
         };
         let (chain, _) = live.map_err(|error| error.to_string())?;
         if chain.is_empty() {
-            return Ok(PreflightSelectOutcome::None(Vec::new()));
+            return Ok(PreflightPick::None(Vec::new()));
         }
         let Ok(order) = self.run_cancellable(self.configured_order(&session, &config, &chain)).await else {
-            return Ok(PreflightSelectOutcome::Cancelled);
+            return Ok(PreflightPick::Cancelled);
         };
         let Ok(standing) = self.standing_failures_cancellable(&session).await else {
-            return Ok(PreflightSelectOutcome::Cancelled);
+            return Ok(PreflightPick::Cancelled);
         };
         let mut landing = None;
         let mut skipped = Vec::new();
@@ -1437,12 +1493,12 @@ impl RouteHop {
             let provider = text(route.get("provider"));
             let model = text(route.get("model"));
             let Ok(runner) = self.run_cancellable(self.runner(&provider)).await else {
-                return Ok(PreflightSelectOutcome::Cancelled);
+                return Ok(PreflightPick::Cancelled);
             };
             match runner {
                 Ok(Some(Runner::Loop(adapter))) => {
                     let Ok(eligibility) = self.run_cancellable(self.host.route_eligibility(route)).await else {
-                        return Ok(PreflightSelectOutcome::Cancelled);
+                        return Ok(PreflightPick::Cancelled);
                     };
                     if eligibility == RouteEligibility::Exhausted {
                         skipped.push(self.skipped_fallback(route, Some("usage limit reached".to_owned())).await);
@@ -1454,7 +1510,7 @@ impl RouteHop {
                 Ok(Some(Runner::Agent)) if allow_outside => match self.probe_agent_ready(&provider, &model).await {
                     Ok(Ok(())) => {
                         let Ok(eligibility) = self.run_cancellable(self.host.route_eligibility(route)).await else {
-                            return Ok(PreflightSelectOutcome::Cancelled);
+                            return Ok(PreflightPick::Cancelled);
                         };
                         if eligibility == RouteEligibility::Exhausted {
                             skipped.push(self.skipped_fallback(route, Some("usage limit reached".to_owned())).await);
@@ -1464,7 +1520,7 @@ impl RouteHop {
                         break;
                     }
                     Ok(Err(refusal)) => skipped.push(self.skipped_fallback(route, Some(refusal)).await),
-                    Err(()) => return Ok(PreflightSelectOutcome::Cancelled),
+                    Err(()) => return Ok(PreflightPick::Cancelled),
                 },
                 Ok(Some(Runner::Agent)) => {}
                 Ok(None) => skipped.push(self.skipped_fallback(route, None).await),
@@ -1472,7 +1528,17 @@ impl RouteHop {
                 Err(err) => return Err(err),
             }
         }
-        let Some((index, runner)) = landing else { return Ok(PreflightSelectOutcome::None(skipped)) };
+        let Some((index, runner)) = landing else { return Ok(PreflightPick::None(skipped)) };
+        Ok(PreflightPick::Land(Landing { session, chain, order, index, runner }))
+    }
+
+    /// The pre-flight selection and its write onto the route selected, without the retry budget's count of the routes left.
+    async fn preflight_land(&self, reason: PreflightReason, cause: Option<&str>, allow_outside: bool) -> Result<PreflightSelectOutcome, String> {
+        let Landing { session, chain, order, index, runner } = match self.preflight_pick(allow_outside).await? {
+            PreflightPick::Land(landing) => landing,
+            PreflightPick::None(skipped) => return Ok(PreflightSelectOutcome::None(skipped)),
+            PreflightPick::Cancelled => return Ok(PreflightSelectOutcome::Cancelled),
+        };
         let next = &order[index];
         let (failure_kind, refusal, notice_kind, reset_at) = match reason {
             PreflightReason::Unavailable { refusal } => (PROVIDER_UNAVAILABLE, refusal, ErrorKind::Transient, None),
@@ -1768,10 +1834,11 @@ impl RouteHop {
         Ok((None, true))
     }
 
-    async fn reconsider_inner(&self, last_usage: Option<&Usage>, allow_outside: bool) -> Result<ReconsiderOutcome, String> {
-        let Some(session) = self.host.session().filter(has_agent) else { return Ok(ReconsiderOutcome::None) };
+    /// The route a reconsideration moves the session to, chosen and not written.
+    async fn reconsider_pick(&self, allow_outside: bool) -> Result<ReconsiderPick, String> {
+        let Some(session) = self.host.session().filter(has_agent) else { return Ok(ReconsiderPick::None) };
         if session.get("pendingRoute").is_some_and(|pick| !pick.is_null()) {
-            return Ok(ReconsiderOutcome::None);
+            return Ok(ReconsiderPick::None);
         }
         let primary = session_route_primary(&session);
         let failures = session.get("routeFallbackFailures").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -1789,21 +1856,21 @@ impl RouteHop {
         // Only the configured primary, or a route automatically diverted on quota, auth, unavailable provider, an
         // expired transient 429/overload/5xx cooldown, or an intermediate route auth diversion, participates.
         if only_intermediate_auth && !has_intermediate_auth {
-            return Ok(ReconsiderOutcome::None);
+            return Ok(ReconsiderPick::None);
         }
         let config = self.host.config();
         let Ok(live) = self.run_cancellable(live_route_fallbacks(&session, &config, self.host.bots())).await else {
-            return Ok(ReconsiderOutcome::Cancelled);
+            return Ok(ReconsiderPick::Cancelled);
         };
-        let Ok((chain, _)) = live else { return Ok(ReconsiderOutcome::None) };
+        let Ok((chain, _)) = live else { return Ok(ReconsiderPick::None) };
         if chain.is_empty() {
-            return Ok(ReconsiderOutcome::None);
+            return Ok(ReconsiderPick::None);
         }
         let Ok(order) = self.run_cancellable(self.configured_order(&session, &config, &chain)).await else {
-            return Ok(ReconsiderOutcome::Cancelled);
+            return Ok(ReconsiderPick::Cancelled);
         };
         let Some(current) = order.iter().position(|route| same_route_model(Some(route), Some(&session))) else {
-            return Ok(ReconsiderOutcome::None);
+            return Ok(ReconsiderPick::None);
         };
         let primary_recovery = if left_on_unavailable || left_on_expired_transient {
             PrimaryRecovery::WhenPresent
@@ -1811,7 +1878,7 @@ impl RouteHop {
             let credentials_changed = match latest_primary_failure {
                 Some(entry) => {
                     let Ok(changed) = self.run_cancellable(self.auth_credentials_changed(entry, &text(primary.get("provider")))).await else {
-                        return Ok(ReconsiderOutcome::Cancelled);
+                        return Ok(ReconsiderPick::Cancelled);
                     };
                     changed
                 }
@@ -1825,7 +1892,7 @@ impl RouteHop {
         };
         let failed_here = self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let Ok(standing) = self.standing_failures_cancellable(&session).await else {
-            return Ok(ReconsiderOutcome::Cancelled);
+            return Ok(ReconsiderPick::Cancelled);
         };
         if only_intermediate_auth {
             let any_intermediate_auth_cleared = failures.iter().any(|f| {
@@ -1834,15 +1901,24 @@ impl RouteHop {
                     && !standing.iter().any(|s| same_route_model(Some(s), Some(f)) && s.get("kind").and_then(Value::as_str) == Some("auth"))
             });
             if !any_intermediate_auth_cleared {
-                return Ok(ReconsiderOutcome::None);
+                return Ok(ReconsiderPick::None);
             }
         }
         let Ok((target, diverted_on)) =
             self.reconsider_target(&order, current, &failed_here, &failures, &standing, primary_recovery, only_intermediate_auth, allow_outside).await
         else {
-            return Ok(ReconsiderOutcome::Cancelled);
+            return Ok(ReconsiderPick::Cancelled);
         };
-        let Some((index, runner)) = target else { return Ok(ReconsiderOutcome::None) };
+        let Some((index, runner)) = target else { return Ok(ReconsiderPick::None) };
+        Ok(ReconsiderPick::Target(Reconsidered { session, chain, order, current, index, runner, diverted_on, failures }))
+    }
+
+    async fn reconsider_inner(&self, last_usage: Option<&Usage>, allow_outside: bool) -> Result<ReconsiderOutcome, String> {
+        let Reconsidered { session, chain, order, current, index, runner, diverted_on, failures } = match self.reconsider_pick(allow_outside).await? {
+            ReconsiderPick::Target(target) => target,
+            ReconsiderPick::None => return Ok(ReconsiderOutcome::None),
+            ReconsiderPick::Cancelled => return Ok(ReconsiderOutcome::Cancelled),
+        };
         let next = &order[index];
         let (from, to) = self.pair_labels(&session, next);
         let (notice, payload) = if index < current {
@@ -1922,6 +1998,48 @@ impl RouteHop {
             return Ok(self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
         }
         Ok(None)
+    }
+
+    /// Where the session's next turn would go now, decided as [`Self::preflight`] decides it for a turn the loop runs: a route
+    /// known exhausted or not available is left for the first ready route of the configured order, or the turn is refused;
+    /// a route that can serve stays, unless the reconsideration of that pre-flight takes the session back toward its primary.
+    /// Nothing is written, seated or announced. Over a host that starts and checks nothing, a decision that needed what such
+    /// a host does not look at ([`HopHost::looked_away`]), and a route an agent serves, are [`TurnOutlook::Unknown`].
+    pub async fn outlook(&self) -> Result<TurnOutlook, String> {
+        let Some(session) = self.host.session() else {
+            return Err("agent session closed".to_owned());
+        };
+        let decided = self.outlook_of(&session).await?;
+        Ok(if self.host.looked_away() { TurnOutlook::Unknown } else { decided })
+    }
+
+    async fn outlook_of(&self, session: &Value) -> Result<TurnOutlook, String> {
+        let Ok(runner) = self.run_cancellable(self.runner(&text(session.get("provider")))).await else {
+            return Ok(TurnOutlook::Unknown);
+        };
+        let leaves = match runner {
+            Ok(Some(Runner::Loop(_))) => match self.quota_stopped(session, POOL_QUOTA_REFUSAL).await {
+                Err(()) => return Ok(TurnOutlook::Unknown),
+                Ok(stopped) => stopped.is_some(),
+            },
+            Ok(None) => true,
+            Ok(Some(Runner::Agent)) | Err(_) => return Ok(TurnOutlook::Unknown),
+        };
+        if leaves {
+            return Ok(match self.preflight_pick(true).await? {
+                PreflightPick::Land(Landing { session, order, index, .. }) => {
+                    let current = order.iter().position(|route| same_route_model(Some(route), Some(&session)));
+                    TurnOutlook::Switch { back: current.is_some_and(|current| index < current), route: order[index].clone() }
+                }
+                PreflightPick::None(_) => TurnOutlook::Refuse,
+                PreflightPick::Cancelled => TurnOutlook::Unknown,
+            });
+        }
+        Ok(match self.reconsider_pick(true).await? {
+            ReconsiderPick::Target(Reconsidered { order, current, index, .. }) => TurnOutlook::Switch { back: index < current, route: order[index].clone() },
+            ReconsiderPick::None => TurnOutlook::Stay,
+            ReconsiderPick::Cancelled => TurnOutlook::Unknown,
+        })
     }
 }
 
@@ -2018,6 +2136,8 @@ mod reconsider_tests {
         /// What the next writes fail with in a step after the session write (the wire pin, the tool surface), in order;
         /// the writes after them succeed.
         failing: Mutex<std::collections::VecDeque<&'static str>>,
+        /// Whether a read over the host needed what it does not look at.
+        looks_away: bool,
     }
 
     #[async_trait]
@@ -2101,6 +2221,9 @@ mod reconsider_tests {
         fn wiring(&self, _: &Value, _: &Arc<dyn ProviderAdapter>) -> (Option<EffortWiring>, Option<TextOnlyInput>) {
             (None, None)
         }
+        fn looked_away(&self) -> bool {
+            self.looks_away
+        }
     }
 
     /// The Lead's configured order: Fable first, then Astra, then Gemini, each on its own provider.
@@ -2153,6 +2276,7 @@ mod reconsider_tests {
             model_labels: HashMap::new(),
             provider_labels: HashMap::new(),
             failing: Mutex::new(failing.iter().copied().collect()),
+            looks_away: false,
         }
     }
 
@@ -2166,6 +2290,45 @@ mod reconsider_tests {
     }
 
     use RouteEligibility::{Eligible, Exhausted, Unknown};
+
+    fn switched_to(outlook: TurnOutlook) -> Option<(String, bool)> {
+        match outlook {
+            TurnOutlook::Switch { route, back } => Some((text(route.get("model")), back)),
+            _ => None,
+        }
+    }
+
+    /// Where the next turn goes, read as the pre-flight decides it and written nowhere: an exhausted route moves down the
+    /// order to a ready one, or the turn is refused when none is; a session on a fallback goes back up to a primary whose
+    /// quota is back, and stays while it is not. Before, the doctor said an exhausted route moved to a fallback whether one
+    /// was ready or not, and never said whether a fallback returned.
+    #[tokio::test]
+    async fn the_outlook_decides_as_the_pre_flight_and_writes_nothing() {
+        let (route, host) = hop(fresh(), &[("fable", Exhausted), ("astra", Eligible)]);
+        assert_eq!(switched_to(route.outlook().await.unwrap()), Some(("astra".to_owned(), false)));
+        assert!(host.writes.lock().unwrap().is_empty());
+
+        let mut nowhere = stub(fresh(), &["openai-oauth", "google"], &[]);
+        nowhere.evidence = [("fable", Exhausted)].into_iter().collect();
+        let (route, host) = hop_over(nowhere);
+        assert_eq!(route.outlook().await.unwrap(), TurnOutlook::Refuse);
+        assert!(host.writes.lock().unwrap().is_empty());
+
+        let diverted = || session("openai-oauth", "astra", "quota_exhausted");
+        let (route, host) = hop(diverted(), &[("fable", Eligible), ("astra", Eligible)]);
+        assert_eq!(switched_to(route.outlook().await.unwrap()), Some(("fable".to_owned(), true)));
+        assert!(host.writes.lock().unwrap().is_empty());
+
+        let (route, host) = hop(diverted(), &[("fable", Exhausted), ("astra", Eligible)]);
+        assert_eq!(route.outlook().await.unwrap(), TurnOutlook::Stay);
+        assert!(host.writes.lock().unwrap().is_empty());
+        assert!(route.reconsider(None).await.unwrap().is_none(), "the turn itself stays too");
+
+        let mut blind = stub(fresh(), &[], &[]);
+        blind.evidence = [("fable", Exhausted), ("astra", Eligible)].into_iter().collect();
+        blind.looks_away = true;
+        assert_eq!(hop_over(blind).0.outlook().await.unwrap(), TurnOutlook::Unknown, "a decision over what was not looked at is none");
+    }
 
     #[tokio::test]
     async fn the_first_unsent_request_leaves_only_a_proven_exhausted_primary_in_order() {

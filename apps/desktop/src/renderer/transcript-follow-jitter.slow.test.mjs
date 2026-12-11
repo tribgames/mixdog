@@ -253,6 +253,24 @@ function lineProbe(word) {
   return { ...state, line: null };
 }
 
+/** Page script: from now on each painted frame is one 60 Hz frame later than the last, however late it really comes,
+ *  and time does not pass within a frame. A motion then paints every step it has on any runner: on a slow one a
+ *  delayed frame would otherwise jump past them. */
+function installFrameClock() {
+  const raf = window.requestAnimationFrame.bind(window);
+  let now = performance.now();
+  let painted = null;
+  Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
+  window.requestAnimationFrame = (callback) =>
+    raf((real) => {
+      if (real !== painted) {
+        painted = real;
+        now += 1000 / 60;
+      }
+      callback(now);
+    });
+}
+
 /** 30 painted frames of the turn's end (`lineProbe` of "Zanzibar" in each): the reply stored and the turn ended in
  *  the first, the reader's wheel up a little in frame `scrollAt`, the held reads of the turn's changes answered in
  *  frame `answerAt`. */
@@ -349,6 +367,7 @@ test("a tool-heavy turn that settles while followed: its changes card is drawn a
   const rest = await p.run(lineProbe, 'Zanzibar');
   assert.equal(rest.following, true, 'the pane follows the running turn');
   assert.ok(rest.line !== null && rest.line > 0, 'the line is on screen');
+  await p.run(installFrameClock);
   const frames = await settleFrames(p, { answerAt: 6 });
   // The turn's end adds its footer and the card its records draw, once; nothing takes them back.
   const steps = frames.filter((frame, at) => frame.line !== (at > 0 ? frames[at - 1].line : rest.line));

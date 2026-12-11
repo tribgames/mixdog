@@ -9547,10 +9547,30 @@
       "type": "object"
     },
     {
+      "description": "The session was deleted: a client closes its view and drops what it keeps for it.",
       "properties": {
         "method": {
           "enum": [
             "thread/deleted"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadIdParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The session still exists but no longer passes the listing: a client drops its roster row and keeps any open view.",
+      "properties": {
+        "method": {
+          "enum": [
+            "thread/unlisted"
           ],
           "type": "string"
         },

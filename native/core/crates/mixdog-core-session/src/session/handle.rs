@@ -770,6 +770,7 @@ impl SessionHandle {
         };
         // The read's `window` (the desktop asks `lastItems: 32`) selects as a resume's snapshot does; none sends the whole view.
         let window = req.params.get("window").cloned().and_then(|w| serde_json::from_value::<ResumeWindow>(w).ok()).map(|w| window_of(&w));
+        let in_room = self.in_room(&view.summary).await;
         // A read waits for room on a full lane, bounded by the caller's cancel (never `QueueFull`).
         on_lane_wait(self.deps.lanes.cpu, &req.ctx.cancel, move |_lane| {
             let (items, has_older) = match &window {
@@ -780,8 +781,9 @@ impl SessionHandle {
                 }
                 None => (view.items.iter().map(|item| item.as_ref()).collect(), view.has_older),
             };
-            let mut read = serde_json::to_value(SnapshotParams { thread: &view.summary, state: &view.state, items, has_older, window: None })
-                .expect("protocol types serialize");
+            let thread = in_room.as_ref().unwrap_or(&view.summary);
+            let mut read =
+                serde_json::to_value(SnapshotParams { thread, state: &view.state, items, has_older, window: None }).expect("protocol types serialize");
             // A retrying spinner shows the wait left at this read, from the deadline the view holds.
             if let Some(spinner) = read.pointer_mut("/state/runtime/spinner") {
                 super::spinner::project_retry(spinner, super::spinner::core_now_ms());
@@ -791,6 +793,22 @@ impl SessionHandle {
         })
         .await
         .map(Reply::Value)
+    }
+
+    /// A room log's summary with the room it is the log of (`agentRoom`), as the list row of it carries it; `None` for any other
+    /// thread, or when the rooms cannot be read (the read answers without it).
+    async fn in_room(&self, summary: &mixdog_protocol::ThreadSummary) -> Option<mixdog_protocol::ThreadSummary> {
+        mixdog_core_base::rooms::ids::room_id_of_session(self.id.as_str())?;
+        let row = match self.deps.rooms.with_rooms(vec![summary.clone()]).await {
+            Ok(mut rows) => rows.pop()?,
+            Err(error) => {
+                tracing::warn!(thread = %self.id, %error, "thread/read: the room of a room log could not be read");
+                return None;
+            }
+        };
+        let mut summary = summary.clone();
+        summary.agent_room = Some(row.agent_room?);
+        Some(summary)
     }
 
     async fn reactions_set(&self, req: CoreRequest) -> Result<Reply, CoreError> {

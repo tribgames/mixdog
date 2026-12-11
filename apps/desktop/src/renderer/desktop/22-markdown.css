@@ -256,6 +256,12 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
 .pane-dock-dot.is-finished {
   background: var(--mx-success);
 }
+/* In the phone ⋯ menu the dot ends the Terminal row. */
+.dock-scm-context-menu .pane-dock-dot {
+  position: static;
+  flex: none;
+  box-shadow: none;
+}
 .pane-dock-toggle svg.lucide,
 .workspace-tab-new > .workspace-tab-new-mark svg.lucide {
   width: 15px;

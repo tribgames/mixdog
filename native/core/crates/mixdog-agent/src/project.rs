@@ -474,6 +474,22 @@ mod tests {
         assert!(!is_protected_context_user(&with_prompt));
     }
 
+    /// A stored summary is a cached request prefix: its projected bytes are the stored text in its envelope, never reworded.
+    #[test]
+    fn a_session_holding_a_stored_summary_projects_the_stored_bytes_unchanged() {
+        let stored = "A previous model worked on this task and produced the compacted handoff summary below. Build on the work already done and avoid duplicating it. The summary covers the session; retained requests and execution records follow it. Actual tool outcomes take precedence over plans or older claims in the summary.\nmessages=6 sha256=0123456789abcdef roles=user:1, assistant:2, tool:2\n\n## Goal\n- ship it";
+        let session = [AgentMessage::sourced(Source::CompactSummary, stored), AgentMessage::user(stored), AgentMessage::user("continue")];
+        let sent: Vec<String> = project_for_wire(&session)
+            .into_iter()
+            .map(|m| match m.content {
+                Content::Text(t) => t.to_string(),
+                Content::Parts(_) => String::new(),
+            })
+            .collect();
+        let enveloped = format!("<mixdog-runtime kind=\"compact-state\">\n{stored}\n</mixdog-runtime>");
+        assert_eq!(sent, [enveloped.as_str(), enveloped.as_str(), "continue"]);
+    }
+
     #[test]
     fn restart_marker_names_the_restart_on_the_wire() {
         let text = wrapped(&AgentMessage::user(PROCESS_RESTART_MARKER));

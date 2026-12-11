@@ -90,6 +90,9 @@ export function createRosterFeed<S>(options: {
   summaries(rows: ThreadRow[]): S[];
   /** `ctx.sessionsCatalog`: what `subscribeSessions` listeners hear. */
   publish(rows: S[]): void;
+  /** The core's `thread/deleted` for `id`, told as it arrives: the one sign a session is gone (a row a list or push
+   *  leaves out is not). */
+  deleted?(id: string): void;
   timers?: RosterTimers;
 }) {
   const timers = options.timers ?? realTimers;
@@ -100,6 +103,9 @@ export function createRosterFeed<S>(options: {
   let refreshedAt = 0;
   const publishHeld = (): void => {
     if (retired || !known) return;
+    publishRows();
+  };
+  const publishRows = (): void => {
     const rows = project(held.values());
     if (catalogEqual(shown, rows)) return;
     shown = rows;
@@ -225,22 +231,31 @@ export function createRosterFeed<S>(options: {
     if (method === 'thread/archived') flag = true;
     else if (method === 'thread/unarchived') flag = false;
     const deleted = method === 'thread/deleted';
+    // The session lives on, only no longer listed: the row goes as a deleted one does, and nothing is told of a deletion.
+    const gone = deleted || method === 'thread/unlisted';
     let id = '';
-    if (deleted || flag !== undefined) id = String(params.threadId ?? '');
+    if (gone || flag !== undefined) id = String(params.threadId ?? '');
     else if (thread) id = idOf(thread);
     if (!id) return;
-    const row = deleted ? null : (thread ?? null);
+    const row = gone ? null : (thread ?? null);
     if (reading || !known) {
       if (flag === undefined) edges.set(id, row);
       else if (edges.has(id)) edges.set(id, archiveOf(flag)(edges.get(id)) ?? null);
       else pendingArchive.set(id, flag);
-      return;
+      // The list the page was handed loses the row now, whatever the read in flight comes to.
+      if (gone && shown && held.delete(id)) publishRows();
+    } else {
+      const was = held.get(id);
+      const next = flag === undefined ? row : archiveOf(flag)(was);
+      // CatalogChannel.publish skipped an unchanged roster.
+      if (next !== undefined && !rowsEqual(was, next)) {
+        apply(held, id, next);
+        // A row that leaves the list leaves with its event, not a debounce later.
+        if (gone) publishHeld();
+        else scheduleRefresh();
+      }
     }
-    const was = held.get(id);
-    const next = flag === undefined ? row : archiveOf(flag)(was);
-    if (next === undefined || rowsEqual(was, next)) return; // CatalogChannel.publish skipped an unchanged roster
-    apply(held, id, next);
-    scheduleRefresh();
+    if (deleted) options.deleted?.(id);
   };
 
   return {
@@ -288,6 +303,7 @@ export function createRosterFeed<S>(options: {
           (n.method === 'thread/started' ||
             n.method === 'thread/summary/updated' ||
             n.method === 'thread/deleted' ||
+            n.method === 'thread/unlisted' ||
             n.method === 'thread/archived' ||
             n.method === 'thread/unarchived')
         ) {

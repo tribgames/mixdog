@@ -134,6 +134,23 @@ pub fn route_fallback_hopped(session: &Value) -> bool {
     js_number(session.get("routeFallbackIndex")) > 0.0 || session.get("routeFallbackFailures").and_then(Value::as_array).is_some_and(|f| !f.is_empty())
 }
 
+/// The session as its next turn starts it, for what decides that turn's route: a route picked for the turn and held
+/// (`pendingRoute`) replaces the session's own, and, set as any route is set, leaves no hop behind it.
+pub fn next_turn_header(session: &Value) -> Value {
+    const ROUTE: [&str; 5] = ["provider", "model", "account", "routeFallbacks", "routeFallbackSource"];
+    let Some(pick) = session.get("pendingRoute").and_then(Value::as_object) else { return session.clone() };
+    let mut next = session.as_object().cloned().unwrap_or_default();
+    for key in ROUTE.into_iter().chain(["routeFallbackIndex", "routeFallbackPrimary", "routeFallbackFailures", "pendingRoute"]) {
+        next.shift_remove(key);
+    }
+    for key in ROUTE {
+        if let Some(value) = pick.get(key) {
+            next.insert(key.to_owned(), value.clone());
+        }
+    }
+    Value::Object(next)
+}
+
 /// `resolveSessionMode({ session })`: `(mode, agentId)`; `agentId` is the agent the session acts
 /// as — empty for a delegated worker, Mixy for a coding Lead.
 pub fn resolve_session_mode(session: &Value) -> (&'static str, String) {

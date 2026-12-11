@@ -6,7 +6,15 @@ import puppeteer from 'puppeteer-core';
 import { appStyles } from './app-styles.mjs';
 
 const entry = fileURLToPath(new URL('./session-switch-harness.jsx', import.meta.url));
-const assets = { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl', '.png': 'dataurl' };
+const assets = {
+  '.woff': 'dataurl',
+  '.woff2': 'dataurl',
+  '.ttf': 'dataurl',
+  '.svg': 'dataurl',
+  '.png': 'dataurl',
+  '.jpg': 'dataurl',
+  '.webm': 'empty',
+};
 
 let built;
 function bundle() {
@@ -22,11 +30,16 @@ function bundle() {
       define: { 'process.env.NODE_ENV': '"production"', 'import.meta.url': '"http://localhost/renderer/"' },
       // Shared modules read the platform at load.
       banner: { js: 'var process = { platform: "win32", env: {}, argv: [], versions: {} };' },
-      loader: { ...assets, '.css': 'empty' },
+      // The sheets the components import themselves (session-rail.css, ...) come out beside the script.
+      loader: assets,
+      // The side dock's import graph reaches main/remote-access-window.ts, whose electron import is dynamic and never runs here.
+      external: ['electron'],
       plugins: [
         {
           name: 'worker-stub',
           setup(builder) {
+            builder.onResolve({ filter: /\?raw$/ }, (args) => ({ path: args.path, namespace: 'raw-stub' }));
+            builder.onLoad({ filter: /.*/, namespace: 'raw-stub' }, () => ({ contents: '', loader: 'text' }));
             builder.onResolve({ filter: /\?worker$/ }, (args) => ({ path: args.path, namespace: 'worker-stub' }));
             builder.onLoad({ filter: /.*/, namespace: 'worker-stub' }, () => ({
               contents: 'export default class {};',
@@ -35,9 +48,12 @@ function bundle() {
           },
         },
       ],
-    }).then((result) => result.outputFiles.find((file) => file.path.endsWith('.js')).text),
+    }).then((result) => ({
+      script: result.outputFiles.find((file) => file.path.endsWith('.js')).text,
+      imported: result.outputFiles.find((file) => file.path.endsWith('.css'))?.text ?? '',
+    })),
     appStyles(),
-  ]);
+  ]).then(([{ script, imported }, styles]) => [script, `${styles}\n${imported}`]);
   return built;
 }
 

@@ -158,6 +158,52 @@ mod tests {
         assert_eq!(granted["permissions"]["accessibility"], "target_integrity_dependent");
     }
 
+    /// The backend and the target are judged apart: a covered Chromium target leaves the backend ready, is not ready itself, states
+    /// each fact and the recovery, and claims no capture it did not take; a target found not parked claims nothing of its pixels
+    /// and is ready only where the probe reached its elements; a target the probe did not check says so.
+    #[tokio::test]
+    async fn a_covered_browser_target_is_not_ready_while_the_backend_is() {
+        let probed = |parked: bool, interactive: bool| {
+            Scripted::new(move |request| match request["action"].as_str() {
+                Some("accessibility_probe") => Ok(json!({"interactive": interactive, "content_parked": parked})),
+                _ => helper(request),
+            })
+        };
+        let report = diagnose_with(&probed(true, true), false, json!({"window_id": "hwnd:0x3"})).await;
+        assert_eq!(report["backend_ready"], true);
+        let target = &report["target"];
+        assert_eq!((target["window_id"].clone(), target["ready"].clone(), target["state"].clone()), (json!("hwnd:0x3"), json!(false), json!("not_ready")));
+        assert!(target["reason"].as_str().is_some_and(|reason| reason.contains("covered Chromium content")), "{target}");
+        assert_eq!(
+            (target["window_capture"].clone(), target["pixels"].clone(), target["accessibility"].clone(), target["page_content"].clone()),
+            (json!("not_checked"), json!("possibly_stale"), json!("reachable"), json!("unavailable"))
+        );
+        assert_eq!(target["recovery"], "window focus with window_id=hwnd:0x3");
+        let issues = report["issues"].as_array().cloned().unwrap_or_default();
+        assert!(issues.iter().any(|issue| issue.as_str().is_some_and(|issue| issue.contains("window focus with window_id=hwnd:0x3"))), "{issues:?}");
+
+        let drawn = diagnose_with(&probed(false, true), false, json!({"window_id": "hwnd:0x3"})).await;
+        let target = &drawn["target"];
+        assert_eq!((target["ready"].clone(), target["page_parked"].clone()), (json!(true), json!(false)));
+        assert_eq!((target["accessibility"].clone(), target["window_capture"].clone()), (json!("reachable"), json!("not_checked")));
+        for unproven in ["pixels", "page_content"] {
+            assert!(target.get(unproven).is_none(), "{unproven}: {target}");
+        }
+
+        // The same report shows the probe returned no elements: the target is not shown to be ready, and is not refused either.
+        let empty = diagnose_with(&probed(false, false), false, json!({"window_id": "hwnd:0x3"})).await;
+        assert_eq!(empty["capabilities"]["semantic_accessibility"]["returned_elements"], 0);
+        let target = &empty["target"];
+        assert_eq!((target["ready"].clone(), target["state"].clone(), target["page_parked"].clone()), (Value::Null, json!("not_checked"), json!(false)));
+        assert_eq!((target["accessibility"].clone(), target["window_capture"].clone()), (json!("empty"), json!("not_checked")));
+        let issues = empty["issues"].as_array().cloned().unwrap_or_default();
+        assert!(issues.iter().all(|issue| !issue.as_str().is_some_and(|issue| issue.contains("is not ready"))), "{issues:?}");
+
+        let unchecked = diagnose_with(&Scripted::new(helper), false, json!({"window_id": "hwnd:0x3"})).await;
+        assert_eq!(unchecked["backend_ready"], true);
+        assert_eq!((unchecked["target"]["state"].clone(), unchecked["target"]["ready"].clone()), (json!("not_checked"), Value::Null));
+    }
+
     /// A grant that blocks accessibility is named in place of the accessibility probe's own restatement of it.
     #[test]
     fn a_blocked_accessibility_grant_replaces_the_probes_restatement() {

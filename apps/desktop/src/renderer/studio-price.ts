@@ -9,7 +9,15 @@ import { localizeCodedError } from './localized-error';
 import { contentLocalStorage } from './remote-conversation-privacy';
 import type { StudioReference } from './studio-media-types';
 import { mediaReferencesOf } from './studio-request-options';
-import { callCapability, type MediaKind, type MediaLane, type StudioApi, type StudioClip } from './studio-support';
+import {
+  callCapability,
+  laneSpec,
+  modelControls,
+  type MediaKind,
+  type MediaLane,
+  type StudioApi,
+  type StudioClip,
+} from './studio-support';
 
 export interface StudioPrice {
   /** Credits one generation may spend; null when unknown. */
@@ -170,5 +178,7 @@ export function useStudioPrice({
     };
   }, [api, laneId, kind, model, optionsKey, count, clipKey, words, namedKey, attempt, timeoutMs]);
   const shown = price.error ? { ...price, recheck } : price;
-  return laneId && kind === 'image' && options.background === 'transparent' ? { ...shown, cutout: true } : shown;
+  // A model that makes its own transparent background costs only its price; any other is cut out after.
+  const cutout = modelControls(laneSpec(lane, kind), model).backgroundByCutout === true;
+  return laneId && cutout && options.background === 'transparent' ? { ...shown, cutout: true } : shown;
 }

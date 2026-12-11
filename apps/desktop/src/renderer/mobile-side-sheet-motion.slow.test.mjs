@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 const FIXTURE = `
   <div class="main-panel" style="position: fixed; inset: 0;">
@@ -202,9 +202,10 @@ function animationsOf(trace) {
 /** Fraction of the way from the closed to the open value. */
 const progress = (surface, rest, sample) => (surface.value(sample) - rest.closed) / (rest.open - rest.closed);
 
+let stylesBuild;
 async function launchSheets(t) {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url));
-  const styles = await build({
+  stylesBuild ??= build({
     stdin: {
       resolveDir,
       loader: 'css',
@@ -222,12 +223,8 @@ async function launchSheets(t) {
       '.png': 'dataurl',
     },
   });
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const styles = await stylesBuild;
+  const page = await freshPage(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });

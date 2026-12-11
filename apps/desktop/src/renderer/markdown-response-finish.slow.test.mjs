@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 // A reply streamed in one pane and the same reply read from history in the
 // other, each a row of a scroller as in the transcript.
@@ -93,12 +94,7 @@ async function openPanes(t) {
       },
     ],
   });
-  const browser = await launchPuppeteerBrowser(puppeteer, {
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await freshPage(t, { launch: (options) => launchPuppeteerBrowser(puppeteer, options) });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewport({ width: 1300, height: 900 });

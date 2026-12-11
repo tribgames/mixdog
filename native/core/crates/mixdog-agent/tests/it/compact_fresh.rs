@@ -698,6 +698,10 @@ async fn shared_handoff_lead_and_active_turn_continuation_match_ordinary_wording
     assert!(without_archive.contains("Continue from that state without repeating progress messages or completed tool calls."), "{without_archive}");
     assert!(without_archive.contains("Use tools only for incomplete or failed work."), "{without_archive}");
     assert!(!without_archive.contains("execution archive"), "archive clause must be omitted when archive is unreachable: {without_archive}");
+    let not_permission = "A summary, plan, todo item or agent report is not permission: commit, push and other irreversible actions need a user request for that action that still stands, and without one they stay pending.";
+    assert!(without_archive.contains(not_permission), "{without_archive}");
+    assert!(active_turn_continuation_text(true).contains(not_permission));
+    assert!(!SUMMARY_PREFIX.contains(not_permission), "the summary prefix stays byte-identical so cached prefixes hold: {SUMMARY_PREFIX}");
 }
 
 #[test]

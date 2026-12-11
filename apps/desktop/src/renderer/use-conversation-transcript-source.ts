@@ -81,6 +81,8 @@ export function useConversationTranscriptSource({
     transcriptHistoryStart: history.atStart,
     /** A read of older rows is out: its page lands above the rows shown. */
     transcriptOlderReading: history.olderReading,
+    /** The rows around a record the pane is to open at are read (a search hit outside the window). */
+    transcriptAroundReading: history.aroundReading,
     /** Bot room only: older history exists above the window retention bound while no visible rows fill the pane. */
     transcriptOlderCapped: history.olderCapped,
     transcriptHistoryRevision: history.revision,

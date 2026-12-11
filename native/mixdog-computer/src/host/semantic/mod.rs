@@ -449,7 +449,7 @@ impl Host {
             lines.push(format!("Continuation: {token}"));
         }
         self.session(|session| session.continuation = continuation.clone());
-        Ok(obj! {
+        let mut reply = obj! {
             "text" => lines.join("\n"),
             "window_id" => info.id(),
             "generation" => generation,
@@ -462,7 +462,9 @@ impl Host {
                 "msaa_snapshot_ms": msaa_snapshot_ms,
                 "total_ms": now_ms() - started,
             }),
-        })
+        };
+        self.note_content_parked(info.handle, &mut reply);
+        Ok(reply)
     }
 }
 
@@ -590,11 +592,13 @@ mod tests {
         Part { role, name, identity, ..Part::default() }
     }
 
-    /// Window 1, whose accessibility tree is a fixed list of nodes and whose
-    /// process ranks above this host while `elevated`.
+    /// Window 1, whose accessibility tree is a fixed list of nodes, whose
+    /// process ranks above this host while `elevated`, and whose page is
+    /// parked as `parked` says.
     struct Screen {
         nodes: Vec<Node>,
         elevated: Rc<Cell<bool>>,
+        parked: Rc<Cell<Option<bool>>>,
     }
 
     impl Accessibility for Screen {
@@ -636,6 +640,9 @@ mod tests {
         }
         fn is_owned_by(&self, _: Wid, _: Wid) -> bool {
             false
+        }
+        fn content_parked(&self, _: Wid) -> Option<bool> {
+            self.parked.get()
         }
         fn integrity(&self, _: Wid) -> Option<Integrity> {
             let elevated = self.elevated.get();
@@ -711,8 +718,14 @@ mod tests {
     /// A host over window 1 with `nodes` as its tree, and the switch that
     /// raises the window above the host's integrity.
     pub fn host(nodes: Vec<Node>) -> (Host, Rc<Cell<bool>>) {
-        let elevated = Rc::new(Cell::new(false));
-        let screen = Screen { nodes, elevated: elevated.clone() };
+        let (host, elevated, _) = screen_host(nodes);
+        (host, elevated)
+    }
+
+    /// [`host`], with what the desktop says of the window's page being parked.
+    fn screen_host(nodes: Vec<Node>) -> (Host, Rc<Cell<bool>>, Rc<Cell<Option<bool>>>) {
+        let (elevated, parked) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+        let screen = Screen { nodes, elevated: elevated.clone(), parked: parked.clone() };
         let host = Host::new(
             Config {
                 read_actions: Default::default(),
@@ -726,7 +739,7 @@ mod tests {
             Box::new(crate::lease_api::NoLease),
             crate::port::Scope::open(1),
         );
-        (host, elevated)
+        (host, elevated, parked)
     }
 
     pub fn snapshot(host: &Host, request: Value) -> Obj {
@@ -869,6 +882,28 @@ mod tests {
         // The next page numbers its own elements from 1 again.
         snapshot(&host, json!({ "max_elements": 2, "continuation": first["continuation"] }));
         assert_eq!(marks(), [(1, "s2:e0".to_string())]);
+    }
+
+    /// A snapshot of a page its browser stopped drawing hands nothing out to address it by: a mark the model kept from the
+    /// capture before names nothing, and neither do the refs of either capture.
+    #[test]
+    fn a_parked_page_leaves_no_ref_or_mark_to_reach_it() {
+        let (host, _, parked) = screen_host(vec![part_node(named("Button", "one", "a")), part_node(named("Button", "two", "b"))]);
+        snapshot(&host, json!({}));
+        assert!(host.ref_record("s1:e0").is_ok());
+        parked.set(Some(true));
+        let reply = snapshot(&host, json!({}));
+        assert_eq!(reply["content_parked"], true);
+        host.session(|session| assert!(session.refs.is_empty() && session.marks.is_empty(), "{:?}", session.marks));
+        for reference in ["s1:e0", "s2:e0"] {
+            assert!(host.ref_record(reference).is_err(), "{reference}");
+        }
+        let Err(refused) = crate::host::marks::resolve(&host, &Req(json!({ "action": "click", "element": 1 }))) else { panic!("mark 1 still names a ref") };
+        assert!(refused.starts_with("stale_element: element=1"), "{refused}");
+
+        parked.set(Some(false));
+        snapshot(&host, json!({}));
+        assert!(host.ref_record("s3:e0").is_ok(), "a drawn page hands its refs out again");
     }
 
     #[test]

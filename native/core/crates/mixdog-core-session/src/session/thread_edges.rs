@@ -18,14 +18,28 @@ use super::thread_list::ThreadListService;
 use super::transcript::summary_of_list_row;
 
 const DELETED: &str = "thread/deleted";
+const UNLISTED: &str = "thread/unlisted";
 
-/// The list row of a stored row when it is listed: the catalog's lead gate, then the roster's own.
+/// Whether a catalog row is listed: the catalog's lead gate, then the roster's own. The one rule of every row the app feed
+/// carries, whichever path reads it.
+pub(super) fn is_listed(row: &LeadRow, task_workspace: &str) -> bool {
+    is_listed_as(row, row.row.get("title").and_then(Value::as_str).unwrap_or_default(), task_workspace)
+}
+
+/// [`is_listed`] for the row a listing sends under `title`: a room's log goes out under its room's name
+/// (`ListRooms::with_rooms`), so that name is the title the roster judges.
+pub(super) fn is_listed_as(row: &LeadRow, title: &str, task_workspace: &str) -> bool {
+    is_lead_visible_row(&row.row) && roster_row(&row.row, title, row.user_name.as_deref(), task_workspace)
+}
+
+/// The list row of a stored row when it is listed.
 fn listed(row: &StoredRow, task_workspace: &str) -> Option<LeadRow> {
     if row.deleted {
         return None;
     }
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&row.summary) else { return None };
-    (is_lead_visible_row(&map) && roster_row(&map, row.user_name.as_deref(), task_workspace)).then_some(LeadRow { row: map, archived: row.archived })
+    let listed = LeadRow { row: map, archived: row.archived, user_name: row.user_name.clone() };
+    is_listed(&listed, task_workspace).then_some(listed)
 }
 
 /// A listed row's place in the catalog's order: its negated activity (`lastUsedAt || updatedAt || 0`, newest first) and its id.
@@ -61,7 +75,7 @@ fn is_project(meta: Option<&serde_json::Map<String, Value>>, cwd: &str, task_wor
     }
 }
 
-pub(super) fn roster_row(row: &serde_json::Map<String, Value>, name: Option<&str>, task_workspace: &str) -> bool {
+pub(super) fn roster_row(row: &serde_json::Map<String, Value>, title: &str, name: Option<&str>, task_workspace: &str) -> bool {
     let text = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_owned();
     // Valid workspace paths (`workspaceText`): trimmed, non-empty, no NUL.
     let path = |value: Option<&Value>| value.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && !s.contains('\0')).map(str::to_owned);
@@ -87,7 +101,6 @@ pub(super) fn roster_row(row: &serde_json::Map<String, Value>, name: Option<&str
         }
     }
     // :175-241: a row needs a title or a real conversation.
-    let title = |value: &str, max| mixdog_store::title::generated_session_title(value, "", max);
     let message_count = row.get("messageCount").and_then(Value::as_f64).filter(|n| n.is_finite()).map_or(0, |n| n.max(0.0).floor() as u64);
     let real_turns = row.get("realTurnCount").and_then(Value::as_f64);
     let had_conversation = message_count >= 2 && row.get("detachedReason").and_then(Value::as_str) != Some("cli-resume") && real_turns.is_none_or(|n| n >= 1.0);
@@ -95,7 +108,7 @@ pub(super) fn roster_row(row: &serde_json::Map<String, Value>, name: Option<&str
     let manual = name.is_some_and(|name| !mixdog_store::title::normalize_session_title(name, "", 100).is_empty());
     !mixdog_store::title::roster_preview_title(&text("preview")).is_empty()
         || manual
-        || !title(&text("title"), 32).is_empty()
+        || !mixdog_store::title::generated_session_title(title.trim(), "", 32).is_empty()
         || had_conversation
         || (agent_home && message_count > 0)
 }
@@ -153,10 +166,10 @@ pub(super) fn on_roster(
     thread
 }
 
-/// The one way `thread/deleted` leaves for the app feed: the explicit delete (`purge.rs`) and a row that stopped being listed (below) both
-/// publish through it. What must end with a conversation's presence in the catalog (a paired phone's downloads)
-/// is told in the same step, before the notification leaves, so no publication of a removal
-/// exists without it.
+/// The one way a conversation's leaving the catalog reaches the app feed: a delete (`purge.rs`) publishes `thread/deleted`, a row
+/// that stopped being listed but still exists (`ThreadEdgePublisher`) publishes `thread/unlisted`. What must end with a
+/// conversation's presence in the catalog (a paired phone's downloads, its notification state) is told in the same step, before the
+/// notification leaves, so no publication of a removal exists without it.
 pub struct ThreadDeletions {
     app: Arc<SectionFeedState>,
     gone: std::sync::OnceLock<Arc<ThreadGoneHook>>,
@@ -184,10 +197,16 @@ impl ThreadDeletions {
         }
     }
 
-    /// The conversation left the catalog: told, then `thread/deleted`.
+    /// The conversation was deleted: told, then `thread/deleted`.
     pub fn publish(&self, thread: &ThreadId) {
         self.tell(thread);
         self.app.notify(DELETED, &ThreadIdParams { thread_id: thread.clone() });
+    }
+
+    /// The conversation still exists but left the catalog: told, then `thread/unlisted`.
+    pub fn unlisted(&self, thread: &ThreadId) {
+        self.tell(thread);
+        self.app.notify(UNLISTED, &ThreadIdParams { thread_id: thread.clone() });
     }
 }
 
@@ -256,11 +275,11 @@ impl ThreadEdgePublisher {
                     self.send(&id, &now, workspace, false).await;
                 }
             }
-            // A delete is announced by the delete (`purge.rs`); a row that stopped being listed otherwise is gone from the roster.
+            // A delete is announced by the delete (`purge.rs`); a row that stopped being listed otherwise still exists.
             (Some(_), None) => {
                 self.list.forget(&id);
                 if !edge.after.deleted {
-                    self.deleted.publish(&id);
+                    self.deleted.unlisted(&id);
                 }
             }
             (None, None) => {}
@@ -450,3 +469,7 @@ impl RowsPublished for IndexRowsPublished {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "thread_edges_tests.rs"]
+mod tests;

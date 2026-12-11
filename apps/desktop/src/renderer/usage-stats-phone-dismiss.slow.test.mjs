@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
+import { freshContext } from './test-support/shared-chrome.mjs';
 import { usageSnapshot } from './test-support/usage-stats-fixture.mjs';
 
 const lazyChunkBoundary = {
@@ -94,11 +94,7 @@ let assets;
 async function runPhone(t, body) {
   assets ??= buildAssets();
   const { bundle, styles } = await assets;
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
+  const context = await freshContext(t);
   const css = bundle.outputFiles.filter((file) => file.path.endsWith('.css')).map((file) => file.text);
   css.unshift(styles.outputFiles[0].text);
 
@@ -106,7 +102,7 @@ async function runPhone(t, body) {
     { width: 390, height: 844 },
     { width: 375, height: 667 },
   ]) {
-    const page = await browser.newPage();
+    const page = await context.newPage();
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.setUserAgent(IOS_UA);

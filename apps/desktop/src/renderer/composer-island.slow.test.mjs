@@ -1294,8 +1294,10 @@ const renderDock = (root, session, approval) =>
   );
 // Past the mount's first frame: from here on changes animate.
 const firstFrame = () => act(() => sleep(40));
+const elapse = (t, ms) => act(async () => t.mock.timers.tick(ms));
 
 test('the island slot opens with its content, holds through the grace, then closes cleanly with no motion and keeps no footprint', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { root, document, window } = mount(t);
   const { slot, presence, display, moving } = slotFixture(t, window, document);
   const { ComposerIsland, ISLAND_COLLAPSE_GRACE_MS } = await import('./ComposerIsland.tsx');
@@ -1324,7 +1326,7 @@ test('the island slot opens with its content, holds through the grace, then clos
   const rendersBefore = islandRenders;
   assert.equal(presence(), 'closed');
   assert.equal(display(), 'none', 'an empty slot has no box');
-  await firstFrame();
+  await elapse(t, 40);
   await act(async () => controls.files(true));
   assert.equal(presence(), 'open', 'a visible segment opens the slot at once');
   assert.notEqual(display(), 'none');
@@ -1341,10 +1343,10 @@ test('the island slot opens with its content, holds through the grace, then clos
   assert.equal(presence(), 'grace', 'the last segment leaving holds the slot');
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '46px', 'at its current height');
   assert.notEqual(display(), 'none');
-  await sleep(ISLAND_COLLAPSE_GRACE_MS - 150);
+  await elapse(t, ISLAND_COLLAPSE_GRACE_MS - 150);
   assert.equal(presence(), 'grace');
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '46px');
-  await sleep(250);
+  await elapse(t, 250);
   assert.equal(presence(), 'closed', 'after the grace the slot closes directly');
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '0px');
   assert.equal(moving(), false);
@@ -1360,6 +1362,7 @@ test('the island slot opens with its content, holds through the grace, then clos
 });
 
 test('content returning within the grace cancels the collapse: the slot never moves', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { root, document, window } = mount(t);
   const { slot, presence, moving } = slotFixture(t, window, document);
   const { ComposerIsland, ISLAND_COLLAPSE_GRACE_MS } = await import('./ComposerIsland.tsx');
@@ -1375,34 +1378,35 @@ test('content returning within the grace cancels the collapse: the slot never mo
   assert.equal(presence(), 'open', 'content present at mount opens the slot');
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '46px');
   assert.equal(moving(), false, 'the mount draws at its true state');
-  await firstFrame();
+  await elapse(t, 40);
   await act(async () => setShown(false));
   assert.equal(presence(), 'grace');
-  await sleep(ISLAND_COLLAPSE_GRACE_MS - 200);
+  await elapse(t, ISLAND_COLLAPSE_GRACE_MS - 200);
   await act(async () => setShown(true));
   assert.equal(presence(), 'open', 'the returning segment cancels the collapse');
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '46px');
   assert.equal(moving(), false, 'nothing moved');
-  await sleep(400);
+  await elapse(t, 400);
   assert.equal(presence(), 'open', 'the cancelled collapse never fires');
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '46px');
 });
 
 test('an approval opens the slot without delay and is held no longer than the grace once resolved', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { root, document, window } = mount(t);
   const { slot, presence, moving } = slotFixture(t, window, document);
   const { ISLAND_COLLAPSE_GRACE_MS } = await import('./ComposerIsland.tsx');
   const render = (approval) => renderDock(root, 'approval-session', approval);
   await render(false);
   assert.equal(presence(), 'closed');
-  await firstFrame();
+  await elapse(t, 40);
   await render(true);
   assert.equal(presence(), 'open', 'the approval opens the slot in the same commit');
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '212px', 'straight to the card’s height');
   assert.equal(moving(), false);
   await render(false);
   assert.equal(presence(), 'grace');
-  await sleep(ISLAND_COLLAPSE_GRACE_MS + 50);
+  await elapse(t, ISLAND_COLLAPSE_GRACE_MS + 50);
   assert.equal(presence(), 'closed', 'the resolved card holds no longer than the grace');
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '0px');
 });
@@ -1604,6 +1608,7 @@ test('a dock awaiting its session’s lane keeps the island slot at the reserved
 });
 
 test('opening and closing the slot snap at once without motion or reduced-motion listeners', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { root, window, document } = mount(t);
   const { slot, presence, moving } = slotFixture(t, window, document);
   const { ComposerIsland, ISLAND_COLLAPSE_GRACE_MS } = await import('./ComposerIsland.tsx');
@@ -1627,14 +1632,14 @@ test('opening and closing the slot snap at once without motion or reduced-motion
     );
   await render(false);
   assert.equal(listeners.size, 0, 'no reduced-motion listener is registered');
-  await firstFrame();
+  await elapse(t, 40);
   await render(true);
   assert.equal(moving(), false, 'opening does not animate');
   assert.equal(presence(), 'open');
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '46px', 'at its target height');
   await render(false);
   assert.equal(presence(), 'grace', 'the grace is a hold, not motion');
-  await sleep(ISLAND_COLLAPSE_GRACE_MS + 50);
+  await elapse(t, ISLAND_COLLAPSE_GRACE_MS + 50);
   assert.equal(presence(), 'closed', 'the collapse closes cleanly without motion');
   assert.equal(moving(), false);
   await act(async () => root.render(null));

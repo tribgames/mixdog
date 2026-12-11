@@ -8,7 +8,7 @@
 //   the element the finger actually pressed.
 // - Long-press is the right-click. Android may fire `contextmenu` itself, iOS
 //   never does; whichever comes first opens the menu and the other is dropped.
-import { DRAWER_COMMITTED_EVENT } from './drawer-intent';
+import { DRAWER_COMMITTED_EVENT, DRAWER_LIVE_ATTRIBUTE } from './drawer-intent';
 import { TOUCH_LONG_PRESS_MS, TOUCH_SLOP_PX } from './remote-browser-touch';
 
 /** The release after a menu opened lands its emulated mouse events on that
@@ -275,7 +275,6 @@ function ownsHorizontalDrag(win: Window, start: Element): boolean {
 
 const declaresRest = (win: Window, element: Element): boolean =>
   win.getComputedStyle(element).getPropertyValue('--mx-drawer-open-transform').trim() !== '';
-const LIVE_PAINT_ATTRIBUTE = 'data-drawer-live';
 const DRAG_OPTIONS: AddEventListenerOptions = { capture: true, passive: true };
 interface Drag {
   id: number;
@@ -312,7 +311,7 @@ function paintDrawer(current: BoundDrag, position: number, animate: boolean): Pa
   const scrimElement = current.drawer.backdrop?.();
   const shift = (1 - position) * 100 * -sign(current.drawer);
   const hidden = position <= 0;
-  current.element.setAttribute(LIVE_PAINT_ATTRIBUTE, '');
+  current.element.setAttribute(DRAWER_LIVE_ATTRIBUTE, animate ? (hidden ? 'closed' : 'open') : 'drag');
   const sheet = current.element.style;
   sheet.transition = animate ? '' : 'none';
   const slid = `translateX(${shift}%)`;
@@ -331,7 +330,7 @@ function paintDrawer(current: BoundDrag, position: number, animate: boolean): Pa
 }
 
 function clearPaint(element: HTMLElement, scrim: HTMLElement | null | undefined): void {
-  element.removeAttribute(LIVE_PAINT_ATTRIBUTE);
+  element.removeAttribute(DRAWER_LIVE_ATTRIBUTE);
   for (const style of [element.style, scrim?.style]) {
     if (!style) continue;
     style.removeProperty('transition');

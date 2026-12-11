@@ -20,8 +20,8 @@ import { OPEN_TASK_SESSION_EVENT } from './agent-task-events';
 import type { TranscriptItem } from './desktop-types';
 import { showLocalizedErrorToast } from './desktop-toasts';
 import { registerIdleReclaim } from './idle-reclaim';
-import { t, uiFormatLocale } from './i18n';
-import { timeFormatOptions } from './time-format-preference';
+import { t } from './i18n';
+import { messageClockText, messageDayText, useClockStyle } from './transcript-message-time';
 import MarkdownBody from './MarkdownBody';
 import { CopyControl } from './transcript-primitives';
 import { oneLine } from './text-format';
@@ -29,9 +29,7 @@ import { ChromeReimportButton, routineLoginRequiredSite, signInAgainOn } from '.
 import { routineFailureLine, routineHumanNeededLine } from './routine-notice';
 import './agent-chat.css';
 
-const timeText = (at: number) =>
-  at ? new Date(at).toLocaleTimeString(uiFormatLocale(), { timeStyle: 'short', ...timeFormatOptions() }) : '';
-const dayText = (at: number) => new Date(at).toLocaleDateString(uiFormatLocale(), { dateStyle: 'full' });
+const timeText = (at: number) => (at ? messageClockText(at) : '');
 
 /** Show `sessionId`'s 루틴 tab, where each routine's runs are listed. */
 function openRoutines(sessionId: string) {
@@ -478,6 +476,7 @@ export function AgentChatRow({
   faceState?: AvatarMotionState;
   children?: ReactNode;
 }) {
+  useClockStyle();
   if (place?.side === 'hidden') return null;
   const side = place?.side ?? 'aside';
   const lead = side === 'agent' && place?.first && member;
@@ -489,7 +488,7 @@ export function AgentChatRow({
     <>
       {place?.newDay && (
         <div className="mx-chat-day">
-          <span>{dayText(place.at)}</span>
+          <span>{messageDayText(place.at)}</span>
         </div>
       )}
       <div

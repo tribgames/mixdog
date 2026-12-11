@@ -2,7 +2,6 @@ import { normalizeRoutineProvenance } from '../shared/core-src/runtime/agent/orc
 import type { DesktopAgentRoomSummary, DesktopSessionSummary } from '../shared/contract';
 import { cleanIncomingTail } from '../shared/incoming-tail';
 import { catalogStorageKey, catalogStorageScope } from './catalog-storage-scope';
-import { deleteSessionImagePreviews } from './image-preview-store';
 import { profileCacheStorage } from './profile-cache-storage';
 import { contentLocalStorage } from './remote-conversation-privacy';
 
@@ -143,22 +142,6 @@ export function writeCachedSessionCatalog(rows: DesktopSessionSummary[], scope =
     catalogStorage().setItem(catalogStorageKey(SESSION_CATALOG_STORAGE_KEY, scope), JSON.stringify(catalog));
   } catch {
     // The authoritative live catalog remains usable when storage is unavailable.
-  }
-}
-
-/** An authoritative catalog (an exact store scan) no longer lists sessions the
- *  previous one did: they were deleted somewhere (another window, the phone, a
- *  sweep), so their on-device image previews go. `keep` are ids that are only
- *  absent because the renderer has not seen them durably yet. A session merely
- *  missing from a partial list must not be passed here. */
-export function purgeRemovedSessionPreviews(
-  previous: readonly DesktopSessionSummary[],
-  next: readonly DesktopSessionSummary[],
-  keep: ReadonlySet<string> = new Set()
-): void {
-  const present = new Set(next.map((row) => row.id));
-  for (const row of previous) {
-    if (!present.has(row.id) && !keep.has(row.id)) deleteSessionImagePreviews(row.id);
   }
 }
 

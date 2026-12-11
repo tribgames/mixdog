@@ -348,7 +348,7 @@ mod tests {
     /// (`capture_*`, `privileged_worker_*`, `msaa_*`, `focus_required`, ...) belong here because `error-recovery.mjs` never named them.
     /// So do the remote screen's input codes (`cursor_unavailable`, `out_of_bounds`, `protocol_error`: `--screen-input` answers the
     /// desktop, never the model) and the JPEG encoder's own `wic` failure, which falls back to PNG and never reaches a reply.
-    const WITHOUT_RECOVERY: [&str; 56] = [
+    const WITHOUT_RECOVERY: [&str; 57] = [
         "a11y_action_failed",
         "a11y_value_failed",
         "accessibility_blocked_by_integrity",
@@ -375,6 +375,8 @@ mod tests {
         "computer_policy_expired",
         // Computer Use was switched off mid-action: nothing may be retried or recaptured, so the text stands alone.
         "computer_scope_revoked",
+        // The refusal names its own recovery (window focus on the same id); recapturing would only repeat it.
+        "covered_content",
         "cursor_unavailable",
         "dialog_key_unsupported",
         "display_unavailable",

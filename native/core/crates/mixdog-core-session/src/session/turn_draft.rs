@@ -27,6 +27,9 @@ pub struct RunDraft {
     /// The last request's context reading the draft carried (the checkpoint's `contextState`), restored as the session's
     /// `lastContextTokens` at recovery (`restoreCheckpointContext`): absent, explicitly cleared, or measured.
     pub context_tokens: Option<Option<u64>>,
+    /// When the first turn of the run's turn loop began ([`super::turn_loop`]), which a recovered end records; absent in a
+    /// draft written before loops were recorded.
+    pub loop_started_at: Option<i64>,
 }
 
 impl RunDraft {
@@ -40,7 +43,16 @@ impl RunDraft {
     /// marked sensitive) and replaces what the records before it held.
     pub fn apply(&mut self, body: &Value) {
         if body.get("reset") == Some(&Value::Bool(true)) {
-            *self = RunDraft { input: self.input.take(), started: self.started, context_tokens: self.context_tokens, ..RunDraft::default() };
+            *self = RunDraft {
+                input: self.input.take(),
+                started: self.started,
+                context_tokens: self.context_tokens,
+                loop_started_at: self.loop_started_at,
+                ..RunDraft::default()
+            };
+        }
+        if let Some(at) = body.get("loopStartedAt").and_then(Value::as_i64) {
+            self.loop_started_at = Some(at);
         }
         match body.get("contextTokens") {
             Some(Value::Null) => self.context_tokens = Some(None),
@@ -148,6 +160,8 @@ pub struct DraftJournal {
     /// Kept after appending so a full rewrite of the file still carries the reading (including a clear).
     context: Option<Option<u64>>,
     context_pending: bool,
+    /// The run's loop start, written with its first body and every whole rewrite.
+    loop_started_at: Option<i64>,
     /// Something of the draft is in its file.
     written: bool,
     /// The file is gone (a redaction that could not be written removed it): the next write is the whole draft.
@@ -161,10 +175,11 @@ impl DraftJournal {
     }
 
     /// The draft's first body, written as the run starts (Node's checkpoint header, written before the provider runs): it holds
-    /// nothing of the response yet, and makes the file exist.
-    pub fn open(&mut self) -> Value {
+    /// nothing of the response yet but the start of the run's loop, and makes the file exist.
+    pub fn open(&mut self, loop_started_at: i64) -> Value {
         self.written = true;
-        serde_json::json!({ "open": true })
+        self.loop_started_at = Some(loop_started_at);
+        serde_json::json!({ "open": true, "loopStartedAt": loop_started_at })
     }
 
     /// The draft's file was removed: the next write starts it again whole.
@@ -281,6 +296,9 @@ impl DraftJournal {
         out.insert("results".into(), Value::Array(marks.redacted(thread, &self.results)));
         if let Some(tools) = self.tools {
             out.insert("tools".into(), Value::Bool(tools));
+        }
+        if let Some(at) = self.loop_started_at {
+            out.insert("loopStartedAt".into(), serde_json::json!(at));
         }
         self.with_context(&mut out, true);
         Value::Object(out)

@@ -3,6 +3,7 @@
 
 use crate::platform::{Integrity, Surface, Wid, WindowInfo};
 use crate::port::windows::{Posted, Refusal, WinPort};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::time::Duration;
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
@@ -18,9 +19,9 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChildWindowFromPointEx, EnumChildWindows, EnumWindows, GA_ROOT, GUITHREADINFO, GW_OWNER, GetAncestor, GetClassNameW, GetClientRect, GetCursorPos,
-    GetForegroundWindow, GetGUIThreadInfo, GetWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, WindowFromPoint,
+    ChildWindowFromPointEx, EnumChildWindows, EnumWindows, GA_ROOT, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetClientRect,
+    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, WS_EX_LAYERED, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -120,6 +121,157 @@ pub fn is_cloaked(handle: Wid) -> bool {
     let mut cloaked = 0i32;
     // SAFETY: the out pointer and size describe one i32.
     unsafe { DwmGetWindowAttribute(hwnd(handle), DWMWA_CLOAKED, &mut cloaked as *mut i32 as *mut c_void, 4) }.is_ok() && cloaked != 0
+}
+
+/// Whether the shell keeps `handle` on a virtual desktop other than the
+/// current one; false when it cannot tell.
+fn on_other_desktop(handle: Wid) -> bool {
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+    use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
+    // SAFETY: a plain COM activation; failure (no apartment on this thread) is "cannot tell".
+    let Ok(manager) = (unsafe { CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_ALL) }) else {
+        return false;
+    };
+    // SAFETY: a stale handle is an error, read as "cannot tell".
+    unsafe { manager.IsWindowOnCurrentVirtualDesktop(hwnd(handle)) }.is_ok_and(|current| !current.as_bool())
+}
+
+/// Why a cloaked window has no surface, naming another virtual desktop when that is where it is.
+fn cloaked_reason(other_desktop: bool) -> &'static str {
+    if other_desktop {
+        "native window is on another virtual desktop and has no surface here; capture leaves it there"
+    } else {
+        "native window is cloaked and has no available surface"
+    }
+}
+
+/// Every child window of `handle`, at any depth.
+fn children(handle: Wid) -> Vec<Wid> {
+    unsafe extern "system" fn each(child: HWND, state: LPARAM) -> BOOL {
+        (*(state.0 as *mut Vec<Wid>)).push(wid(child));
+        BOOL(1)
+    }
+    let mut found: Vec<Wid> = Vec::new();
+    // SAFETY: the callback only runs during this call and pushes into `found`.
+    let _ = unsafe { EnumChildWindows(Some(hwnd(handle)), Some(each), LPARAM(&mut found as *mut Vec<Wid> as isize)) };
+    found
+}
+
+const CHROMIUM_FRAME: &str = "Chrome_WidgetWin_1";
+const CHROMIUM_HOLDER: &str = "Chrome_WidgetWin_0";
+const CHROMIUM_RENDERER: &str = "Chrome_RenderWidgetHostHWND";
+
+/// What each Chromium frame was last seen drawing its page with, and
+/// whether that page was found parked since.
+#[derive(Default)]
+pub struct Pages(HashMap<Wid, Page>);
+
+struct Page {
+    renderers: Vec<Wid>,
+    parked: bool,
+}
+
+impl Pages {
+    /// A frame's page is drawn while a renderer of its own is shown in it,
+    /// and parked once it is judged so while other windows cover all of the
+    /// frame; a parked page stays parked until a renderer is shown in the
+    /// frame again. `parked` says whether a renderer sits parked out of its
+    /// frame; `process_parked` whether any renderer of the frame's process
+    /// does.
+    fn judge(&mut self, frame: Wid, shown: Vec<Wid>, covered: bool, parked: impl Fn(Wid) -> bool, process_parked: impl FnOnce() -> bool) -> Option<bool> {
+        if !shown.is_empty() {
+            self.0.insert(frame, Page { renderers: shown, parked: false });
+            return Some(false);
+        }
+        let page = self.0.entry(frame).or_insert(Page { renderers: Vec::new(), parked: false });
+        // A frame seen drawing its page is judged by the renderers it drew
+        // with. A frame never seen so (covered before this helper first
+        // looked, or since it started) has only its process to go by, whose
+        // parked renderer may be another window's or a background tab's: a
+        // covered window just opened, with no renderer yet, is then warned
+        // wrongly and recovers by a focus, where missing a parked page would
+        // hand its old pixels out as current.
+        page.parked |= covered && if page.renderers.is_empty() { process_parked() } else { page.renderers.iter().copied().any(parked) };
+        page.parked.then_some(true)
+    }
+}
+
+/// Whether a live window is a top-level Chromium frame.
+pub fn is_chromium_frame(handle: Wid) -> bool {
+    class_name(handle) == CHROMIUM_FRAME && owner_of(handle) == 0
+}
+
+/// Whether this Chromium frame stopped drawing its own page. While other
+/// windows cover all of a frame, Chromium takes the page's renderer window
+/// out of it and parks it, hidden, under a hidden holder window of the same
+/// process, beside the renderers of background tabs and other windows.
+/// Judged only for a frame shown on this desktop (a minimized or cloaked one
+/// is reported as such elsewhere); `None` for any other window and wherever
+/// nothing shows the page parked.
+pub fn chromium_content_parked(handle: Wid, pages: &mut Pages) -> Option<bool> {
+    if !is_chromium_frame(handle) || !is_visible(handle) || is_iconic(handle) || is_cloaked(handle) {
+        return None;
+    }
+    pages.0.retain(|frame, _| is_window(*frame));
+    let is_renderer = |window: Wid| class_name(window) == CHROMIUM_RENDERER;
+    let shown: Vec<Wid> = children(handle).into_iter().filter(|child| is_renderer(*child) && is_visible(*child)).collect();
+    let frame = visible_rect(handle)?;
+    let pid = pid_of(handle);
+    let (mut above, mut reached, mut holders) = (Vec::new(), false, Vec::new());
+    enumerate(|top| {
+        if top == handle {
+            reached = true;
+        } else if !is_visible(top) {
+            if class_name(top) == CHROMIUM_HOLDER && pid_of(top) == pid {
+                holders.push(top);
+            }
+        } else if !reached && covers(top) {
+            above.extend(visible_rect(top));
+        }
+    });
+    let parked = |renderer: Wid| {
+        let holder = root_of(renderer);
+        is_renderer(renderer) && !is_visible(renderer) && holders.contains(&holder)
+    };
+    let process_parked = || holders.iter().any(|holder| children(*holder).into_iter().any(|child| is_renderer(child) && !is_visible(child)));
+    pages.judge(handle, shown, reached && fully_covered(&frame, &above), parked, process_parked)
+}
+
+/// Whether a shown window above another hides what lies under it: a
+/// minimized, cloaked, click-through or layered window may let it show.
+fn covers(handle: Wid) -> bool {
+    // SAFETY: a stale handle reads as no style.
+    let style = unsafe { GetWindowLongW(hwnd(handle), GWL_EXSTYLE) } as u32;
+    !is_iconic(handle) && !is_cloaked(handle) && style & (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) == 0
+}
+
+/// Whether `covers` together leave no part of `target` showing.
+fn fully_covered(target: &RECT, covers: &[RECT]) -> bool {
+    let mut showing = vec![*target];
+    for cut in covers {
+        showing = showing.into_iter().flat_map(|piece| without(piece, cut)).collect();
+        if showing.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+/// What of `piece` lies outside `cut`, as up to four rectangles.
+fn without(piece: RECT, cut: &RECT) -> Vec<RECT> {
+    let inner = RECT { left: piece.left.max(cut.left), top: piece.top.max(cut.top), right: piece.right.min(cut.right), bottom: piece.bottom.min(cut.bottom) };
+    if !has_area(&inner) {
+        return vec![piece];
+    }
+    [
+        RECT { bottom: inner.top, ..piece },
+        RECT { top: inner.bottom, ..piece },
+        RECT { top: inner.top, right: inner.left, bottom: inner.bottom, ..piece },
+        RECT { left: inner.right, top: inner.top, bottom: inner.bottom, ..piece },
+    ]
+    .into_iter()
+    .filter(has_area)
+    .collect()
 }
 
 pub struct Process(pub HANDLE);
@@ -535,7 +687,7 @@ pub(super) fn begin_capture(handle: Wid, composited: bool) -> Result<Target, Str
         return Err(capture_failure("capture_minimized", "minimized native window has no rendered surface"));
     }
     if is_cloaked(handle) {
-        return Err(capture_failure("capture_cloaked", "native window is cloaked and has no available surface"));
+        return Err(capture_failure("capture_cloaked", cloaked_reason(on_other_desktop(handle))));
     }
     let bounds = if composited { visible_rect(handle) } else { rect(handle) }
         .ok_or_else(|| capture_failure("capture_source_unavailable", "could not read exact native window bounds"))?;
@@ -691,5 +843,54 @@ mod tests {
         let kept = crop_pixels(&bgra, 4, &frame(1, 0, 3, 2));
         let blues: Vec<u8> = kept.chunks_exact(4).map(|pixel| pixel[0]).collect();
         assert_eq!(blues, [1, 2, 5, 6]);
+    }
+
+    #[test]
+    fn a_window_on_another_virtual_desktop_is_named_so() {
+        assert!(cloaked_reason(true).contains("another virtual desktop"), "{}", cloaked_reason(true));
+        assert!(!cloaked_reason(false).contains("virtual desktop"));
+    }
+
+    /// A frame seen drawing its page is judged by its own renderers: another parked renderer of its process (a sibling window's, a
+    /// background tab's) does not mark it, and a page found parked stays so until its frame shows a renderer.
+    #[test]
+    fn a_frame_seen_drawing_is_judged_by_its_own_renderers() {
+        let (frame, own, other) = (1, 10, 20);
+        let both_parked = |renderer: Wid| renderer == own || renderer == other;
+        let mut pages = Pages::default();
+        assert_eq!(pages.judge(frame, vec![own], false, both_parked, || true), Some(false));
+        assert_eq!(pages.judge(frame, Vec::new(), false, both_parked, || true), None, "in sight between two tabs");
+        assert_eq!(pages.judge(frame, Vec::new(), true, |renderer| renderer == other, || true), None, "covered, its own renderer not parked");
+        assert_eq!(pages.judge(frame, Vec::new(), true, both_parked, || true), Some(true));
+        assert_eq!(pages.judge(frame, Vec::new(), false, both_parked, || true), Some(true), "brought forward before its renderer is back");
+        assert_eq!(pages.judge(frame, vec![own], false, both_parked, || true), Some(false));
+        assert_eq!(pages.judge(frame, Vec::new(), false, both_parked, || true), None);
+    }
+
+    /// A frame never seen drawing its page (covered before the helper first looked) is judged by its process: covered while a
+    /// renderer of its process sits parked, it is parked, and stays so until it shows a renderer. A covered window just opened
+    /// is warned the same way, which a focus ends; a frame in sight, or a process with nothing parked, is not.
+    #[test]
+    fn a_frame_never_seen_drawing_is_judged_by_its_process() {
+        let none_of_its_own = |_: Wid| false;
+        let mut pages = Pages::default();
+        assert_eq!(pages.judge(1, Vec::new(), true, none_of_its_own, || true), Some(true), "covered before the helper started");
+        assert_eq!(pages.judge(1, Vec::new(), false, none_of_its_own, || false), Some(true), "focused before its renderer is back");
+        assert_eq!(pages.judge(1, vec![10], false, none_of_its_own, || true), Some(false));
+        assert_eq!(pages.judge(2, Vec::new(), true, none_of_its_own, || false), None, "nothing of its process parked");
+        assert_eq!(pages.judge(3, Vec::new(), false, none_of_its_own, || panic!("a frame in sight asks nothing of its process")), None);
+        assert_eq!(pages.judge(4, Vec::new(), true, none_of_its_own, || true), Some(true), "just opened and covered: warned");
+        assert_eq!(pages.judge(4, vec![40], false, none_of_its_own, || true), Some(false), "its focus shows its page");
+    }
+
+    #[test]
+    fn only_windows_covering_all_of_a_frame_cover_it() {
+        let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let frame = rect(0, 0, 100, 100);
+        assert!(fully_covered(&frame, &[rect(-10, -10, 110, 110)]));
+        assert!(fully_covered(&frame, &[rect(0, 0, 60, 100), rect(50, 0, 100, 100)]));
+        assert!(!fully_covered(&frame, &[rect(0, 0, 100, 99)]), "one row still shows");
+        assert!(!fully_covered(&frame, &[rect(0, 0, 60, 100), rect(61, 0, 100, 100)]));
+        assert!(!fully_covered(&frame, &[]));
     }
 }

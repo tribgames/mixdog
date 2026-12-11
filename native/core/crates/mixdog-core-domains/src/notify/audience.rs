@@ -9,9 +9,7 @@ use mixdog_app_protocol::v2::host::HostNotificationStatus;
 use mixdog_core_api::host::{HostCapability, HostChannel};
 use mixdog_core_api::ids::Method;
 use mixdog_protocol::ConfigWriteMode;
-use mixdog_protocol::config::{
-    ConversationNotificationOverride, ConversationNotificationSetting, NotificationDevicePreferences, NotificationScope, NotificationTargetKind,
-};
+use mixdog_protocol::config::{ConversationNotificationOverride, ConversationNotificationSetting, NotificationDevicePreferences, NotificationTargetKind};
 use serde_json::Value;
 use serde_json::json;
 
@@ -20,22 +18,14 @@ use super::engine::{Audience, HostConnection, PairedDevice};
 use super::service::AudienceSource;
 use mixdog_core_config::config::Config;
 use mixdog_core_config::config::ConfigEdit;
+pub use mixdog_core_config::config::PairedClient;
+use mixdog_core_config::config::unstored_device;
 
 const STATUS: Method = Method("host/notification/status");
 /// The one desktop host; its toast goes to whichever connection claimed the role.
 const HOST_CONNECTION: &str = "host";
 /// This PC's device id in the preferences (`NOTIFICATION_PC_DEVICE_ID`).
 const PC_DEVICE: &str = "pc";
-
-/// What the pairing record says about one paired credential (`pairedDeviceInfo`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PairedClient {
-    pub id: String,
-    /// The Mixdog phone app (`remoteClientKind(browser) === 'app'`).
-    pub phone_app: bool,
-    /// The record's creation time; absent when it is not a positive safe integer.
-    pub paired_at: Option<i64>,
-}
 
 /// The live side of the remote runtime.
 pub trait Presence: Send + Sync {
@@ -92,12 +82,11 @@ impl Preferences for Config {
     }
 
     fn stored_device(&self, client_id: &str) -> Option<NotificationDevicePreferences> {
-        self.get("notifications")?.get("devices")?.get(client_id)?;
-        Some(self.notification_device(client_id))
+        self.stored_notification_device(client_id)
     }
 
     fn migrated_at(&self) -> i64 {
-        self.get("notifications").and_then(|doc| doc.get("migratedAt")?.as_i64()).unwrap_or(0)
+        self.notifications_migrated_at()
     }
 
     fn overrides(&self) -> Vec<ConversationNotificationOverride> {
@@ -158,16 +147,21 @@ impl LiveAudience {
         if let Some(stored) = self.preferences.stored_device(&client.id) {
             return stored;
         }
-        let paired_after = client.paired_at.is_some_and(|at| at >= self.preferences.migrated_at());
-        let resolved = if client.phone_app && paired_after {
-            NotificationDevicePreferences { scope: NotificationScope::Bots, ..Default::default() }
-        } else {
-            NotificationDevicePreferences::default()
-        };
+        let resolved = unstored_device(Some(client), self.preferences.migrated_at());
         if client.paired_at.is_some() {
             self.preferences.remember_device(&client.id, &resolved).await;
         }
         resolved
+    }
+
+    /// The paired devices whose unpair is not queued, as the roster says right now.
+    pub fn paired(&self) -> Vec<PairedClient> {
+        self.presence.paired()
+    }
+
+    /// Whether this PC shows notifications (a missing or failing host: not).
+    pub async fn pc_supported(&self) -> bool {
+        self.host_status().await.is_some_and(|status| status.supported)
     }
 
     /// `None` when there is no host to ask, or it cannot show notifications.
@@ -183,16 +177,11 @@ impl AudienceSource for LiveAudience {
     /// the host shows notifications (a missing or failing host: not), after this PC and every paired device without stored
     /// preferences got its default written (a phone app paired at or after the store was first written: bot chats only).
     async fn settings(&self) -> Value {
-        let supported = self.host_status().await.is_some_and(|status| status.supported);
+        let supported = self.pc_supported().await;
         let migrated_at = self.preferences.migrated_at();
         let mut defaults = vec![(PC_DEVICE.to_owned(), NotificationDevicePreferences::default())];
         for client in self.presence.paired() {
-            let paired_after = client.paired_at.is_some_and(|at| at >= migrated_at);
-            let resolved = if client.phone_app && paired_after {
-                NotificationDevicePreferences { scope: NotificationScope::Bots, ..Default::default() }
-            } else {
-                NotificationDevicePreferences::default()
-            };
+            let resolved = unstored_device(Some(&client), migrated_at);
             defaults.push((client.id, resolved));
         }
         json!({ "supported": supported, "notifications": self.preferences.pin_defaults(defaults).await })

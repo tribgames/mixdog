@@ -537,6 +537,7 @@ async fn a_stop_during_the_settlement_leaves_a_notice_of_another_priority_queued
         hop: 0,
         live: true,
         durable: Some(durable),
+        hold: None,
     };
     handle.inbox.send(channel).await.expect("the actor runs");
     saved.await.expect("answered").expect("C is queued durably");

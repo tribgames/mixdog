@@ -2,6 +2,7 @@
 // roster per provider — the same read Settings › Providers renders its account
 // usage from — shared by the sidebar usage panel and the pinned rail.
 import { useEffect, useSyncExternalStore } from 'react';
+import { parseQuotaLimitScope, type QuotaLimitScope } from './quota-continue';
 import { record } from './record-utils';
 import { invokeOrHeld } from './section-capabilities';
 import { getUsageDashboardSnapshot, subscribeUsageDashboard, type UsageApi } from './usage-dashboard-store';
@@ -15,8 +16,26 @@ export interface UsageAccount {
   blockedUntil: number | null;
   /** Held by a limit (account-wide, or one model family's meter). */
   limited: boolean;
+  /** Every limit holding the account now, each with the models it covers. */
+  holds: UsageAccountHold[];
   /** Quota windows last read for this account, as the roster carries them. */
   windows: Record<string, unknown>[];
+}
+
+/** One limit holding an account: the models it covers, whether it is the user's usage cap, and when it lifts. */
+export interface UsageAccountHold {
+  scope: QuotaLimitScope;
+  cap: boolean;
+  resetAt: number | null;
+}
+
+function parseHolds(raw: unknown): UsageAccountHold[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map(record).flatMap((hold): UsageAccountHold[] => {
+    const scope = parseQuotaLimitScope(hold.scope);
+    const resetAt = Number(hold.resetAt);
+    return scope ? [{ scope, cap: hold.cap === true, resetAt: Number.isFinite(resetAt) && resetAt > 0 ? resetAt : null }] : [];
+  });
 }
 
 export interface UsageAccountPool {
@@ -50,6 +69,7 @@ function parsePool(value: unknown): UsageAccountPool | null {
         email: typeof row.email === 'string' ? row.email : '',
         blockedUntil: Number.isFinite(blockedUntil) && blockedUntil > 0 ? blockedUntil : null,
         limited: Boolean(row.limit),
+        holds: parseHolds(row.holds),
         windows: Array.isArray(usage.windows) ? usage.windows.map(record) : [],
       },
     ];

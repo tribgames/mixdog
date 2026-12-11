@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 // The shared empty state (.mx-empty-state) in real renderer CSS, real
 // components, headless Chrome: a pane or list with nothing to show centres its
@@ -18,11 +19,25 @@ const noLazyChunks = {
   },
 };
 
+let stylesBuild;
 /** A page with the renderer's stylesheets, `body` as markup and `harness`
  *  (TSX, resolved from this folder) run on it. */
 async function openPage(t, harness, body) {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url));
   const assets = { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl', '.png': 'dataurl' };
+  stylesBuild ??= build({
+    stdin: {
+      resolveDir,
+      loader: 'css',
+      contents:
+        '@import "./ui/tokens.css"; @import "./styles.css"; @import "./desktop.css"; @import "./pane-layout.css";',
+    },
+    outfile: 'empty-state-centred.css',
+    bundle: true,
+    write: false,
+    logLevel: 'error',
+    loader: { ...assets, '.jpg': 'dataurl' },
+  });
   const [bundle, styles] = await Promise.all([
     build({
       stdin: { resolveDir, loader: 'tsx', contents: harness },
@@ -36,27 +51,10 @@ async function openPage(t, harness, body) {
       loader: assets,
       plugins: [noLazyChunks],
     }),
-    build({
-      stdin: {
-        resolveDir,
-        loader: 'css',
-        contents:
-          '@import "./ui/tokens.css"; @import "./styles.css"; @import "./desktop.css"; @import "./pane-layout.css";',
-      },
-      outfile: 'empty-state-centred.css',
-      bundle: true,
-      write: false,
-      logLevel: 'error',
-      loader: { ...assets, '.jpg': 'dataurl' },
-    }),
+    stylesBuild,
   ]);
   const css = [styles, bundle].flatMap((result) => result.outputFiles.filter((file) => file.path.endsWith('.css')));
-  const browser = await launchPuppeteerBrowser(puppeteer, {
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await freshPage(t, { launch: (options) => launchPuppeteerBrowser(puppeteer, options) });
   await page.setViewport({ width: 1200, height: 900 });
   await page.setContent(
     `<!doctype html><html><head><style>${css.map((file) => file.text).join('\n')}</style></head><body>${body}</body></html>`

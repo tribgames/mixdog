@@ -17,6 +17,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use std::time::Instant;
 
+use mixdog_core_api::work_provenance::WorkLease;
 use mixdog_js::js_trim;
 use mixdog_protocol::ThreadId;
 use mixdog_rt::TaskClass;
@@ -408,6 +409,8 @@ struct Outgoing {
     for_cancel: bool,
     owner_session: String,
     worker_session: Option<String>,
+    /// The report's own hold on the turn loops waiting on the job, released when the delivery drops after the notifier returns.
+    _hold: Option<WorkLease>,
 }
 
 #[derive(Default)]
@@ -418,6 +421,9 @@ struct State {
     /// Sessions whose latest pruned job had already delivered its result, so a pool row still
     /// visible after board TTL eviction stays delivered until a new run starts.
     evicted_delivered: std::collections::HashSet<String>,
+    /// The jobs whose run has not exited, with the execution's lease once admitted ([`JobBoard::lease_run`]): a row may
+    /// leave the board (pruned, withdrawn) while its run still goes on.
+    runs: std::collections::HashMap<String, Option<WorkLease>>,
 }
 
 fn is_record_delivered(task: &Record) -> bool {
@@ -711,6 +717,7 @@ impl JobBoard {
         for out in effects.send {
             let delivering = Delivering { board: self.clone(), out, finished: false };
             let Some(notifier) = self.inner.notifier.clone() else { continue };
+            // The report's hold lives until the notifier returns: the owner's queue entry has its own by then.
             drop(mixdog_rt::spawn("agent-job-notify", TaskClass::Work, async move {
                 let delivered = notifier
                     .finished_at_hop(
@@ -796,7 +803,7 @@ impl JobBoard {
     fn finish_run(&self, task_id: &str) {
         let mut effects = Effects::default();
         let now = self.now().max(0) as u64;
-        {
+        let lease = {
             let mut state = self.lock();
             if let Some(task) = state.tasks.iter_mut().find(|t| t.task_id == task_id) {
                 let was_undeliverable = is_record_undeliverable(task);
@@ -809,8 +816,26 @@ impl JobBoard {
                     effects.changed.push(task.session_id.clone().unwrap_or_default());
                 }
             }
-        }
+            state.runs.remove(task_id).flatten()
+        };
         self.run(effects);
+        // The run exited: whatever reports it sent hold on by their own leases.
+        if let Some(lease) = lease {
+            lease.end_at(now);
+        }
+    }
+
+    /// The execution's lease of `task_id` ([`WorkLease`]) lives until its run has exited, whatever happens to its row; a run that
+    /// already exited lets it go at once.
+    pub fn lease_run(&self, task_id: &str, lease: WorkLease) {
+        let late = {
+            let mut state = self.lock();
+            match state.runs.get_mut(task_id) {
+                Some(slot) => slot.replace(lease),
+                None => Some(lease),
+            }
+        };
+        drop(late);
     }
 
     /// `pruneTasks`: rows finished more than the TTL ago (all rows when `force`) inside `scope`,
@@ -935,6 +960,7 @@ impl JobBoard {
         Fut: Future<Output = Result<Option<TaskResult>, String>> + Send + 'static,
     {
         let task_id = self.register_with(job, true)?;
+        self.lock().runs.insert(task_id.clone(), None);
         let board = self.clone();
         let id = task_id.clone();
         let run = run(task_id.clone());
@@ -1251,6 +1277,7 @@ impl JobBoard {
         let text = notification_of(self.inner.kind, task);
         let for_cancel = task.status == "cancelled";
         let owner_session = task.session_id.clone().unwrap_or_default();
+        let hold = self.provenance().and_then(|prov| prov.hold(&task.task_id));
         effects.send.push(Outgoing {
             session,
             task_id: task.task_id.clone(),
@@ -1261,6 +1288,7 @@ impl JobBoard {
             for_cancel,
             owner_session,
             worker_session,
+            _hold: hold,
         });
         task.notified = true;
         task.notified_with_body |= has_body;

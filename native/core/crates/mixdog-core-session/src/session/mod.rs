@@ -206,6 +206,9 @@ pub mod turn_draft;
 #[cfg(test)]
 mod turn_durability_tests;
 mod turn_gate;
+mod turn_loop;
+#[cfg(test)]
+mod turn_loop_tests;
 pub mod turn_ops;
 #[cfg(test)]
 mod turn_ops_tests;
@@ -569,6 +572,8 @@ pub struct SessionDeps {
     pub resumed_tools: Arc<dyn ResumedTools>,
     /// A room member's handed-off questions moved or its approval resolved: its room follows.
     pub room_members: Arc<dyn RoomMemberEvents>,
+    /// The rooms' side of the listing: `thread/read` of a room's log carries the room as its list row does.
+    pub rooms: Arc<dyn thread_list::ListRooms>,
     /// Released on user input or a deliverable notification, ending a passive `task wait` or
     /// shell hold of the thread as today.
     pub wakes: Arc<mixdog_tools::exec::WakeHub>,

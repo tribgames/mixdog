@@ -159,6 +159,22 @@ const HARNESS = `
       }
       return { before, headerBefore, startedAt, frames };
     },
+    /** The reader clicks round \`key\`'s header, then in frame \`at\` scrolls until the round's row lies wholly above the
+     *  view: every frame after the click, the round's call list and whether its row is above the view. */
+    async toggleThenScrollPast(key, at, count = 30) {
+      header(key).click();
+      const frames = [];
+      for (let n = 1; n <= count; n += 1) {
+        await frame();
+        if (n === at) view().scrollTop += rowOf(key).getBoundingClientRect().bottom - view().getBoundingClientRect().top + 40;
+        const row = rowOf(key)?.getBoundingClientRect();
+        frames.push({
+          box: rowOf(key)?.querySelector('.tool-activity-reveal')?.getBoundingClientRect().height ?? null,
+          above: Boolean(row && row.bottom <= view().getBoundingClientRect().top),
+        });
+      }
+      return frames;
+    },
     /** Clicks round \`key\`'s header and leaves the session \`after\` frames on. */
     async toggleThenLeave(key, after) {
       header(key).click();
@@ -324,20 +340,31 @@ test('a round a live call brings to the followed end eases in, the end pinned ev
   assert.deepEqual(errors, []);
 });
 
-test('a round the reader opens in view eases open: rows above stay, the header stays, rows below move with it', async (t) => {
-  const { page, errors } = await openPage(t);
-  await page.evaluate((s) => window.fixture.mount(s), { items: history(8, 6), busy: false });
-  const key = 's1:c4-0:tool-activity';
-  // The reader scrolls up with the wheel until round 4 stands a third of the way down the view.
+/** The reader scrolls up with the wheel until round `key` stands a third of the way down the view. */
+async function scrollRoundIntoView(page, key) {
   await page.mouse.move(VIEWPORT.width / 2, VIEWPORT.height / 2);
   for (let notch = 0; notch < 40; notch += 1) {
     const offset = await page.evaluate((k) => window.fixture.offsetOf(k), key);
     const delta = offset === null ? -300 : offset - VIEWPORT.height / 3;
     if (Math.abs(delta) < VIEWPORT.height / 4) break;
-    await page.mouse.wheel({ deltaY: delta });
+    // A notch at a time: how far one carries differs by system (Windows scales wheel deltas), so a delta the size of
+    // the distance can step over the view from one side to the other.
+    await page.mouse.wheel({ deltaY: Math.sign(delta) * 100 });
     await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
   }
+  const offset = await page.evaluate((k) => window.fixture.offsetOf(k), key);
+  assert.ok(
+    offset !== null && Math.abs(offset - VIEWPORT.height / 3) < VIEWPORT.height / 4,
+    `the round stands in view (${offset})`
+  );
   assert.equal(await page.evaluate(() => window.fixture.following()), false, 'the reader left the end');
+}
+
+test('a round the reader opens in view eases open: rows above stay, the header stays, rows below move with it', async (t) => {
+  const { page, errors } = await openPage(t);
+  await page.evaluate((s) => window.fixture.mount(s), { items: history(8, 6), busy: false });
+  const key = 's1:c4-0:tool-activity';
+  await scrollRoundIntoView(page, key);
   const above = 's1:u4';
   const below = 's1:a4';
   const run = await page.evaluate((k, keys) => window.fixture.toggle(k, keys), key, [above, key, below]);
@@ -355,6 +382,25 @@ test('a round the reader opens in view eases open: rows above stay, the header s
       `frame ${at}: the row below moves with the round (${frame.rows[below].top})`
     );
   }
+  assert.deepEqual(errors, []);
+});
+
+test('a round easing open whose row the reader scrolls wholly above the view lands at once', async (t) => {
+  const { page, errors } = await openPage(t);
+  await page.evaluate((s) => window.fixture.mount(s), { items: history(8, 6), busy: false });
+  const key = 's1:c4-0:tool-activity';
+  await scrollRoundIntoView(page, key);
+  const frames = await page.evaluate((k) => window.fixture.toggleThenScrollPast(k, 3), key);
+  const rest = frames.at(-1).box;
+  assert.ok(rest > 100, `the call list rests open (${rest}px)`);
+  assert.ok(frames[1].box < rest - 1, `it was still easing when the reader scrolled (${frames[1].box}px)`);
+  assert.ok(frames.slice(2).every((frame) => frame.above), 'its row stays above the view');
+  // The motion's next step sees the row above: within a frame of the scroll, whichever runs first in that frame.
+  assert.deepEqual(
+    frames.slice(4).map((frame) => frame.box),
+    frames.slice(4).map(() => rest),
+    'from then on it is at its height'
+  );
   assert.deepEqual(errors, []);
 });
 

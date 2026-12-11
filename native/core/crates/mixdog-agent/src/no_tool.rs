@@ -87,8 +87,9 @@ enum Carried {
     /// A completion reminder cut it short and a tool call other than `todo` followed: a later
     /// answer replaces it.
     Cut,
-    /// Only `todo` calls followed it, so the answer after them continues it. Once another tool
-    /// call or new input follows, a `reminded` run is cut short and any other is no answer.
+    /// Only `todo` calls followed it, so the answer after them continues it; a `reminded` run is a report a later
+    /// answer replaces. Once another tool call or new input follows, a `reminded` run is cut short and any other is no
+    /// answer.
     Todo {
         reminded: bool,
     },
@@ -137,6 +138,18 @@ impl NoToolState {
                 None => false,
             });
         }
+    }
+
+    /// A delegated agent's owner receives its last report only: a newer answer replaces every earlier one a completion
+    /// reminder cut short.
+    fn replace_reminded(&mut self) {
+        for runs in &mut self.carried_answers {
+            runs.retain(|(_, carried)| !matches!(carried, Carried::Cut | Carried::Todo { reminded: true }));
+        }
+    }
+
+    fn holds_reminded(&self) -> bool {
+        self.carried_answers.iter().flatten().any(|(_, carried)| matches!(carried, Carried::Cut | Carried::Todo { reminded: true }))
     }
 
     fn reset_output_limit(&mut self) {
@@ -237,6 +250,9 @@ impl Run {
     fn finish_turn(&mut self, response: ModelResponse) -> Outcome {
         if response.has_content() {
             self.compaction_guard.record_progress();
+            if self.tools.is_agent() {
+                self.no_tool.replace_reminded();
+            }
         }
         if self.no_tool.parts.is_empty() {
             return Outcome::Break(Box::new(self.no_tool.finalize(response)));
@@ -292,6 +308,9 @@ impl Run {
             let from = self.no_tool.ended_parts_end;
             if self.keep_ended_answer(&response, has_content).await? {
                 self.no_tool.report_stands = true;
+                if self.tools.is_agent() {
+                    self.no_tool.replace_reminded();
+                }
                 let to = self.no_tool.parts.len();
                 self.no_tool.reminded_parts.extend(from..to);
             }
@@ -485,8 +504,11 @@ impl Run {
                 push_run(&mut runs, part, carried);
             }
         }
+        // A delegated agent's text beside the calls that settle its list after a reminded report goes with that report:
+        // kept if the turn ends without text, replaced with it otherwise.
+        let settles_reminded = self.tools.is_agent() && (!self.no_tool.reminded_parts.is_empty() || self.no_tool.holds_reminded());
         if todo_only && !mixdog_js::js_trim(said).is_empty() {
-            push_run(&mut runs, &format!("{}\n\n", mixdog_js::js_trim_end(said)), Carried::Todo { reminded: false });
+            push_run(&mut runs, &format!("{}\n\n", mixdog_js::js_trim_end(said)), Carried::Todo { reminded: settles_reminded });
         }
         if !runs.is_empty() {
             self.no_tool.carried_answers.push(runs);

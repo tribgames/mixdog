@@ -575,10 +575,10 @@ export function ToolVisualizeCards({
     />
   ) : null;
   // The coding transcript's card comes and goes in place (a later open of the same tab takes it): the row eases.
-  if (!frame) return <HeightSeat motionKey={drawn}>{cards}</HeightSeat>;
+  if (!frame) return <HeightSeat motionKey={drawn} turnEnd>{cards}</HeightSeat>;
   // A chat's card comes in its own row under the turn's reply: added to a row already shown, it eases in.
   return cards ? (
-    <HeightSeat motionKey={drawn} arrives>
+    <HeightSeat motionKey={drawn} arrives turnEnd>
       {frame(cards)}
     </HeightSeat>
   ) : null;

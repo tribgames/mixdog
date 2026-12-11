@@ -39,6 +39,14 @@ pub(crate) fn exit_watch_denied() -> bool {
     DENY_EXIT_WATCH.with(std::cell::Cell::get)
 }
 
+/// Runs `f` with this thread's `ExitWatch::open` failing as the OS does when it denies the watch.
+pub(crate) fn with_exit_watch_denied<R>(f: impl FnOnce() -> R) -> R {
+    DENY_EXIT_WATCH.with(|deny| deny.set(true));
+    let result = f();
+    DENY_EXIT_WATCH.with(|deny| deny.set(false));
+    result
+}
+
 /// A [`Gate`] stepped the way the boot path steps it: each step a durability-lane
 /// job, inline on this thread, so this thread's step hooks still apply.
 pub(crate) struct LaneGate(Option<Gate>);

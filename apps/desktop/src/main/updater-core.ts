@@ -121,6 +121,13 @@ export interface CoreControl {
   /** `update` is a replacement stop: the core refuses it unless it names the build that replaces it. */
   stop(mode: StopMode, replacement: ReplacementBuild, confirmToken?: string): Promise<void>;
   cancelDrain(drainId: string): Promise<void>;
+  /** Leaves the core `instanceId`, which this process owns, running for the next app (core-handoff.ts). The core tells
+   *  this process by its loopback connection. Throws when that core no longer serves or refuses (`notOwner`). */
+  handOff(instanceId: string): Promise<void>;
+  /** Takes over the core `instanceId` its owner handed off: it ends with this process from now on. `false` when no
+   *  handoff of it is in force (`notReleased`: none was made, or another app took it), so this app is an ordinary client
+   *  of it. Throws when that core no longer serves or refuses otherwise (`unwatchable`). */
+  adopt(instanceId: string): Promise<boolean>;
 }
 
 export interface CoreControlDeps {
@@ -275,6 +282,28 @@ export function createCoreControl(deps: CoreControlDeps = {}): CoreControl {
     },
     async cancelDrain(drainId) {
       await running((discovery) => call(discovery, 'POST', '/mgmt/cancelDrain', { drainId }));
+    },
+    async handOff(instanceId) {
+      const sent = await running(async (discovery) => {
+        if (discovery.instanceId !== instanceId) return null;
+        await call(discovery, 'POST', '/mgmt/handoff');
+        return true;
+      });
+      if (!sent) throw new Error(`The Mixdog core ${instanceId} no longer serves.`);
+    },
+    async adopt(instanceId) {
+      const adopted = await running(async (discovery) => {
+        if (discovery.instanceId !== instanceId) return null;
+        try {
+          await call(discovery, 'POST', '/mgmt/adopt');
+          return true;
+        } catch (error) {
+          if (error instanceof CoreControlError && error.code === 'notReleased') return false;
+          throw error;
+        }
+      });
+      if (adopted === null) throw new Error(`The Mixdog core ${instanceId} no longer serves.`);
+      return adopted;
     },
   };
 }

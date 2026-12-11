@@ -200,6 +200,13 @@ fn guard_keys(call: &ToolCall, cwd: &std::path::Path) -> (String, String) {
     (failure_signature(&call.name, &call.arguments, cwd), format!("{}:{}", call.name, arg_shape(&call.arguments)))
 }
 
+/// A model response's number, larger than every one given before in this process: a tool tells by it whether a result
+/// reached the model before a call was made.
+pub(crate) fn next_response() -> u64 {
+    static RESPONSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    RESPONSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 fn edit_key(call: &ToolCall) -> Option<String> {
     if call.name != "edit" {
         return None;
@@ -548,6 +555,8 @@ impl Run {
             bypass_reuse: false,
             outside: self.outside,
             answer_by: self.answer_by.clone(),
+            // An outside agent's model does not read the session's rows, so its calls name no response of the loop's.
+            response: (!self.outside).then_some(self.response_number),
             native_pdf: self.provider.native_pdf(),
             sees_images: self.config.vision.as_ref().is_none_or(|vision| vision.sees_images(self.provider.id().as_str(), &self.model)),
             computer_coordinate_space: self
@@ -804,9 +813,11 @@ impl Run {
         self.streamed_ids.clear();
     }
 
-    /// The step is over: what its calls' runs still going report is no call's, and the next step's calls report anew.
+    /// The step is over: what its calls' runs still going report is no call's, and the next step's calls report anew, as
+    /// calls of the next response.
     fn next_step(&mut self) {
         self.step = crate::execution::Step::over(&self.tool_env.progress, &self.cancel);
+        self.response_number = next_response();
     }
 
     /// The response's final call list is `listed`: a streamed call it leaves out is no call of the turn's (no listed call

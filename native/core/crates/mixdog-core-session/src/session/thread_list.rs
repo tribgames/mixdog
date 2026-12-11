@@ -32,6 +32,7 @@ use mixdog_store::sqlite::lead::decode_catalog_cursor;
 use mixdog_store::sqlite::lead::encode_catalog_cursor;
 
 use super::TaskWorkspace;
+use super::thread_edges::is_listed_as;
 use super::thread_edges::on_roster;
 use super::transcript::summary_of_list_row;
 
@@ -428,7 +429,7 @@ impl ThreadListService {
         let next = if page.more { page.rows.last().map(|row| encode_catalog_cursor(&row.row)) } else { None };
         let mut failures: Vec<(usize, ThreadId, CoreError)> = Vec::new();
         let mut ordinary: Vec<(usize, ThreadSummary)> = Vec::new();
-        let mut rooms: Vec<(usize, ThreadSummary)> = Vec::new();
+        let mut rooms: Vec<(usize, ThreadSummary, String)> = Vec::new();
         for (at, listed) in page.rows.iter().enumerate() {
             let id = ThreadId::from(listed.row.get("id").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned());
             let workspace = match &shared_workspace {
@@ -442,23 +443,26 @@ impl ThreadListService {
                 },
             };
             let row = self.row_of(&id, listed, &workspace);
-            // Only a room's log or member row is the rooms' to stamp or leave out (`ListRooms::with_rooms`).
+            // Only a room's log or member row is the rooms' to stamp or leave out (`ListRooms::with_rooms`), so it is judged as
+            // they send it.
             if mixdog_core_base::rooms::ids::is_room_thread_session_id(id.as_str()) {
-                rooms.push((at, row));
-            } else {
+                rooms.push((at, row, workspace));
+            } else if is_listed_as(listed, &row.title, &workspace) {
                 ordinary.push((at, row));
             }
         }
         let mut kept = ordinary;
         if !rooms.is_empty() {
-            let ids: Vec<(usize, ThreadId)> = rooms.iter().map(|(at, row)| (*at, row.id.clone())).collect();
-            match self.rooms.with_rooms(rooms.into_iter().map(|(_, row)| row).collect()).await {
+            let ids: Vec<(usize, ThreadId, String)> = rooms.iter().map(|(at, row, workspace)| (*at, row.id.clone(), workspace.clone())).collect();
+            match self.rooms.with_rooms(rooms.into_iter().map(|(_, row, _)| row).collect()).await {
                 Ok(stamped) => {
                     let mut by_id: std::collections::HashMap<String, ThreadSummary> =
                         stamped.into_iter().map(|row| (row.id.as_str().to_owned(), row)).collect();
-                    kept.extend(ids.into_iter().filter_map(|(at, id)| by_id.remove(id.as_str()).map(|row| (at, row))));
+                    kept.extend(ids.into_iter().filter_map(|(at, id, workspace)| {
+                        by_id.remove(id.as_str()).filter(|row| is_listed_as(&page.rows[at], &row.title, &workspace)).map(|row| (at, row))
+                    }));
                 }
-                Err(error) => failures.extend(ids.into_iter().map(|(at, id)| (at, id, failed(DOMAIN, error.clone())))),
+                Err(error) => failures.extend(ids.into_iter().map(|(at, id, _)| (at, id, failed(DOMAIN, error.clone())))),
             }
             kept.sort_by_key(|(at, _)| *at);
         }
@@ -508,9 +512,10 @@ impl ThreadListService {
         self.task_workspace.path().await.map_err(|error| failed(DOMAIN, error))
     }
 
-    /// The row `thread/list` shows for `id` over the listed row in hand (what the index held when it was written).
+    /// The row `thread/list` shows for `id` over the row in hand (what the index held when it was written); `None` when the row
+    /// it would send is not listed.
     pub(super) async fn summary_of(&self, id: &ThreadId, listed: &LeadRow, workspace: &str) -> Result<Option<ThreadSummary>, CoreError> {
-        let row = self.with_rooms(vec![self.row_of(id, listed, workspace)]).await?.pop();
+        let row = self.with_rooms(vec![self.row_of(id, listed, workspace)]).await?.pop().filter(|row| is_listed_as(listed, &row.title, workspace));
         if let Some(row) = &row {
             self.published(&[row.id.as_str()]);
         }
@@ -535,7 +540,9 @@ impl ThreadListService {
     }
 
     /// At most `limit` rows of the listing after `params.cursor`, read from the index in one read, ended where its rows have
-    /// filled `budget` bytes (the cursor then names the last row kept, so the next page begins at the first row left out).
+    /// filled `budget` bytes (the cursor then names the last row kept, so the next page begins at the first row left out). Only
+    /// the rows listed as they are sent (`is_listed_as`) are answered; a page whose rows are all unlisted answers none and the
+    /// cursor after them.
     async fn page_of(&self, params: ThreadListParams, limit: usize, budget: usize) -> Result<ThreadListResponse, CoreError> {
         if params.search_term.as_deref().is_some_and(|term| !term.is_empty()) {
             return Err(invalid("searchTerm", "absent: the listing has no text search (`thread/search` is the search)"));
@@ -575,7 +582,10 @@ impl ThreadListService {
             rows.truncate(kept);
             next_cursor = Some(encode_catalog_cursor(&page.rows[kept - 1].row));
         }
+        let leads: std::collections::HashMap<&str, &LeadRow> =
+            page.rows.iter().map(|listed| (listed.row.get("id").and_then(serde_json::Value::as_str).unwrap_or_default(), listed)).collect();
         let mut data = self.with_rooms(rows).await?;
+        data.retain(|row| leads.get(row.id.as_str()).is_some_and(|listed| is_listed_as(listed, &row.title, &workspace)));
         if whole {
             let mut missing = Vec::new();
             for log in self.rooms.room_threads().await.map_err(|error| failed(DOMAIN, error))? {
@@ -1105,6 +1115,28 @@ mod tests {
         assert!(!service.catalog_loaded(), "a seed is not a listing");
     }
 
+    /// A saved room whose log has no title of its own (its naming failed at creation, so the log is titled by a first message
+    /// with no word in it) goes out under the room's name on every listing path: a fresh `thread/list`, the room's republish
+    /// (`summary`) and the seed. The roster judges the row as the listing sends it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_saved_rooms_log_without_a_title_of_its_own_is_listed_under_the_rooms_name() {
+        let mut golden = golden();
+        let log = json!({ "record": { "id": "sess_room_room01", "title": "?", "updatedAt": 4000, "createdAt": 500, "cwd": "/tasks" } });
+        golden["sessions"].as_array_mut().expect("sessions").push(log);
+        let data = crate::session::testing::DataDir::default();
+        let service = service_with(&data, &golden, Arc::new(SavedRooms::default()), Arc::new(crate::session::testing::FixedTaskWorkspace("/tasks"))).await;
+        let id = ThreadId::from("sess_room_room01".to_owned());
+        assert!(service.catalog_row(id.as_str()).await.expect("catalog row").is_some(), "the catalog shows the log");
+        let answer = value(&service, request(LIST, json!({ "limit": 1000 }), None)).await.expect("thread/list");
+        let titles: Vec<(&str, &str)> =
+            answer["data"].as_array().expect("data").iter().map(|row| (row["id"].as_str().expect("id"), row["title"].as_str().unwrap_or_default())).collect();
+        assert!(titles.contains(&("sess_room_room01", "Saved name")), "a fresh listing shows the room: {titles:?}");
+        assert_eq!(service.summary(&id).await.expect("summary").map(|row| row.title), Some("Saved name".to_owned()), "the room's republish");
+        let (seeded_rows, failed, _) = seeded(&service, 3).await;
+        assert!(failed.is_empty(), "{failed:?}");
+        assert!(seeded_rows.iter().any(|row| row.id.as_str() == "sess_room_room01" && row.title == "Saved name"), "the seed");
+    }
+
     /// A failing room store costs the room rows only: every ordinary row is still answered.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn summary_pages_answer_every_ordinary_row_when_the_room_store_fails() {
@@ -1482,6 +1514,27 @@ mod tests {
         let answer = value(&service, request(LIST, json!({ "limit": 1000 }), None)).await.expect("list");
         assert!(listed(&answer), "the rule is the emptiness rule, not the id");
         assert!(service.summary(&ThreadId::from(id.to_owned())).await.expect("summary").is_some());
+    }
+
+    /// A session the catalog shows but the roster does not list (a title with no word in it, no message) is in no `thread/list`
+    /// page, and no listing tells the catalog's observer of it: a reconnect's listing never brings back a row that left the list,
+    /// nor lets a paired phone download from it again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_listing_neither_answers_nor_publishes_a_row_the_roster_does_not_list() {
+        let golden = golden();
+        let data = crate::session::testing::DataDir::default();
+        let service = service(&data, &golden).await;
+        let publications = Arc::new(Publications::default());
+        service.observe(publications.clone());
+        let id = "sess_hidden";
+        let header = json!({ "id": id, "title": "...", "cwd": "/tasks", "createdAt": 9_000_000_000_000_i64, "updatedAt": 9_000_000_000_000_i64 });
+        let head = CatalogHead { session: id.into(), log_id: "L".into(), base_session: None, header: header.as_object().expect("object").clone().into() };
+        service.store.upsert(head, DirtyMark::Clear).await.expect("upsert");
+        assert!(service.catalog_row(id).await.expect("catalog row").is_some(), "the catalog shows the session");
+        let answer = value(&service, request(LIST, json!({ "limit": 1000 }), None)).await.expect("list");
+        let ids: Vec<&str> = answer["data"].as_array().expect("data").iter().map(|row| row["id"].as_str().expect("id")).collect();
+        assert_eq!(ids, ["s_c", "s_a", "s_b", "s_d"], "the listing answers only listed rows");
+        assert_eq!(*publications.0.lock().unwrap(), ["s_c", "s_a", "s_b", "s_d"], "the listing publishes only listed rows");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

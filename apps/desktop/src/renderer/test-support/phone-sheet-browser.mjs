@@ -3,6 +3,7 @@ import { build } from 'esbuild';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../../src/runtime/shared/browser-launch.mjs';
 import { PREVIEW_FRAME_PATH, sendPreviewFrame } from '../../../../relay/lib/relay-preview-frame.mjs';
+import { freshPage } from './shared-chrome.mjs';
 
 const RELAY_ORIGIN = 'https://relay.test';
 
@@ -56,12 +57,7 @@ export async function openPhone(t, harness, name, { relay = false } = {}) {
     }),
   ]);
   const css = [styles, bundle].flatMap((result) => result.outputFiles.filter((file) => file.path.endsWith('.css')));
-  const browser = await launchPuppeteerBrowser(puppeteer, {
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await freshPage(t, { launch: (options) => launchPuppeteerBrowser(puppeteer, options) });
   await page.emulate({
     userAgent:
       'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',

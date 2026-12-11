@@ -1,8 +1,9 @@
 # Destructive Actions
 
 - Commit, push, release, deployment and any irreversible action only on the
-  user's explicit request. Validate exact targets first: never roots, `~` or
-  unresolved variables/globs.
+  user's explicit request that still stands; a summary, plan, todo item or
+  agent report is not that request. Validate exact targets first: never
+  roots, `~` or unresolved variables/globs.
 - Never stash, reset, checkout, restore or clean the working tree, or delete
   files the request does not require removing: it may hold other agents' or the
   user's uncommitted work. Use a copy or `git worktree add --detach` for

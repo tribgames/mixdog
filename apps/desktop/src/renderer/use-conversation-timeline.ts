@@ -13,7 +13,6 @@ import { TRANSCRIPT_HISTORY_TOP_PX, transcriptHistoryOf, useTranscriptHistoryFil
 import { transcriptScrollExtent, transcriptScrollPosition } from './use-transcript-follow';
 import { NOTIFICATION_JUMP_LATEST_EVENT } from './use-push-notification-navigation';
 import { useTranscriptReveal } from './use-transcript-reveal';
-import { usePaneKey } from './pane-key-context';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { usePanePresentation } from './pane-presentation';
 import {
@@ -21,6 +20,7 @@ import {
   readerPlace,
   readerRows,
   rowOfPlace,
+  useReaderPane,
   useReaderPlaceVersion,
 } from './transcript-list-reader-place';
 import { useTranscriptJump } from './transcript-jump';
@@ -62,6 +62,7 @@ export function useConversationTimeline({
   listHeld = false,
   onEntryRevealed,
   onTranscriptHiddenChange,
+  onTranscriptReadingChange,
 }: {
   view: Pick<ConversationViewport, 'viewport' | 'content' | 'conversation' | 'follow' | 'scrollToEndRef'>;
   source: Pick<
@@ -77,6 +78,7 @@ export function useConversationTimeline({
     | 'resetTranscriptToLive'
     | 'transcriptHistoryRevision'
     | 'transcriptOlderReading'
+    | 'transcriptAroundReading'
   > & { transcriptOlderCapped?: boolean };
   sessionKey: string;
   draftMode: boolean;
@@ -95,6 +97,7 @@ export function useConversationTimeline({
   listHeld?: boolean;
   onEntryRevealed?: (sessionKey: string) => void;
   onTranscriptHiddenChange?: (hidden: boolean) => void;
+  onTranscriptReadingChange?: (reading: boolean) => void;
 }) {
   const { viewport, content, conversation, follow, scrollToEndRef } = view;
   const { settledItems, liveSettledItems, settledRowItems, requestEarlierTranscript, resetTranscriptToLive } = source;
@@ -131,7 +134,7 @@ export function useConversationTimeline({
   }, [liveSettledItems, settledItems, settledTurnKeys, snapshot.transcriptTurnKeys]);
   // A reader handed a place off the end (a return, a record opened from outside) is shown no list until the rows
   // hold that place's record: the list mounts once, over the rows its reader is put on. A list already mounted stays.
-  const pane = usePaneKey();
+  const pane = useReaderPane();
   const presentation = usePanePresentation();
   useReaderPlaceVersion();
   const opening = draftMode ? null : pendingReaderPlace(pane, sessionKey);
@@ -208,6 +211,11 @@ export function useConversationTimeline({
     onTranscriptHiddenChange?.(!transcriptRevealed);
     return () => onTranscriptHiddenChange?.(false);
   }, [onTranscriptHiddenChange, transcriptRevealed]);
+  const reading = Boolean(source.transcriptAroundReading);
+  useLayoutEffect(() => {
+    onTranscriptReadingChange?.(reading);
+    return () => onTranscriptReadingChange?.(false);
+  }, [onTranscriptReadingChange, reading]);
   // A positioned transcript pages by where the reader is: the pane says so on every scroll and whenever the window shown
   // changes; the window decides what that view is near.
   /** Tells the window where the reader is: the rows under the viewport as it stands when this is called, which is where a
@@ -233,6 +241,21 @@ export function useConversationTimeline({
   useEffect(() => {
     if (readerAt && transcriptRevealed) reportReader();
   }, [readerAt, reportReader, revision, transcriptRevealed, transcriptRows.length]);
+  // The find bar's "load earlier": the page above the rows held, wherever the reader is, read through the window as
+  // any older page (a positioned window is told the reader stands from the oldest row held down to its view).
+  const loadOlderHistory = useCallback(() => {
+    if (!readerAt) {
+      requestEarlierTranscript();
+      return;
+    }
+    const rows = rowsRef.current;
+    let oldest: string | undefined;
+    for (let index = 0; index < rows.length && oldest === undefined; index += 1) oldest = firstItemId(rows[index]);
+    if (oldest === undefined) return;
+    const root = viewport.current;
+    const at = root ? readerItems(root, rows) : null;
+    readerAt(oldest, at?.last ?? oldest, true);
+  }, [readerAt, requestEarlierTranscript, viewport]);
   // The latest reply lives on the live tail: a history window gives way.
   const jumpToLatest = useCallback(() => {
     resetTranscriptToLive();
@@ -283,6 +306,7 @@ export function useConversationTimeline({
     /** The list is mounted: its rows hold the place its reader is put at. */
     transcriptListShown,
     jumpToLatest,
+    loadOlderHistory,
     shouldAnchorTranscriptBottom,
     /** A positioned transcript: tells the window where the reader is; null for a window paged by scroll offsets. */
     reportTranscriptReader: readerAt ? reportReader : null,

@@ -1158,6 +1158,12 @@ mod tests {
         /// The watchdog refuses the lease, after the person touched the
         /// input when this is true.
         theme_refused: Cell<Option<bool>>,
+        /// What window 3 says of its page being parked; `None` cannot tell.
+        parked: Cell<Option<bool>>,
+        /// What window 3 says of its page once activated; `None` leaves it as it was.
+        parked_after_focus: Cell<Option<Option<bool>>>,
+        /// The desktop tells browser frames apart: window 3 is one, the others are not.
+        frames: Cell<bool>,
     }
 
     /// Windows 1 (owner), 2 (owned by 1) and 3 (unrelated); point (50, 50)
@@ -1243,6 +1249,9 @@ mod tests {
             let activates = self.script.activates.get();
             if activates {
                 self.script.foreground.set(handle);
+                if let (3, Some(after)) = (handle, self.script.parked_after_focus.get()) {
+                    self.script.parked.set(after);
+                }
             }
             self.note("focus");
             activates
@@ -1257,6 +1266,12 @@ mod tests {
         }
         fn cursor_tolerance(&self) -> i32 {
             if self.script.exact_cursor.get() { 0 } else { 1 }
+        }
+        fn content_parked(&self, handle: Wid) -> Option<bool> {
+            if handle == 3 { self.script.parked.get() } else { None }
+        }
+        fn browser_frame(&self, handle: Wid) -> Option<bool> {
+            self.script.frames.get().then_some(handle == 3)
         }
         fn window_at_point(&self, x: i32, y: i32) -> Wid {
             match (x, y) {
@@ -1982,6 +1997,91 @@ mod tests {
         );
         let typed = host.handle(&type_request("a")).unwrap();
         assert_eq!(typed.get("restore_point"), None);
+    }
+
+    #[test]
+    fn focusing_a_covered_browser_confirms_only_once_its_page_is_back() {
+        let (host, _, script) = live(1);
+        script.parked.set(Some(true));
+        script.parked_after_focus.set(Some(Some(false)));
+        let back = run(&host, json!({ "action": "focus_window", "window_id": "hwnd:0x3" }));
+        assert_eq!(back.get("verified"), Some(&json!(true)), "{back:?}");
+        assert_eq!(code(&back), None);
+
+        // Still parked, or no longer telling (renderer not reattached, window gone): the page is not shown to be back.
+        for after in [None, Some(None)] {
+            let (host, _, script) = live(1);
+            script.parked.set(Some(true));
+            script.parked_after_focus.set(after);
+            let still = run(&host, json!({ "action": "focus_window", "window_id": "hwnd:0x3" }));
+            assert_eq!(script.foreground.get(), 3, "the window was activated");
+            assert_eq!(still.get("verified"), Some(&json!(false)), "{still:?}");
+            assert_eq!(code(&still), Some("covered_content_not_restored"));
+        }
+    }
+
+    #[test]
+    fn a_reply_says_whether_the_page_is_parked_only_where_it_was_checked() {
+        let (host, _, script) = live(1);
+        let noted = |handle| {
+            let mut reply = Obj::new();
+            host.note_content_parked(handle, &mut reply);
+            reply.get("content_parked").cloned()
+        };
+        assert_eq!(noted(3), None, "not checked");
+        script.parked.set(Some(true));
+        assert_eq!(noted(3), Some(json!(true)));
+        script.parked.set(Some(false));
+        assert_eq!(noted(3), Some(json!(false)));
+        assert_eq!(noted(1), None);
+    }
+
+    /// A reply that finds a page parked (a pixel read of a window whose tree was read before, while drawn) revokes the refs into
+    /// it and the marks naming them, so `element:1` seen before the cover reaches nothing; another window's refs stay.
+    #[test]
+    fn a_parked_page_revokes_the_refs_and_marks_into_it() {
+        let (host, log, script) = live(1);
+        add_ref(&host, &log, 1);
+        host.session(|session| {
+            let kept = session.refs.remove("r1").expect("ref");
+            session.refs.insert("r2".into(), kept);
+        });
+        add_ref(&host, &log, 3);
+        host.session(|session| session.marks = [(1, "r1".to_string()), (2, "r2".to_string())].into());
+        let mut reply = Obj::new();
+        script.parked.set(Some(false));
+        host.note_content_parked(3, &mut reply);
+        assert!(host.ref_record("r1").is_ok(), "a drawn page keeps its refs");
+        script.parked.set(Some(true));
+        host.note_content_parked(3, &mut reply);
+        assert!(host.ref_record("r1").is_err());
+        assert!(host.ref_record("r2").is_ok(), "window 1 is not parked");
+        let resolved = |element: i64| super::marks::resolve(&host, &Req(json!({ "action": "click", "element": element })));
+        let Err(refused) = resolved(1) else { panic!("mark 1 still names a ref") };
+        assert!(refused.starts_with("stale_element: element=1"), "{refused}");
+        assert!(matches!(resolved(2), Ok(Some(_))));
+    }
+
+    /// A window the desktop knows is no browser frame is said to be so, with nothing of a page, so a warning given for an id
+    /// that a window of another kind took over can end; a desktop that cannot tell says nothing, and a browser frame says whether
+    /// its page is parked. A predicate read of a window that exists says it too.
+    #[test]
+    fn a_reply_says_when_its_window_is_no_browser_frame() {
+        let (host, _, script) = live(1);
+        script.parked.set(Some(true));
+        let noted = |handle| {
+            let mut reply = Obj::new();
+            host.note_content_parked(handle, &mut reply);
+            reply
+        };
+        assert_eq!(noted(1).get("browser_frame"), None, "the desktop cannot tell");
+        script.frames.set(true);
+        let plain = noted(1);
+        assert_eq!((plain.get("browser_frame"), plain.get("content_parked")), (Some(&json!(false)), None));
+        let frame = noted(3);
+        assert_eq!((frame.get("browser_frame"), frame.get("content_parked")), (None, Some(&json!(true))));
+        let read = run(&host, json!({ "action": "window_predicates", "window_id": "hwnd:0x1", "include_elements": false }));
+        assert_eq!((read["exists"].clone(), read["browser_frame"].clone()), (json!(true), json!(false)));
     }
 
     #[test]

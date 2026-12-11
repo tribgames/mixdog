@@ -2,46 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { act } from 'react';
 import { mountConversation } from './test-support/conversation-mount.mjs';
+import { installMicrophone } from './test-support/dictation-microphone.mjs';
 
 const WORDS = 'first words of the take';
-
-/** A microphone whose recorder captures one chunk at start and hands it over when stopped. */
-function installMicrophone(t, window) {
-  const track = { muted: false, stop() {}, addEventListener() {}, removeEventListener() {} };
-  const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
-  Object.defineProperty(window.navigator, 'mediaDevices', {
-    configurable: true,
-    value: { getUserMedia: async () => stream },
-  });
-  class Recorder {
-    static isTypeSupported() {
-      return true;
-    }
-    mimeType = 'audio/webm;codecs=opus';
-    state = 'inactive';
-    start() {
-      this.state = 'recording';
-      this.ondataavailable({ data: new window.Blob(['speech']) });
-      queueMicrotask(() => this.onstart());
-    }
-    stop() {
-      this.state = 'inactive';
-      this.onstop();
-    }
-  }
-  for (const [key, value] of Object.entries({
-    MediaRecorder: Recorder,
-    Blob: window.Blob,
-    FileReader: window.FileReader,
-  })) {
-    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-    t.after(() => (previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key]));
-  }
-}
+/** The mic disc while a take runs: it alone carries the take's state. */
+const TAKE = 'button.composer-mic:is(.is-preparing, .is-recording, .is-transcribing)';
 
 /** A pane with voice transcription on; every commit records what the composer field holds, whether the transcript
- *  shows the sent message, whether the recording overlay is up, and how many attachment chips the composer holds. */
+ *  shows the sent message, whether the mic still shows the take, and how many attachment chips the composer holds. */
 async function mountVoicePane(t) {
   const commits = [];
   const asked = { transcriptions: 0, lastTranscription: null };
@@ -52,7 +20,7 @@ async function mountVoicePane(t) {
     commits.push({
       field: input()?.value ?? '',
       row: (document.querySelector('.transcript')?.textContent ?? '').includes(WORDS),
-      overlay: Boolean(document.querySelector('.composer-dictation-overlay')),
+      take: Boolean(document.querySelector(TAKE)),
       chips: document.querySelectorAll('.composer-attachments > *').length,
     });
   };
@@ -90,13 +58,13 @@ async function mountVoicePane(t) {
     assert.ok(pane.document.querySelector('button.composer-mic.is-recording'), 'the take records');
     commits.length = 0;
     await pane.click(pane.document.querySelector('button.send-button'));
-    await settle(() => !pane.document.querySelector('.composer-dictation-overlay'));
+    await settle(() => !pane.document.querySelector(TAKE));
     for (let frames = 0; frames < 5; frames += 1) await pane.frame();
   };
   return { ...pane, commits, asked, settle, speakAndSend };
 }
 
-test('a voice send never shows its words in the field: the draft clears with the user row and the overlay’s end', async (t) => {
+test('a voice send never shows its words in the field: the draft clears with the user row and the take’s end', async (t) => {
   const pane = await mountVoicePane(t);
   const { show, frame, type, input, document, submits, commits, speakAndSend } = pane;
   await show({ shown: 'sess_v1', selected: 'sess_v1' });
@@ -114,18 +82,18 @@ test('a voice send never shows its words in the field: the draft clears with the
     [],
     'no commit shows the words in the field without their row'
   );
-  const ended = commits.find((commit) => !commit.overlay);
+  const ended = commits.find((commit) => !commit.take);
   assert.deepEqual(
     ended,
-    { field: '', row: true, overlay: false, chips: 0 },
-    'the overlay ends in the commit that sends'
+    { field: '', row: true, take: false, chips: 0 },
+    'the take ends in the commit that sends'
   );
   assert.equal(input().value, '');
   assert.ok(document.querySelector('.transcript').textContent.includes(`Please ${WORDS}`));
 });
 
 /** In `session`, `Please` and a pasted-text chip, then a take sent by voice whose send waits on the chip's digest (still
- *  being worked out when the words come back), with the overlay up. */
+ *  being worked out when the words come back), with the mic still showing the take. */
 async function sendWaitingOnChipDigest(t, pane, session) {
   const { window, show, frame, type, input, document, submits, commits, asked, settle, click } = pane;
   const subtle = globalThis.crypto.subtle;
@@ -168,7 +136,7 @@ async function sendWaitingOnChipDigest(t, pane, session) {
     input().dispatchEvent(event);
   });
   assert.equal(document.querySelectorAll('.composer-attachments > *').length, 1, 'the paste is a chip');
-  const overlay = () => document.querySelector('.composer-dictation-overlay');
+  const take = () => document.querySelector(TAKE);
   await click(document.querySelector('button.composer-mic'));
   await settle(() => document.querySelector('button.composer-mic.is-recording'));
   commits.length = 0;
@@ -183,16 +151,16 @@ async function sendWaitingOnChipDigest(t, pane, session) {
   assert.ok(digestPromises.length > 0, 'the chip digest is in flight');
   assert.deepEqual(submits, [], 'the send waits on the digest');
   assert.equal(input().value, 'Please', 'with the words out of the field');
-  assert.ok(overlay(), 'and the overlay up');
-  return { finishDigest, overlay };
+  assert.ok(take(), 'and the mic still showing the take');
+  return { finishDigest, take };
 }
 
-test('a voice send with an attachment keeps the overlay up until the send clears the draft and chip with its row', async (t) => {
+test('a voice send with an attachment keeps the take on the mic until the send clears the draft and chip with its row', async (t) => {
   const pane = await mountVoicePane(t);
   const { frame, submits, commits, settle } = pane;
-  const { finishDigest, overlay } = await sendWaitingOnChipDigest(t, pane, 'sess_v4');
+  const { finishDigest, take } = await sendWaitingOnChipDigest(t, pane, 'sess_v4');
   await finishDigest();
-  await settle(() => !overlay());
+  await settle(() => !take());
   for (let frames = 0; frames < 5; frames += 1) await frame();
   assert.equal(submits.length, 1);
   assert.ok(submits[0].text.includes(`Please ${WORDS}`), 'the words go out joined to the draft');
@@ -202,24 +170,26 @@ test('a voice send with an attachment keeps the overlay up until the send clears
     'no commit shows the words in the field without their row'
   );
   assert.deepEqual(
-    commits.find((commit) => !commit.overlay),
-    { field: '', row: true, overlay: false, chips: 0 },
-    'the overlay ends in the commit that sends'
+    commits.find((commit) => !commit.take),
+    { field: '', row: true, take: false, chips: 0 },
+    'the take ends in the commit that sends'
   );
 });
 
-test('× on the overlay while a voice send waits cancels it: nothing goes out and the words land in the draft', async (t) => {
+test('Esc while a voice send waits cancels it: nothing goes out and the words land in the draft', async (t) => {
   const pane = await mountVoicePane(t);
-  const { frame, input, document, submits, click, settle } = pane;
-  const { finishDigest, overlay } = await sendWaitingOnChipDigest(t, pane, 'sess_v7');
-  await click(overlay().querySelector('button'));
+  const { window, frame, input, document, submits, settle } = pane;
+  const { finishDigest, take } = await sendWaitingOnChipDigest(t, pane, 'sess_v7');
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
   await finishDigest();
   await settle(() => input().value !== 'Please');
   for (let frames = 0; frames < 5; frames += 1) await frame();
   assert.deepEqual(submits, [], 'nothing is sent');
   assert.equal(input().value, `Please ${WORDS}`, 'the words land in the draft');
   assert.equal(document.querySelectorAll('.composer-attachments > *').length, 1, 'with the chip');
-  assert.equal(overlay(), null);
+  assert.equal(take(), null);
 });
 
 test('a voice send blocked for want of a model leaves its words in the draft', async (t) => {
@@ -244,7 +214,7 @@ test('a voice send blocked for want of a model leaves its words in the draft', a
   assert.deepEqual(submits, [], 'nothing goes out');
   assert.equal(pickers.length, 1, 'the model picker is asked for');
   assert.equal(input().value, `Please ${WORDS}`, 'nothing is lost');
-  assert.equal(document.querySelector('.composer-dictation-overlay'), null);
+  assert.equal(document.querySelector(TAKE), null);
 });
 
 test('a refused voice send leaves its words in the draft', async (t) => {
@@ -319,7 +289,7 @@ test('a take left recording by a session switch transcribes for its own session 
   await show({ shown: 'sess_d6', selected: 'sess_e6' });
   await settle(() => held.finish);
   assert.ok(held.finish, 'the outgoing take is being transcribed');
-  assert.equal(document.querySelector('.composer-dictation-overlay'), null, 'no overlay in the picked composer');
+  assert.equal(document.querySelector(TAKE), null, 'the picked composer’s mic is idle');
   assert.ok(!mic().classList.contains('is-recording'));
 
   await click(mic());
@@ -332,7 +302,7 @@ test('a take left recording by a session switch transcribes for its own session 
   await act(async () => {
     window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   });
-  assert.equal(document.querySelector('.composer-dictation-overlay'), null);
+  assert.equal(document.querySelector(TAKE), null);
 
   await show({ shown: 'sess_d6', selected: 'sess_d6' });
   assert.equal(input().value, WORDS, 'the words wait in the draft of the session they were spoken in');
@@ -342,14 +312,14 @@ test('a take left recording by a session switch transcribes for its own session 
 test('a take switched away from and back to while its send waits on a digest sends nothing; its words land in the draft', async (t) => {
   const pane = await mountVoicePane(t);
   const { show, input, document, submits } = pane;
-  const { finishDigest, overlay } = await sendWaitingOnChipDigest(t, pane, 'sess_v8');
+  const { finishDigest, take } = await sendWaitingOnChipDigest(t, pane, 'sess_v8');
   await show({ shown: 'sess_v8', selected: 'sess_x8' });
   await show({ shown: 'sess_v8', selected: 'sess_v8' });
   await finishDigest();
   assert.deepEqual(submits, [], 'nothing is sent');
   assert.equal(input().value, `Please ${WORDS}`, 'the words land in the draft');
   assert.equal(document.querySelectorAll('.composer-attachments > *').length, 1, 'with the chip');
-  assert.equal(overlay(), null);
+  assert.equal(take(), null);
 });
 
 test('a pane closed while a voice send waits on a digest sends nothing; the words wait in its stored draft', async (t) => {

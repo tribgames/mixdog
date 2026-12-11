@@ -57,10 +57,29 @@ const PRIOR_DISCOVERY_STAGE: &str = "daemon-owner.json.v2-prior-discovery-stagin
 /// handle, a Linux pidfd, a macOS `NOTE_EXIT`). Returns at once when it already has, or when
 /// the pid now names another process.
 pub fn wait_for_exit(identity: ProcessIdentity) -> io::Result<()> {
-    let Some(exit) = ExitWatch::open(identity)? else {
-        return Ok(());
-    };
-    wait::wait(&Interrupt::new()?, None, Some(&exit)).map(drop)
+    ArmedExit::arm(identity)?.map_or(Ok(()), |exit| exit.wait())
+}
+
+/// The exit of one process, armed: the OS handle on its identity is open, so [`ArmedExit::wait`] reports that very
+/// process's exit wherever it is waited on.
+pub struct ArmedExit {
+    exit: ExitWatch,
+    interrupt: Interrupt,
+}
+
+impl ArmedExit {
+    /// `None` when the process `identity` names has exited, or the pid now names another process.
+    pub fn arm(identity: ProcessIdentity) -> io::Result<Option<Self>> {
+        let Some(exit) = ExitWatch::open(identity)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self { exit, interrupt: Interrupt::new()? }))
+    }
+
+    /// Returns once the process has exited, confirmed by the OS.
+    pub fn wait(&self) -> io::Result<()> {
+        wait::wait(&self.interrupt, None, Some(&self.exit)).map(drop)
+    }
 }
 
 /// How long Node's `terminateProcess` waits after its SIGKILL.

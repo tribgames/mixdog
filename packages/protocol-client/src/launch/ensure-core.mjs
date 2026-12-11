@@ -14,7 +14,9 @@ const SELF_ENDING_STATES = new Set(['booting', 'migrating', 'draining']);
 /**
  * Starts `mixdogd serve` detached from this process, so closing the terminal never stops running work. A launcher
  * that owns its core (`detached: false`, the desktop app) starts it as an ordinary child instead: the core ends with
- * the launcher and belongs to its process group. Its fd 2 goes
+ * the launcher and belongs to its process group. `ownerStdin` makes this process the one the core ends with by its own
+ * watch, which tells it by the stdin pipe this process holds (the desktop on Windows, which starts it detached so a
+ * planned relaunch can leave it running). Its fd 2 goes
  * to the boot's crash capture (`<data>/daemon-crash`), whose sidecar the core fills with its own exit; resolves the
  * capture.
  */
@@ -26,6 +28,7 @@ export function launchCore({
   beginCapture = beginDaemonSpawnCapture,
   detached = true,
   desktopConfirmationPipe = false,
+  ownerStdin = false,
 } = {}) {
   return new Promise((resolve, reject) => {
     const capture = beginCapture({ launcher: 'core', log });
@@ -36,9 +39,14 @@ export function launchCore({
       });
     let child;
     try {
-      const args = desktopConfirmationPipe ? ['serve', '--desktop-confirmation-pipe'] : ['serve'];
+      const args = [
+        'serve',
+        ...(desktopConfirmationPipe ? ['--desktop-confirmation-pipe'] : []),
+        ...(ownerStdin ? ['--owner-stdin'] : []),
+      ];
       const pipe = desktopConfirmationPipe ? 'pipe' : 'ignore';
-      child = spawnImpl(bin, args, { detached, stdio: [pipe, pipe, capture.stderrStdio], windowsHide: true, env });
+      const stdin = ownerStdin ? 'pipe' : pipe;
+      child = spawnImpl(bin, args, { detached, stdio: [stdin, pipe, capture.stderrStdio], windowsHide: true, env });
     } catch (error) {
       capture.noteSpawnError(error);
       reject(notStarted(error));

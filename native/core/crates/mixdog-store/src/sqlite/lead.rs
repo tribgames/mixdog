@@ -81,11 +81,13 @@ pub fn is_lead_visible_row(row: &Map<String, Value>) -> bool {
         || (source_type.is_empty() && lower("sourceName").is_empty() && owner != "agent")
 }
 
-/// One listed session: its list row and the archived flag the index keeps beside it.
+/// One listed session: its list row, the archived flag the index keeps beside it, and the name the user gave it (none while
+/// its content is withheld).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LeadRow {
     pub row: Map<String, Value>,
     pub archived: bool,
+    pub user_name: Option<String>,
 }
 
 /// What a listing keeps beyond lead visibility (`thread/list`'s `archived` and `cwd`).
@@ -152,7 +154,7 @@ pub(super) fn withhold(withheld: bool, row: &mut Map<String, Value>) {
 /// Rows read from the table per round trip while looking for lead-visible ones.
 const SCAN_BATCH: usize = 256;
 
-const SCAN_SQL: &str = "SELECT summary, activity, id, archived, EXISTS (SELECT 1 FROM withheld_sessions w WHERE w.id = sessions.id) FROM sessions
+const SCAN_SQL: &str = "SELECT summary, activity, id, archived, EXISTS (SELECT 1 FROM withheld_sessions w WHERE w.id = sessions.id), user_name FROM sessions
      WHERE deleted = 0 AND (?1 IS NULL OR activity < ?1 OR (activity = ?1 AND id > ?2))
      ORDER BY activity DESC, id ASC LIMIT ?3";
 
@@ -165,17 +167,17 @@ impl SqliteStore {
         let session = session.to_owned();
         let archive = self.archive_snapshot();
         self.read(need, move |c| {
-            let found: Option<(String, bool, bool)> = c
-                .prepare_cached(&format!("SELECT summary, archived, {} FROM sessions WHERE id = ?1 AND deleted = 0", super::WITHHELD_COL))?
-                .query_row(params![session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            let found: Option<(String, bool, bool, Option<String>)> = c
+                .prepare_cached(&format!("SELECT summary, archived, {}, user_name FROM sessions WHERE id = ?1 AND deleted = 0", super::WITHHELD_COL))?
+                .query_row(params![session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
                 .optional()?;
-            let Some((summary, archived, withheld)) = found else { return Ok(None) };
+            let Some((summary, archived, withheld, user_name)) = found else { return Ok(None) };
             let archived = resolved_archived(archive.as_deref(), &session, archived);
             let Ok(Value::Object(mut row)) = serde_json::from_str::<Value>(&summary) else {
                 return Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(0, "summary".into(), rusqlite::types::Type::Text)));
             };
             withhold(withheld, &mut row);
-            Ok(is_lead_visible_row(&row).then_some(LeadRow { row, archived }))
+            Ok(is_lead_visible_row(&row).then_some(LeadRow { row, archived, user_name: user_name.filter(|_| !withheld) }))
         })
         .await
     }
@@ -186,15 +188,16 @@ impl SqliteStore {
     pub async fn marked_rows(&self) -> Result<Vec<LeadRow>, DbError> {
         let archive = self.archive_snapshot();
         self.read(super::Need::All, move |c| {
-            let mut stmt = c.prepare_cached(&format!("SELECT summary, archived, {} FROM sessions WHERE deleted = 0", super::WITHHELD_COL))?;
-            let found: Vec<(String, bool, bool)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+            let mut stmt = c.prepare_cached(&format!("SELECT summary, archived, {}, user_name FROM sessions WHERE deleted = 0", super::WITHHELD_COL))?;
+            let found: Vec<(String, bool, bool, Option<String>)> =
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
             found
                 .into_iter()
-                .map(|(summary, archived, withheld)| match serde_json::from_str::<Value>(&summary) {
+                .map(|(summary, archived, withheld, user_name)| match serde_json::from_str::<Value>(&summary) {
                     Ok(Value::Object(mut row)) => {
                         withhold(withheld, &mut row);
                         let archived = resolved_archived(archive.as_deref(), &id_of(&row), archived);
-                        Ok(LeadRow { row, archived })
+                        Ok(LeadRow { row, archived, user_name: user_name.filter(|_| !withheld) })
                     }
                     _ => Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(0, "summary".into(), rusqlite::types::Type::Text))),
                 })
@@ -216,13 +219,13 @@ impl SqliteStore {
             let mut position = after;
             let mut rows = Vec::new();
             loop {
-                let batch: Vec<(String, f64, String, bool, bool)> = stmt
+                let batch: Vec<(String, f64, String, bool, bool, Option<String>)> = stmt
                     .query_map(params![position.as_ref().map(|p| p.activity), position.as_ref().map(|p| p.id.clone()), SCAN_BATCH as i64], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
                     })?
                     .collect::<Result<_, _>>()?;
                 let scanned = batch.len();
-                for (summary, activity, id, archived, withheld) in batch {
+                for (summary, activity, id, archived, withheld, user_name) in batch {
                     position = Some(CatalogCursor { activity, id });
                     // Withheld before the filter: a session owing its sensitive rewrite is never matched by its content.
                     let row = match serde_json::from_str::<Value>(&summary) {
@@ -236,7 +239,7 @@ impl SqliteStore {
                     };
                     // Resolved before the filter and the page: a commit of the authority the index has not taken yet is listed as committed.
                     let archived = resolved_archived(archive.as_deref(), &id_of(&row), archived);
-                    let listed = LeadRow { row, archived };
+                    let listed = LeadRow { row, archived, user_name: user_name.filter(|_| !withheld) };
                     if is_lead_visible_row(&listed.row) && filter.keeps(&listed) {
                         rows.push(listed);
                         if rows.len() > limit {

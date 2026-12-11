@@ -8,9 +8,7 @@ import { ComposerGoalDialog } from './ComposerGoalDialog';
 import { ModelSelector } from './model-controls';
 import { persistAgentChatRoute } from './agent-chat-route';
 import { showLocalizedErrorToast } from './notifications';
-import { DictationButton, SendButton } from './composer-surfaces';
-import type { SendWay } from './composer-send-way';
-import { SendWayPill } from './composer-send-way-menu';
+import { DictationButton, DictationDiscard, SendButton } from './composer-surfaces';
 import { ReadoutLayoutContext } from './composer-usage-readout';
 import { useConnectionLink } from './connection-link-store';
 import { t } from './i18n';
@@ -188,18 +186,18 @@ export function ComposerFooter({
   stopOnly,
   voiceSend,
   sendable,
-  sendWay = null,
-  onChooseWay,
+  laterOffered = false,
+  onSendLater,
   onStop,
   agentMode = false,
   sessionId,
   onOpenSettings,
   modelControls = null,
 }: Pick<ModelProps, 'sessionId' | 'onOpenSettings'> & {
-  /** While a turn runs and the draft has something to send: the way the disc sends, offered with the other one in
-   *  the pill's menu. Null draws the plain disc. */
-  sendWay?: SendWay | null;
-  onChooseWay?(way: SendWay): void;
+  /** A turn runs and the draft can go after it: the disc's long press, context action or Ctrl+Enter sends this one
+   *  message after the turn. */
+  laterOffered?: boolean;
+  onSendLater?(): void;
   /** The model picker and gauge the card's bottom row carries right after
    *  the + (a phone's coding composer); null leaves them on the line below. */
   modelControls?: ReactNode;
@@ -253,12 +251,14 @@ export function ComposerFooter({
   const openSkillSettings = useStableCallback(() => onOpenSettings('skills'));
   const stop = useStableCallback(() => onStop());
   const stopDictationAndSend = useStableCallback(() => void dictation.stopDictationAndSend());
-  const chooseWay = useStableCallback((way: SendWay) => onChooseWay?.(way));
+  const discardDictation = useStableCallback(() => dictation.cancelDictation());
+  const sendLater = useStableCallback(() => onSendLater?.());
   const sendButton = (
     <SendButton
       stopOnly={stopOnly}
       voiceSend={voiceSend}
-      way={sendWay}
+      laterOffered={laterOffered && Boolean(onSendLater)}
+      onSendLater={sendLater}
       submitting={submitting}
       transitioning={transitioning}
       hasConversation={hasConversation}
@@ -266,6 +266,7 @@ export function ComposerFooter({
       sendable={sendable}
       onStop={stop}
       onStopDictationAndSend={stopDictationAndSend}
+      levelRef={dictation.dictationLevelRef}
     />
   );
   return (
@@ -307,21 +308,19 @@ export function ComposerFooter({
         simple={agentMode}
       />
       {modelControls}
+      {dictation.dictationAvailable && dictation.dictationState !== 'idle' && (
+        <DictationDiscard onDiscard={discardDictation} />
+      )}
       <span className="composer-primary-actions">
         {dictation.dictationAvailable && (
           <DictationButton
             state={dictation.dictationState}
+            error={dictation.dictationError}
             disabled={transitioning || dictation.dictationState === 'transcribing'}
             onToggle={() => void dictation.toggleDictation()}
           />
         )}
-        {sendWay && onChooseWay ? (
-          <SendWayPill way={sendWay} onChoose={chooseWay} textarea={textarea}>
-            {sendButton}
-          </SendWayPill>
-        ) : (
-          sendButton
-        )}
+        {sendButton}
       </span>
     </div>
   );

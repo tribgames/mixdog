@@ -85,7 +85,7 @@ async fn serving_core(dir: &Path) -> (Serving, oneshot::Receiver<()>, std::path:
         &tokens,
         core,
         outgoing,
-        StartIn { runtime_root: root.clone(), exiter: Arc::new(RecordedExit(Mutex::new(Some(exited)))), update_text: "Update.".into() },
+        StartIn { runtime_root: root.clone(), exiter: Arc::new(RecordedExit(Mutex::new(Some(exited)))), update_text: "Update.".into(), owner: false },
     )
     .await
     .unwrap();

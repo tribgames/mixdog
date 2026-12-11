@@ -219,6 +219,14 @@ html[data-mixdog-mobile-tabs] .send-button > svg {
   width: calc(36px * 16 / 28);
   height: calc(36px * 16 / 28);
 }
+html[data-mixdog-mobile-tabs] .send-button > .send-wave {
+  width: calc(36px * 16 / 28);
+  height: calc(36px * 16 / 28);
+}
+html[data-mixdog-mobile-tabs] .send-wave > span {
+  width: calc(36px * 2 / 28);
+  height: calc(36px * 14 / 28);
+}
 /* The mic glyph is one step larger (18 on desktop) so it reads as big as the
    send arrow beside it; the recording stop square keeps its own measure. */
 html[data-mixdog-mobile-tabs] .composer-mic:not(.is-recording) > svg.lucide {
@@ -253,33 +261,6 @@ html[data-mixdog-mobile-tabs] .composer-mic.is-recording > svg {
   height: calc(36px * 12 / 28);
   stroke: none;
 }
-/* The recording overlay stops at the footer band, so the stop/send discs stay
-   tappable underneath it. */
-html[data-mixdog-mobile-tabs] .composer-dictation-overlay {
-  inset: 0 0 44px;
-  gap: 12px;
-  padding-inline: 16px;
-}
-html[data-mixdog-mobile-tabs] .composer-dictation-meter {
-  height: 24px;
-  gap: 3px;
-}
-html[data-mixdog-mobile-tabs] .composer-dictation-meter > span {
-  width: 3px;
-  height: 24px;
-}
-html[data-mixdog-mobile-tabs] .composer-dictation-elapsed {
-  font-size: 14px;
-}
-/* Discard is a real touch target here, not the desktop 24px affordance. */
-html[data-mixdog-mobile-tabs] .composer-dictation-cancel {
-  width: 36px;
-  height: 36px;
-}
-html[data-mixdog-mobile-tabs] .composer-dictation-cancel > svg {
-  width: 20px;
-  height: 20px;
-}
 /* ── Context gauge ── seated right after the model trigger exactly like the
    desktop footer. The hit box takes the bar's 44 touch
    measure while the ring keeps the desktop 15px-over-28 proportion so it
@@ -290,6 +271,15 @@ html[data-mixdog-mobile-tabs] .composer-footer > .composer-tool {
   width: var(--mx-touch-row-main);
   min-width: var(--mx-touch-row-main);
   flex-basis: var(--mx-touch-row-main);
+}
+/* A take's discard is a full 44 touch target beside the mic, 2 apart as the
+   mic and send are. */
+html[data-mixdog-mobile-tabs] form.composer.composer[data-card] > .composer-footer > .composer-tool.composer-dictation-discard {
+  width: 44px;
+  min-width: 44px;
+  flex-basis: 44px;
+  height: 44px;
+  margin-right: 2px;
 }
 /* A phone never hovers, but a tap leaves :hover armed until the next touch
    lands elsewhere, so the wash stayed on after the press. Rest state carries no hover wash here; the
@@ -694,6 +684,15 @@ html[data-mixdog-mobile-tabs] .sidebar-drawer-frame::after {
   box-shadow: inset 0 0 0 1px var(--mx-border-muted);
   pointer-events: none;
 }
+/* From the moment a close begins until an open begins (data-drawer-shut,
+   session-sidebar-drawer-inert.ts) the outline layer covers the drawer and
+   takes every tap and scroll on it, whatever its content's own pointer-events.
+   Only this pseudo-element restyles; the content takes `inert` once the slide
+   runs. */
+html[data-mixdog-mobile-tabs] .sidebar-drawer-frame[data-drawer-shut]::after {
+  z-index: 2147483647;
+  pointer-events: auto;
+}
 /* Remote phone drawer: the PC card spans the full width above the rail and the
    active side panel; its menu overlays the content below. The frame carries
    data-remote-pc (AppSidebarDrawer) instead of a :has(> .remote-pc-card)
@@ -826,13 +825,9 @@ html[data-mixdog-mobile-tabs][data-drawer-intent="open"] .sidebar-drawer-frame {
 /* A closing panel (WorkbenchSidePanel marks `data-closing` on the close commit
    and clears it when the frame's transform transition ends) stays displayed
    while the sheet slides out, so the content leaves with it. Closed otherwise:
-   the panel is display:none and costs no layout. It is aria-hidden during the
-   slide, and inert once it ends. */
+   the panel is display:none and costs no layout. */
 html[data-mixdog-mobile-tabs] .sidebar-drawer-frame > .workbench-side-panel[hidden][data-closing="true"] {
   display: flex;
-  /* Not clickable at once; `inert` follows when the slide ends
-     (session-sidebar-drawer-inert.ts). */
-  pointer-events: none;
 }
 html[data-mixdog-mobile-tabs][data-drawer-intent="open"] .sidebar-drawer-frame > .workbench-side-panel[hidden],
 html[data-mixdog-mobile-tabs] .sidebar-drawer-frame[data-drawer-live] > .workbench-side-panel[hidden] {
@@ -871,12 +866,6 @@ html[data-mixdog-mobile-tabs]
 }
 html[data-mixdog-mobile-tabs] .session-sidebar-resize {
   display: none;
-}
-/* A closing phone drawer is not clickable at once; `inert` follows when the
-   slide ends (session-sidebar-drawer-inert.ts), as flipping it mid-slide
-   restyles the whole sidebar. */
-html[data-mixdog-mobile-tabs] .session-sidebar[data-state="closed"] {
-  pointer-events: none;
 }
 /* The drawer frame alone slides. The narrow-viewport `.sidebar` slide
    (styles.css) otherwise ran a second 0.18s slide inside the frame from the

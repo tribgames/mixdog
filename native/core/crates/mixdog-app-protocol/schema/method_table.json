@@ -13211,6 +13211,11 @@
     },
     {
       "delivery": "app",
+      "method": "thread/unlisted",
+      "params": "ThreadIdParams"
+    },
+    {
+      "delivery": "app",
       "method": "thread/archived",
       "params": "ThreadIdParams"
     },

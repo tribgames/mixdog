@@ -89,6 +89,18 @@ pub(crate) async fn read_roster(io: &CredentialIo, path: PathBuf) -> io::Result<
     }
 }
 
+/// The roster as it is on disk, touching nothing: the empty one when missing, `None` when damaged (a read that recovers it
+/// is [`read_roster`]'s). A newer build's roster is refused as such ([`AccountError::Unsupported`]): a send reads it as
+/// empty and its accounts go unused, which a reader judging the roster must not take for a provider without one.
+pub(crate) async fn peek_roster(io: &CredentialIo, path: PathBuf) -> Result<Option<Value>, AccountError> {
+    match io.read_job(move |lane| mixdog_statefile::peek(lane, &path, Some(&validate))).await? {
+        Peek::Value(value) => Ok(Some(value)),
+        Peek::Absent => Ok(Some(empty_roster())),
+        Peek::Unsupported => Err(AccountError::Unsupported("Provider account settings are newer than this build.".to_owned())),
+        Peek::Damaged(_) => Ok(None),
+    }
+}
+
 /// Read-modify-write under the file's lock (a durability-lane job body). A roster that parses
 /// yet fails validation is recovered first, then the update runs: the replaced version is kept
 /// as `<file>.bak` (damaged bytes never are). `mutate` changes the roster, which must validate.

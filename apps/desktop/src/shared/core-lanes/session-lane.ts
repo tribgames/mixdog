@@ -8,6 +8,7 @@ import {
 } from '../../../../../packages/protocol-client/src/index.ts';
 import type {
   DesktopRewindTarget,
+  DesktopSessionRecord,
   DesktopSessionStateUpdate,
   DesktopSessionSummary,
   DesktopTranscriptMove,
@@ -43,10 +44,14 @@ export interface SessionLane {
   /** One live, non-debounced session row from the attached roster when exact; does not attach the roster. */
   currentSession?(sessionId: string): DesktopSessionSummary | undefined;
   subscribeSessions(listener: (sessions: DesktopSessionSummary[]) => void): () => void;
+  /** The core's `thread/deleted` for a session, as it arrives (contract.ts `subscribeSessionDeleted`). */
+  subscribeSessionDeleted(listener: (sessionId: string) => void): () => void;
   subscribeSessionStates(listener: (update: DesktopSessionStateUpdate) => void): () => void;
   /** The stored tail for a paint preview, without starting a runtime or publishing a state frame;
    *  null when the thread is already followed or has no stored items. */
   previewSession(sessionId: string): Promise<SessionSnapshot | null>;
+  /** The core's own record of a session, listed or not (contract.ts `readSessionRecord`). */
+  readSessionRecord(sessionId: string): Promise<DesktopSessionRecord>;
   /** Prefetch: the session's transcript tail is published as a state frame (`readTraceId` names it). While an attach still
    *  owes the transcript, the read first waits for it and its fold (rejecting when the thread cannot be followed), sending
    *  nothing; `retry`, the user's Retry, ends that attach as the thread's loss and opens the thread again instead. */
@@ -88,6 +93,7 @@ export function createSessionLane({
   >;
 }): SessionLane {
   const sessionListeners = new Set<(sessions: DesktopSessionSummary[]) => void>();
+  const deletedListeners = new Set<(sessionId: string) => void>();
   const held = (): Client | null => protocol.client() as unknown as Client | null;
   /** The open client; a call made before the first connection is up waits for it. */
   const live = async (): Promise<Client> => {
@@ -110,6 +116,9 @@ export function createSessionLane({
     summaries: (rows) => summariesOfThreadRows(rows),
     publish: (rows) => {
       for (const listener of [...sessionListeners]) listener(rows);
+    },
+    deleted: (id) => {
+      for (const listener of [...deletedListeners]) listener(id);
     },
   });
   let offRoster: (() => void) | null = null;
@@ -246,6 +255,11 @@ export function createSessionLane({
       }
       return () => void sessionListeners.delete(listener);
     },
+    subscribeSessionDeleted(listener) {
+      ensureRoster();
+      deletedListeners.add(listener);
+      return () => void deletedListeners.delete(listener);
+    },
     subscribeSessionStates: publisher.subscribe,
     async previewSession(sessionId) {
       const client = await live();
@@ -259,6 +273,22 @@ export function createSessionLane({
       // The page is chronological. Do not expose scrollback or live state before the pane gets its real lane.
       const fold = sessionReducer.initial({ thread: { id: sessionId }, items: page.data, hasOlder: false });
       return decorated(client, desktopSessionState(fold, []));
+    },
+    async readSessionRecord(sessionId) {
+      const read = (await call('thread/read', { threadId: sessionId, window: { none: true } })) as {
+        thread?: Record<string, unknown>;
+      };
+      const thread = read.thread ?? {};
+      return {
+        id: sessionId,
+        title: typeof thread.title === 'string' ? thread.title : '',
+        preview: typeof thread.preview === 'string' ? thread.preview : '',
+        ...(thread.sessionMode === 'agent' ? { sessionMode: 'agent' as const } : {}),
+        ...(thread.agentDeleted === true ? { agentDeleted: true } : {}),
+        ...(thread.agentRoom && typeof thread.agentRoom === 'object'
+          ? { agentRoom: thread.agentRoom as DesktopSessionRecord['agentRoom'] }
+          : {}),
+      };
     },
     async prefetchSession(sessionId, itemLimit, readTraceId, options) {
       const client = await live();

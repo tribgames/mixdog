@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import test, { after } from 'node:test';
+import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 // Native focus order and form submission require Chromium: jsdom's selector
 // engine can return grouped selectors in selector order rather than DOM order.
@@ -61,12 +61,7 @@ test('branch name popup keeps keyboard focus and never submits the chat composer
     format: 'iife',
     define: { 'process.env.NODE_ENV': '"production"' },
   });
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await freshPage(t);
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   await page.setViewport({ width: 1000, height: 720 });
@@ -319,8 +314,6 @@ const LIST_HARNESS = `
 `;
 
 let listAssets;
-let listBrowser;
-after(async () => (await listBrowser)?.close());
 /** A page with the list harness and the app's styles; the bundle and the browser are the file's, once. */
 async function openListPage(t) {
   listAssets ??= Promise.all([
@@ -361,12 +354,7 @@ async function openListPage(t) {
     }),
   ]);
   const [bundle, styles] = await listAssets;
-  listBrowser ??= puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  const page = await (await listBrowser).newPage();
-  t.after(() => page.close());
+  const page = await freshPage(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewport({ width: 1100, height: 900 });

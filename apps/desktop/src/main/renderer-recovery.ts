@@ -1,4 +1,6 @@
 import { LINK_EVENTS } from '../../../../packages/protocol-client/src/link-log.mjs';
+import { VIEW_CHANGE_CAUSES, VIEW_TAB_KINDS } from '../shared/contract-workspace';
+import { MAX_SESSION_ID_LENGTH, SESSION_ID_PATTERN } from '../shared/session-link';
 
 const RECOVERY_WINDOW_MS = 60_000;
 const AUTO_RELOAD_LIMIT = 2;
@@ -193,6 +195,24 @@ export function normalizeRendererWhatsNewDiagnostic(input: unknown): Record<stri
     ...(errorName ? { errorName } : {}),
     ...(message ? { message } : {}),
   };
+}
+
+/** A tab label the renderer sends: `session:<id>` with an id the core accepts, a tab kind with the digest of its key, or
+ *  `new` (no draft tab yet). Anything else is no label, so no path or title text reaches the log. */
+const VIEW_TAB_DIGEST = new RegExp(`^(?:${VIEW_TAB_KINDS.join('|')}):[0-9a-f]{8}$`);
+const viewLabel = (value: unknown): string => {
+  if (typeof value !== 'string') return '';
+  if (value === 'new' || VIEW_TAB_DIGEST.test(value)) return value;
+  const id = value.startsWith('session:') ? value.slice('session:'.length) : '';
+  return id.length <= MAX_SESSION_ID_LENGTH && SESSION_ID_PATTERN.test(id) ? value : '';
+};
+
+/** The focused pane's shown tab changed with no gesture of the user's behind it (renderer/view-change-log.ts). */
+export function normalizeRendererViewChangeDiagnostic(input: unknown): Record<string, unknown> | null {
+  const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  if (record.kind !== 'view-change') return null;
+  const cause = (VIEW_CHANGE_CAUSES as readonly unknown[]).includes(record.cause) ? record.cause : 'unknown';
+  return { from: viewLabel(record.from), to: viewLabel(record.to), cause };
 }
 
 export function normalizeRendererComposerActionDiagnostic(input: unknown): Record<string, unknown> | null {

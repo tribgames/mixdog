@@ -115,6 +115,57 @@ fn accessibility_report(target: Option<&WindowRow>, probe: Option<&Probe>) -> Ma
     report
 }
 
+/// What diagnose says of the target apart from the backend: only what the helper's probe checked of it. The probe takes no
+/// pixels, so window capture is reported as not checked; a page that is not parked says nothing about how fresh pixels are, and
+/// makes the target ready only where the probe also reached its elements.
+fn target_report(target: Option<&WindowRow>, probe: Option<&Probe>) -> Value {
+    let Some(target) = target else {
+        return json!({ "ready": null, "state": "not_checked", "reason": "no exact or foreground target was available" });
+    };
+    let (parked, interactive) = match probe {
+        Some(Ok(result)) => (result.get("content_parked").and_then(Value::as_bool), result.get("interactive") == Some(&json!(true))),
+        _ => (None, false),
+    };
+    match parked {
+        Some(true) => json!({
+            "window_id": target.id,
+            "ready": false,
+            "state": "not_ready",
+            "reason": "covered Chromium content: other windows cover this browser window completely, so the browser stopped drawing its page",
+            "page_parked": true,
+            "window_capture": "not_checked",
+            "pixels": "possibly_stale",
+            "accessibility": "reachable",
+            "page_content": "unavailable",
+            "recovery": format!("window focus with window_id={}", target.id),
+        }),
+        Some(false) if interactive => json!({
+            "window_id": target.id,
+            "ready": true,
+            "state": "ready",
+            "page_parked": false,
+            "accessibility": "reachable",
+            "window_capture": "not_checked",
+        }),
+        Some(false) => json!({
+            "window_id": target.id,
+            "ready": null,
+            "state": "not_checked",
+            "reason": "the accessibility probe returned no elements and window capture was not checked",
+            "page_parked": false,
+            "accessibility": "empty",
+            "window_capture": "not_checked",
+        }),
+        None => json!({
+            "window_id": target.id,
+            "ready": null,
+            "state": "not_checked",
+            "reason": "the target's freshness was not checked",
+            "window_capture": "not_checked",
+        }),
+    }
+}
+
 fn ocr_report(probe: &Probe) -> Map<String, Value> {
     let mut report = Map::new();
     match probe {
@@ -220,7 +271,8 @@ pub fn diagnose_text(diagnosis: &Diagnosis) -> String {
     let ocr = ocr_report(&diagnosis.ocr);
     let input = input_report(&diagnosis.input);
     let input_ready = input.get("ready") == Some(&json!(true));
-    let ready = diagnosis.windows.is_some() && (diagnosis.requested_window_id.is_empty() || target.is_some()) && input_ready;
+    let backend_ready = diagnosis.windows.is_some() && input_ready;
+    let ready = backend_ready && (diagnosis.requested_window_id.is_empty() || target.is_some());
     let mut issues: Vec<String> = Vec::new();
     if diagnosis.windows.is_none() {
         issues.push("window enumeration failed".into());
@@ -245,6 +297,11 @@ pub fn diagnose_text(diagnosis: &Diagnosis) -> String {
     if diagnosis.ocr_language.is_some_and(|language| !language.is_empty()) && ocr.get("available") != Some(&json!(true)) {
         issues.push(format!("OCR language is unavailable: {}", diagnosis.ocr_language.unwrap_or_default()));
     }
+    let target_state = target_report(target, diagnosis.accessibility.as_ref());
+    if target_state["ready"] == json!(false) {
+        let field = |key: &str| target_state[key].as_str().unwrap_or_default().to_owned();
+        issues.push(format!("target {} is not ready: {}; recovery: {}", field("window_id"), field("reason"), field("recovery")));
+    }
     let windows = diagnosis.windows.as_deref().unwrap_or(&[]);
     let focused = windows.iter().find(|window| window.focused).map(|window| json!(window.id)).unwrap_or(Value::Null);
     let input_mode = if diagnosis.observe_only { "observation_only" } else { "enabled" };
@@ -253,6 +310,8 @@ pub fn diagnose_text(diagnosis: &Diagnosis) -> String {
         "action": "diagnose",
         "platform": diagnosis.platform,
         "ready": ready,
+        "backend_ready": backend_ready,
+        "target": target_state,
         "backend": format!("{}_mixdog_computer_electron", diagnosis.platform),
         "windows": { "available": diagnosis.windows.is_some(), "count": windows.len(), "focused_window_id": focused },
         "capabilities": {

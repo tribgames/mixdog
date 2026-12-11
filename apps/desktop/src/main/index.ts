@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, watch as watchDirectory } from 'node:fs';
+import { existsSync, readFileSync, rmSync, watch as watchDirectory, writeFileSync } from 'node:fs';
 import * as nodeModule from 'node:module';
 import { constants as osConstants, freemem, hostname, setPriority, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -132,7 +132,8 @@ import {
   retireLegacyDaemon,
   type CoreBlockAccess,
 } from './protocol/local-core';
-import { coreLaunches } from './updater-core';
+import { coreLaunches, createCoreControl, ctlWaitExit } from './updater-core';
+import { adoptServingCore, CORE_RELEASE_REQUEST_FILE, DESKTOP_INSTANCE_FILE, handOffCore } from './core-handoff';
 import { watchCore } from '../../../../packages/protocol-client/src/launch/ensure-core.mjs';
 import { createOpenRequestedHandler } from './protocol/open-requested';
 import { createVisualizePublisher } from './protocol/visualize-publish';
@@ -196,6 +197,7 @@ import {
   normalizeRendererFollowRearmDiagnostic,
   normalizeRendererLongTaskDiagnostic,
   normalizeRendererWhatsNewDiagnostic,
+  normalizeRendererViewChangeDiagnostic,
   normalizeRendererCoreLinkDiagnostic,
   rendererRecoveryDecision,
 } from './renderer-recovery';
@@ -288,28 +290,41 @@ if (!holdsSingleInstanceLock) {
 // A clean quit trigger in the profile directory (used by held-hidden start checks and local deploy restarts
 // when runInBackground hides window close events to the tray). Only the instance holding the single-instance
 // lock watches and consumes it; any leftover file from a previous forced shutdown is cleared at startup.
+// `release-core-request` is the same trigger for a deploy that replaces only this app (dev-update-windows.ps1): the quit
+// hands the core off to the next app instead of stopping it (core-handoff.ts). `desktop-instance.json` tells the deploy
+// this app can.
 let quitRequestTimer: ReturnType<typeof setInterval> | null = null;
+let releaseCoreAtQuit = false;
 if (holdsSingleInstanceLock) {
   const quitRequestPath = join(desktopUserData, 'quit-request');
+  const releaseRequestPath = join(desktopUserData, CORE_RELEASE_REQUEST_FILE);
   try {
     rmSync(quitRequestPath, { force: true });
+    rmSync(releaseRequestPath, { force: true });
+    writeFileSync(
+      join(desktopUserData, DESKTOP_INSTANCE_FILE),
+      `${JSON.stringify({ pid: process.pid, releasesCore: true })}\n`
+    );
   } catch {}
   quitRequestTimer = setInterval(() => {
-    if (!existsSync(quitRequestPath)) return;
+    const releasing = existsSync(releaseRequestPath);
+    const requestPath = releasing ? releaseRequestPath : quitRequestPath;
+    if (!releasing && !existsSync(quitRequestPath)) return;
     try {
-      const raw = readFileSync(quitRequestPath, 'utf8').trim();
+      const raw = readFileSync(requestPath, 'utf8').trim();
       if (/^\d+$/.test(raw) && Number(raw) !== process.pid) return;
     } catch {
       return;
     }
     try {
-      rmSync(quitRequestPath, { force: true });
+      rmSync(requestPath, { force: true });
     } catch {}
     if (quitRequestTimer) {
       clearInterval(quitRequestTimer);
       quitRequestTimer = null;
     }
-    noteQuitCause('quit-request-file');
+    releaseCoreAtQuit = releasing;
+    noteQuitCause(releasing ? 'release-core-request-file' : 'quit-request-file');
     quitApproved = true;
     app.quit();
   }, 150);
@@ -532,14 +547,32 @@ const connectionDependencies: DesktopConnectionDependencies = {
             onLaunched: (child) => {
               localCoreProcess = child;
               localCoreConfirmation = desktopConfirmationWriter(child);
-              // A core of this app that stops answering is ended, and the next dial starts a replacement.
-              coreWatcher ??= watchCore({
-                readDiscovery: () => readCoreState(resolveRuntimeRoot()),
-                ownedPid: () => localCoreProcess?.pid ?? null,
-                log: (line: string) => console.error(line),
-                // The one automatic kill of a core: why, in the diagnostics log beside the link lines.
-                onEnding: (ending: Record<string, unknown>) => linkLog('core-ended-by-watch', ending),
-              });
+              watchOwnedCore(linkLog);
+            },
+            // A core the app before this one handed off (a planned relaunch, Windows only) is this app's from now on when
+            // the core gives it to this app: it ends with this process, and this app's quit stops it as the owner's would
+            // have. Any other core found serving, that one included once another app took it, is left to its launcher. It
+            // has no confirmation pipe to this app, which reports that channel unavailable until the core is restarted.
+            onAttached: async (pid) => {
+              if (process.platform !== 'win32' || localCoreProcess?.pid === pid) return;
+              const waitExit = ctlWaitExit(coreBinaryPath(app.isPackaged, process.resourcesPath));
+              let adopted: CoreProcess | null = null;
+              try {
+                adopted = await adoptServingCore(
+                  resolveRuntimeRoot(),
+                  pid,
+                  createCoreControl(),
+                  (core) => waitExit({ pid: core.pid, processStartTime: core.processStartTime }),
+                  (error) => console.error('The adopted Mixdog core cannot be waited on:', error)
+                );
+              } catch (error) {
+                console.error(`The Mixdog core ${pid} could not be adopted:`, error);
+              }
+              if (!adopted) return;
+              localCoreProcess = adopted;
+              localCoreConfirmation = undefined;
+              diagnostics?.write('desktop-core-adopted', { pid });
+              watchOwnedCore(linkLog);
             },
           })
         : async () => {
@@ -1960,16 +1993,49 @@ function disposeDesktopResources(): Promise<void> {
   return disposalPromise;
 }
 
-/** The core process this app started (none while it runs on one it found). */
+/** The core process this app owns: the one it started, or the one the app before it left running for it (none while it
+ *  runs on one it found). */
 let localCoreProcess: CoreProcess | null = null;
 let localCoreConfirmation: (() => Promise<void>) | undefined;
 let coreWatcher: { stop(): void } | null = null;
 
+/** A core of this app that stops answering is ended, and the next dial starts a replacement. */
+function watchOwnedCore(linkLog: ReturnType<typeof createLinkLog>): void {
+  coreWatcher ??= watchCore({
+    readDiscovery: () => readCoreState(resolveRuntimeRoot()),
+    ownedPid: () => localCoreProcess?.pid ?? null,
+    log: (line: string) => console.error(line),
+    // The one automatic kill of a core: why, in the diagnostics log beside the link lines.
+    onEnding: (ending: Record<string, unknown>) => linkLog('core-ended-by-watch', ending),
+  });
+}
+
+/** The core this app handed off at this quit: it is left running for the next app, never stopped or ended by this app. */
+let coreHandedOff = false;
+
 /** The core this app started is told to stop with its running work aborted (the app has left it, so nobody could confirm an
- *  abort), then waited for: the app's exit would end it, and the PostgreSQL it runs, at once and without an exit hook. */
+ *  abort), then waited for: one still running at the limit is ended with the PostgreSQL it runs, without an exit hook.
+ *  A quit asked through `release-core-request` hands it off to the next app instead; a handoff the core refuses or does
+ *  not answer is this ordinary stop. */
 async function stopLocalCore(): Promise<void> {
   coreWatcher?.stop();
   const core = localCoreProcess;
+  if (releaseCoreAtQuit) {
+    let error: unknown = null;
+    try {
+      coreHandedOff = await handOffCore(resolveRuntimeRoot(), core?.pid, createCoreControl());
+    } catch (refused) {
+      error = refused;
+      console.error('The Mixdog core could not be handed off to the next app; it is stopped instead:', refused);
+    }
+    diagnostics?.write('desktop-core-released', {
+      pid: core?.pid ?? null,
+      handedOver: coreHandedOff,
+      ...(error ? { error: String(error) } : {}),
+    });
+    await diagnostics?.flush();
+    if (coreHandedOff) return;
+  }
   await stopCoreForQuit({
     request: (timeoutMs) =>
       requestCoreStop({
@@ -2013,6 +2079,7 @@ const quitSequence = createDesktopQuitSequence({
       timeoutMs: DESKTOP_QUIT_TEARDOWN_TIMEOUT_MS,
       corePid: localCoreProcess?.pid ?? null,
     });
+    if (coreHandedOff) return;
     await forceEndCore(localCoreProcess, {
       by: 'desktop-quit-teardown-timeout',
       reason: `quit teardown timed out after ${DESKTOP_QUIT_TEARDOWN_TIMEOUT_MS}ms`,
@@ -2322,6 +2389,11 @@ function rendererDiagnosticListener(
     const whatsNew = normalizeRendererWhatsNewDiagnostic(payload);
     if (whatsNew) {
       diagnostics?.write('renderer-whats-new', whatsNew);
+      return;
+    }
+    const viewChange = normalizeRendererViewChangeDiagnostic(payload);
+    if (viewChange) {
+      diagnostics?.write('renderer-view-change', viewChange);
       return;
     }
     const composerAction = normalizeRendererComposerActionDiagnostic(payload);

@@ -328,6 +328,23 @@
   color: var(--mx-text-muted);
   font-size: var(--mx-font-minor);
 }
+.route-sheet-option-copy > small.route-sheet-option-warning {
+  color: var(--mx-warning);
+}
+.route-sheet-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+/* A pinned account that cannot serve the route (route sheet, agent rows). */
+.route-account-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: var(--mx-warning);
+}
 /* Studio duration slider pane (continuous ranges have no discrete options). */
 .route-sheet-slider {
   display: flex;
@@ -1023,6 +1040,16 @@
 .doctor-surface-counts > [data-level="fail"] {
   color: var(--mx-danger);
 }
+.doctor-surface [data-level="absent"] > svg,
+.doctor-surface-counts > [data-level="absent"] {
+  color: var(--mx-warning);
+}
+.doctor-surface [data-level="notChecked"] > svg,
+.doctor-surface [data-level="notApplicable"] > svg,
+.doctor-surface-counts > [data-level="notChecked"],
+.doctor-surface-counts > [data-level="notApplicable"] {
+  color: var(--mx-text-muted);
+}
 .doctor-surface-note:not(.mx-empty-state) {
   margin: 0;
   padding: 18px 20px;
@@ -1078,7 +1105,8 @@
   padding: 8px 12px;
   border-radius: var(--mx-radius-md);
 }
-.doctor-check[data-level="warn"] {
+.doctor-check[data-level="warn"],
+.doctor-check[data-level="absent"] {
   background: color-mix(in srgb, var(--mx-warning-bg) 55%, transparent);
 }
 .doctor-check[data-level="fail"] {
@@ -1098,7 +1126,8 @@
   font-weight: var(--mx-weight-semibold);
 }
 .doctor-check-detail,
-.doctor-check-hint {
+.doctor-check-hint,
+.doctor-check-evidence {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-minor);
   line-height: var(--mx-line-minor);

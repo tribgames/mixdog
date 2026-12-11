@@ -35,6 +35,7 @@ export function useConversationIsland({
     // so provider/model reflect the chosen route while sessionProvider/sessionModel still hold the stopped turn's.
     chatProvider: String(routeSnapshot.provider || routeSnapshot.sessionProvider || ''),
     chatModel: String(routeSnapshot.model || routeSnapshot.sessionModel || ''),
+    chatAccount: String(routeSnapshot.accountPin || ''),
     settledItems,
     settledTurnKeys,
     pendingPromptCount,

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
-import puppeteer from 'puppeteer-core';
+import { freshPage } from './test-support/shared-chrome.mjs';
 
 // Execute the production palette functions without starting Monaco workers or
 // a PTY. Their DOM/CSS reads still run in Chromium against the actual stylesheet.
@@ -44,12 +44,7 @@ function contrast(foreground, background) {
 }
 
 test('theme palettes, panel surfaces and italic labels remain readable in dark and white', async (t) => {
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await freshPage(t);
   await page.setContent(`
     <div class="markdown"><em id="emphasis">한글 English emphasis</em></div>
     <div class="workspace-tab preview"><div class="workspace-tab-main"><span id="preview">Preview</span></div></div>
@@ -580,12 +575,7 @@ test('theme palettes, panel surfaces and italic labels remain readable in dark a
 });
 
 test('diff line numbers keep 4.5:1 on every row background in both themes', async (t) => {
-  const browser = await puppeteer.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await freshPage(t);
   await page.setContent(`
     <div id="surface">
       <div class="diff-tailwindcss-wrapper" data-theme="dark"><div class="diff-style-root">

@@ -425,12 +425,13 @@ pub fn forget_conversation(lane: &InLane<MaintenanceIo>, data_dir: &Path, conver
     mixdog_statefile::update_json(lane, &path, drop_it, &mixdog_statefile::Opts::default()).map(drop).map_err(|e| e.to_string())
 }
 
+fn object(value: &Value) -> Result<(), mixdog_statefile::Invalid> {
+    if value.is_object() { Ok(()) } else { Err(mixdog_statefile::Invalid::Damaged("the accounts in use must be an object".to_owned())) }
+}
+
 /// Node `readJsonStateSync` with an object `validate` and an empty `fallback`: the object, `{}`
 /// when the file is missing; a damaged file is handled as in [`mixdog_statefile::read_json`].
 fn read_state(lane: &InLane<MaintenanceIo>, path: &Path) -> std::io::Result<Map<String, Value>> {
-    let object = |value: &Value| {
-        if value.is_object() { Ok(()) } else { Err(mixdog_statefile::Invalid::Damaged("the accounts in use must be an object".to_owned())) }
-    };
     Ok(match mixdog_statefile::read_json(lane, path, Some(&object), &mixdog_statefile::Opts::default())? {
         Some(Value::Object(map)) => map,
         _ => Map::new(),
@@ -439,9 +440,13 @@ fn read_state(lane: &InLane<MaintenanceIo>, path: &Path) -> std::io::Result<Map<
 
 /// The `(name, id)` of the account connector `connector` used last (`connectorAccountInUseRecord`),
 /// read from the accounts-in-use file under `data_dir`; `id` is empty for a record from before
-/// identities.
+/// identities. A status reads it: a damaged file is read as its recovery would leave it and is not repaired.
 pub fn in_use_account(lane: &InLane<MaintenanceIo>, data_dir: &Path, connector: &str) -> std::io::Result<Option<(String, String)>> {
-    let all = read_state(lane, &data_dir.join(IN_USE_FILE))?;
+    let (record, _) = mixdog_statefile::peek_recovered(lane, &data_dir.join(IN_USE_FILE), Some(&object), &mixdog_statefile::Opts::default())?;
+    let all = match record {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
     Ok(in_use_record(&all, connector).map(|r| (r.name, r.id)))
 }
 

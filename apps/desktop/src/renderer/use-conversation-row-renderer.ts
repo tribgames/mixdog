@@ -70,8 +70,9 @@ import type { DesktopPromptContent, DesktopSubmitOptions } from '../shared/contr
 import type { ConversationProps } from './conversation-pane-props';
 import { type TurnCardsSeat, transcriptRowNode } from './conversation-support';
 import type { Snapshot, TranscriptItem } from './desktop-types';
-import { type TranscriptRowModel, transcriptTimeGapAt } from './transcript-rows';
+import { type TranscriptRowModel, transcriptDayDividerAt } from './transcript-rows';
 import { backgroundWorkCounts } from './transcript-status';
+import { sameTurnLoop, type TurnLoop, turnLoopOf } from './turn-loop';
 import { ToolVisualizeCards, type TurnPreviewContext } from './transcript-visualize-card';
 import { turnCardsRevealed, turnOf, turnRowsRevealOf } from './conversation-turn-index';
 import { carriedLast } from './list-carry';
@@ -464,9 +465,6 @@ export function useConversationRowRenderer({
     : '';
   const liveShellOutput = typeof snapshot.progressHint?.outputTail === 'string' ? snapshot.progressHint.outputTail : '';
   const [spinnerFeed] = useState(() => createSpinnerFeed(snapshot.spinner));
-  // Each message's pause time, by row key, as it was decided when its row first appeared: a reply stamped after it
-  // started streaming, or a prompt whose row replaces its waiting bubble, keeps the line it was drawn with.
-  const [timeGaps] = useState(() => new Map<string, number>());
   useLayoutEffect(() => spinnerFeed.set(snapshot.spinner), [spinnerFeed, snapshot.spinner]);
   const roomTypingKey = roomTyping ? `${roomTyping.speaker}\0${roomTyping.name}\0${roomTyping.deciding ? 1 : 0}` : '';
   const askingKey = asking.length ? asking.join('\0') : '';
@@ -517,9 +515,9 @@ export function useConversationRowRenderer({
         roomTyping: currentRoomTyping,
         asking: currentAsking,
       } = latestRef.current;
-      const rowNode = (targetRow: TranscriptRowModel, seat?: TurnCardsSeat, timeGapAt?: number): ReactNode => {
+      const rowNode = (targetRow: TranscriptRowModel, seat?: TurnCardsSeat, dayDividerAt?: number): ReactNode => {
         const options: TranscriptRowNodeOptions = {
-          timeGapAt,
+          dayDividerAt,
           turnCards: seat,
           quietTools: agentMode,
           disclosureScope,
@@ -557,17 +555,13 @@ export function useConversationRowRenderer({
           // turn's hand-off lines sit under its reply (or its working row while
           // it runs), as in a chat.
           if (taskReportHidden(targetRows, targetIndex, waiting)) return null;
-          // A chat dates its own bubbles (agentChatPlace); the coding transcript marks only its pauses.
-          let timeGap = timeGaps.get(targetRow.key);
-          if (timeGap === undefined) {
-            timeGap = transcriptTimeGapAt(targetRows, targetIndex, {
-              now: Date.now(),
-              historyStart,
-              hidden: (back) => taskReportHidden(targetRows, back, waiting),
-            });
-            if (timeGap !== undefined) timeGaps.set(targetRow.key, timeGap);
-          }
-          const node = rowNode(targetRow, seat, timeGap);
+          // A chat dates its own bubbles (agentChatPlace); the coding transcript marks where the date changes, decided
+          // again on every draw so a message stamped after its row appeared is filed under its settled time.
+          const dayDivider = transcriptDayDividerAt(targetRows, targetIndex, {
+            historyStart,
+            hidden: (back) => taskReportHidden(targetRows, back, waiting),
+          });
+          const node = rowNode(targetRow, seat, dayDivider);
           const block = handoffBlock(targetRows, targetIndex);
           // A round's connect card coming in place eases the row open to it.
           const connectorSeat =
@@ -665,7 +659,23 @@ export function useConversationRowRenderer({
     ]
   );
 
-  return useMemo(() => ({ renderTranscriptRow }), [renderTranscriptRow]);
+  // The loops of the rows shown; the live rows' own where both hold an end. Kept while unchanged: a streamed frame
+  // gives new rows, and every footer hears this.
+  const running = snapshotBusy || optimisticActivityStartedAt > 0;
+  const turnLoopRef = useRef<TurnLoop | null>(null);
+  const turnLoop = useMemo(() => {
+    const live = turnLoopOf(liveItems, running);
+    const next =
+      settledItems === liveItems
+        ? live
+        : { ends: new Map([...turnLoopOf(settledItems, false).ends, ...live.ends]), liveStartedAt: live.liveStartedAt };
+    const previous = turnLoopRef.current;
+    if (previous && sameTurnLoop(previous, next)) return previous;
+    turnLoopRef.current = next;
+    return next;
+  }, [settledItems, liveItems, running]);
+
+  return useMemo(() => ({ renderTranscriptRow, turnLoop }), [renderTranscriptRow, turnLoop]);
 }
 
 /** A row of an agent's chat: bubbles, typing rows and the cards a turn leaves

@@ -62,6 +62,7 @@ export function launchCore(options?: {
   beginCapture?(options: unknown): unknown;
   detached?: boolean;
   desktopConfirmationPipe?: boolean;
+  ownerStdin?: boolean;
 }): Promise<unknown>;
 export function processRuns(pid: number): boolean;
 export function ensureCore(options: EnsureCoreOptions): Promise<CoreState>;
