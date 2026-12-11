@@ -10,6 +10,6 @@
 - Update it in the same response as the call that starts the next step: never
   a mid-work response for `todo` alone (only to settle after the final result),
   never finished steps left open until the end. A
-  changed step list is set again with nothing finished shown open. A step
-  waiting on the user, an agent or a shell stays open and is named in the
-  report.
+  changed step list is set again with nothing finished shown open. Keep
+  waiting steps open. Name a dependency when it first blocks delivery, when it
+  changes, or when the user asks.

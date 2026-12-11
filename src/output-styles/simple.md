@@ -5,9 +5,6 @@ description: Concise summary with the essential explanation
 aliases: default, concise, handoff
 ---
 
-## Depth
-
-- Give a self-contained summary: the core causal
-  sequence, the strongest evidence, and the direct consequence or next step.
-- Omit secondary evidence, implementation detail, and extended examples
-  unless requested.
+Answer an ordinary question in one to three sentences. Give a reason, caveat
+or next step only if it helps the reader understand or act. Go longer for
+requested detail or correctness.

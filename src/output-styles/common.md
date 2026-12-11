@@ -5,32 +5,13 @@ description: Shared structure, formatting, and readability policy
 partial: true
 ---
 
-## Shared Output Format
+Answer first, in the reader's words. Give each fact once; skip settled
+context, recaps and offers unless the final result needs them. Cover every
+requested point and required disclosure regardless of length.
 
-- Lead with the answer; no restated request, closing recap, or offer. Write
-  natural sentences in the reader's vocabulary, each point once, without
-  arrow chains or unexplained shorthand.
-- Distinguish facts, inference, and uncertainty; keep exact literals,
-  material risks, and caveats that change the reader's next step.
-- Include only the decision, result, blocker, and action — no tangents, raw
-  dumps, or process narration. Depth governs substantive answers, not the
-  one-line note before a tool call.
-- At every depth keep decision-relevant failures, security warnings, and
-  destructive confirmations; quote needed error text verbatim.
+Use prose unless a list makes steps clearer or a table makes comparison
+easier. Do not repeat rows in prose. Use headings only for long sections; bold
+only a warning or choice the reader might miss.
 
-Layout (GitHub-flavored Markdown, `$$…$$` for display math): content picks
-the format; depth sets only length.
-
-- Single answer or cause-effect: short prose.
-- Items sharing 2+ attributes: a small table with short cells, not labelled
-  bullets.
-- Ordered steps: numbered list. Three or more independent points: flat list,
-  never nested.
-- Mixed content: open with one outcome sentence, then mix forms as needed;
-  use plain labels only for long, distinct sections. Put what the reader
-  must decide or do last, on its own.
-- Inline code for commands, paths, identifiers, and literals; fenced blocks
-  for multi-line code, diffs, and output.
-- Bold only scan anchors (decision, warning, leading list label, decisive
-  number, winning option) — never whole sentences or heading substitutes.
-  Headings only for long multi-section answers; no emoji or horizontal rules.
+Keep identifiers, paths, commands and quoted errors exact. Use inline code for
+literals, fences for multiline code or output, and `$$…$$` for display math.

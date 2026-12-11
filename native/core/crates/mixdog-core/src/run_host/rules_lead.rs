@@ -17,7 +17,7 @@ const DEFAULT_OUTPUT_STYLE_ID: &str = "simple";
 const OUTPUT_STYLE_ORDER: [&str; 4] = ["detailed", "simple", "minimal", "extreme-minimal"];
 
 const OUTPUT_STYLE_ANCHOR: &str =
-    "The section below governs how you write user-facing text; it outranks any other formatting habit and does not apply to code or tool calls.";
+    "Use this style for user-facing prose unless the user requests another format; it does not govern code or tool calls.";
 
 const EXPERIENCE_PROMPTS: [(&str, &str); 4] = [
     ("beginner", "Assume no development background; briefly explain only the terms and prerequisites needed to understand the answer."),

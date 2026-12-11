@@ -5,12 +5,6 @@ description: Concrete explanation with full requested depth
 aliases: verbose, full
 ---
 
-## Depth
-
-- Lead with the answer, then go beyond a summary: the mechanism step by step,
-  the evidence (exact values, commands, file references, quoted errors),
-  trade-offs and edge cases, what was not verified, and the recommended next
-  steps.
-- Use the shared layout where the content calls for it, and add `###`
-  headings once the answer has several distinct sections.
-- Omit speculation or detail that does not improve understanding.
+Explain the mechanism and decisive evidence for each requested point. Include
+trade-offs, limits and next steps where they affect the result or the
+reader's choice.
