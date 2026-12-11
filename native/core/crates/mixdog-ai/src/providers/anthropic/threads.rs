@@ -541,9 +541,9 @@ impl Threads {
         let resends = retry.as_ref().map_or(0, |r| r.resends);
         let (blocker, prefix_state) = if input.directive.is_some_and(|d| d.force == Force::Create) {
             (Some("forced"), None)
-        } else if retry.as_ref().is_some_and(|r| r.prior.is_some()) {
-            (None, None)
         } else {
+            // The attempt after a cut stream is checked like any send: its messages may have been rebuilt (a
+            // compaction between the attempts) and no longer extend what the stored response followed.
             continue_blocker(prior.as_ref(), input.account, &fingerprint, messages, input.now)
         };
         let mut wire = None;
@@ -1165,6 +1165,58 @@ mod tests {
         let forgotten = gen_worker.join().expect("gen worker finished");
         assert_eq!(forgotten.mode, Mode::None, "forgetting a scope between phases must abort the stale plan");
         assert!(!threads.has_scope("scope-same"));
+    }
+
+    /// A continue cut mid-stream is sent again by the same send; when that attempt's messages were compacted to
+    /// fewer than the stored response followed, it goes out as a create. (Crash of 2026-12-10: the retry sliced the
+    /// shorter list at the old length and the panic ended the daemon with every running agent.)
+    #[test]
+    fn a_retry_whose_messages_were_compacted_below_the_stored_prefix_is_sent_as_a_create() {
+        let threads = Arc::new(Threads::default());
+        let input = |body: &Value, now: u64, group: Option<&'static str>| {
+            threads.plan(PlanInput {
+                scope: "scope-retry",
+                provider: "anthropic",
+                account: "acct-1",
+                body,
+                betas: &[],
+                cache_ttls: "",
+                now,
+                directive: None,
+                send_group: group,
+            })
+        };
+        let text = |role: &str, text: &str| json!({ "role": role, "content": [{ "type": "text", "text": text }] });
+        let first = json!({ "model": "claude-sonnet-4-5", "messages": [text("user", "one"), text("assistant", "two"), text("user", "hello")] });
+        let mut created = input(&first, 1_000, None);
+        assert_eq!(created.mode, Mode::Create);
+        let mut decoder = SharedDecoder::new(AnthropicDecoder::for_model(ProviderId::from("anthropic"), "claude-sonnet-4-5"));
+        let mut session = created.take_session().expect("session").with_decoder(decoder.clone());
+        let sse = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_retry_1\",\"model\":\"claude-sonnet-4-5\"}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"world\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        session.mark_started();
+        decoder.feed(sse.as_bytes()).expect("decoded");
+        session.complete(None);
+
+        let mut longer = first["messages"].as_array().expect("messages").clone();
+        longer.extend([text("assistant", "world"), text("user", "next")]);
+        let follow_up = json!({ "model": "claude-sonnet-4-5", "messages": longer });
+        let mut continued = input(&follow_up, 2_000, Some("send-1"));
+        assert_eq!(continued.mode, Mode::Continue);
+        let mut cut = continued.take_session().expect("session");
+        cut.mark_started();
+        drop(cut);
+
+        let compacted = json!({ "model": "claude-sonnet-4-5", "messages": [text("user", "summary")] });
+        let retried = input(&compacted, 2_100, Some("send-1"));
+        assert_eq!(retried.mode, Mode::Create);
+        assert_eq!(retried.body["messages"], compacted["messages"]);
     }
 
     #[test]
