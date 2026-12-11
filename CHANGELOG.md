@@ -5,7 +5,7 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
-This release continues an ACP agent's turn on the fallback model when its quota runs out, keeps Browser Use working while you use the page, and adds session links.
+This release continues an ACP agent's turn on the fallback model when its quota runs out, brings ACP agents' models into Model management, and adds session links and auto-clear settings. It also fixes the session in view changing on its own and image generation that never finished.
 
 ### New features
 
@@ -13,14 +13,34 @@ This release continues an ACP agent's turn on the fallback model when its quota 
 - **Session links** — Added Session link to each session's Copy menu: a `mixdog://session/<id>` link that opens the session from other apps or a transcript, Linux AppImage included (#519).
 - **Custom cron schedules** — Added a Custom option to the schedule editor for your own cron expression, with an example while empty and errors shown at the field (#530).
 - **Sub-agent visual cards** — Added a card in the main conversation for each visual a sub-agent opens, so you can open it from where the work started.
-- **Message copy and pause times** — Added a copy button beside each sent message, and replaced the clock under every reply with the time shown where the conversation paused.
+- **Message copy and times** — Added a copy button beside each sent message, and a time on sent messages and replies (#546, #532, thanks @Lahai-Roi).
+- **Find in conversation** — Added searching the open conversation for a word and stepping through its matches. On a phone it opens from the search button in the header (#532).
+- **Accounts and usage caps per model** — Added choosing the account a model uses when you pick it, and a usage cap per account past which the next account takes over.
+- **Dictation vocabulary** — Added a list of names and terms in Settings › Voice whose spelling dictation follows (#551).
+- **Invoke-only skills** — Added marking a skill to run only when you call it, never picked by the agent on its own (#335, #534).
+- **Dreamina CLI 1.5.2** — Added support for the new Dreamina CLI's commands and options, with standard and pro image upscaling and their detailed options.
+- **Nano Banana 3 transparent backgrounds** — Added generating images with a transparent background directly on Nano Banana 3 connected by API key.
+- **ACP agent models in Model management** — Added the models of ACP agents such as Antigravity to Settings › Model management as a card per service, where you set favourites and visibility (#545, #532, thanks @Lahai-Roi).
+- **Auto-clear settings** — Added settings for whether finished commands and completed or closed agents leave the status bar on their own. When off, they stay until you clear them (#547).
+- **DeepSeek reasoning effort** — Added choosing the reasoning effort (none, low, high, max) for DeepSeek models (#532).
+- **Agent model by request** — Added running an agent on a model you name, kept until you name another.
+- **More settings by chat** — Added asking the agent to change notifications (scope, events, quiet hours), the dictation vocabulary, the start view, session tabs, next-message suggestions, terminal scrollback and auto-clear of finished commands. After a change it reports the previous value and when the change applies.
 
 ### Changes
 
 - Changed Browser Use to wait while you are using its page instead of failing, and to hold back clicks and typing until the agent has looked at the page again.
 - Changed transcript cards to ease to their new height instead of snapping, keeping your reading place, and fixed closing a tool detail briefly flashing its full output.
-- Changed media generation so Auto uses your last-used generator, a pin in the Media generation settings (now Studio's picker) always wins, and agents ask when none is set.
+- Changed media generation so Auto uses your last-used generator, a pin in the Media generation settings (now Studio's picker) always wins, and agents ask when none is set. When you name no model, the agent neither picks nor switches the generator or lane itself, and reports a blocked lane instead of moving to another.
+- Changed an image asked for with its background removed to be delivered as finished when the background cannot be removed, with a note that it is not transparent and why.
 - Adjusted Visualize, Browser Use and Computer Use to start on first use instead of at launch, and idle ACP agent processes to close after ten minutes.
+- Changed new sessions and new agents to start on the first usable model of the configured route while the primary model is at its quota.
+- Changed the side panel's header to one line, split the change list and per-file diffs into separate panels, and added a prompt before a file opens in an external program.
+- Changed agents to edit by the line range of the view they read, and unified the line-number format of `read`, `grep` and the like. A file unchanged since it was read is edited without a further check, and a refused edit shows the lines in question so they need not be read again.
+- Changed the summary request of a compaction to be recorded as usage separate from chat.
+- Changed agents to receive Core Memory, and shortened repeated sentences in the rules and tool descriptions sent with every request.
+- Adjusted the finish time and elapsed time under a reply to the size of the time on sent messages.
+- Changed agents after a compaction to carry out irreversible work such as a commit or a push only when you asked for it, not on a summary or a to-do list alone.
+- Changed diagnostics (`/doctor`) to judge by the model and account the current conversation actually uses, and to report what it could not check as "not checked" rather than healthy. A diagnostic run fixes no file and starts nothing.
 
 ### Bug fixes
 
@@ -32,6 +52,25 @@ This release continues an ACP agent's turn on the fallback model when its quota 
 - Fixed agents running further tool calls, or cancelling the question themselves, while a background question waited for your answer (#535).
 - Fixed Browser Use actions failing after the page refreshed its elements, and its payment check calling pages it could not read payments (#531, #533).
 - Fixed worktree dependency setup failing to start `npm` on Windows, and `.cmd` and `.bat` scripts in paths with spaces failing or receiving altered arguments.
+- Fixed a quota reached on one model blocking the whole account and its other models; only the models that share that quota are passed over (#548).
+- Fixed a resume you scheduled yourself not running while auto-resume was off, and scheduling or cancelling a resume and continuing on another model applying to a different conversation on a phone.
+- Fixed agents still refusing an action you had declined once you asked for it again.
+- Fixed the conversation jumping when a long paste was folded or unfolded, and after a per-file undo.
+- Fixed the read-only mark in the agent list looking like a switched-off item.
+- Fixed the app freezing now and then, and sessions not switching, while several agents ran.
+- Fixed files outside the project not attaching for an agent even in a session with every permission allowed.
+- Fixed the conversation shifting up and down as a question card left after the reply ended.
+- Fixed scheduled and queued messages being hidden behind the composer.
+- Fixed the phone header crowding its buttons so the menu could not open; search and Visualize stay out, the rest moved into the menu.
+- Fixed interrupted work getting no notice after an unresponsive core restarted.
+- Fixed the session in view changing to another, or its tab closing, with nothing done.
+- Fixed Dreamina image generation waiting without end behind an earlier job. A request returns with its job number within a set time, and a job already paid for is collected even after the app restarts.
+- Fixed taps and swipes not registering for a moment after the left panel opened on a phone.
+- Fixed the conversation settling in several jumps on a session switch, with the composer unusable and no loading indicator meanwhile.
+- Fixed Computer Use reading and acting on a stale picture of a Chrome window fully covered by another; it now reports the window as covered, brings it forward and looks again (#554).
+- Fixed a sub-agent sending the same report twice after finishing.
+- Fixed the time and copy button under a reply being pushed out of the row on a narrow screen with a large text size.
+- Fixed the cut-off length of a very long line being shown differently from its real length when read.
 
 ### Other
 
