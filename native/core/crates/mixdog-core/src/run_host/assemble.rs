@@ -671,7 +671,7 @@ mod identity_tests {
         assert_eq!(request_of(&thread, &header).session_id, options.session_id);
     }
 
-    /// What creation recorded is what the request carries: a worker's message tail (`5m`), a tool-free one-shot
+    /// What creation recorded is what the request carries: a worker's message tail (`1h`), a tool-free one-shot
     /// maintenance role (`cycle1-agent`) no message tail at all, and a maintenance role whose header exposes tools a `5m`
     /// message tail — both maintenance forms on the shared prompt-cache scope.
     #[test]
@@ -690,7 +690,7 @@ mod identity_tests {
             options
         };
         let worker = options_of("worker", None);
-        assert_eq!(worker.model_parameters.unwrap()["cacheStrategy"]["messages"], "5m");
+        assert_eq!(worker.model_parameters.unwrap()["cacheStrategy"]["messages"], "1h");
         let cycle = options_of("cycle1-agent", None);
         assert_eq!(cycle.model_parameters.unwrap()["cacheStrategy"]["messages"], "none");
         assert_eq!(cycle.prompt_cache_scope.as_deref(), Some("shared"));
