@@ -944,7 +944,7 @@ test('CLI spawn preserves exact flags, reporters, selected paths, stdio, and chi
                 stdio: options.stdio,
                 inheritsEnvironment: Object.keys(process.env).every(
                   (key) =>
-                    ${JSON.stringify(['MIXDOG_TEST_FAILURE_RECORDS', 'MIXDOG_TEST_BROWSER_POOL', 'MIXDOG_TEST_DURATIONS', ...Object.keys(testIsolationEnv('scratch'))])}.includes(key) ||
+                    ${JSON.stringify(['MIXDOG_TEST_FAILURE_RECORDS', 'MIXDOG_TEST_BROWSER_POOL', 'MIXDOG_TEST_DURATIONS', 'MIXDOG_TEST_BUNDLE_CACHE_DIR', ...Object.keys(testIsolationEnv('scratch'))])}.includes(key) ||
                     options.env[key] === process.env[key]
                 ),
                 dataDir: options.env.MIXDOG_DATA_DIR,
