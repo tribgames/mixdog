@@ -491,13 +491,18 @@ async function step(client: ProtocolClient<SessionFold>, threadId: string, move:
     let again = false;
     try {
       try {
-        const sent = client.call('thread/window/set', {
-          threadId,
-          subscriptionId,
-          baseWindowVersion: base,
-          requestId: `w${Date.now().toString(36)}.${++requests}`,
-          want: now,
-        } as never);
+        // Its own deadline as well: a request unanswered past the bound is retired by the client, not left pending.
+        const sent = client.call(
+          'thread/window/set',
+          {
+            threadId,
+            subscriptionId,
+            baseWindowVersion: base,
+            requestId: `w${Date.now().toString(36)}.${++requests}`,
+            want: now,
+          } as never,
+          { timeoutMs: TRANSCRIPT_WINDOW_TIMEOUT_MS }
+        );
         // Answered past its bound, the call is no one's to wait for: the change it brings is folded as any.
         sent.catch(() => undefined);
         await Promise.race([sent, bound.expired]);

@@ -149,6 +149,63 @@ test('git raw and batched failures retain exit classification', () => {
   assert.equal(toolCallOutcome({ name: 'git' }, '## main\n M a.txt\n').isExitError, false);
 });
 
+test("a worktree tool result reads as the git tool's worktree action did", () => {
+  assert.equal(toolCallOutcome({ name: 'worktree' }, 'error: not the Lead').isCallError, true);
+  assert.deepEqual(toolCallOutcome({ name: 'worktree' }, '{"ok":true}'), {
+    isCallError: false,
+    isExitError: false,
+    exitCode: null,
+  });
+});
+
+test('a shell differs or conflicts status line right after the exit line is no failed command', () => {
+  const shell = { name: 'shell', isError: true };
+  for (const result of [
+    '[exit code: 1]\n[outcome: differs]\n\ndiff --git a/a b/b\n',
+    '[tool output offloaded: shell x]\n\n[exit code: 1]\n[outcome: conflicts]\n\nCONFLICT (content): a',
+  ]) {
+    assert.deepEqual(toolCallOutcome(shell, result), { isCallError: false, isExitError: false, exitCode: 1 }, result);
+  }
+  assert.equal(toolCallOutcome(shell, '[exit code: 1]\n\nout\n[outcome: no-match]\n').isExitError, false, 'as before');
+});
+
+test('a shell differs or conflicts status line leaves the shown body with the exit header', () => {
+  const patch = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n';
+  const differs = toolResultDisplay({ isError: true }, `[exit code: 1]\n[outcome: differs]\n\n${patch}`, 'shell');
+  assert.equal(differs.text, patch);
+  assert.equal(differs.isExitError, false);
+  assert.equal(toolResultDisplay({}, '[exit code: 1]\n[outcome: conflicts]\n\nCONFLICT', 'shell').text, 'CONFLICT');
+  const printed = toolResultDisplay({}, '[exit code: 1]\n\n[outcome: differs]\nout', 'shell');
+  assert.equal(printed.text, '[outcome: differs]\nout', 'a line a program printed stays');
+});
+
+test('an outcome a program printed in the output does not change a failing shell row, old git rows unchanged', () => {
+  const shell = { name: 'shell', isError: true };
+  for (const result of [
+    '[exit code: 1]\n\n[outcome: differs]\n',
+    '[exit code: 1]\n\nchecking\n[outcome: conflicts]\n',
+    '[outcome: differs]\n[exit code: 1]\n\nx',
+    '[exit code: 1]\n⚠️ note\n[outcome: conflicts]\n\nx',
+  ]) {
+    const outcome = toolCallOutcome(shell, result);
+    assert.equal(outcome.isExitError || outcome.isCallError, true, result);
+  }
+  assert.equal(toolCallOutcome({ name: 'git' }, 'exit 1\nCONFLICT\n[outcome: conflicts]').isExitError, false);
+  assert.equal(toolCallOutcome({ name: 'git' }, 'exit 1\n[outcome: differs]\ndiff').isExitError, true);
+});
+
+test('a coded worktree refusal fails the call, a question for the user does not, old git rows unchanged', () => {
+  const unmerged = '{"ok":false,"code":"WORKTREE_UNMERGED","error":"The worktree branch has commits that are not merged."}';
+  const dirty = '{"ok":false,"code":"WORKTREE_DIRTY","error":"The worktree has uncommitted changes."}';
+  assert.equal(toolCallOutcome({ name: 'worktree' }, unmerged).isCallError, true);
+  assert.equal(toolCallOutcome({ name: 'worktree' }, dirty).isCallError, true);
+  assert.equal(toolCallOutcome({ name: 'git' }, unmerged).isCallError, false, 'as the old git worktree row read');
+  for (const code of ['WORKTREE_DIRTY_CHOICE', 'WORKTREE_LARGE_REPO_CONFIRM']) {
+    const asked = `{"ok":false,"code":"${code}","error":"Decide first.","next":"Ask the user."}`;
+    assert.equal(toolCallOutcome({ name: 'worktree' }, asked).isCallError, false, code);
+  }
+});
+
 test('exit 0 is a plain success, never the Exit bucket', () => {
   const rawText = '[exit code: 0]\nall good';
   assert.equal(shellCommandExitCode(rawText), 0);

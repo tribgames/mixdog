@@ -1,8 +1,13 @@
-import { hasBenignExitOutcome, normalizeToolTerminalStatus, toolResultTerminalStatus } from './tool-status.mjs';
+import {
+  hasBenignExitOutcome,
+  hasShellExitOutcome,
+  normalizeToolTerminalStatus,
+  toolResultTerminalStatus,
+} from './tool-status.mjs';
 import { isReadOnlyNavigationMiss } from './result-classification.mjs';
 import { STEP, formatAggregateDetailSteps, runSync, toolLoadingTargets } from './tool-surface.mjs';
 import { normalizeToolName } from './tool-primitives.mjs';
-import { gitResultError, gitResultExitCode } from './tool-card-model/git-result.mjs';
+import { GIT_RESULT_TOOLS, gitResultError, gitResultExitCode, worktreeRefusal } from './tool-card-model/git-result.mjs';
 import { stripShellExitHeader, toolErrorDisplay } from './tool-result-text.mjs';
 
 // Result formats: bare `[exit code: N]`; legacy `Error: [shell-run-failed] [exit code: N]`; persistent shells prefix `[session: …]`.
@@ -29,7 +34,10 @@ export function toolCallOutcome(message, rawText) {
   if (toolResultTerminalStatus(rawText) === 'outcome-unknown') {
     return { isCallError: false, isExitError: false, exitCode: null };
   }
-  if (normalizeToolName(message?.toolName || message?.name) === 'git') {
+  const toolName = normalizeToolName(message?.toolName || message?.name);
+  if (GIT_RESULT_TOOLS.has(toolName)) {
+    const refusal = toolName === 'worktree' ? worktreeRefusal(rawText) : null;
+    if (refusal) return { isCallError: !refusal.question, isExitError: false, exitCode: null };
     const exitCode = gitResultExitCode(rawText);
     if (exitCode !== null) return { isCallError: false, isExitError: !hasBenignExitOutcome(rawText), exitCode };
     if (gitResultError(rawText)) return { isCallError: true, isExitError: false, exitCode: null };
@@ -38,8 +46,9 @@ export function toolCallOutcome(message, rawText) {
   if (exitCode != null) {
     // Every completed shell result carries `[exit code: N]` — including 0.
     // A non-zero code is a command failure unless execution marked a known
-    // successful no-match/no-change outcome.
-    const benignExit = exitCode !== 0 && hasBenignExitOutcome(rawText);
+    // successful no-match/no-change outcome, or its status line reports a
+    // difference or conflict the command exists to find.
+    const benignExit = exitCode !== 0 && hasShellExitOutcome(rawText);
     return { isCallError: false, isExitError: exitCode !== 0 && !benignExit, exitCode };
   }
   if (isReadOnlyNavigationMiss(message?.toolName || message?.name, rawText)) {

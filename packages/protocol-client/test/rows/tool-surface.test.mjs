@@ -22,6 +22,18 @@ test('git has a first-class completed action label', () => {
   assert.equal(formatToolActionHeader('git', args), 'Ran 1 Git command');
 });
 
+test('a worktree tool call is the git worktree unit, old rows unchanged', () => {
+  const old = { action: 'worktree', worktree_action: 'enter' };
+  assert.equal(classifyToolCategory('worktree', { action: 'enter' }), 'Git');
+  assert.deepEqual(toolWorkUnit('worktree', { action: 'snapshot' }), toolWorkUnit('git', old));
+  assert.equal(toolWorkUnit('git', old).noun, 'worktree');
+  assert.equal(toolWorkUnit('worktree', { action: 'list' }).effect, false);
+  assert.equal(toolWorkUnit('git', { action: 'worktree', worktree_action: 'list' }).effect, false);
+  assert.equal(formatToolActionHeader('worktree', { action: 'merge' }), formatToolActionHeader('git', old));
+  assert.equal(toolWorkUnit('git', { action: 'stage', change_ids: ['a'] }).done, 'Staged');
+  assert.equal(toolWorkUnit('git_stage', {}).done, 'Staged');
+});
+
 test("an edit that deletes a file is counted as a deleted file, as apply_patch's delete is", () => {
   const patchDelete = { patch: '*** Begin Patch\n*** Delete File: a.txt\n*** End Patch' };
   assert.equal(formatToolActionHeader('edit', { file_path: 'a.txt', op: 'delete' }), formatToolActionHeader('apply_patch', patchDelete));

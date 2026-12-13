@@ -14,6 +14,7 @@ export const LINK_EVENTS = new Set([
   'link-restore-settled',
   'link-silent',
   'link-violation',
+  'link-retired-full',
   // The desktop's connection to the core: the socket it dialed and what ended it, and the connection object's replacement.
   'core-socket-open',
   'core-socket-open-failed',

@@ -38,6 +38,30 @@ test('a finished card whose result yields no summary shows the result’s first 
   assert.equal(graphed.detailLine, 'fn main (L1-3)');
 });
 
+test('a worktree card fails on a coded refusal and stays completed on a question for the user', () => {
+  const card = (args, result) => deriveToolCardModel({ name: 'worktree', args, result, nowMs: 20000 });
+  const refused = card(
+    { action: 'remove', branch: 'b' },
+    '{"ok":false,"code":"WORKTREE_UNMERGED","error":"The worktree branch has commits that are not merged.","next":"x"}'
+  );
+  assert.equal(refused.terminalStatus, 'failed');
+  assert.equal(refused.resultSummary, 'The worktree branch has commits that are not merged.');
+  const asked = card(
+    { action: 'enter', name: 'feat' },
+    '{"ok":false,"code":"WORKTREE_DIRTY_CHOICE","error":"The project folder has uncommitted changes; choose whether to leave them there or carry them into the worktree."}'
+  );
+  assert.equal(asked.terminalStatus, 'completed');
+  assert.match(asked.resultSummary, /^The project folder has uncommitted changes/);
+  assert.equal(card({ action: 'list' }, '{"ok":true}').terminalStatus, 'completed');
+  const old = deriveToolCardModel({
+    name: 'git',
+    args: { action: 'worktree', worktree_action: 'remove' },
+    result: '{"ok":false,"code":"WORKTREE_UNMERGED","error":"x"}',
+    nowMs: 20000,
+  });
+  assert.equal(old.terminalStatus, 'completed', 'as the old git worktree row read');
+});
+
 test('golden file covers exactly the case list', () => {
   assert.deepEqual(Object.keys(golden).sort(), GOLDEN_CASES.map((c) => c.id).sort());
 });

@@ -69,6 +69,7 @@ const TOOL_CATEGORY = new Map([
   ['search_replace', 'Patch'],
   ['git', 'Git'],
   ['git_stage', 'Git'],
+  ['worktree', 'Git'],
   ['github', 'Git'],
   ['bash', 'Shell'],
   ['shell', 'Shell'],
@@ -597,12 +598,14 @@ function gitStageUnit(a) {
   });
 }
 
+// The `worktree` tool names its operation in `action`; the old git tool's
+// worktree action named it in `worktree_action`.
 function gitWorktreeUnit(a) {
   return unitDescriptor('Git', {
     active: 'Managing',
     done: 'Managed',
     noun: 'worktree',
-    effect: String(a.worktree_action || '').toLowerCase() !== 'list',
+    effect: String(a.worktree_action || a.action || '').toLowerCase() !== 'list',
   });
 }
 
@@ -773,6 +776,7 @@ const TOOL_UNITS = new Map([
   ['github', githubUnit],
   // Preserve the staging work unit when rendering historical transcripts.
   ['git_stage', gitStageUnit],
+  ['worktree', gitWorktreeUnit],
   ['agent', agentUnit],
   ['bridge', agentUnit],
   ['task', taskUnit],

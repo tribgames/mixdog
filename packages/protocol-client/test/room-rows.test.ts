@@ -121,7 +121,7 @@ test('a user or speech row keeps well-formed attachments only: de-duplicated, ba
       size: 12,
       original: { attachmentRef: B, mimeType: 'image/jpeg' },
     },
-    { id: A, kind: 'file', name: 'dup' },
+    { id: A, kind: 'image', name: 'a.png', mimeType: 'image/png', size: 12, original: { attachmentRef: B, mimeType: 'image/jpeg' } },
     { id: 'not-a-hash', name: 'bad' },
     { id: B, kind: 'weird', size: -4 },
   ];
@@ -149,6 +149,25 @@ test('a user or speech row keeps well-formed attachments only: de-duplicated, ba
   assert.deepEqual(
     (speech.attachments as Obj[]).map((f) => f.id),
     [A]
+  );
+  // Identical bytes a member returned under two names are two files.
+  const twice = row({
+    type: 'roomRow',
+    id: 'i2b',
+    room: { kind: 'speech', name: 'GH' },
+    text: 'made them',
+    attachments: [
+      { id: A, kind: 'file', name: 'one.txt' },
+      { id: A, kind: 'file', name: 'two.txt' },
+    ],
+    meta: {},
+  });
+  assert.deepEqual(
+    (twice.attachments as Obj[]).map((f) => [f.id, f.name]),
+    [
+      [A, 'one.txt'],
+      [A, 'two.txt'],
+    ]
   );
   const pass = row({
     type: 'roomRow',

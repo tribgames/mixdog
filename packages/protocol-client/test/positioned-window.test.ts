@@ -176,7 +176,9 @@ test('a rewind cuts what follows its boundary and a clear leaves nothing', () =>
   assert.deepEqual(ids(s.items), ['r1', 'r2']);
   assert.equal(s.generation, 1);
   assert.equal(s.history, 'older');
+  assert.equal(state(s).transcriptClears, undefined, 'a rewind begins no new conversation');
   s = at(s, 'thread/historyReset', { reason: 'clear', hasOlder: false });
+  assert.equal(state(s).transcriptClears, 1, 'a clear begins the conversation again');
   assert.deepEqual(ids(s.items), []);
   assert.equal(s.held!.units.size, 0);
   assert.equal(s.history, 'held');

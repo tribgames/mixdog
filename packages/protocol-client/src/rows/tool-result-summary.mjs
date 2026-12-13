@@ -16,7 +16,7 @@ import {
 import { isCancelAction, toolResultTerminalStatus } from './tool-status.mjs';
 import { isViewHeader } from './read-row-numbers.mjs';
 import { parseTaskNotification } from '../shared/task-notification-envelope.mjs';
-import { gitResultError, gitResultExitCode } from './tool-card-model/git-result.mjs';
+import { gitResultError, gitResultExitCode, worktreeRefusal } from './tool-card-model/git-result.mjs';
 import { mediaResultSummary } from './tool-card-model/media-result.mjs';
 
 const keepOriginal = (_key, original) => original;
@@ -562,6 +562,12 @@ function summarizeGitResult({ text, trimmed, translate }) {
   return firstLine ? truncateSingleLine(firstLine, AGENT_SURFACE_BRIEF_MAX) : noOutput(translate);
 }
 
+// A refusal says why, or what the user is asked to decide.
+function summarizeWorktreeResult(result) {
+  const refusal = worktreeRefusal(result.text);
+  return refusal?.error ? truncateSingleLine(refusal.error, AGENT_SURFACE_BRIEF_MAX) : summarizeGitResult(result);
+}
+
 function summarizeCodeGraphResult({ text, translate }) {
   const match = /(\d+)\s+(references|definitions|symbols|callers|callees|results|matches)/i.exec(text);
   if (match) {
@@ -705,6 +711,7 @@ const TOOL_RESULT_SUMMARIZERS = new Map(
     [['list', 'ls'], (result) => summarizeLineCount(result, { singular: 'entry', plural: 'entries' })],
     [['shell', 'bash', 'bash_session', 'shell_command', 'job_wait'], summarizeShellResult],
     [['git'], summarizeGitResult],
+    [['worktree'], summarizeWorktreeResult],
     [['code_graph'], summarizeCodeGraphResult],
     [['web_fetch', 'fetch'], summarizeFetchResult],
     [['search_query', 'image_query', 'web_search', 'web_search_call'], summarizeSearchResult],

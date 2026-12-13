@@ -9,7 +9,7 @@ import {
   shellResultElapsed,
 } from './terminal-status.mjs';
 import { mediaTerminalStatus } from './media-result.mjs';
-import { gitTerminalStatus } from './git-result.mjs';
+import { gitResultTerminalStatus } from './git-result.mjs';
 import { isUserControlCancellation } from '../tool-status.mjs';
 
 // Tools whose result opens with a task/bridge envelope that reports the call's status.
@@ -88,7 +88,7 @@ export function deriveCardStatus(base, { normalizedName, parsedArgs, isShellSurf
     !pending && !isOutcomeUnknown && isAgentTool(normalizedName) && !agentHeaderFailure
       ? agentTerminalDetail(parsedArgs?.status, isError, elapsed, parsedArgs?.error)
       : '';
-  const gitStatus = normalizedName === 'git' ? gitTerminalStatus(display.displayedResultText) : '';
+  const gitStatus = gitResultTerminalStatus(normalizedName, display.displayedResultText);
   const callFailed = !pending && !isOutcomeUnknown && (isError || failedCount > 0);
   // A reported "completed" never outranks a failed call; every other
   // reported outcome (cancelled, denied, failed) still describes the call.

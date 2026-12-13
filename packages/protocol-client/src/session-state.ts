@@ -47,13 +47,24 @@ export type DesktopSessionState = Readonly<Record<string, Json>>;
 
 /** Assistant text being streamed: the item id, the row identity the tail will take over, and the text so far, held as its
  *  completed lines (`lines`, up to and including the last newline) and the unfinished line after them (`rest`). A delta is
- *  appended to these two parts by looking only at the delta, so the reply so far is never rescanned or flattened per token. */
+ *  appended to these two parts by looking only at the delta, so the reply so far is never rescanned or flattened per token.
+ *  Its identity carries `textEpoch`, new for each live text begun (a first delta, `item/started`, a snapshot's in-progress
+ *  item) and kept by every delta after: while it stays, the text only grew, so a reader goes on from what it showed
+ *  without comparing the text with the one before. */
 interface Live {
   readonly id: string;
   readonly identity: Obj;
   readonly lines: string;
   readonly rest: string;
 }
+
+let liveTextEpochs = 0;
+
+/** A `textEpoch` no live text had before. */
+const newTextEpoch = (): number => {
+  liveTextEpochs += 1;
+  return liveTextEpochs;
+};
 
 /** `text` cut at its last newline. */
 function splitLive(text: string): { lines: string; rest: string } {
@@ -104,6 +115,8 @@ export interface SessionFold {
   /** The history resets (`thread/historyReset`: a rewind, a clear) folded since the snapshot: the window after one is another
    *  window, even when it still begins at the same item (`transcriptGeneration`). */
   readonly generation?: number;
+  /** The clears among them (`reason: 'clear'`): the conversation began again (`transcriptClears`). */
+  readonly clears?: number;
   /** A positioned subscription's window (`thread/snapshot.window`): the stored records it holds. `items` are then the rows of
    *  the run that holds the followed tail, then `loose`. */
   readonly held?: HeldWindow;
@@ -440,6 +453,7 @@ function applyPositioned(s: SessionFold, held: HeldWindow, n: JsonRpcNotificatio
               ? 'held'
               : s.history,
         generation: (s.generation ?? 0) + 1,
+        ...(p.reason === 'clear' ? { clears: (s.clears ?? 0) + 1 } : {}),
       };
     }
     default:
@@ -735,7 +749,7 @@ function liveOf(item: Obj, row: Obj): Live {
   const { text, ...identity } = row;
   return {
     id: String(item.id),
-    identity: { ...identity, kind: 'assistant', streaming: true },
+    identity: { ...identity, kind: 'assistant', streaming: true, textEpoch: newTextEpoch() },
     ...splitLive(typeof text === 'string' ? text : ''),
   };
 }
@@ -961,7 +975,7 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
         } else {
           live = {
             id,
-            identity: { id, kind: 'assistant', streaming: true, ...(turnId ? { turnId } : {}) },
+            identity: { id, kind: 'assistant', streaming: true, ...(turnId ? { turnId } : {}), textEpoch: newTextEpoch() },
             ...splitLive(delta),
           };
         }
@@ -982,6 +996,7 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
           live: null,
           history: p.hasOlder === true || above ? 'older' : 'held',
           generation: (s.generation ?? 0) + 1,
+          ...(p.reason === 'clear' ? { clears: (s.clears ?? 0) + 1 } : {}),
         };
         // A fold that names no core items (one built outside this reducer) is cut where its rows name the boundary.
         if (!held) {
@@ -1484,6 +1499,7 @@ export function desktopSessionState(
   if (fold.history !== undefined) out.transcriptHistory = fold.history;
   if (fold.history === 'older') out.transcriptHasOlder = true;
   if (fold.generation !== undefined) out.transcriptGeneration = fold.generation;
+  if (fold.clears !== undefined) out.transcriptClears = fold.clears;
   const windowStart = fold.coreItems?.[0];
   if (windowStart !== undefined) out.transcriptWindowStart = windowStart;
   if (fold.held) {

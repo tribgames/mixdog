@@ -69,6 +69,14 @@ test('git summaries accept raw status, mutations, batches, failures and stored J
     'error: command must begin with git'
   );
   assert.equal(summarizeToolResult('git', {}, '{"ok":true,"clean":true}'), 'Ok');
+  assert.equal(summarizeToolResult('worktree', { action: 'enter' }, '{"ok":true,"clean":true}'), 'Ok');
+  assert.equal(summarizeToolResult('worktree', { action: 'enter' }, 'error: not the Lead'), 'error: not the Lead');
+  const unmerged = '{"ok":false,"code":"WORKTREE_UNMERGED","error":"The worktree branch has commits that are not merged."}';
+  assert.equal(
+    summarizeToolResult('worktree', { action: 'remove' }, unmerged),
+    'The worktree branch has commits that are not merged.'
+  );
+  assert.equal(summarizeToolResult('git', { action: 'worktree' }, unmerged), 'Failed', 'as the old git worktree row read');
 });
 
 test('tagged completion summaries show result content or failure, not wire fields', () => {

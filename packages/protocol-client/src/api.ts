@@ -76,6 +76,9 @@ export interface Target {
 /** Inbound half. `closed` is called at most once and is the only reconnect trigger (SPEC H17). */
 export interface TransportSink {
   frame(text: string): void;
+  /** A frame the transport has already parsed (its own decryption produced the value): handled as `frame` would handle its text,
+   *  without serializing it again. The value becomes the client's. */
+  message?(value: unknown): void;
   /** New authenticated receive progress from the core on THIS connection, before the message it belongs to is complete: called
    *  once for each newly authenticated record (or, where the transport owns the socket, once per batch of bytes newly received from
    *  the core's own socket) that has not yet made a complete message. Never for the transport's own keepalive (a relay's pong), an
@@ -96,6 +99,10 @@ export type SentClaim = (sent: Promise<void>) => void;
 export interface TransportWriter {
   /** `sent`, when given, receives the departure receipt of this frame (see `SentClaim`); a transport that cannot tell never calls it. */
   send(text: string, sent?: SentClaim): void;
+  /** One frame given as its value, a field of whose top-level member may hold a `Uint8Array`: the transport carries those bytes
+   *  raw where its session can, and as their standard base64 everywhere else, so the far end reads the frame `send` would carry
+   *  with that base64 in place. Absent on transports that serialize nothing themselves: the client then writes the base64. */
+  sendValue?(frame: Record<string, unknown>, sent?: SentClaim): void;
   /** One binary frame (X17 host media). Absent on transports that cannot carry one. */
   sendBinary?(data: Uint8Array): void;
   close(code: number, reason: string): void;

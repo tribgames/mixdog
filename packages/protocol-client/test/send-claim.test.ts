@@ -11,26 +11,45 @@ import { type MockConn, MockNetwork } from '../src/mock.ts';
 const options = JSON.parse(readFileSync(new URL('../conformance/options.json', import.meta.url), 'utf8'));
 
 interface Frame {
-  readonly body: { id?: number; method?: string };
+  readonly body: { id?: number; method?: string; params?: Record<string, unknown> };
   readonly sent: SentClaim | undefined;
+  /** Handed over as a value (`sendValue`), not as text. */
+  readonly value?: true;
 }
 
-async function rig(limits: Record<string, unknown> = {}) {
+/** `values`: the transport takes frames as values (`sendValue`) and, as a session without binary records does, writes their bytes
+ *  to the core as standard base64. */
+async function rig(limits: Record<string, unknown> = {}, { values = false } = {}) {
   const net = new MockNetwork();
   const frames: Frame[] = [];
   const onFrame = new Set<() => void>();
   const open = net.open.bind(net);
   net.open = async (target, sink: TransportSink): Promise<TransportWriter> => {
     const writer = await open(target, sink);
+    const took = (frame: Frame) => {
+      frames.push(frame);
+      for (const notify of [...onFrame]) notify();
+      frame.sent?.(Promise.resolve());
+    };
     // As a transport does: the claim of a request frame is given the completion of that frame (here, at once).
     return {
       ...writer,
       send: (text, sent) => {
-        frames.push({ body: JSON.parse(text), sent });
-        for (const notify of [...onFrame]) notify();
-        sent?.(Promise.resolve());
+        took({ body: JSON.parse(text), sent });
         return writer.send(text);
       },
+      ...(values
+        ? {
+            sendValue: (frame: Record<string, unknown>, sent?: SentClaim) => {
+              took({ body: frame, sent, value: true });
+              return writer.send(
+                JSON.stringify(frame, (_key, value: unknown) =>
+                  value instanceof Uint8Array ? Buffer.from(value).toString('base64') : value
+                )
+              );
+            },
+          }
+        : {}),
     };
   };
   const connecting = connect({
@@ -97,6 +116,8 @@ async function rig(limits: Record<string, unknown> = {}) {
     next: async (): Promise<{ id: number; method: string; params: { offset?: number } }> =>
       JSON.parse(await conn.nextSent()),
     reply: (frame: unknown) => conn.serverSend(frame as never),
+    /** An answer a transport hands over as a value it decoded itself (raw bytes in it). */
+    replyValue: (frame: unknown) => (conn as unknown as { sink: TransportSink }).sink.message?.(frame),
     statusIs,
     /** Resolves with the length of the frame log at the moment the client went `reconnecting`: what follows belongs to the next connection. */
     lose: async (): Promise<number> => {
@@ -364,4 +385,80 @@ test("a call that never writes hands nothing over, and the next call's frame is 
   assert.equal(frames.find((f) => f.body.method === CALL)?.sent, second.claim);
   assert.equal(refused.got.length, 0);
   assert.equal(second.got.length, 1);
+});
+
+test('an upload to a transport that carries bytes hands each chunk over as its bytes; the core reads the base64 of today', async () => {
+  const chunk = options.initializeResult.limits.maxBlobPutChunkBytes as number;
+  const bytes = new Uint8Array(chunk + 10).map((_, index) => (index * 7) & 0xff);
+  for (const values of [true, false]) {
+    const { client, frames, answerNext } = await rig({}, { values });
+    const uploaded = client.putBlob(bytes, 'application/octet-stream');
+    const read = [await answerNext({}), await answerNext({})] as unknown as PutFrame[];
+    await uploaded;
+    const puts = frames.filter((frame) => frame.body.method === 'blob/put');
+    for (const [index, put] of puts.entries()) {
+      const slice = bytes.subarray(index * chunk, (index + 1) * chunk);
+      const carried = put.body.params?.bytesB64;
+      if (values) {
+        assert.ok(put.value && carried instanceof Uint8Array, 'handed over as its bytes');
+        assert.deepEqual([...carried], [...slice]);
+      } else {
+        assert.ok(!put.value);
+        assert.equal(carried, Buffer.from(slice).toString('base64'), 'written as base64 by the client, as before');
+      }
+      assert.equal(
+        (read[index] as unknown as { params: { bytesB64: string } }).params.bytesB64,
+        Buffer.from(slice).toString('base64'),
+        `values: ${values}: the core reads the text of today`
+      );
+    }
+  }
+});
+
+test('a Buffer, a Uint8Array of another realm or another byte view is uploaded as its bytes, as before', async () => {
+  const chunk = options.initializeResult.limits.maxBlobPutChunkBytes as number;
+  const plain = new Uint8Array(chunk + 10).map((_, index) => (index * 5) & 0xff);
+  const { runInNewContext } = await import('node:vm');
+  const foreign = runInNewContext('new Uint8Array(n)', { n: plain.length }) as Uint8Array;
+  foreign.set(plain);
+  const inputs: Record<string, Uint8Array> = {
+    Buffer: Buffer.from(plain),
+    'a Buffer slice': Buffer.concat([Buffer.from([9, 9]), Buffer.from(plain)]).subarray(2),
+    'a Uint8Array of another realm': foreign,
+    Uint8ClampedArray: new Uint8ClampedArray(plain) as unknown as Uint8Array,
+  };
+  for (const [kind, bytes] of Object.entries(inputs)) {
+    for (const values of [true, false]) {
+      const { client, answerNext } = await rig({}, { values });
+      const uploaded = client.putBlob(bytes, 'application/octet-stream');
+      const read = [await answerNext({}), await answerNext({})] as unknown as Array<{ params: { bytesB64: unknown } }>;
+      const ref = await uploaded;
+      assert.equal(ref.blob.bytes, plain.length, `${kind}, values: ${values}`);
+      read.forEach((put, index) => {
+        assert.equal(
+          put.params.bytesB64,
+          Buffer.from(plain.subarray(index * chunk, (index + 1) * chunk)).toString('base64'),
+          `${kind}, values: ${values}: chunk ${index} is the base64 of its bytes`
+        );
+      });
+    }
+  }
+});
+
+test('a chunk handed over as bytes is measured as its base64: one over the inbound frame bound never leaves', async () => {
+  const { client, frames } = await rig({ maxInboundFrameBytes: 4096, maxBlobPutChunkBytes: 4000 }, { values: true });
+  await assert.rejects(client.putBlob(new Uint8Array(3500), 'application/octet-stream'), (error: {
+    detail?: { what?: string };
+    message: string;
+  }) => /over maxInboundFrameBytes 4096/.test(error.detail?.what ?? error.message));
+  assert.equal(putsOf(frames).length, 0);
+});
+
+test('a blob page a transport hands over as bytes is read as they are', async () => {
+  const { client, next, replyValue } = await rig();
+  const reading = client.readBlob({ blob: { digest: `sha256:${'d'.repeat(64)}`, bytes: 5, mediaType: 'text/plain' } } as never);
+  const read = await next();
+  assert.equal(read.method, 'blob/read');
+  replyValue({ id: read.id, result: { bytesB64: new Uint8Array([104, 101, 108, 108, 111]) } });
+  assert.equal(new TextDecoder().decode(await reading), 'hello');
 });

@@ -4,6 +4,7 @@ import { isUserControlCancellation } from '../tool-status.mjs';
 import { isBackgroundTaskResponseArgs, isBackgroundTaskTool, resolveBackgroundTaskMeta } from './background-task.mjs';
 import { resultEnvelopeStatus, stripLeadingStatusMarkerFromText } from './terminal-status.mjs';
 import { readRowsForDisplay } from '../read-row-numbers.mjs';
+import { GIT_RESULT_TOOLS } from './git-result.mjs';
 
 export function resolveDisplayedResult(base, { normalizedName, parsedArgs }, translate) {
   const { name, args, rt, pending, isError } = base;
@@ -19,10 +20,9 @@ export function resolveDisplayedResult(base, { normalizedName, parsedArgs }, tra
   const displayedResultText = backgroundResultText || (errorOnlyResult ? '' : rt || '');
   const hasDisplayResult = Boolean(String(displayedResultText || '').trim());
   const isOutcomeUnknown = resultEnvelopeStatus(displayedResultText) === 'outcome-unknown';
+  const gitResult = GIT_RESULT_TOOLS.has(normalizedName);
   let displayedResultBodyText =
-    normalizedName === 'git' && !isOutcomeUnknown
-      ? displayedResultText
-      : stripLeadingStatusMarkerFromText(displayedResultText);
+    gitResult && !isOutcomeUnknown ? displayedResultText : stripLeadingStatusMarkerFromText(displayedResultText);
   if (normalizedName === 'read') displayedResultBodyText = readRowsForDisplay(displayedResultBodyText);
   const hasDisplayBody = Boolean(String(displayedResultBodyText || '').trim());
   const lines = displayedResultBodyText ? displayedResultBodyText.split('\n') : [];
@@ -32,7 +32,7 @@ export function resolveDisplayedResult(base, { normalizedName, parsedArgs }, tra
   const summaryInput = isOutcomeUnknown ? displayedResultText : displayedResultBodyText;
   const summaryIsError = isError && !isOutcomeUnknown;
   const summarize = (localize) =>
-    !pending && (hasDisplayBody || normalizedName === 'git' || isOutcomeUnknown)
+    !pending && (hasDisplayBody || gitResult || isOutcomeUnknown)
       ? summarizeToolResult(name, args, summaryInput, summaryIsError, localize)
       : null;
   return {

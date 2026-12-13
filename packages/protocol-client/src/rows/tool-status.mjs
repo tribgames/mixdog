@@ -42,6 +42,20 @@ export function hasBenignExitOutcome(text) {
   return /^\[outcome:\s*(?:no-match|no-change|conflicts)\]\s*$/im.test(String(text || ''));
 }
 
+// `hasBenignExitOutcome` of a shell result: a `differs` or `conflicts` outcome
+// counts only as the status line the shell appends right after its
+// `[exit code: N]` line, never as text a program printed; a no-match or
+// no-change reads as before.
+export function hasShellExitOutcome(text) {
+  const lines = leadingResultBlock(text).split('\n');
+  const exit = lines.findIndex((line) => /\[exit code:\s*\d+\]$/.test(line.trim()));
+  const status = exit < 0 ? '' : String(lines[exit + 1] ?? '').trim();
+  return (
+    /^\[outcome:\s*(?:no-match|no-change|conflicts|differs)\]$/.test(status) ||
+    /^\[outcome:\s*(?:no-match|no-change)\]\s*$/im.test(String(text || ''))
+  );
+}
+
 // The status a task/bridge envelope reports in its leading block. A `<status>`
 // tag only counts when the result opens with the envelope's own tags.
 const ENVELOPE_TAG_HEAD_RE = /^<(?:task-notification|task-id|tool-use-id|output-file|status)[\s>]/i;

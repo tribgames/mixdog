@@ -16,13 +16,21 @@ test('a reply streamed in deltas projects its completed lines and its unfinished
   let fold = sessionReducer.initial({ thread: { id: 't' }, state: {}, items: [], hasOlder: false });
   let text = '';
   let partialShown = false;
+  // The live text's word, new when it began and the same while it grows.
+  let textEpoch: unknown;
   for (const chunk of chunks) {
     fold = sessionReducer.apply(fold, delta(chunk));
     text += chunk;
     const state = desktopSessionState(fold, []);
+    type Live = { textEpoch?: unknown } | null | undefined;
+    const live = state as { streamingPartial?: { tail?: Live } | null; streamingTail?: Live };
+    textEpoch ??= (live.streamingPartial?.tail ?? live.streamingTail)?.textEpoch;
+    if (live.streamingPartial?.tail || live.streamingTail) {
+      assert.equal(typeof textEpoch, 'number', 'the live text has its word');
+    }
     const cut = text.lastIndexOf('\n') + 1;
     const rest = text.slice(cut);
-    const identity = { id: 'a1', kind: 'assistant', streaming: true };
+    const identity = { id: 'a1', kind: 'assistant', streaming: true, textEpoch };
     let partial: { id: string; from: number; text: string; tail?: typeof identity } | null = null;
     if (cut > 0) {
       if (rest) partial = { id: 'a1', from: cut, text: rest };

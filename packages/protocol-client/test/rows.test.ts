@@ -245,7 +245,7 @@ test('an imported Skill run, finished and counted with no result body, stays sho
   );
 });
 
-test('provisional live tool calls take no merged row or aggregate card until committed, so withdrawal drops no row', () => {
+test('provisional live tool calls take their rows as they start, keep them through the commit, and a withdrawn one leaves', () => {
   const liveCall = (id: string, name: string, input: Obj, provisional: boolean, status = 'inProgress'): Obj => ({
     type: 'toolCall',
     id,
@@ -258,45 +258,33 @@ test('provisional live tool calls take no merged row or aggregate card until com
   const provRead = liveCall('c-read', 'read', { file_path: 'a.ts' }, true);
   const provEdit = liveCall('c-edit', 'edit', { file_path: 'a.ts' }, true);
   const provShell = liveCall('c-shell', 'shell', { command: 'pwd' }, true);
-  const provAgent = liveCall('c-agent', 'agent', { prompt: 'sub' }, true);
+  const members = (rows: Obj[]) =>
+    rows
+      .filter((row) => row.kind === 'tool')
+      .flatMap((row) => (row.toolMembers as Obj[] | undefined) ?? [row])
+      .map((member) => `${member.id}${member.provisional === true ? '*' : ''}`);
 
-  // Through the real rowsOf -> mergeToolRows path, provisional bucketed and standalone calls add no card.
-  const merged = mergeToolRows([prompt, provRead, provEdit, provShell, provAgent].flatMap(rowsOf));
-  assert.deepEqual(
-    merged.map((row) => row.id),
-    ['u1'],
-    'provisional read/edit/shell/agent calls never form an __aggregate__ or standalone card'
-  );
+  // Through the real rowsOf -> mergeToolRows path, provisional calls are the card's calls, marked as such.
+  const merged = mergeToolRows([prompt, provRead, provEdit, provShell].flatMap(rowsOf));
+  assert.deepEqual(members(merged), ['c-read*', 'c-edit*', 'c-shell*']);
 
-  // Through sessionReducer + desktopSessionState: starting provisional calls, withdrawing them, and turn/completed never dip row count.
+  // Through sessionReducer + desktopSessionState: started calls show, a withdrawn one leaves, the commit keeps the card.
   let fold = sessionReducer.initial({ thread: { id: 't-prov' }, state: {}, items: [prompt] });
-  assert.equal((desktopSessionState(fold, []).items as Obj[]).length, 1);
   fold = sessionReducer.apply(fold, { method: 'item/started', params: { turnId: 't1', item: provRead } });
   fold = sessionReducer.apply(fold, { method: 'item/started', params: { turnId: 't1', item: provShell } });
-  assert.deepEqual(
-    (desktopSessionState(fold, []).items as Obj[]).map((row) => row.id),
-    ['u1'],
-    'provisional live calls are absent from desktopSessionState'
-  );
+  const started = desktopSessionState(fold, []).items as Obj[];
+  assert.deepEqual(members(started), ['c-read*', 'c-shell*']);
   fold = sessionReducer.apply(fold, {
     method: 'item/completed',
-    params: {
-      turnId: 't1',
-      item: { ...provRead, meta: { status: 'interrupted', at: 2, ext: { withdrawn: true } } },
-    },
+    params: { turnId: 't1', item: { ...provShell, meta: { status: 'interrupted', at: 2, ext: { withdrawn: true } } } },
   });
-  fold = sessionReducer.apply(fold, { method: 'turn/completed', params: { turnId: 't1' } });
-  assert.deepEqual(
-    (desktopSessionState(fold, []).items as Obj[]).map((row) => row.id),
-    ['u1'],
-    'withdrawing provisional calls drops no row'
-  );
-
-  // Once committed (no provisional flag), rowsOf -> mergeToolRows emits the live card.
-  const committed = mergeToolRows([prompt, liveCall('c-read', 'read', { file_path: 'a.ts' }, false)].flatMap(rowsOf));
-  assert.equal(committed.length, 2);
-  assert.equal(committed[1]?.kind, 'tool');
-  assert.equal(committed[1]?.name, '__aggregate__');
+  fold = sessionReducer.apply(fold, {
+    method: 'item/completed',
+    params: { turnId: 't1', item: liveCall('c-read', 'read', { file_path: 'a.ts' }, false) },
+  });
+  const committed = desktopSessionState(fold, []).items as Obj[];
+  assert.deepEqual(members(committed), ['c-read'], 'the withdrawn call left; the committed one is the same call');
+  assert.equal(committed.find((row) => row.kind === 'tool')?.id, started.find((row) => row.kind === 'tool')?.id);
 });
 
 test('a run notice or compaction marker inside a run of calls stays in chronological emission order', () => {
@@ -558,6 +546,21 @@ test('a user row carries the stored attachments the core states, which its paste
     },
   ]);
   assert.deepEqual(row?.attachments, [paste, file]);
+});
+
+test('a user row keeps one record per name identical bytes were sent under, a repeat in the newest place', () => {
+  const id = 'c'.repeat(64);
+  const record = (name: string) => ({ id, attachmentRef: id, kind: 'text', name, mimeType: 'text/markdown', size: 7 });
+  const [row] = project([
+    {
+      type: 'userMessage',
+      id: 'u',
+      content: [{ type: 'text', text: 'see [File #1: a.md] [File #2: b.md] [File #3: a.md]' }],
+      details: { attachments: [record('a.md'), record('b.md'), record('a.md')] },
+      meta: { at: 1 },
+    },
+  ]);
+  assert.deepEqual(row?.attachments, [record('b.md'), record('a.md')]);
 });
 
 test('rows carry the product row model only: no protocol member names, compaction keeps status and label', () => {

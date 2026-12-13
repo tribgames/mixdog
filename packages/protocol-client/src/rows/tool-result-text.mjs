@@ -143,7 +143,7 @@ export function toolErrorDisplay(value, surface = 'tool', { providerLabel } = {}
 export function stripShellExitHeader(text) {
   const body = String(text ?? '');
   return body.replace(
-    /(^|\n)(?:(?:Error:\s*)?\[shell-run-failed\]\s*)?\[exit code:\s*\d+\][^\n]*\n{0,2}(?:\[outcome:\s*(?:no-match|no-change)\]\n{0,2})?(?:\[completed:[^\n]*\]\n{0,2})?/i,
+    /(^|\n)(?:(?:Error:\s*)?\[shell-run-failed\]\s*)?\[exit code:\s*\d+\][^\n]*(?:\n\[outcome:\s*(?:differs|conflicts)\](?:\n|$))?\n{0,2}(?:\[outcome:\s*(?:no-match|no-change)\]\n{0,2})?(?:\[completed:[^\n]*\]\n{0,2})?/i,
     '$1'
   );
 }

@@ -327,8 +327,14 @@ test("a move whose request goes unanswered fails once its bound passes, and the 
   const client = fakeClient(snapshot([unit('r1', 10), unit('r2', 20)]));
   const sent = client as unknown as ProtocolClient<SessionFold>;
   // The core takes the request and never answers it.
-  client.call = async (_method: string, params: { want: WindowWant; requestId: string }) => {
+  const deadlines: unknown[] = [];
+  client.call = async (
+    _method: string,
+    params: { want: WindowWant; requestId: string },
+    options?: { timeoutMs?: number }
+  ) => {
     client.wants.push(params.want);
+    deadlines.push(options?.timeoutMs);
     return new Promise<never>(() => undefined);
   };
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -341,6 +347,11 @@ test("a move whose request goes unanswered fails once its bound passes, and the 
   const now = () => Promise.race([outcome, flush().then(() => waiting)]);
   await flush();
   assert.equal(client.wants.length, 1, 'the read around the record is asked');
+  assert.deepEqual(
+    deadlines,
+    [TRANSCRIPT_WINDOW_TIMEOUT_MS],
+    'the request carries the bound, so the client retires it'
+  );
   t.mock.timers.tick(TRANSCRIPT_WINDOW_TIMEOUT_MS - 1);
   assert.equal(await now(), waiting, 'within its bound the move waits');
   t.mock.timers.tick(1);

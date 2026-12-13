@@ -29,7 +29,7 @@ test('prompt history and history reset fold from the core', () => {
   s = at(s, 'thread/historyReset', { threadId: 't', reason: 'clear', hasOlder: false });
   assert.equal(s.history, 'held');
   s = at(s, 'thread/historyReset', { threadId: 't', reason: 'rewind', fromItemId: 'gone', hasOlder: true });
-  assert.deepEqual([s.history, s.generation], ['older', 2]);
+  assert.deepEqual([s.history, s.generation, s.clears], ['older', 2, 1], 'the clear is counted, the rewind is not');
 });
 
 test('a compaction archives the rows the store holds in place and adds none of the older ones below the divider', () => {

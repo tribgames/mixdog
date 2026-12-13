@@ -478,9 +478,9 @@ function toolMetaField(value: unknown): Obj {
   };
 }
 
-/** A tool row the transcript does not show: an uncommitted provisional call, a control tool, a task wait, a pending/unanswered
- * skill call or a built-in skill load, a `call_tool` bridge request judged as the tool it runs. Imported runs carry counts only
- * (never results) and stay shown. */
+/** A tool row the transcript does not show: a control tool, a task wait, a pending/unanswered skill call or a built-in skill
+ * load, a `call_tool` bridge request judged as the tool it runs. An uncommitted provisional call shows as the row its commit
+ * keeps. Imported runs carry counts only (never results) and stay shown. */
 export function isTranscriptHiddenToolRow(row: {
   name?: unknown;
   args?: unknown;
@@ -488,9 +488,7 @@ export function isTranscriptHiddenToolRow(row: {
   count?: unknown;
   completedCount?: unknown;
   imported?: unknown;
-  provisional?: unknown;
 }): boolean {
-  if (row.provisional === true) return true;
   const target = node.toolCallDisplayIdentity(row.name, row.args);
   if (
     node.isTranscriptHiddenControlToolName(target.name) ||
@@ -935,6 +933,20 @@ function aggregateCall(item: Obj, category: string, live: boolean): AggregateCal
   };
 }
 
+/** The member an unfinished card made of a row, by the row. A member is a function of its row alone, so a row that did not
+ *  change (a sibling of the call whose preview grew) keeps the member it had, and what draws it is not drawn again. */
+const unfinishedMembers = new WeakMap<Obj, { live: boolean; member: Obj }>();
+function keptMembers(toolMembers: Obj[], members: NonEmptyRunMembers, live: boolean): Obj[] {
+  return toolMembers.map((member, i) => {
+    const item = members[i]?.item;
+    if (!item) return member;
+    const held = unfinishedMembers.get(item);
+    if (held?.live === live) return held.member;
+    unfinishedMembers.set(item, { live, member });
+    return member;
+  });
+}
+
 function* aggregateRowSteps(members: NonEmptyRunMembers, live: boolean): Generator<void, Obj, void> {
   const header: AggregateHeader = { categories: new Map(), categoryOrder: [] };
   const calls: AggregateCall[] = [];
@@ -958,8 +970,13 @@ function* aggregateRowSteps(members: NonEmptyRunMembers, live: boolean): Generat
       const meta = members[i]?.item.toolMeta;
       if (meta !== undefined) member.toolMeta = meta;
       if (members[i]?.item.stopped === true) member.stopped = true;
+      if (members[i]?.item.provisional === true) member.provisional = true;
       const item = members[i]?.item;
       if (!item) continue;
+      // The row's own id names the call from its first card to its stored row: the core keeps the card's id when the
+      // provider's id comes late (`run.callId` then changes) and gives the stored call the card's id
+      // (`apply_provisional_tool_identities`). A live member's id is its provider id.
+      if (item.id != null) member.rowId = item.id;
       // What the core said of a member whose output it cut: its length, that the whole is read on request, and the counts its facts
       // read. A live member is named by its call; the core knows the row by its own id.
       for (const field of CORE_CUT_FIELDS) if (item[field] !== undefined) member[field] = item[field];
@@ -977,7 +994,11 @@ function* aggregateRowSteps(members: NonEmptyRunMembers, live: boolean): Generat
       count: calls.length,
       completedCount: resolvedCount,
       categories: Object.fromEntries(header.categories) as unknown as Json,
-      toolMembers: yield* restoreMemberMetadata((yield* node.aggregateToolMembersSteps(calls)) as Obj[]),
+      toolMembers: keptMembers(
+        yield* restoreMemberMetadata((yield* node.aggregateToolMembersSteps(calls)) as Obj[]),
+        members,
+        live
+      ),
       aggregate: true,
       result: null,
       rawResult: null,
@@ -1047,23 +1068,26 @@ const ATTACHMENT_ID = /^[a-f0-9]{64}$/;
 const ATTACHMENT_KINDS = new Set(['image', 'file', 'text']);
 const bare = (digest: unknown): string => text(digest).replace(/^sha256:/, '');
 
-/** `normalizeMessageAttachments` (transcript-metadata.mjs): well-formed, de-duplicated records, at most 64, each keyed by the
- * bare content hash and repeating it as `attachmentRef`. */
+/** `normalizeMessageAttachments` (transcript-metadata.mjs): well-formed records, at most 64, each keyed by the bare content
+ * hash and repeating it as `attachmentRef`; one per name the bytes were shown under, as the core records them, so identical
+ * bytes sent under two names stay two attachments. A repeat replaces the earlier record and takes the newest place. */
 function attachmentRecords(value: unknown): Obj[] {
   if (!Array.isArray(value)) return [];
-  const seen = new Set<string>();
   const out: Obj[] = [];
   for (const entry of value) {
     const raw = asObj(entry);
     const id = text(raw.id);
-    if (!ATTACHMENT_ID.test(id) || seen.has(id) || out.length >= 64) continue;
-    seen.add(id);
+    const name = String(raw.name || 'attachment').slice(0, 200);
+    if (!ATTACHMENT_ID.test(id)) continue;
+    const repeat = out.findIndex((kept) => kept.id === id && kept.name === name);
+    if (repeat >= 0) out.splice(repeat, 1);
+    else if (out.length >= 64) continue;
     const original = asObj(raw.original);
     out.push({
       id,
       attachmentRef: id,
       kind: ATTACHMENT_KINDS.has(text(raw.kind)) ? text(raw.kind) : 'file',
-      name: String(raw.name || 'attachment').slice(0, 200),
+      name,
       mimeType: String(raw.mimeType || 'application/octet-stream').slice(0, 100),
       size: finite(Number(raw.size)) && Number(raw.size) >= 0 ? Number(raw.size) : 0,
       ...(ATTACHMENT_ID.test(text(original.attachmentRef))

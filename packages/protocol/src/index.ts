@@ -5054,7 +5054,12 @@ export type PromptPart = { "type": "text", text?: string, textKind?: string, att
 /**
  * Base64 bytes; a part that names a stored `attachment_ref` instead has none.
  */
-data?: string, mimeType: string, attachmentRef?: string, sizeBytes?: number, filename?: string, } | { "type": "file", data?: string, mimeType: string, filename?: string, attachmentRef?: string, sizeBytes?: number, };
+data?: string, mimeType: string, attachmentRef?: string, sizeBytes?: number, filename?: string,
+/**
+ * The id of the `pastedImages` entry this image is: what ties the entry's name and place to it, whatever order
+ * either is in. Anything but a positive integer names no entry and is left out.
+ */
+pasteId?: number, } | { "type": "file", data?: string, mimeType: string, filename?: string, attachmentRef?: string, sizeBytes?: number, };
 
 export type PromptPriority = "now" | "next" | "later";
 
@@ -7132,7 +7137,13 @@ turnId?: TurnId, commandBusy: boolean, thinking?: JsonValue, spinner?: JsonValue
 /**
  * Provider keepalives seen while no content arrives (SPEC §4.9), epoch ms.
  */
-waitingOnProviderSince?: number, clientHostPid?: number, toasts: Array<JsonValue>, activeToolSummary?: string, toolMode?: string, setupChanged?: JsonValue, };
+waitingOnProviderSince?: number, clientHostPid?: number, toasts: Array<JsonValue>, activeToolSummary?: string, toolMode?: string, setupChanged?: JsonValue,
+/**
+ * The session's open turn loop, absent while none is open: `{ startedAt, turnId, running, queued, shells, reports }`, its
+ * start (epoch ms) and first turn, and what holds it by kind (agents at work, agents waiting to start or for execution
+ * capacity, shell jobs, reports on their way or queued continuations), for a label only.
+ */
+turnLoop?: JsonValue, };
 
 export type ThreadSearchParams = { query: string, };
 
