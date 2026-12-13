@@ -1,30 +1,3 @@
-// Presentation contract: the last measured prompt, never cumulative billing,
-// generated output, or the internal estimate used to protect the context window.
-export function sessionContextMeasurement(session, hasConversationActivity = true) {
-  const pending = { tokens: null, source: 'pending', updatedAt: null };
-  if (!session || !hasConversationActivity) return pending;
-  if (session.contextPressureBaselineSource === 'checkpoint_post_compact') return pending;
-  const updatedAt = Number(session.lastContextTokensUpdatedAt) || 0;
-  const compactAt = Math.max(
-    Number(session.compaction?.lastChangedAt) || 0,
-    Number(session.compaction?.lastCompactAt) || 0
-  );
-  const routeMismatch =
-    (session.contextPressureBaselineProvider && session.contextPressureBaselineProvider !== session.provider) ||
-    (session.contextPressureBaselineModel && session.contextPressureBaselineModel !== session.model);
-  if (routeMismatch || (compactAt > 0 && updatedAt <= compactAt)) return pending;
-  // Missing usage is explicitly persisted as null; do not revive an older
-  // provider anchor or turn a missing reading into zero.
-  if (session.lastContextTokens === null && updatedAt > 0) {
-    return { tokens: null, source: 'unavailable', updatedAt };
-  }
-  if (session.lastContextTokensStaleAfterCompact === true) return pending;
-  const tokens = Number(session.lastContextTokens);
-  return Number.isFinite(tokens) && tokens > 0
-    ? { tokens, source: 'last_api_request', updatedAt: updatedAt || null }
-    : pending;
-}
-
 export function contextMeasurementStats(context) {
   const measurement = context?.measurement || {
     tokens: context?.lastApiRequestStale ? null : context?.lastApiRequestTokens,

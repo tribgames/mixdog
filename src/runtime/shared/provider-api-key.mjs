@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { modelProxyClientMode } from './model-proxy-mode.mjs';
 
 const require = createRequire(import.meta.url);
-const { getSecret, getSecretAsync, hasSecret } = require('../../lib/keychain-cjs.cjs');
+const { getSecret, hasSecret } = require('../../lib/keychain-cjs.cjs');
 
 // Lightweight API-key lookup shared by pristine startup and the general config
 // loader. This module deliberately has no mixdog-config.json dependency: asking
@@ -107,21 +107,4 @@ export function hasProviderApiKey(provider, config) {
 export function reloadProviderApiKey(provider, config) {
   if (config?.apiKeyEnv) return process.env[config.apiKeyEnv] || '';
   return getAgentApiKey(provider) || config?.apiKey || '';
-}
-
-/** One provider's key read on demand, warming no other account: the
- *  environment first (getAgentApiKey's precedence), then only this provider's
- *  keychain entry through the async path (no whole-keyring snapshot). */
-export async function readAgentApiKeyAsync(provider) {
-  if (modelProxyClientMode()) return null;
-  const id = String(provider || '').trim();
-  if (!id) return null;
-  const environment = environmentApiKey(id);
-  if (environment) return environment;
-  try {
-    beforeStoredKeyRead();
-    return (await getSecretAsync(`agent.${id}.apiKey`)) || null;
-  } catch {
-    return null;
-  }
 }

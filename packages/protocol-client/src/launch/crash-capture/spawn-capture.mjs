@@ -4,7 +4,7 @@ import path from 'node:path';
 import { writeJsonAtomicSync } from '../../../../../src/runtime/shared/atomic-file.mjs';
 import { daemonCrashCaptureDir } from './paths.mjs';
 import { pruneDaemonCrashCaptures } from './retention.mjs';
-import { describeExit } from './daemon-exit-record.mjs';
+import { boundedText, describeExit, forcedTerminationOf } from './daemon-exit-record.mjs';
 
 // Bounded search for an unused boot identity; the raw capture is created
 // exclusively, so an existing artifact can never be adopted or overwritten.
@@ -12,7 +12,6 @@ const CAPTURE_ID_ATTEMPTS = 8;
 // One mirrored drain per lifecycle event; a crashing daemon must never push
 // megabytes of native text through the launcher's own log.
 const MIRROR_MAX_BYTES = 16 * 1024;
-const MESSAGE_MAX_CHARS = 512;
 const HEAP_FLAG_RE = /^--max-(?:old-space|semi-space|heap)-size=/;
 // Bytes of fd 2 a failure summary scans (the newest ones when larger).
 const SUMMARY_SCAN_MAX_BYTES = 256 * 1024;
@@ -24,13 +23,6 @@ const trackedCaptures = new WeakMap();
 function stamp(ms) {
   const iso = new Date(ms).toISOString();
   return `${iso.slice(0, 10).replaceAll('-', '')}-${iso.slice(11, 19).replaceAll(':', '')}`;
-}
-
-function boundedMessage(value) {
-  const text = String(value ?? '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return text.length <= MESSAGE_MAX_CHARS ? text : `${text.slice(0, MESSAGE_MAX_CHARS)}…`;
 }
 
 function heapFlags(execArgv) {
@@ -85,7 +77,7 @@ function openCapture(capture, { captureDir, prune, launcherPid, nonce }) {
     capture.capturePath = null;
     capture.recordPath = null;
     capture.record.stderrFile = null;
-    capture.log(`daemon crash capture unavailable: ${boundedMessage(error?.message || error)}`);
+    capture.log(`daemon crash capture unavailable: ${boundedText(error?.message || error)}`);
   }
 }
 
@@ -174,10 +166,7 @@ function noteReady(capture) {
   persist(capture);
 }
 
-function noteForcedTermination(
-  capture,
-  { by = 'desktop', reason = 'forced termination', killerPid = process.pid } = {}
-) {
+function noteForcedTermination(capture, { by, reason, killerPid = process.pid } = {}) {
   const { record } = capture;
   if (record.exitedAt) return false;
   if (capture.recordPath) {
@@ -190,15 +179,9 @@ function noteForcedTermination(
       /* no sidecar, or unreadable: the launcher's own view stands */
     }
   }
-  const forcedBy = boundedMessage(by || 'desktop');
-  const forcedReason = boundedMessage(reason || 'forced termination');
-  record.forcedTermination = {
-    by: forcedBy,
-    pid: Number.isInteger(killerPid) ? killerPid : null,
-    reason: forcedReason,
-    at: new Date(capture.now()).toISOString(),
-  };
-  record.exitReason = record.exitReason || boundedMessage(`killed by ${forcedBy}: ${forcedReason}`);
+  const forced = forcedTerminationOf({ by, reason, killerPid, at: capture.now() });
+  record.forcedTermination = forced.forcedTermination;
+  record.exitReason = record.exitReason || forced.exitReason;
   record.stderrBytes = Math.max(Number(record.stderrBytes) || 0, captureSize(capture));
   persist(capture);
   return true;
@@ -290,7 +273,7 @@ function noteReplaced(capture, pid) {
 function noteSpawnError(capture, error) {
   const { record } = capture;
   closeWriteFd(capture);
-  if (record.error === null) record.error = boundedMessage(error?.message || error);
+  if (record.error === null) record.error = boundedText(error?.message || error);
   if (!record.pid && !record.exitedAt) {
     // No child ever existed: this boot is terminal, so the sidecar must not
     // look like a launch still in progress.
@@ -377,8 +360,8 @@ function summarize(capture) {
     exitReason: record.exitReason ?? null,
     uptimeMs: record.uptimeMs,
     error: record.error,
-    stderrErrorLine: errorLine ? boundedMessage(errorLine) : null,
-    stderrLastLine: lines.length > 0 ? boundedMessage(lines.at(-1)) : null,
+    stderrErrorLine: errorLine ? boundedText(errorLine) : null,
+    stderrLastLine: lines.length > 0 ? boundedText(lines.at(-1)) : null,
     stderrPath: capture.removed ? null : capture.capturePath,
   };
 }

@@ -8,7 +8,7 @@ export function errorHttpStatus(err) {
   return Number(err?.httpStatus || err?.status || err?.response?.status || 0) || 0;
 }
 
-export function errText(e) {
+function errText(e) {
   if (e == null) return String(e);
   if (typeof e === 'string') return e;
   if (e instanceof Error) return e.message || e.name || String(e);
@@ -391,14 +391,6 @@ export function retryTimeoutText(error, reasonClass, providerLabel = null) {
   return null;
 }
 
-/** The one retry status line every surface shows: `reason · retry n/max in 15s`. */
-export function retryStatusLine({ reason, attempt, maxAttempts, delayMs }) {
-  const count = Math.max(1, Number(attempt) || 1);
-  const max = Math.max(count, Number(maxAttempts) || count);
-  const wait = Math.max(0, Number(delayMs) || 0);
-  return `${reason} · retry ${count}/${max}${wait > 0 ? ` in ${formatDurationMs(wait)}` : ''}`;
-}
-
 function failureHead(statusNorm, raw, presented, watchdog) {
   if (/^(cancelled|canceled)$/i.test(statusNorm)) return 'Cancelled';
   if (
@@ -418,6 +410,21 @@ function failureHead(statusNorm, raw, presented, watchdog) {
   return 'Failed';
 }
 
+const WATCHDOG_REASONS = {
+  Timeout: {
+    phrase: 'No first response',
+    reasonKind: 'no_first_response',
+    preferMinutes: false,
+    fromPresented: compactDurationFromNormalizedTimeout,
+  },
+  Stale: {
+    phrase: 'No progress',
+    reasonKind: 'no_progress',
+    preferMinutes: true,
+    fromPresented: compactDurationFromNormalizedStale,
+  },
+};
+
 /**
  * Structured failure parts (`kind`, `reasonKind`, `duration`, `reason`, `label`)
  * for background task/agent failure cards so UI renderers localize from fields
@@ -436,6 +443,7 @@ export function backgroundTaskFailureStatusParts(status, error, options = {}) {
   const watchdog = watchdogMsFromRawError(raw);
   const head = failureHead(statusNorm, raw, presented, watchdog);
   const kind = head.toLowerCase();
+  const watchdogReason = WATCHDOG_REASONS[head];
 
   let reason = '';
   let reasonKind = '';
@@ -443,39 +451,17 @@ export function backgroundTaskFailureStatusParts(status, error, options = {}) {
   if (/\bcontext too large\b/i.test(presented)) {
     reason = 'Context too large';
     reasonKind = 'context_too_large';
-  } else if (head === 'Timeout') {
-    if (watchdog?.kind === 'timeout') {
-      duration = compactDurationForStatus(watchdog.ms);
-      reason = `No first response ${duration}`;
-      reasonKind = 'no_first_response';
-    } else {
-      const normalizedDuration = compactDurationFromNormalizedTimeout(presented);
-      if (normalizedDuration) {
-        duration = normalizedDuration;
-        reason = `No first response ${duration}`;
-        reasonKind = 'no_first_response';
-      } else {
-        reason = presented.replace(/\.$/, '');
-      }
+  } else if (watchdogReason) {
+    duration =
+      watchdog?.kind === kind
+        ? compactDurationForStatus(watchdog.ms, { preferMinutes: watchdogReason.preferMinutes })
+        : watchdogReason.fromPresented(presented);
+    if (duration) {
+      reason = `${watchdogReason.phrase} ${duration}`;
+      reasonKind = watchdogReason.reasonKind;
     }
-  } else if (head === 'Stale') {
-    if (watchdog?.kind === 'stale') {
-      duration = compactDurationForStatus(watchdog.ms, { preferMinutes: true });
-      reason = `No progress ${duration}`;
-      reasonKind = 'no_progress';
-    } else {
-      const normalizedDuration = compactDurationFromNormalizedStale(presented);
-      if (normalizedDuration) {
-        duration = normalizedDuration;
-        reason = `No progress ${duration}`;
-        reasonKind = 'no_progress';
-      } else {
-        reason = presented.replace(/\.$/, '');
-      }
-    }
-  } else {
-    reason = presented.replace(/\.$/, '');
   }
+  if (!reason) reason = presented.replace(/\.$/, '');
   const label = reason ? `${head} · ${reason}` : head;
   return { kind, head, reasonKind, duration, reason, label };
 }
@@ -485,9 +471,4 @@ export function backgroundTaskFailureStatusParts(status, error, options = {}) {
  */
 export function backgroundTaskFailureStatusLabel(status, error, options = {}) {
   return backgroundTaskFailureStatusParts(status, error, options)?.label ?? '';
-}
-
-export function errorLine(error, options = {}) {
-  const text = presentErrorText(error, options);
-  return /^error\s*:/i.test(text) ? text : `Error: ${text}`;
 }

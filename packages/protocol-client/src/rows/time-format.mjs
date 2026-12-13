@@ -1,5 +1,5 @@
 /** Compact elapsed label (`42s`, `9m 23s`, `1h 2m 3s`, `1d 3h 20m`); '' below one second. */
-export function formatDuration(ms, options = {}) {
+function formatDuration(ms, options = {}) {
   if (!Number.isFinite(Number(ms))) return '';
   const value = Math.max(0, Number(ms) || 0);
   if (value < 60_000) {
@@ -57,10 +57,6 @@ function resolvedLocalTimeZone() {
   }
 }
 
-export function formatUtcTimestamp(value = new Date()) {
-  return validDate(value)?.toISOString() || '';
-}
-
 function normalizeUtcOffset(value) {
   const text = String(value || '');
   const match = /(?:GMT|UTC)([+-])(\d{1,2})(?::?(\d{2}))?/i.exec(text);
@@ -100,18 +96,4 @@ export function localTimestampParts(value = new Date(), { timeZone = resolvedLoc
       utc: date.toISOString(),
     };
   }
-}
-
-export function formatLocalAndUtcTimestamp(value = new Date(), options = {}) {
-  const parts = localTimestampParts(value, options);
-  if (!parts) return '';
-  return `Local: ${parts.date} ${parts.time} ${parts.timeZone} (${parts.offset})\nUTC: ${parts.utc}`;
-}
-
-// Local minute plus offset: still unambiguous across zones and out of order,
-// without restating the same instant three ways (~78 chars → 23 per row).
-export function formatRecallTimestamp(value, options = {}) {
-  const parts = localTimestampParts(value, options);
-  if (!parts) return '';
-  return `${parts.date} ${parts.time.slice(0, 5)} ${parts.offset.replace(/^UTC/, '')}`;
 }

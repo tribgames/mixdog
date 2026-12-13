@@ -345,7 +345,7 @@ export async function ensureCore({
 }
 
 /** How often the launcher asks its core whether it still answers. */
-export const CORE_PING_INTERVAL_MS = 5_000;
+const CORE_PING_INTERVAL_MS = 5_000;
 /** How long one ask may take before it counts as unanswered. */
 export const CORE_PING_TIMEOUT_MS = 4_000;
 /**
@@ -353,9 +353,9 @@ export const CORE_PING_TIMEOUT_MS = 4_000;
  * (`DAEMON_FREEZE_LIMIT_MS`, 120 s). The core's own stall monitor ends its process at the same limit, so a core whose launcher has
  * gone (one started detached by the CLI) does not outlive its hang either.
  */
-export const CORE_UNANSWERED_LIMIT_MS = 120_000;
+const CORE_UNANSWERED_LIMIT_MS = 120_000;
 /** A look this much later than the interval says the machine slept: the time unanswered starts again. */
-export const CORE_SLEEP_GAP_MS = 5_000;
+const CORE_SLEEP_GAP_MS = 5_000;
 
 /**
  * Asks the core named by `discovery` over its control listener (a thread of its own, so it answers while the runtime is

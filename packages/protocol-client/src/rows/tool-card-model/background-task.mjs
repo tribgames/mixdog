@@ -12,7 +12,7 @@ export function isBackgroundTaskTool(normalizedName) {
   return BACKGROUND_TASK_TOOL_NAMES.has(String(normalizedName || '').toLowerCase());
 }
 
-export function parseBackgroundTaskResult(value) {
+function parseBackgroundTaskResult(value) {
   const text = String(value || '').trim();
   if (!text) return null;
   const notification = parseTaskNotification(text);

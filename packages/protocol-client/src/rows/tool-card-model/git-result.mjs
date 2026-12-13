@@ -16,7 +16,7 @@ export function gitResultError(text) {
 
 // A tool error fails the call; a git process that ran and exited non-zero is
 // a command exit, like the shell's, unless the tool marked the exit a signal.
-export function gitTerminalStatus(text) {
+function gitTerminalStatus(text) {
   if (gitResultError(text)) return 'failed';
   if (gitResultExitCode(text) !== null && !hasBenignExitOutcome(text)) return 'exit';
   return '';

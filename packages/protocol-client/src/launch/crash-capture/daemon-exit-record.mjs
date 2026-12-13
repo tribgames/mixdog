@@ -25,11 +25,26 @@ export function describeExit(code, signal) {
   return 'exit not observed';
 }
 
-function boundedReason(value) {
+export function boundedText(value) {
   const text = String(value ?? '')
     .replace(/\s+/g, ' ')
     .trim();
   return text.length <= REASON_MAX_CHARS ? text : `${text.slice(0, REASON_MAX_CHARS)}…`;
+}
+
+/** The `forcedTermination` block an intentional force-kill records, and the exit reason it gives a record that names none. */
+export function forcedTerminationOf({ by, reason, killerPid, at }) {
+  const forcedBy = boundedText(by || 'desktop');
+  const forcedReason = boundedText(reason || 'forced termination');
+  return {
+    forcedTermination: {
+      by: forcedBy,
+      pid: Number.isInteger(killerPid) ? killerPid : null,
+      reason: forcedReason,
+      at: new Date(at).toISOString(),
+    },
+    exitReason: boundedText(`killed by ${forcedBy}: ${forcedReason}`),
+  };
 }
 
 function readRecord(file) {
@@ -66,13 +81,7 @@ function stderrBytesFor(dir, recordFile, record) {
  */
 export function recordForcedTermination(
   pid,
-  {
-    by = 'desktop',
-    reason = 'forced termination',
-    dir = daemonCrashCaptureDir(),
-    killerPid = process.pid,
-    now = Date.now,
-  } = {}
+  { by, reason, dir = daemonCrashCaptureDir(), killerPid = process.pid, now = Date.now } = {}
 ) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   const located = findCaptureRecordFor(pid, { dir });
@@ -80,21 +89,9 @@ export function recordForcedTermination(
   try {
     const current = readRecord(located.file) || located.record;
     if (current.exitedAt) return false;
-    const forcedBy = boundedReason(by || 'desktop');
-    const forcedReason = boundedReason(reason || 'forced termination');
-    const forcedTermination = {
-      by: forcedBy,
-      pid: Number.isInteger(killerPid) ? killerPid : null,
-      reason: forcedReason,
-      at: new Date(now()).toISOString(),
-    };
+    const { forcedTermination, exitReason } = forcedTerminationOf({ by, reason, killerPid, at: now() });
     const stderrBytes = Math.max(Number(current.stderrBytes) || 0, stderrBytesFor(dir, located.file, current));
-    const next = {
-      ...current,
-      stderrBytes,
-      forcedTermination,
-      exitReason: current.exitReason || boundedReason(`killed by ${forcedBy}: ${forcedReason}`),
-    };
+    const next = { ...current, stderrBytes, forcedTermination, exitReason: current.exitReason || exitReason };
     writeJsonAtomicSync(located.file, next, { mode: 0o600 });
     return true;
   } catch {
@@ -144,10 +141,10 @@ export function installDaemonExitRecorder({
       const at = now();
       const memory = memoryUsage();
       const exit = {
-        reason: boundedReason(reason),
+        reason: boundedText(reason),
         code: Number.isInteger(code) ? code : null,
         signal: signal ? String(signal) : null,
-        error: error ? boundedReason(error) : null,
+        error: error ? boundedText(error) : null,
         at: new Date(at).toISOString(),
         uptimeMs: Math.max(0, Math.round(at - startedAtMs)),
         rssBytes: memory.rss,

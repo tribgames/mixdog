@@ -297,6 +297,10 @@ const ENVELOPE_HEADER_LINE_RE = /^(?:agent result|background task)\b/i;
 // Bracketed control fields such as `[status: completed]` or `[exit: 0]`.
 const BRACKETED_FIELD_LINE_RE = /^\[[a-z-]+:\s*[^\]]*\]$/i;
 
+// A line that is only an envelope tag (`<result>`, `</final-answer>`, `<usage …>`).
+export const ENVELOPE_TAG_LINE_RE =
+  /^<\/?(?:final-answer|task-id|tool-use-id|output-file|result|status|summary|usage|total_tokens|tool_uses|duration_ms|worktree|worktreePath|worktreeBranch)[^>]*>$/i;
+
 function firstAgentResultLine(text) {
   const notification = parseTaskNotification(text);
   if (notification) return firstAgentResultLine(notification.result);
@@ -306,12 +310,7 @@ function firstAgentResultLine(text) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     if (ENVELOPE_HEADER_LINE_RE.test(trimmed)) continue;
-    if (
-      /^<\/?(?:final-answer|task-id|tool-use-id|output-file|result|status|summary|usage|total_tokens|tool_uses|duration_ms|worktree|worktreePath|worktreeBranch)[^>]*>$/i.test(
-        trimmed
-      )
-    )
-      continue;
+    if (ENVELOPE_TAG_LINE_RE.test(trimmed)) continue;
     if (ENVELOPE_FIELD_LINE_RE.test(trimmed)) continue;
     if (BRACKETED_FIELD_LINE_RE.test(trimmed)) continue;
     return truncateSingleLine(trimmed, AGENT_SURFACE_BRIEF_MAX);

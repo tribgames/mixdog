@@ -217,11 +217,7 @@ export function stringUiDiffPatch(value) {
   return typeof value === 'string' ? { uiDiff: value } : {};
 }
 
-export function aggregateLoadingTargets(calls) {
-  return runSync(aggregateLoadingTargetsSteps(calls));
-}
-
-/** `aggregateLoadingTargets`, yielding every `STEP` calls: the union of the calls' targets, or none when any call has none. */
+/** The union of the calls' targets, or none when any call has none; yields every `STEP` calls. */
 export function* aggregateLoadingTargetsSteps(calls) {
   // The union is built call by call (a Set for membership, an array for first-seen order), never spread at the end.
   const known = new Set();

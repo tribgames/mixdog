@@ -173,19 +173,6 @@ test('a call asked while the connection is down writes nothing then, and hands i
   assert.equal(mine.got.length, 1);
 });
 
-test('the order check rejects a call written between the original handshake and the reconnect handshake', () => {
-  // [original initialized, premature call, reconnect initialize/initialized]: the reconnecting status came after the first two frames.
-  assert.equal(
-    writtenAfterReconnectHandshake(['initialize', 'initialized', CALL, 'initialize', 'initialized'], 2),
-    false
-  );
-  assert.equal(
-    writtenAfterReconnectHandshake(['initialize', 'initialized', 'initialize', 'initialized', CALL], 2),
-    true
-  );
-  assert.equal(writtenAfterReconnectHandshake(['initialize', 'initialized'], 2), false, 'no call at all');
-});
-
 test('thread/resume passes its claim to its own frame', async () => {
   const { client, answerNext } = await rig();
   const mine = recorder();

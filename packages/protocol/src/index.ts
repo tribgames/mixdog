@@ -3590,7 +3590,7 @@ export type LiveControlKind = "resize" | "videoLimit";
 export type LocalDisk = { availableBytes: number | null, };
 
 /**
- * Machine-readable reason why the local `git` tool is unavailable.
+ * Machine-readable reason why local Git features are unavailable.
  */
 export type LocalGitUnavailableCode = "notFound" | "envDisabled";
 

@@ -459,8 +459,6 @@ function turnEndRow(item: Obj, m: Obj): Obj {
   };
 }
 
-// ───────────────────────────── tool rows ─────────────────────────────
-
 /** A tool result or argument value as the text the product stores: a string as is, anything else as JSON. */
 function outputText(v: unknown): string | undefined {
   if (v === undefined || v === null) return undefined;
@@ -570,8 +568,6 @@ function toolRow(
   return row;
 }
 
-// ───────────────────────────── aggregate cards ─────────────────────────────
-
 /** A tool row that can join an aggregate: a finished per-call card (restore.mjs `mergeRestoredToolItems` merges restored cards,
  * which have all finished; a call still running stays its own card until its result arrives). */
 const mergeable = (row: Obj): boolean =>
@@ -594,7 +590,7 @@ const runToEnd = (steps: Generator<void, Obj[], void>): Obj[] => {
 };
 
 /** `mergeToolRows` in steps: yields every `ROWS_PER_STEP` rows so a long transcript merges in budgeted turns. */
-export const ROWS_PER_STEP = 16;
+const ROWS_PER_STEP = 16;
 
 /** The card of a run, by its first row: the run's rows and liveness it was made from. */
 const runCards = new WeakMap<Obj, { live: boolean; rows: readonly Obj[]; card: Obj }>();
@@ -700,19 +696,18 @@ export function mergeToolRowsFrom(
     const made = mergeMarks.get(merged);
     const resume = marks[stop + 1];
     // The merge ended on the mark the shared stretch has there: what follows is what `held` made after it.
-    if (made && resume !== undefined && made.at(-2) === end && made.at(-1) === merged.length) {
-      const grew = merged.length - resume;
-      for (let next = stop + 2; next < marks.length; next += 2) {
-        const pos = marks[next];
-        const out = marks[next + 1];
-        if (pos !== undefined && out !== undefined) made.push(pos + same.moved, out + grew);
-      }
-      for (let index = resume; index < held.length; index += 1) {
-        const row = held[index];
-        if (row !== undefined) merged.push(row);
-      }
-    } else {
+    if (!made || resume === undefined || made.at(-2) !== end || made.at(-1) !== merged.length) {
       return mergeToolRowsFrom(held, rows, from);
+    }
+    const grew = merged.length - resume;
+    for (let next = stop + 2; next < marks.length; next += 2) {
+      const pos = marks[next];
+      const out = marks[next + 1];
+      if (pos !== undefined && out !== undefined) made.push(pos + same.moved, out + grew);
+    }
+    for (let index = resume; index < held.length; index += 1) {
+      const row = held[index];
+      if (row !== undefined) merged.push(row);
     }
   }
   if (mergeCount) mergeCount.copied += merged.length;
@@ -967,12 +962,11 @@ function* aggregateRowSteps(members: NonEmptyRunMembers, live: boolean): Generat
   function* restoreMemberMetadata(toolMembers: Obj[]): Generator<void, Obj[], void> {
     for (const [i, member] of toolMembers.entries()) {
       if (i % ROWS_PER_STEP === ROWS_PER_STEP - 1) yield;
-      const meta = members[i]?.item.toolMeta;
-      if (meta !== undefined) member.toolMeta = meta;
-      if (members[i]?.item.stopped === true) member.stopped = true;
-      if (members[i]?.item.provisional === true) member.provisional = true;
       const item = members[i]?.item;
       if (!item) continue;
+      if (item.toolMeta !== undefined) member.toolMeta = item.toolMeta;
+      if (item.stopped === true) member.stopped = true;
+      if (item.provisional === true) member.provisional = true;
       // The row's own id names the call from its first card to its stored row: the core keeps the card's id when the
       // provider's id comes late (`run.callId` then changes) and gives the stored call the card's id
       // (`apply_provisional_tool_identities`). A live member's id is its provider id.
@@ -1062,7 +1056,6 @@ function* aggregateRowSteps(members: NonEmptyRunMembers, live: boolean): Generat
     ...(last.completedAt != null ? { completedAt: last.completedAt } : {}),
   };
 }
-// ───────────────────────────── user rows and attachments ─────────────────────────────
 
 const ATTACHMENT_ID = /^[a-f0-9]{64}$/;
 const ATTACHMENT_KINDS = new Set(['image', 'file', 'text']);
@@ -1179,11 +1172,11 @@ function handoffFiles(value: unknown): Obj[] {
     .map((f) => ({
       name: String(f.name || 'file').slice(0, 200),
       path: text(f.path).slice(0, 1024),
-      kind: ['image', 'file', 'text'].includes(text(f.kind)) ? text(f.kind) : 'file',
+      kind: ATTACHMENT_KINDS.has(text(f.kind)) ? text(f.kind) : 'file',
       mimeType: String(f.mimeType || 'application/octet-stream').slice(0, 100),
       // biome-ignore lint/complexity/useMathMinMax: a NaN size must become 0, which Math.max would keep as NaN.
       size: Number(f.size) >= 0 ? Number(f.size) : 0,
-      ...(/^[a-f0-9]{64}$/.test(text(f.id)) ? { id: f.id as Json } : {}),
+      ...(ATTACHMENT_ID.test(text(f.id)) ? { id: f.id as Json } : {}),
     }));
 }
 
@@ -1380,8 +1373,6 @@ function userRow(item: Obj, m: Obj): Obj {
       : {}),
   };
 }
-
-// ───────────────────────────── room rows ─────────────────────────────
 
 /** `roomRowTargets` (agent-room.mjs): a row's addressees as `{ id, name }`, from lists or the single strings older rows carry. */
 function roomTargets(row: Obj): { id: string; name: string }[] {

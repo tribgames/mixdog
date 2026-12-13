@@ -1,17 +1,3 @@
-export const CONTEXT_CATEGORIES = [
-  { key: 'system', label: 'System messages' },
-  { key: 'user', label: 'User messages' },
-  { key: 'assistant', label: 'Assistant messages' },
-  { key: 'reasoning', label: 'Reasoning tokens' },
-  { key: 'toolResults', label: 'Tool results' },
-  { key: 'attachments', label: 'Attachments' },
-  { key: 'tools', label: 'System tools' },
-  { key: 'mcp', label: 'MCP tools' },
-  { key: 'agents', label: 'Custom agents' },
-  { key: 'memory', label: 'Memory files' },
-  { key: 'skills', label: 'Skills' },
-];
-
 // Integer allocation conserves the total; no category is counted twice.
 export function contextShares(weights, total) {
   const sum = weights.reduce((value, weight) => value + weight, 0);

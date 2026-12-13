@@ -7,7 +7,7 @@
 // `<n>\t<content>`; results stored before that carry one `[lines a-b]` marker
 // line per run of consecutive rows followed by the bare rows. Displays rebuild
 // the numbered rows from either form.
-export const READ_LINE_NO_SEP = '→';
+const READ_LINE_NO_SEP = '→';
 const ROW_RE = /^(\d+)→/;
 const TAB_ROW_RE = /^(\d+)\t/;
 const RUN_MARKER_RE = /^\[lines (\d+)-(\d+)\]$/;

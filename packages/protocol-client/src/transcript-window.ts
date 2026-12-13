@@ -186,17 +186,6 @@ export function windowOwes(held: HeldWindow, fresh?: number): boolean {
   return held.gap !== undefined || !held.followTail || (fresh !== undefined && rangeRows(held, TAIL_RANGE) > 2 * fresh);
 }
 
-/** What to ask the core to hold for `move`, from the window held now; null when what it holds already serves it.
- *  `keep` moves no reader: it asks for what the window owes and its readers stand near, and is how a hole is read
- *  and a tail bounded while no reader moves. One definition serves both, so neither lets go of what the other keeps.
- *  `others`: where the thread's other readers stand (their last moves).
- *
- *  What is held: the followed tail's range, and for each reader the ranges nearest its view (`keptNear`), in whichever
- *  stretch it stands; nothing else. A range is kept while any reader holds it, so readers far apart in one stretch
- *  each keep their own rows and the pages between them go. The window is therefore at most twice the tail the core
- *  gave (`windowOwes`) and, for each reader, WINDOW_VIEW_MAX_ROWS and the page it asks for, however far any of them
- *  pages and however long another stands still. A tail past its bound is read anew all the same: each reader in its
- *  stretch keeps the rows around its view, the one at its end included, so no row a reader is shown is let go. */
 interface OtherReaderHolds {
   readonly apart: Set<string>;
   readonly tail: Set<string>;
@@ -225,6 +214,17 @@ function aroundStand(run: WindowRun, rows: readonly number[], stand: Stand): Win
   };
 }
 
+/** What to ask the core to hold for `move`, from the window held now; null when what it holds already serves it.
+ *  `keep` moves no reader: it asks for what the window owes and its readers stand near, and is how a hole is read
+ *  and a tail bounded while no reader moves. One definition serves both, so neither lets go of what the other keeps.
+ *  `others`: where the thread's other readers stand (their last moves).
+ *
+ *  What is held: the followed tail's range, and for each reader the ranges nearest its view (`keptNear`), in whichever
+ *  stretch it stands; nothing else. A range is kept while any reader holds it, so readers far apart in one stretch
+ *  each keep their own rows and the pages between them go. The window is therefore at most twice the tail the core
+ *  gave (`windowOwes`) and, for each reader, WINDOW_VIEW_MAX_ROWS and the page it asks for, however far any of them
+ *  pages and however long another stands still. A tail past its bound is read anew all the same: each reader in its
+ *  stretch keeps the rows around its view, the one at its end included, so no row a reader is shown is let go. */
 export function windowWant(
   held: HeldWindow,
   move: TranscriptMove | { readonly kind: 'keep' },
@@ -577,7 +577,6 @@ function drive(client: ProtocolClient<SessionFold>, threadId: string, move: Step
     threads.set(threadId, d);
   }
   const lane = d;
-  const owner = threads;
   return new Promise<boolean>((resolve, reject) => {
     const settle = { resolve, reject };
     // A move still waiting gives way to a later one of the same reader, and to no other's: each reader's move is
@@ -619,7 +618,7 @@ function drive(client: ProtocolClient<SessionFold>, threadId: string, move: Step
         }
       }
       lane.running = false;
-      if (owner.get(threadId) === lane) owner.delete(threadId);
+      if (threads.get(threadId) === lane) threads.delete(threadId);
     })();
   });
 }

@@ -215,76 +215,83 @@ test('a frame at the tail places what it changed: the rows laid out do not grow 
   );
 });
 
-test('the time of a frame at a full window with two readers: one arriving record, and a compaction of the whole window', (t) => {
-  // Two thousand rows in the tail once the two hundred records arrive, and as many in a stretch apart.
-  const TAIL = 1_848;
-  const APART = 2_048;
-  const tail: O[] = [];
-  const apart: O[] = [];
-  for (let n = 0; n < TAIL; n += 1)
-    tail.push({ ...unit(n % 4 === 0 ? reply(`a${n}`) : call(`t${n}`)), ordinal: 100_000 + n });
-  for (let n = 0; n < APART; n += 1) apart.push({ ...unit(n % 4 === 0 ? reply(`b${n}`) : call(`s${n}`)), ordinal: n });
-  let s = snapshot(tail, [], tail[0]!.items[0].id);
-  s = windowed(
-    s,
-    11,
-    [
-      { id: 'tail', older: cont(tail[0]!.position), newer: end },
-      { id: 'q:apart', older: cont(apart[0]!.position), newer: cont(apart.at(-1)!.position) },
-    ],
-    [{ range: 'q:apart', units: apart }]
-  );
-  const readers = [
-    { kind: 'read', first: 't1846', last: 't1847', end: true, reader: 'A' },
-    { kind: 'read', first: 's1001', last: 's1010', reader: 'B' },
-  ] as const;
-  const shown = (fold: SessionFold) => {
-    desktopSessionState(fold, []);
-    for (const reader of readers)
-      windowWant(
-        fold.held!,
-        reader,
-        readers.filter((other) => other !== reader)
+test('a frame at a full window with two readers places what it changed: one arriving record, and a compaction of the whole window', () => {
+  /** Each frame's work on a window of `tailCount` rows at the tail and `apartCount` in a stretch apart, two readers deciding. */
+  const cost = (tailCount: number, apartCount: number) => {
+    const tail: O[] = [];
+    const apart: O[] = [];
+    for (let n = 0; n < tailCount; n += 1)
+      tail.push({ ...unit(n % 4 === 0 ? reply(`a${n}`) : call(`t${n}`)), ordinal: 100_000 + n });
+    for (let n = 0; n < apartCount; n += 1)
+      apart.push({ ...unit(n % 4 === 0 ? reply(`b${n}`) : call(`s${n}`)), ordinal: n });
+    let s = snapshot(tail, [], tail[0]!.items[0].id);
+    s = windowed(
+      s,
+      11,
+      [
+        { id: 'tail', older: cont(tail[0]!.position), newer: end },
+        { id: 'q:apart', older: cont(apart[0]!.position), newer: cont(apart.at(-1)!.position) },
+      ],
+      [{ range: 'q:apart', units: apart }]
+    );
+    const readers = [
+      { kind: 'read', first: `t${tailCount - 2}`, last: `t${tailCount - 1}`, end: true, reader: 'A' },
+      { kind: 'read', first: `s${apartCount / 2 + 1}`, last: `s${apartCount / 2 + 10}`, reader: 'B' },
+    ] as const;
+    const shown = (fold: SessionFold) => {
+      desktopSessionState(fold, []);
+      for (const reader of readers)
+        windowWant(
+          fold.held!,
+          reader,
+          readers.filter((other) => other !== reader)
+        );
+      windowWant(fold.held!, { kind: 'keep' }, readers);
+    };
+    shown(s);
+    assert.equal(s.held!.units.size, tailCount + apartCount);
+    const spent = { placed: [] as number[], copied: [] as number[], merged: [] as number[] };
+    const frame = (next: () => SessionFold) => {
+      const work = { placed: 0, copied: 0, merged: 0 };
+      countFoldWork(work);
+      s = next();
+      shown(s);
+      countFoldWork(null);
+      spent.placed.push(work.placed);
+      spent.copied.push(work.copied);
+      spent.merged.push(work.merged);
+    };
+    // Records arriving at the tail, a frame each: folded, projected, and each reader's want decided.
+    for (let n = 0; n < 200; n += 1)
+      frame(() =>
+        at(s, 'thread/transcript/changed', {
+          lineage: 1,
+          change: { op: 'insert', unit: { ...unit(call(`n${n}`)), ordinal: 200_000 + n } },
+        })
       );
-    windowWant(fold.held!, { kind: 'keep' }, readers);
+    const held = s.held!.units.size;
+    assert.equal(held, tailCount + apartCount + 200);
+    // A compaction reads every held record again: one frame per record.
+    for (const told of [...apart, ...tail]) {
+      const [item] = told.items;
+      frame(() =>
+        replace(s, { ...told, items: [{ ...item, meta: { ...item.meta, ext: { ...item.meta.ext, archived: true } } }] })
+      );
+    }
+    return { ...spent, held };
   };
-  shown(s);
-  assert.equal(s.held!.units.size, TAIL + APART);
-  // One record arriving at the tail, as its frame costs: folded, projected, and each reader's want decided.
-  const arrivals: number[] = [];
-  for (let n = 0; n < 200; n += 1) {
-    const began = performance.now();
-    s = at(s, 'thread/transcript/changed', {
-      lineage: 1,
-      change: { op: 'insert', unit: { ...unit(call(`n${n}`)), ordinal: 200_000 + n } },
-    });
-    shown(s);
-    arrivals.push(performance.now() - began);
-  }
-  arrivals.sort((x, y) => x - y);
-  const median = arrivals[100]!;
-  const worst = arrivals.at(-1)!;
-  // A compaction reads every held record again: one frame per record, each folded and projected.
-  const began = performance.now();
-  let slowest = 0;
-  const held = [...s.held!.units.keys()].length;
-  assert.equal(held, TAIL + APART + 200);
-  const all = [...apart, ...tail];
-  for (const told of all) {
-    const one = performance.now();
-    const [item] = told.items;
-    s = replace(s, {
-      ...told,
-      items: [{ ...item, meta: { ...item.meta, ext: { ...item.meta.ext, archived: true } } }],
-    });
-    shown(s);
-    slowest = Math.max(slowest, performance.now() - one);
-  }
-  const whole = performance.now() - began;
-  t.diagnostic(
-    `${held} records held, two readers: one arriving record ${median.toFixed(2)} ms (median), ${worst.toFixed(2)} ms (worst of 200); ` +
-      `a compaction of the whole window ${whole.toFixed(0)} ms in all over ${all.length} frames, ${(whole / all.length).toFixed(2)} ms a frame, ${slowest.toFixed(2)} ms the slowest`
-  );
-  assert.ok(median < 16, `one arriving record: ${median} ms`);
-  assert.ok(whole / all.length < 16, `a compaction frame: ${whole / all.length} ms`);
+  const small = cost(248, 248);
+  const large = cost(1_848, 2_048);
+  const most = (counts: number[]) => Math.max(...counts);
+  // An arriving record's frame lays out and merges the same rows at any size.
+  assert.deepEqual(large.placed.slice(0, 200), small.placed.slice(0, 200));
+  assert.deepEqual(large.merged.slice(0, 200), small.merged.slice(0, 200));
+  // A compaction's frame merges the rows around its record: only the first read of each range walks it, the same few
+  // frames at any size.
+  const walks = (merged: number[]) => merged.slice(200).filter((rows) => rows >= 16).length;
+  assert.equal(walks(large.merged), walks(small.merged));
+  assert.ok(most(large.placed) < 16, `${most(large.placed)} placed`);
+  // Whole-array copies stay linear in the records held: at most four of them a frame.
+  for (const { copied, held } of [small, large])
+    assert.ok(most(copied) <= 4 * held + 128, `${most(copied)} entries copied with ${held} held`);
 });

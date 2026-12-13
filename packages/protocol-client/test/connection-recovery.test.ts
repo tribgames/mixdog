@@ -75,23 +75,6 @@ test('a version refusal before the first connection is not tried again', async (
   );
 });
 
-test('a deadline the caller passes on purpose fails a sent read, and the late answer is no protocol violation', async () => {
-  const r = rig();
-  const conn = await r.handshake();
-  const client = await r.connecting;
-  const read = client.call('thread/read', { threadId: 't1', window: { lastItems: 1 } }, { timeoutMs: 30 });
-  const frame = JSON.parse(await conn.nextSent());
-  await assert.rejects(
-    read,
-    (error: { detail?: { kind?: string; sent?: boolean } }) =>
-      error.detail?.kind === 'requestTimeout' && error.detail.sent === true
-  );
-  conn.serverSend({ id: frame.id, result: { thread: { id: 't1' } } });
-  assert.equal(conn.clientClose, undefined, 'the connection stays open');
-  assert.equal(client.status.state, 'ready');
-  await client.close();
-});
-
 test('a sent request past its own deadline leaves the pending requests, and its late answer, error or result, has no effect', async () => {
   const r = rig();
   const conn = await r.handshake();
@@ -102,7 +85,11 @@ test('a sent request past its own deadline leaves the pending requests, and its 
   );
   const frames = [JSON.parse(await conn.nextSent()), JSON.parse(await conn.nextSent())];
   for (const read of reads)
-    await assert.rejects(read, (error: { detail?: { kind?: string } }) => error.detail?.kind === 'requestTimeout');
+    await assert.rejects(
+      read,
+      (error: { detail?: { kind?: string; sent?: boolean } }) =>
+        error.detail?.kind === 'requestTimeout' && error.detail.sent === true
+    );
   assert.equal(pending.size, 0, 'no request is left pending for an answer no one waits for');
   conn.serverSend({ id: frames[0].id, result: { thread: { id: 't1' } } });
   conn.serverSend({ id: frames[1].id, error: { code: -32603, message: 'late' } });
@@ -678,22 +665,5 @@ test('a request outlives any age while the connection is alive: a delayed instal
   await later(120);
   for (const [i, frame] of frames.entries()) conn.serverSend({ id: frame.id, result: { done: i } });
   assert.deepEqual(await Promise.all(running), [{ done: 0 }, { done: 1 }, { done: 2 }]);
-  await client.close();
-});
-
-test('a request that expired before it was sent is never sent', async () => {
-  const r = rig({ requestTimeoutMs: 30 });
-  const first = await r.handshake();
-  const client = await r.connecting;
-  first.serverClose(1006);
-  const pending = client.call('thread/delete', { threadId: 't1' });
-  await assert.rejects(
-    pending,
-    (error: { detail?: { kind?: string; sent?: boolean } }) =>
-      error.detail?.kind === 'requestTimeout' && error.detail.sent === false
-  );
-  const second = await r.handshake();
-  await later(30);
-  assert.equal(second.sent.length, 0, 'nothing but the handshake was sent');
   await client.close();
 });

@@ -66,10 +66,7 @@ export function launchCore(options?: {
 }): Promise<unknown>;
 export function processRuns(pid: number): boolean;
 export function ensureCore(options: EnsureCoreOptions): Promise<CoreState>;
-export const CORE_PING_INTERVAL_MS: number;
 export const CORE_PING_TIMEOUT_MS: number;
-export const CORE_UNANSWERED_LIMIT_MS: number;
-export const CORE_SLEEP_GAP_MS: number;
 /** `answered` is false for no answer and for a refusal; `stalledMs` is the runtime's stall the control status reports. */
 export interface CorePing {
   answered: boolean;

@@ -163,6 +163,7 @@ export function validateSkillDirectory(inputPath) {
     skill: name ? { name, description, whenToUse, directory: skillDir } : undefined,
   };
 }
+
 function runCli() {
   const result = validateSkillDirectory(process.argv[2]);
   for (const warning of result.warnings) console.warn(`WARNING: ${warning}`);

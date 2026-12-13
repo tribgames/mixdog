@@ -206,26 +206,13 @@ const MODEL_UNAVAILABLE_RE = new RegExp(
   'im'
 );
 
-/**
- * True when `error` (or its text) says the requested model is unknown,
- * retired or not offered to this account: a typed model code, or provider
- * wording with the model as the subject of the refusal.
- */
-export function namesUnavailableModel(error) {
-  if (!error) return false;
-  if (typeof error === 'string') return MODEL_UNAVAILABLE_RE.test(error);
-  const codes = [error.code, error.providerErrorCode, error.error?.code, error.providerError?.code];
-  if (codes.some((code) => MODEL_UNAVAILABLE_CODES.has(String(code || '').toLowerCase()))) return true;
-  return [error.message, error.error?.message, error.providerError?.message, error.detail]
-    .filter((text) => typeof text === 'string' && text)
-    .some((text) => MODEL_UNAVAILABLE_RE.test(text));
-}
 const MODEL_UNAVAILABLE_COPY = [
   'model-unavailable',
   "This model isn't available for this account.",
   'Choose another model, or check the model and endpoint in Providers.',
 ];
 const NOT_FOUND_SUMMARY = "The provider couldn't find the requested model or endpoint.";
+const REQUEST_COPY = ['request', 'The provider rejected this request.', 'Review the details, then try again.'];
 // A tool definition the provider's schema validator refused (an MCP or custom
 // tool schema), named by the field path or wording each API uses.
 const TOOL_SCHEMA_RE =
@@ -326,9 +313,7 @@ export function describeError(value) {
     summary = 'Provider authentication failed.';
     recovery = 'Check your sign-in or API key, then try again.';
   } else if (rejected429) {
-    kind = 'request';
-    summary = 'The provider rejected this request.';
-    recovery = 'Review the details, then try again.';
+    [kind, summary, recovery] = REQUEST_COPY;
   } else if (
     ['invalid_request', 'unknown', 'request_too_large'].includes(descriptor.kind) &&
     /image.*dimensions.*exceed|image.*(?:too large|maximum.*(?:size|dimension))|many-image requests|An attached image exceeds the provider limit/i.test(
@@ -384,16 +369,8 @@ export function describeError(value) {
     kind = 'connection';
     summary = transport;
     recovery = 'Check the connection, then try again.';
-  } else if (
-    rejected429 ||
-    status === 400 ||
-    status === 422 ||
-    code === 'invalid_request_error' ||
-    clean === 'The provider rejected this request.'
-  ) {
-    kind = 'request';
-    summary = 'The provider rejected this request.';
-    recovery = 'Review the details, then try again.';
+  } else if (status === 400 || status === 422 || code === 'invalid_request_error' || clean === REQUEST_COPY[1]) {
+    [kind, summary, recovery] = REQUEST_COPY;
   } else {
     summary = UNKNOWN_SUMMARY;
     recovery = UNKNOWN_RECOVERY;

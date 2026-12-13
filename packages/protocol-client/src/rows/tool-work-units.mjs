@@ -144,7 +144,7 @@ export function categoryCopy(category) {
   return CATEGORY_COPY.get(category) || CATEGORY_COPY.get('Other');
 }
 
-export function unitDescriptor(category, overrides = {}) {
+function unitDescriptor(category, overrides = {}) {
   const copy = categoryCopy(category);
   return {
     category,

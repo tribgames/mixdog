@@ -1,4 +1,5 @@
 import { displayModelName } from '../tool-surface.mjs';
+import { ENVELOPE_TAG_LINE_RE } from '../tool-result-summary.mjs';
 import { titleWord } from '../tool-primitives.mjs';
 import { backgroundTaskFailureStatusParts } from '../err-text.mjs';
 import { parseTaskNotification } from '../../shared/task-notification-envelope.mjs';
@@ -120,8 +121,6 @@ export function agentActionSummary(args, summary) {
   return rest;
 }
 
-const BRIDGE_ENVELOPE_TAG_RE =
-  /^<\/?(?:final-answer|task-id|tool-use-id|output-file|result|status|summary|usage|total_tokens|tool_uses|duration_ms|worktree|worktreePath|worktreeBranch)[^>]*>$/i;
 const BRIDGE_ENVELOPE_HEAD_FIELD_RE =
   /^(?:agent task|background task|agent message queued\b|agent close:|task_id|surface|operation|label|status|type|target|agent|preset|model|effort|fast|limits|started|finished|error|notification|queueDepth):?\s*/i;
 
@@ -145,7 +144,7 @@ function envelopeHasResponseLine(text) {
     }
     if (/^agent result\b/i.test(trimmed)) continue;
     if (/^(?:undefined|null)$/i.test(trimmed)) continue;
-    if (BRIDGE_ENVELOPE_TAG_RE.test(trimmed)) continue;
+    if (ENVELOPE_TAG_LINE_RE.test(trimmed)) continue;
     if (!sawBlank && BRIDGE_ENVELOPE_HEAD_FIELD_RE.test(trimmed)) continue;
     if (!sawBlank && /^(?:agents|tasks):\s*/i.test(trimmed)) continue;
     if (/^\(no agents or tasks\)$/i.test(trimmed)) continue;
